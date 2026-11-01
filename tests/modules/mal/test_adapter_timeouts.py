@@ -322,5 +322,9 @@ class TestLoadBalancerClient:
             resp.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
             transport.post.return_value = resp
 
-            ChatModel(LoadBalancerAdapter("10.0.0.1", "m")).invoke([Message.user("hi")])
+            asyncio.run(
+                ChatModel(LoadBalancerAdapter("10.0.0.1", "m")).ainvoke(
+                    [Message.user("hi")]
+                )
+            )
             assert "timeout" not in transport.post.call_args.kwargs

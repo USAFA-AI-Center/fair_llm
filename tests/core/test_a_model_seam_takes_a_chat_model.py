@@ -147,12 +147,12 @@ _SEAMS = {
     "GradeEssayFromRubricTool": _Seam(
         "GradeEssayFromRubricTool",
         lambda value, path: GradeEssayFromRubricTool(value, path),  # type: ignore[arg-type]
-        lambda llm, path: GradeEssayFromRubricTool(llm, path, network_egress=()),
+        lambda llm, path: GradeEssayFromRubricTool(llm, path),
     ),
     "GradeCodeFromRubricTool": _Seam(
         "GradeCodeFromRubricTool",
         lambda value, path: GradeCodeFromRubricTool(value, path),  # type: ignore[arg-type]
-        lambda llm, path: GradeCodeFromRubricTool(llm, path, network_egress=()),
+        lambda llm, path: GradeCodeFromRubricTool(llm, path),
     ),
     "build_worker_manager": _Seam(
         "build_worker_manager",

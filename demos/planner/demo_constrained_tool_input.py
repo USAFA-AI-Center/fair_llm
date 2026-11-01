@@ -45,7 +45,6 @@ from typing import List, Literal, Tuple
 from pydantic import BaseModel, ConfigDict, Field
 
 from fairlib import (
-    AbstractChatModel,
     AbstractTool,
     AgentEventBus,
     ChatModel,
@@ -120,7 +119,7 @@ class LabeledTemperatureTool(ConvertTemperatureTool):
     input_schema = LabeledTemperatureInput
 
 
-def build_routes() -> List[Tuple[str, AbstractChatModel]]:
+def build_routes() -> List[Tuple[str, ChatModel]]:
     """The only place a provider is named; everything below is blind to it."""
     ollama = ChatModel(
         OllamaAdapter(model_name=OLLAMA_MODEL),
@@ -135,7 +134,7 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
 
 
 def build_parts(
-    llm: AbstractChatModel, constrained: bool, tool: AbstractTool
+    llm: ChatModel, constrained: bool, tool: AbstractTool
 ) -> Tuple[ReActPlanner, ToolExecutor]:
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -153,7 +152,7 @@ def build_parts(
     return planner, ToolExecutor(registry)
 
 
-async def one_step(llm: AbstractChatModel, constrained: bool) -> None:
+async def one_step(llm: ChatModel, constrained: bool) -> None:
     """One planner step by hand: what was sent, what came back, what ran."""
     planner, executor = build_parts(llm, constrained, ConvertTemperatureTool())
     bus = AgentEventBus()
@@ -182,9 +181,7 @@ async def one_step(llm: AbstractChatModel, constrained: bool) -> None:
                 print(f"  refused: {type(exc).__name__}: {exc}")
 
 
-async def full_run(
-    llm: AbstractChatModel, constrained: bool, tool: AbstractTool
-) -> None:
+async def full_run(llm: ChatModel, constrained: bool, tool: AbstractTool) -> None:
     """The same planner inside the agent loop, to the answer."""
     planner, executor = build_parts(llm, constrained, tool)
     agent = SimpleAgent(

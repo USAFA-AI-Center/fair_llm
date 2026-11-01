@@ -282,8 +282,7 @@ The current adapters are:
   \texttt{ChatModel}'s \texttt{options}.
 \end{itemize}
 
-Every model exposes the same \texttt{invoke} / \texttt{ainvoke} / \texttt{stream} /
-\texttt{astream} interface, so swapping one for another requires no changes to the planner,
+Every model exposes the same \texttt{ainvoke} / \texttt{astream} interface, so swapping one for another requires no changes to the planner,
 agent, or tool code above it.
 
 \section{The MCP Integration Layer (modules/mcp/)}\label{the-mcp-integration-layer-modulesmcp}

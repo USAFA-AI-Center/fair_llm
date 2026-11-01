@@ -33,12 +33,19 @@ from fairlib import (
     PreparedRequest,
     ToolSpec,
 )
+from fairlib.core._model_gates import (
+    check_context_window_usage,
+    checked_messages,
+    refuse_undeclared_media,
+)
+from fairlib.core._model_options import checked_option_names, merged_option_layers
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     CapabilityDeniedError,
     DegradedResponse,
     GrantKind,
+    InvalidAgentInputError,
 )
 from fairlib.core.events import CapabilityDeniedEvent, ModelInvocationOutcome
 from fairlib.core.generation_options import (
@@ -56,8 +63,7 @@ from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.modules.mal.adapter_access import use_client
 
-ENTRIES = ["ainvoke", "astream", "invoke", "stream"]
-ONE_SHOT_ENTRIES = ["ainvoke", "invoke"]
+ENTRIES = ["ainvoke", "astream"]
 HELLO = [Message.user("hi")]
 SCHEMA = {"type": "object", "properties": {"a": {"type": "string"}}}
 
@@ -66,7 +72,6 @@ def _capabilities(**overrides: Any) -> ModelCapabilities:
     values: dict[str, Any] = {
         "streaming": True,
         "tool_calling": False,
-        "vision": False,
         "max_context_window": None,
         "generation_options": frozenset(),
         "tool_results": False,
@@ -126,12 +131,8 @@ def _call(entry: str, model: ChatModel, messages: Any, **options: Any) -> None:
 
     if entry == "ainvoke":
         asyncio.run(model.ainvoke(messages, **options))
-    elif entry == "astream":
-        asyncio.run(streamed())
-    elif entry == "invoke":
-        model.invoke(messages, **options)
     else:
-        list(model.stream(messages, **options))
+        asyncio.run(streamed())
 
 
 class _Watched:
@@ -249,9 +250,9 @@ REFUSALS = {
         {},
         "arguments are not a mapping",
     ),
-    "images with no vision": ({}, [_image()], {}, "vision"),
+    "images with no input_media": ({}, [_image()], {}, "input_media"),
     "media input_media does not name": (
-        {"input_media": frozenset({"image/jpeg"}), "vision": True},
+        {"input_media": frozenset({"image/jpeg"})},
         [_image()],
         {},
         "input_media does not declare",
@@ -468,7 +469,7 @@ class TestNeutralMessages:
         assert sent_call.id == inert
         assert sent_call.name == f"probe{inert}"
         assert dict(sent_call.arguments) == {inert: (inert,)}
-        assert tool.tool_call_id == inert
+        assert result.tool_call_id == inert
         assert result.content == inert
         assert result.name == f"n{inert}"
         for field in (user, assistant, tool):
@@ -520,7 +521,7 @@ class TestNeutralMessages:
             taken.append(messages)
             return request_digest(messages)
 
-        for module in ("chat_model", "model_invocation", "interfaces.llm"):
+        for module in ("chat_model", "model_invocation"):
             monkeypatch.setattr(f"fairlib.core.{module}.request_digest", counted)
         watched = _Watched(_adapter())
         _call(entry, watched.model, HELLO)
@@ -538,7 +539,7 @@ class TestNeutralMessages:
             control_token_texts = AbstractModelAdapter.control_token_texts
 
         adapter = _Undeclared()
-        with pytest.raises(ConfigurationError, match="control-token"):
+        with pytest.raises(ConfigurationError, match="_Undeclared.*control-token"):
             _call(entry, ChatModel(adapter), HELLO)
         assert adapter.requests == []
 
@@ -820,18 +821,66 @@ class TestResponseSchema:
             ModelRequest((), response_schema="object")  # type: ignore[arg-type]
 
 
-class TestImages:
+class TestDeclaredMedia:
     @pytest.mark.parametrize("entry", ENTRIES)
-    def test_input_media_is_read_first(self, entry: str) -> None:
-        adapter = _adapter(input_media=frozenset({"image/png"}), vision=False)
+    def test_declared_media_is_carried(self, entry: str) -> None:
+        adapter = _adapter(input_media=frozenset({"image/png"}))
         _call(entry, ChatModel(adapter), [_image()])
         assert len(adapter.requests) == 1
 
+    def test_a_record_naming_no_media_declares_none(self) -> None:
+        assert _capabilities().input_media == frozenset()
+
     @pytest.mark.parametrize("entry", ENTRIES)
-    def test_it_falls_to_vision_when_input_media_is_none(self, entry: str) -> None:
-        adapter = _adapter(vision=True)
-        _call(entry, ChatModel(adapter), [_image()])
-        assert len(adapter.requests) == 1
+    def test_a_record_naming_no_media_refuses_an_image(self, entry: str) -> None:
+        adapter = _adapter()
+        with pytest.raises(ConfigurationError) as caught:
+            _call(entry, ChatModel(adapter), [_image()])
+        assert "input_media" in str(caught.value)
+        assert "image/png" in str(caught.value)
+        assert adapter.requests == []
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_audio_on_a_model_declaring_images_is_refused(self, entry: str) -> None:
+        adapter = _adapter(input_media=frozenset({"image/png"}))
+        turn = Message(role="user", content=(MediaBlock("audio/wav", b"RIFF"),))
+        with pytest.raises(ConfigurationError) as caught:
+            _call(entry, ChatModel(adapter), [turn])
+        assert "input_media" in str(caught.value)
+        assert "audio/wav" in str(caught.value)
+        assert adapter.requests == []
+
+
+class TestCapabilitiesRead:
+    class _Raising(_Bare):
+        raised: Optional[Exception] = None
+
+        def get_model_capabilities(self) -> ModelCapabilities:
+            if self.raised is not None:
+                raise self.raised
+            return self.capabilities
+
+    def _failing_with(self, raised: Exception) -> ChatModel:
+        adapter = self._Raising()
+        model = ChatModel(adapter)
+        adapter.raised = raised
+        return model
+
+    def test_a_raw_failure_is_refused_naming_the_adapter(self) -> None:
+        model = self._failing_with(RuntimeError("the record exploded"))
+        with pytest.raises(ConfigurationError) as caught:
+            model.get_model_capabilities()
+        text = str(caught.value)
+        assert "_Raising" in text
+        assert "RuntimeError" in text
+        assert "the record exploded" in text
+        assert type(caught.value.__cause__) is RuntimeError
+
+    def test_a_fairlib_error_keeps_its_type(self) -> None:
+        raised = InvalidAgentInputError("not ready")
+        with pytest.raises(InvalidAgentInputError) as caught:
+            self._failing_with(raised).get_model_capabilities()
+        assert caught.value is raised
 
 
 class TestContextWindow:
@@ -1032,7 +1081,6 @@ class TestSettle:
         assert watched.adapter.requests == []
         assert watched.adapter.generated == 0
 
-    @pytest.mark.parametrize("entry", ONE_SHOT_ENTRIES)
     @pytest.mark.parametrize(
         ("failure", "error_type"),
         [
@@ -1041,11 +1089,11 @@ class TestSettle:
         ],
     )
     def test_a_failed_settle_is_one_failed_invocation_and_no_request(
-        self, entry: str, failure: Exception, error_type: str
+        self, failure: Exception, error_type: str
     ) -> None:
         watched = _Watched(_ReadsFirst(failure))
         with pytest.raises((DegradedResponse, ConfigurationError)):
-            _call(entry, watched.model, HELLO)
+            _call("ainvoke", watched.model, HELLO)
         assert watched.of(ModelRequestEvent) == []
         invocations = watched.of(ModelInvocationEvent)
         assert [event.outcome for event in invocations] == [
@@ -1056,21 +1104,19 @@ class TestSettle:
         assert invocations[0].request_digest == DIGEST_UNAVAILABLE
         assert invocations[0].message_count == 0
 
-    @pytest.mark.parametrize("entry", ["astream", "stream"])
     def test_a_failed_settle_on_a_stream_entry_publishes_no_invocation(
-        self, entry: str
+        self: str,
     ) -> None:
         watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))
         with pytest.raises(DegradedResponse):
-            _call(entry, watched.model, HELLO)
+            _call("astream", watched.model, HELLO)
         assert watched.events == []
 
-    @pytest.mark.parametrize("entry", ONE_SHOT_ENTRIES)
-    def test_a_success_publishes_one_invocation_for_the_call(self, entry: str) -> None:
+    def test_a_success_publishes_one_invocation_for_the_call(self) -> None:
         watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))
         with pytest.raises(DegradedResponse):
-            _call(entry, watched.model, HELLO)
-        _call(entry, watched.model, HELLO)
+            _call("ainvoke", watched.model, HELLO)
+        _call("ainvoke", watched.model, HELLO)
         invocations = watched.of(ModelInvocationEvent)
         assert [event.outcome for event in invocations] == [
             ModelInvocationOutcome.FAILED,
@@ -1179,3 +1225,59 @@ class TestSettle:
 
     def test_the_default_answers_none_for_an_adapter_with_nothing_to_read(self) -> None:
         assert asyncio.run(asyncio.wait_for(_Bare().settle(), 5)) is None
+
+
+class TestTheCapabilityRecord:
+    """Every gate reads the record through one reader, which refuses anything else."""
+
+    NO_RECORD = r"_Unrecorded\.get_model_capabilities returned a dict, not a"
+
+    class _Unrecorded(_Bare):
+        """An adapter whose declaration stops being a record once it is built."""
+
+        answer: Any = None
+
+        def get_model_capabilities(self) -> Any:
+            return self.capabilities if self.answer is None else self.answer
+
+    def _adapter(self) -> "TestTheCapabilityRecord._Unrecorded":
+        adapter = self._Unrecorded()
+        adapter.answer = {"max_stop_sequences": 1}
+        return adapter
+
+    def test_construction_refuses_it_naming_the_adapter(self) -> None:
+        with pytest.raises(ConfigurationError, match=self.NO_RECORD):
+            ChatModel(self._adapter())
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_call_refuses_it_naming_the_adapter(self, entry: str) -> None:
+        adapter = self._Unrecorded()
+        model = ChatModel(adapter)
+        adapter.answer = {"max_stop_sequences": 1}
+        with pytest.raises(ConfigurationError, match=self.NO_RECORD):
+            _call(entry, model, HELLO)
+        assert adapter.requests == []
+
+    def test_the_owner_refuses_it_naming_the_adapter(self) -> None:
+        adapter = self._Unrecorded()
+        model = ChatModel(adapter)
+        adapter.answer = {"max_stop_sequences": 1}
+        with pytest.raises(ConfigurationError, match=self.NO_RECORD):
+            model.get_model_capabilities()
+
+    @pytest.mark.parametrize(
+        "gate",
+        [
+            lambda adapter: check_context_window_usage(adapter, HELLO),
+            lambda adapter: refuse_undeclared_media(adapter, HELLO),
+            lambda adapter: checked_messages(
+                adapter, [Message.user("a"), _assistant_call()]
+            ),
+            lambda adapter: merged_option_layers(adapter, {"stop": "a"}),
+            lambda adapter: checked_option_names(adapter, {}),
+        ],
+        ids=["window", "media", "tool turns", "stop merge", "option rule"],
+    )
+    def test_each_gate_reads_through_it(self, gate: Any) -> None:
+        with pytest.raises(ConfigurationError, match=self.NO_RECORD):
+            gate(self._adapter())

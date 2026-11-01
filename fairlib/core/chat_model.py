@@ -5,24 +5,20 @@ An adapter states a provider's payload and makes its one transport call.
 ChatModel does the rest: it gates and settles the request, publishes the request
 event, joins the deltas, refuses a stream that breaks the contract, types a raw
 failure, closes the adapter's iterator, and holds the call's deadline, breaker and
-resends, so an adapter needs no helper and no ordering rule. Callers typed against
-AbstractChatModel use it unchanged.
+resends, so an adapter needs no helper and no ordering rule.
 """
 
 import asyncio
-import contextvars
 import dataclasses
 import json
-import queue
+import threading
 from contextlib import aclosing
-from enum import Enum
 from typing import (
     Any,
     AsyncGenerator,
     AsyncIterator,
     Callable,
     Dict,
-    Iterator,
     List,
     Mapping,
     Optional,
@@ -33,43 +29,52 @@ from typing import (
     cast,
 )
 
-from fairlib.core._model_gates import (
-    call_response_schema,
-    check_context_window_usage,
-    checked_call_options,
-    checked_messages,
-    checked_option_shape,
-    checked_persisted_options,
+from fairlib.core._control_texts import (
     control_text_pattern,
-    enforce_model_capability,
-    merged_option_layers,
+    declared_control_texts,
     neutral_messages,
-    options_under_neutral_names,
-    refuse_images_without_vision,
 )
+from fairlib.core._model_gates import (
+    check_context_window_usage,
+    checked_messages,
+    declared_capabilities,
+    enforce_model_capability,
+    refuse_undeclared_media,
+)
+from fairlib.core._model_options import (
+    call_response_schema,
+    checked_call_options,
+    checked_persisted_options,
+    merged_option_layers,
+    options_under_neutral_names,
+)
+from fairlib.core._option_values import checked_option_shape
 from fairlib.core._resilience import GuardedCall, Resilience, checked_guard
-from fairlib.core._sync_worker import Worker, abandon, run_sync, wait_for
+from fairlib.core.budget import current_cost_budget
 from fairlib.core.errors import (
     AdapterError,
     ConfigurationError,
     DegradedResponse,
     FairlibError,
 )
-from fairlib.core.events import FairlibEvent, ModelRetryEvent
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import FairlibEvent, ModelRequestEvent, ModelRetryEvent
 from fairlib.core.generation_options import canonical_option_names
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     exception_text,
     exception_type_name,
+    limit,
     type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     Block,
     Message,
+    Role,
     TextBlock,
     ThinkingBlock,
     ToolCallBlock,
@@ -87,9 +92,11 @@ from fairlib.core.model_events import (
 )
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
+    ModelIdentity,
     ModelInvocation,
     request_digest,
     resolve_model_identity,
+    response_schema_digest,
 )
 from fairlib.core.tool_declarations import checked_egress_pairs
 from fairlib.core.types import ModelCapabilities, ModelDescription
@@ -99,12 +106,9 @@ logger = get_logger(__name__)
 _Read = TypeVar("_Read")
 _Delta = Union[TextDelta, ThinkingDelta, ToolCallDelta, UsageDelta]
 _EVENT_TYPES = (TextDelta, ThinkingDelta, ToolCallDelta, UsageDelta, ModelFinished)
-
-
-class _StreamEnd(Enum):
-    """The value that ends a sync stream's queue."""
-
-    END = "end"
+# Guards the replace of a model's bound bus set; delivery reads the set without it,
+# since a replace never mutates a set a reader holds.
+_BUS_BINDING_LOCK = threading.Lock()
 
 
 def _payload_text(payload: object) -> Optional[str]:
@@ -281,10 +285,12 @@ def checked_chat_model(value: object, owner: str) -> "ChatModel":
     )
 
 
-class ChatModel(AbstractChatModel):
+class ChatModel:
     """Drives one AbstractModelAdapter, so implementing only its members gives a full model.
 
     Pass an adapter: ChatModel(MyAdapter()). One instance serves concurrent calls.
+    A call is async: await ainvoke, or iterate astream with async for, and a sync
+    caller writes asyncio.run(model.ainvoke(messages)).
     Each call runs the gates, builds a ModelRequest, asks the adapter's prepare for
     the payload, iterates its generate, and returns the Message of its
     ModelFinished, filled from the deltas it does not hold. A stream yields a
@@ -293,8 +299,8 @@ class ChatModel(AbstractChatModel):
 
     Every call first awaits the adapter's settle, so the gates read what it settled.
     A raw failure of it becomes a provider-tagged DegradedResponse of its kind. A
-    failed settle on ainvoke or invoke publishes one failed ModelInvocationEvent with
-    the digest DIGEST_UNAVAILABLE and a message count of 0, publishes no
+    failed settle on ainvoke publishes one failed ModelInvocationEvent with the
+    digest DIGEST_UNAVAILABLE and a message count of 0, publishes no
     ModelRequestEvent, and runs no budget accounting, so a budget out of room does
     not hide the failure.
 
@@ -305,7 +311,7 @@ class ChatModel(AbstractChatModel):
     message roles and tool turns, the media the capabilities declare, and the
     control-token neutralizing. A refused request reaches no transport and publishes
     no ModelRequestEvent or ModelInvocationEvent, and one the capability gate refuses
-    publishes one CapabilityDeniedEvent on every bound bus. On the four entries it
+    publishes one CapabilityDeniedEvent on every bound bus. On either entry it
     reserves no budget; a stream consumed through consume_model_stream reserves
     first and releases what it reserved, charging nothing.
     A refusal is a ConfigurationError or CapabilityDeniedError, and a raw failure
@@ -329,7 +335,17 @@ class ChatModel(AbstractChatModel):
     raised and a cancellation passes through. A stream with no ModelFinished, a
     value after the finish, a RenderedPrompt out of place, or anything that is no
     event is refused with AdapterError. The adapter's iterator is closed on every
-    path. The event and accounting duties are those of AbstractChatModel.
+    path.
+
+    Every call is observable on every bound bus. It publishes one ModelRequestEvent,
+    holding the roles the provider receives, and an ainvoke one ModelInvocationEvent
+    with its accounting; the two share request_digest. A reply the provider billed
+    and the adapter refused is charged the usage its DegradedResponse carries.
+    consume_model_stream charges a stream, the last usage seen when it ends in a
+    DegradedResponse carrying none, and nothing when it is cancelled.
+    One instance serves concurrent calls from several tasks, several threads, or
+    both; each sends its own request, ends in its own outcome and takes its own budget
+    step, and its budget's reserve and settle run off the event loop.
 
     timeout is the deadline in seconds, off by default. On ainvoke it bounds the whole
     call, the read of settle, every attempt and every wait included. On astream it
@@ -384,6 +400,10 @@ class ChatModel(AbstractChatModel):
             type_name(adapter), options, capture_rendered_prompt, timeout, max_retries
         )
         self.capture_rendered_prompt = capture_rendered_prompt
+        # id(bus) -> (bus, bind count). The bus is held, so its id cannot be reused
+        # while it is bound.
+        self._bound_buses: Dict[int, Tuple[AgentEventBus, int]] = {}
+        self._invocation_identity: Optional[ModelIdentity] = None
         self._control_texts: Optional[Tuple[frozenset, Optional[Pattern[str]]]] = None
         self._options = self._gated(
             lambda: plain_data(
@@ -406,17 +426,18 @@ class ChatModel(AbstractChatModel):
         Raises:
             ConfigurationError: When it is not a ModelCapabilities.
         """
-        capabilities = self._adapter.get_model_capabilities()
-        if not exact_isinstance(capabilities, ModelCapabilities):
-            raise ConfigurationError(
-                f"{type_name(self._adapter)}.get_model_capabilities returned a "
-                f"{type_name(capabilities)}, not a ModelCapabilities."
-            )
-        return capabilities
+        return declared_capabilities(self._adapter)
 
     def describe_config(self) -> ModelDescription:
+        """The adapter's description, with what this model was built with among its kwargs.
+
+        It names the capture flag, the options, the deadline and the resends only when
+        they are set, so a description of a model built without them rebuilds one without.
+        """
         described = self._adapter.describe_config()
-        held = self._capture_rendered_prompt_kwargs()
+        held: Dict[str, Any] = {}
+        if self.capture_rendered_prompt:
+            held["capture_rendered_prompt"] = True
         if self._options:
             held["options"] = plain_data(self._options)
         if self._guard.timeout is not None:
@@ -447,19 +468,150 @@ class ChatModel(AbstractChatModel):
         )
 
     def estimate_token_count(self, text: str) -> int:
+        """The adapter's estimate of how many tokens text takes."""
         return self._adapter.estimate_token_count(text)
 
     def control_token_texts(self) -> frozenset[str]:
-        return self._adapter.control_token_texts()
+        """The adapter's control-token texts, which message text never reaches it as.
+
+        Raises:
+            ConfigurationError: When the adapter has not declared them, naming its
+                class, or its declaration fails with a raw exception. A FairlibError
+                of another type passes as raised.
+        """
+        return self._gated(
+            lambda: declared_control_texts(self._adapter),
+            "state its control-token texts",
+        )
 
     def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Why the adapter cannot constrain a reply to schema, or None when it can.
+
+        A planner asks before it sends a schema, and every call that carries one is
+        refused with this reason before any transport call.
+        """
         return self._adapter.response_schema_refusal(schema)
 
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """Return the assistant's whole reply; see AbstractChatModel.ainvoke.
+    def bind_event_bus(self, bus: AgentEventBus) -> None:
+        """Add a bus that receives this model's events.
 
-        A tools keyword holds the ToolSpec entries of ModelRequest.tools, and is
+        Each event reaches every bound bus once, in bind order. Binding adds, never
+        replaces: a bus bound twice is delivered to once and stays bound until it is
+        unbound twice. Whoever binds a bus unbinds it. SimpleAgent binds its bus for
+        each run, so a consumer subscribes to the agent's bus, and a call made outside
+        a run reaches a bus only if the caller bound it. Binding and unbinding are safe
+        from several threads.
+
+        The identity the events carry is resolved here from describe_config, so a
+        description that cannot be read fails at wiring time.
+
+        Raises:
+            ConfigurationError: When describe_config cannot supply a non-empty
+                model_name and provider, or bus has no callable emit.
+        """
+        if not callable(getattr(bus, "emit", None)):
+            raise ConfigurationError(
+                f"{type_name(self._adapter)}: a bound event bus needs a callable "
+                f"emit; got {type_name(bus)}."
+            )
+        self._invocation_identity = resolve_model_identity(self.describe_config)
+        with _BUS_BINDING_LOCK:
+            buses = dict(self._bound_buses)
+            held = buses.get(id(bus))
+            buses[id(bus)] = (bus, held[1] + 1 if held is not None else 1)
+            self._bound_buses = buses
+
+    def unbind_event_bus(self, bus: AgentEventBus) -> None:
+        """Remove one binding of a bus; unbinding a bus never bound does nothing.
+
+        A bus bound twice stays bound after one unbind. Unbinding the last bus leaves
+        the resolved identity in place: it is the adapter's static configuration.
+        """
+        with _BUS_BINDING_LOCK:
+            buses = dict(self._bound_buses)
+            held = buses.get(id(bus))
+            if held is None or held[0] is not bus:
+                return
+            if held[1] > 1:
+                buses[id(bus)] = (bus, held[1] - 1)
+            else:
+                del buses[id(bus)]
+            self._bound_buses = buses
+
+    def _observed(self) -> bool:
+        """Whether at least one bound bus receives this model's events."""
+        return bool(self._bound_buses) and self._invocation_identity is not None
+
+    def _emit_event(self, event: FairlibEvent) -> None:
+        """Deliver one event to every bound bus, in bind order.
+
+        Publishing is observability, so a bus that raises is logged and never fails the
+        call or keeps the event from the other buses.
+        """
+        for bus, _count in list(self._bound_buses.values()):
+            try:
+                bus.emit(event)
+            except Exception as exc:  # noqa: BLE001 - a bus is consumer code
+                logger.warning(
+                    "%s was not delivered: %s: %s",
+                    type_name(event),
+                    exception_type_name(exc),
+                    exception_text(exc),
+                )
+
+    def _emit_request(
+        self, request: ModelRequest, roles: Tuple[Role, ...], rendered: Optional[str]
+    ) -> None:
+        """Publish one call's request as one ModelRequestEvent on every bound bus.
+
+        roles are what the prepared request states, and rendered is bounded by
+        limits.mal.max_rendered_prompt_chars. A failure to build or deliver the event
+        is logged and never fails the call.
+        """
+        identity = self._invocation_identity
+        if not self._observed() or identity is None:
+            return
+        schema = request.response_schema
+        try:
+            self._emit_event(
+                ModelRequestEvent(
+                    model_name=identity[0],
+                    provider=identity[1],
+                    request_digest=request.request_digest,
+                    roles=roles,
+                    rendered=(
+                        None
+                        if rendered is None
+                        else bounded(
+                            rendered,
+                            limit("limits", "mal", "max_rendered_prompt_chars"),
+                        )
+                    ),
+                    response_schema_digest=(
+                        None if schema is None else response_schema_digest(schema)
+                    ),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - a bus is consumer code
+            logger.warning(
+                "ModelRequestEvent was not delivered: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        """Return the assistant's whole reply as one Message.
+
+        Options are neutral generation options the adapter declares, or names in its
+        provider_option_names. max_tokens is the output budget, under that one name
+        whatever the provider calls it, and the agent's length-retry policy rests on
+        it. A tools keyword holds the ToolSpec entries of ModelRequest.tools, and is
         refused on a model that does not declare tool_calling.
+
+        Raises:
+            ConfigurationError: When a gate refuses the request.
+            DegradedResponse: When the provider call fails, carrying its kind and
+                recovery fields, so a caller reacts to typed fields and never to prose.
         """
         call = self._guard.call(per_wait=False)
         try:
@@ -473,14 +625,19 @@ class ChatModel(AbstractChatModel):
                 self._emit_event if self._observed() else None,
                 identity=self._invocation_identity,
                 messages=[],
-                llm=self,
                 measured=(DIGEST_UNAVAILABLE, 0),
                 started=call.started,
             ):
                 raise failure
         request = self._request(messages, kwargs)
-        measured = (request.request_digest, len(request.messages))
-        async with self._invocation(messages, measured) as invocation:
+        async with ModelInvocation(
+            self._emit_event if self._observed() else None,
+            identity=self._invocation_identity,
+            messages=messages,
+            budget=current_cost_budget(),
+            llm=self,
+            measured=(request.request_digest, len(request.messages)),
+        ) as invocation:
             joined = _Joined()
             async with aclosing(
                 self._chunks(request, joined, call, stream=False)
@@ -492,7 +649,17 @@ class ChatModel(AbstractChatModel):
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
-        """Yield the reply as Message chunks; see AbstractChatModel.astream."""
+        """Yield the reply as Message chunks, iterated with async for and never awaited.
+
+        Chunks hold reply content only, and a failure raises rather than appearing as a
+        chunk, so a consumer that renders a stream wraps its iteration. Options are
+        those of ainvoke. Since this is an async generator, a failure raises at the
+        first chunk, not at this call.
+
+        Raises:
+            ConfigurationError: When a gate refuses the request.
+            DegradedResponse: When the provider call fails, before or during iteration.
+        """
         call = self._guard.call(per_wait=True)
         await self._adapter_settled(call)
         request = self._request(messages, kwargs)
@@ -503,34 +670,6 @@ class ChatModel(AbstractChatModel):
         closing = joined.closing_chunk()
         if closing is not None:
             yield closing
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """The sync entry: ainvoke, run to its end from synchronous code."""
-        return run_sync(lambda: self.ainvoke(messages, **kwargs))
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        """The sync entry: astream, run on a thread and a loop of its own."""
-        chunks: "queue.SimpleQueue[Union[Message, _StreamEnd]]" = queue.SimpleQueue()
-
-        async def pump() -> None:
-            try:
-                async for chunk in self.astream(messages, **kwargs):
-                    chunks.put(chunk)
-            finally:
-                chunks.put(_StreamEnd.END)
-
-        worker = Worker(contextvars.copy_context(), pump())
-        worker.start()
-        try:
-            while True:
-                chunk = chunks.get()
-                if chunk is _StreamEnd.END:
-                    break
-                yield chunk
-        except BaseException:
-            abandon(worker)
-            raise
-        wait_for(worker)
 
     async def _adapter_settled(self, call: GuardedCall) -> None:
         """Await the adapter's settle under the guard, resending by the retry rule."""
@@ -616,7 +755,7 @@ class ChatModel(AbstractChatModel):
             raise ConfigurationError(
                 f"The tools keyword is {type_name(tools)}; expected a list or tuple."
             )
-        if tools and adapter.get_model_capabilities().tool_calling is not True:
+        if tools and not declared_capabilities(adapter).tool_calling:
             raise ConfigurationError(
                 f"{type_name(adapter)} does not declare tool_calling, so a call "
                 "carries no tools."
@@ -627,14 +766,14 @@ class ChatModel(AbstractChatModel):
             adapter, self._options, options_under_neutral_names(adapter, checked)
         )
         checked_messages(adapter, messages)
-        refuse_images_without_vision(adapter, messages)
+        refuse_undeclared_media(adapter, messages)
         texts = control_text_pattern(adapter, self._control_texts)
         self._control_texts = texts
         return ModelRequest(
             tuple(neutral_messages(adapter, texts[1], messages)),
             tools=tools,
             options=merged,
-            capture=self.capture_rendered_prompt is True and self._observed(),
+            capture=self.capture_rendered_prompt and self._observed(),
             response_schema=schema,
             request_digest=request_digest(messages),
         )
@@ -712,13 +851,7 @@ class ChatModel(AbstractChatModel):
                 if rendered is None:
                     rendered = self._captured(request, prepared)
                 published = True
-                self._emit_request(
-                    request.messages,
-                    prepared.roles,
-                    rendered,
-                    response_schema=request.response_schema,
-                    digest=request.request_digest,
-                )
+                self._emit_request(request, prepared.roles, rendered)
 
         if not request.capture:
             publish()

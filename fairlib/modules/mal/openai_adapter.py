@@ -203,12 +203,10 @@ class OpenAIAdapter(AbstractModelAdapter):
         schema reply reading removes the added nulls by, and stream says which of
         the two calls generate makes.
         """
-        messages: List[Dict[str, Any]] = []
-        for message in request.messages:
-            entry: Dict[str, Any] = {"role": message.role, "content": message.text}
-            if message.name:
-                entry["name"] = message.name
-            messages.append(entry)
+        messages: List[Dict[str, Any]] = [
+            {"role": message.role, "content": message.text}
+            for message in request.messages
+        ]
         arguments: Dict[str, Any] = {"model": self.model_name, "messages": messages}
         arguments.update(request.options)
         if "max_tokens" in arguments:
@@ -325,7 +323,6 @@ class OpenAIAdapter(AbstractModelAdapter):
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
-            vision=False,
             input_media=frozenset(),
             max_context_window=128000,
             # top_k is not a Chat Completions parameter; the rest are.

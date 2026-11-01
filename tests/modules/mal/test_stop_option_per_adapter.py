@@ -115,19 +115,13 @@ def test_each_adapter_declares_its_provider_s_stop_limit(name):
 
 
 @pytest.mark.parametrize("name", ["openai", "gemini"])
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
-def test_a_stop_list_past_the_declared_limit_is_refused_before_the_transport(
-    name, entry
-):
+def test_a_stop_list_past_the_declared_limit_is_refused_before_the_transport(name):
     adapter, sent = _ADAPTERS[name]()
     limit = _DECLARED_LIMITS[name]
     stops = [f"S{index}" for index in range(limit + 1)]
     messages = [Message.user("hi")]
     with pytest.raises(ConfigurationError, match=f"at most {limit} stop sequences"):
-        if entry == "invoke":
-            adapter.invoke(messages, stop=stops)
-        else:
-            asyncio.run(adapter.ainvoke(messages, stop=stops))
+        asyncio.run(adapter.ainvoke(messages, stop=stops))
     assert not sent()
 
 
@@ -181,7 +175,7 @@ def test_a_single_stop_string_reaches_gemini_as_a_one_entry_list():
 
     adapter, client, _ = _make_adapter()
     client.aio.models.generate_content.return_value = _response()
-    adapter.invoke([Message.user("u")], stop="END")
+    asyncio.run(adapter.ainvoke([Message.user("u")], stop="END"))
     config = client.aio.models.generate_content.call_args.kwargs["config"]
     assert config["stop_sequences"] == ["END"]
 
@@ -200,7 +194,7 @@ def _sent_openai(construction, call):
     adapter, mocks = _make_adapter(options={"stop": construction})
     create = mocks["async_client"].chat.completions.create
     create.return_value = _openai_reply("ok")
-    adapter.invoke([Message.user("hi")], **call)
+    asyncio.run(adapter.ainvoke([Message.user("hi")], **call))
     return create.call_args.kwargs.get("stop")
 
 
@@ -217,7 +211,7 @@ def _sent_gemini(construction, call):
 
     adapter, client, _ = _make_adapter(options={"stop": construction})
     client.aio.models.generate_content.return_value = _response()
-    adapter.invoke([Message.user("hi")], **call)
+    asyncio.run(adapter.ainvoke([Message.user("hi")], **call))
     config = client.aio.models.generate_content.call_args.kwargs["config"]
     return config["stop_sequences"]
 
@@ -266,7 +260,7 @@ def _sent_load_balancer(construction, call):
             ),
             options={"stop": construction},
         )
-        model.invoke([Message.user("hi")], **call)
+        asyncio.run(model.ainvoke([Message.user("hi")], **call))
         return transport.post.call_args.kwargs["json"].get("stop")
 
 
@@ -313,8 +307,7 @@ def test_construction_run_and_call_stops_combine_in_that_order(name):
 
 
 @pytest.mark.parametrize("name", ["openai", "gemini"])
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
-def test_construction_stops_count_against_the_limit_with_the_calls(name, entry):
+def test_construction_stops_count_against_the_limit_with_the_calls(name):
     limit = _DECLARED_LIMITS[name]
     construction = [f"S{index}" for index in range(limit)]
     if name == "openai":
@@ -334,10 +327,7 @@ def test_construction_stops_count_against_the_limit_with_the_calls(name, entry):
         )
     messages = [Message.user("hi")]
     with pytest.raises(ConfigurationError, match=f"at most {limit} stop sequences"):
-        if entry == "invoke":
-            adapter.invoke(messages, stop=[_BOUNDARY])
-        else:
-            asyncio.run(adapter.ainvoke(messages, stop=[_BOUNDARY]))
+        asyncio.run(adapter.ainvoke(messages, stop=[_BOUNDARY]))
     assert not sent()
 
 
@@ -425,7 +415,7 @@ def test_a_long_run_stop_list_and_a_call_stop_are_refused_quickly_on_openai():
     started = time.monotonic()
     with generation_options_scope({"stop": _LONG_RUN_STOPS}):
         with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
-            adapter.invoke([Message.user("hi")], stop=["z"])
+            asyncio.run(adapter.ainvoke([Message.user("hi")], stop=["z"]))
     assert time.monotonic() - started < 1.0
     assert not mocks["async_client"].chat.completions.create.called
 

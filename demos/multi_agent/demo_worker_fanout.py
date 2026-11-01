@@ -47,7 +47,6 @@ import time
 from typing import List, Optional
 
 from fairlib import (
-    AbstractChatModel,
     AbstractTool,
     AgentEventBus,
     BasicSecurityManager,
@@ -109,7 +108,7 @@ class _CountryFactsTool(AbstractTool):
 
 
 def create_worker(
-    llm: AbstractChatModel, tools: List[AbstractTool], role: Optional[str] = None
+    llm: ChatModel, tools: List[AbstractTool], role: Optional[str] = None
 ) -> SimpleAgent:
     """Build an ordinary stateless worker agent around its own tools.
 

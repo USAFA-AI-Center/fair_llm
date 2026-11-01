@@ -232,7 +232,8 @@ def test_settle_waits_for_a_peer_holding_the_lock_and_writes_the_charge(
     assert budget._pending_day_deltas == {}
 
 
-def test_a_call_writes_the_ledger_once_at_reserve_and_once_at_settle(
+@pytest.mark.asyncio
+async def test_a_call_writes_the_ledger_once_at_reserve_and_once_at_settle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ledger = tmp_path / "day.json"
@@ -254,7 +255,7 @@ def test_a_call_writes_the_ledger_once_at_reserve_and_once_at_settle(
     monkeypatch.setattr(budget_module, "write_text_atomic", counting_write)
     monkeypatch.setattr(lock_module.fcntl, "flock", counting_flock)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None,
         identity=None,
         messages=_MESSAGES,
@@ -335,7 +336,7 @@ def test_a_ledger_write_on_an_event_loop_thread_warns_once(
     assert after_async_with == []
     warnings = _warnings()
     assert len(warnings) == 1
-    assert "async with" in warnings[0]
+    assert "ModelInvocation or consume_model_stream" in warnings[0]
 
 
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")

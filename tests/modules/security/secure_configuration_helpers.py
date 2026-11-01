@@ -8,9 +8,9 @@ it) and comparing its build_secure_agent body to this helper.
 """
 
 from fairlib import (
-    AbstractChatModel,
     BasicSecurityManager,
     CapabilityBag,
+    ChatModel,
     ReActPlanner,
     SimpleAgent,
     ToolExecutor,
@@ -20,7 +20,7 @@ from fairlib import (
 
 
 def build_secure_agent(
-    llm: AbstractChatModel,
+    llm: ChatModel,
     registry: ToolRegistry,
     *,
     grants: CapabilityBag = CapabilityBag(),

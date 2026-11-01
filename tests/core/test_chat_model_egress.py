@@ -1,6 +1,7 @@
 # <NOT_REVIEWED>
 """An adapter states where its transport call goes, and ChatModel checks the answer."""
 
+import importlib
 from typing import Any, AsyncIterator, Sequence, Tuple
 
 import pytest
@@ -31,7 +32,6 @@ class _NoEgressStated(AbstractModelAdapter):
         return ModelCapabilities(
             streaming=False,
             tool_calling=False,
-            vision=False,
             max_context_window=None,
             generation_options=frozenset(),
             tool_results=False,
@@ -162,3 +162,22 @@ def test_a_tool_is_refused_by_the_same_pair_check(malformed: Any) -> None:
 def test_a_tool_may_still_declare_the_verified_sentinel_and_none() -> None:
     validate_network_egress_declaration(VERIFIED_NO_AGENT_SIDE_EGRESS, tool_name="t")
     validate_network_egress_declaration(None, tool_name="t")
+
+
+@pytest.mark.parametrize(
+    "sdk, module, name, host",
+    [
+        ("openai", "openai_adapter", "OpenAIAdapter", "api.openai.com"),
+        ("anthropic", "anthropic_adapter", "AnthropicAdapter", "api.anthropic.com"),
+        (
+            "google.genai",
+            "gemini_adapter",
+            "GeminiAdapter",
+            "generativelanguage.googleapis.com",
+        ),
+    ],
+)
+def test_a_provider_adapter_declares_its_one_target(sdk, module, name, host):
+    pytest.importorskip(sdk)
+    adapter = getattr(importlib.import_module(f"fairlib.modules.mal.{module}"), name)
+    assert ChatModel(adapter(api_key="k")).network_egress() == ((host, 443),)

@@ -483,7 +483,7 @@ class ModelInvocationOutcome(Enum):
 
 @dataclass(frozen=True)
 class ModelInvocationEvent(FairlibEvent):
-    """One one-shot model call (invoke or ainvoke) finished; carries accounting, never content.
+    """One one-shot model call (ainvoke) finished; carries accounting, never content.
 
     Every adapter emits exactly one of these per one-shot provider call,
     wherever the call started: a planner turn, a validator rewrite, a
@@ -550,10 +550,8 @@ class ModelRequestEvent(FairlibEvent):
     ChatModel, remote adapters included, it is the text of a RenderedPrompt
     the adapter yields, or else the prepared payload written as JSON text with
     a value JSON cannot hold shown as its type name, and None when the payload
-    cannot be written (ChatModel logs why). On a model that implements
-    AbstractChatModel itself, it is the exact text a local model reads, and a
-    remote API model never fills it. A render an adapter asks its server for is
-    part of the call's ModelInvocationEvent duration.
+    cannot be written (ChatModel logs why). A render an adapter asks its server
+    for is part of the call's ModelInvocationEvent duration.
 
     response_schema_digest states that the call carried a response_schema
     option: a hex digest of the schema as the caller passed it, before any

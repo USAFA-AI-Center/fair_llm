@@ -10,12 +10,12 @@ Overview:
     conversation carrying a tool turn.
 
 Teaches:
-    - AbstractChatModel.get_model_capabilities: the ModelCapabilities record,
+    - ChatModel.get_model_capabilities: the ModelCapabilities record,
         with the same fields on every adapter
     - ModelCapabilities.generation_options: stop, top_p, top_k,
         frequency_penalty and presence_penalty are each sent only to a model
         that declares them
-    - AbstractChatModel.response_schema_refusal: asked before a schema is
+    - ChatModel.response_schema_refusal: asked before a schema is
         sent; None when the model can constrain its reply to the schema,
         otherwise the reason it cannot
     - ConfigurationError: the refusal for an input or option the model does
@@ -43,6 +43,7 @@ Run:
     python demos/models/demo_model_capabilities.py
 """
 
+import asyncio
 import base64
 import json
 import os
@@ -51,7 +52,6 @@ from dataclasses import fields
 from typing import List, Tuple
 
 from fairlib import (
-    AbstractChatModel,
     ChatModel,
     ConfigurationError,
     FairlibError,
@@ -129,7 +129,7 @@ SAMPLE_JPEG = base64.b64decode(
 )
 
 
-def build_models() -> List[Tuple[str, AbstractChatModel]]:
+def build_models() -> List[Tuple[str, ChatModel]]:
     """The only place a provider is named; everything below is blind to it."""
     return [
         (
@@ -150,7 +150,7 @@ def build_models() -> List[Tuple[str, AbstractChatModel]]:
     ]
 
 
-def show_record(label: str, model: AbstractChatModel) -> None:
+def show_record(label: str, model: ChatModel) -> None:
     caps = model.get_model_capabilities()
     print(f"--- {label}")
     for field in fields(caps):
@@ -160,40 +160,40 @@ def show_record(label: str, model: AbstractChatModel) -> None:
         print(f"  {field.name}: {value}")
 
 
-def ask_about_the_image(model: AbstractChatModel) -> None:
+async def ask_about_the_image(model: ChatModel) -> None:
     question = "In one short sentence, what shapes and colors are in this image?"
     message = Message(
         role="user",
         content=(TextBlock(question), MediaBlock("image/jpeg", SAMPLE_JPEG)),
     )
-    if model.get_model_capabilities().vision:
-        reply = model.invoke([message], max_tokens=REPLY_BUDGET)
-        print(f"  vision declared, so the image was sent: {reply.text.strip()}")
+    if "image/jpeg" in model.get_model_capabilities().input_media:
+        reply = await model.ainvoke([message], max_tokens=REPLY_BUDGET)
+        print(f"  image/jpeg declared, so the image was sent: {reply.text.strip()}")
         return
     try:
-        model.invoke([message], max_tokens=REPLY_BUDGET)
-        print("  no vision declared, yet the image went through (unexpected)")
+        await model.ainvoke([message], max_tokens=REPLY_BUDGET)
+        print("  image/jpeg not declared, yet the image went through (unexpected)")
     except ConfigurationError as exc:
-        print(f"  no vision declared, so the image is refused: {exc}")
+        print(f"  image/jpeg not declared, so the image is refused: {exc}")
 
 
-def ask_with_a_seed(model: AbstractChatModel) -> None:
+async def ask_with_a_seed(model: ChatModel) -> None:
     prompt = "Name one primary color. Answer with the color only."
     message = Message.user(prompt)
     if "seed" in model.get_model_capabilities().generation_options:
-        reply = model.invoke([message], max_tokens=REPLY_BUDGET, seed=7)
+        reply = await model.ainvoke([message], max_tokens=REPLY_BUDGET, seed=7)
         print(f"  seed carried, reply: {reply.text.strip()}")
         return
     try:
-        model.invoke([message], max_tokens=REPLY_BUDGET, seed=7)
+        await model.ainvoke([message], max_tokens=REPLY_BUDGET, seed=7)
         print("  seed not declared, yet it was accepted (unexpected)")
     except ConfigurationError as exc:
         print(f"  seed not declared, so the call is refused: {exc}")
-    reply = model.invoke([message], max_tokens=REPLY_BUDGET)
+    reply = await model.ainvoke([message], max_tokens=REPLY_BUDGET)
     print(f"  without the seed, reply: {reply.text.strip()}")
 
 
-def ask_with_sampling_options(model: AbstractChatModel) -> None:
+async def ask_with_sampling_options(model: ChatModel) -> None:
     prompt = "Count from 1 to 9 in digits, separated by commas."
     message = Message.user(prompt)
     declared = model.get_model_capabilities().generation_options
@@ -204,18 +204,20 @@ def ask_with_sampling_options(model: AbstractChatModel) -> None:
             sent[name] = value
         else:
             left_out.append(name)
-    reply = model.invoke([message], max_tokens=REPLY_BUDGET, **sent)
+    reply = await model.ainvoke([message], max_tokens=REPLY_BUDGET, **sent)
     print(f"  options sent: {sent}")
     print(f"  options left out, not declared: {', '.join(left_out) or 'none'}")
     print(f"  reply: {reply.text.strip()}")
 
 
-def ask_with_a_schema(model: AbstractChatModel, schema: dict) -> None:
+async def ask_with_a_schema(model: ChatModel, schema: dict) -> None:
     prompt = "Name one primary color."
     message = Message.user(prompt)
     reason = model.response_schema_refusal(schema)
     if reason is None:
-        reply = model.invoke([message], max_tokens=REPLY_BUDGET, response_schema=schema)
+        reply = await model.ainvoke(
+            [message], max_tokens=REPLY_BUDGET, response_schema=schema
+        )
         text = reply.text.strip()
         print(f"  the model can carry the schema, so it was sent; reply: {text}")
         try:
@@ -225,13 +227,13 @@ def ask_with_a_schema(model: AbstractChatModel, schema: dict) -> None:
         return
     print(f"  the model refuses the schema before it is sent: {reason}")
     try:
-        model.invoke([message], max_tokens=REPLY_BUDGET, response_schema=schema)
+        await model.ainvoke([message], max_tokens=REPLY_BUDGET, response_schema=schema)
         print("  sent anyway, the schema was accepted (unexpected)")
     except ConfigurationError as exc:
         print(f"  sent anyway, the call is refused: {exc}")
 
 
-def send_a_tool_turn(model: AbstractChatModel) -> None:
+async def send_a_tool_turn(model: ChatModel) -> None:
     history = [
         Message.user("What is 2 + 3? Use the add tool."),
         Message(
@@ -242,13 +244,13 @@ def send_a_tool_turn(model: AbstractChatModel) -> None:
         Message.user("State the result in one short sentence."),
     ]
     try:
-        reply = model.invoke(history, max_tokens=REPLY_BUDGET)
+        reply = await model.ainvoke(history, max_tokens=REPLY_BUDGET)
         print(f"  the paired tool turn was carried: {reply.text.strip()}")
     except ConfigurationError as exc:
         print(f"  the paired tool turn is refused: {exc}")
 
 
-def main() -> int:
+async def main() -> int:
     try:
         models = build_models()
     except FairlibError as exc:
@@ -258,13 +260,13 @@ def main() -> int:
     for label, model in models:
         show_record(label, model)
         before = model.get_model_capabilities().tool_results
-        ask_about_the_image(model)
-        ask_with_a_seed(model)
-        ask_with_sampling_options(model)
-        ask_with_a_schema(model, COLOR_SCHEMA)
-        ask_with_a_schema(model, FIXED_KIND_SCHEMA)
+        await ask_about_the_image(model)
+        await ask_with_a_seed(model)
+        await ask_with_sampling_options(model)
+        await ask_with_a_schema(model, COLOR_SCHEMA)
+        await ask_with_a_schema(model, FIXED_KIND_SCHEMA)
         plain = model.get_model_capabilities().tool_results
-        send_a_tool_turn(model)
+        await send_a_tool_turn(model)
         after = model.get_model_capabilities().tool_results
         print(
             f"  tool_results before any call: {before}; after the plain calls: "
@@ -275,4 +277,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(asyncio.run(main()))

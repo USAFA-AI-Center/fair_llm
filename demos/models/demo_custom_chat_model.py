@@ -195,7 +195,6 @@ class OllamaHTTPAdapter(AbstractModelAdapter):
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
-            vision=False,
             max_context_window=None,
             generation_options=GENERATION_OPTIONS,
             tool_results=False,

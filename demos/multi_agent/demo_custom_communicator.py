@@ -45,7 +45,6 @@ from collections import deque
 from typing import Deque, Dict, Optional
 
 from fairlib import (
-    AbstractChatModel,
     AbstractCommunicator,
     ChatModel,
     CommunicatorCase,
@@ -57,6 +56,7 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
+    ToolResultBlock,
     WorkerAgentTool,
     WorkingMemory,
     build_worker_manager,
@@ -108,7 +108,7 @@ class MailboxCommunicator(AbstractCommunicator):
                 self._deliver(agent_id, message)
 
 
-def build_analyst(llm: AbstractChatModel) -> SimpleAgent:
+def build_analyst(llm: ChatModel) -> SimpleAgent:
     """An ordinary worker agent with a calculator."""
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
@@ -156,7 +156,10 @@ async def main() -> None:
         else:
             print("  A message")
         print(f"  role:    {message.role}")
-        print(f"  name:    {message.name}")
+        # A message holds blocks, and the tool's name is on its result block.
+        for block in message.content:
+            if isinstance(block, ToolResultBlock):
+                print(f"  name:    {block.name}")
         print(f"  content: {message.text}")
         print("  metadata:")
         for key, value in message.metadata.items():

@@ -51,7 +51,7 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
-    AbstractChatModel,
+    ChatModel,
     ConfigurationError,
     Message,
     ModelManager,
@@ -153,7 +153,7 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-async def ask(model: AbstractChatModel, system: str, user: str) -> str:
+async def ask(model: ChatModel, system: str, user: str) -> str:
     """One chat turn: system plus user, return the assistant text."""
     reply = await model.ainvoke([Message.system(system), Message.user(user)])
     return reply.text

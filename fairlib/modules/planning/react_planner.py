@@ -84,7 +84,6 @@ from fairlib.core.generation_options import (
     checked_generation_options,
     current_generation_options,
 )
-from fairlib.core.interfaces.llm import declares_response_schema
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
@@ -646,10 +645,8 @@ class ReActPlanner(AbstractPlanner):
                     stops.append(entry)
         if _ACTION_BOUNDARY_STOP in stops:
             return options
-        # Read by exact type, like the declaration above; a forged limit
-        # reads as none and the model's own option check still applies.
         limit = capabilities.max_stop_sequences
-        if type(limit) is int and len(stops) + 1 > limit:
+        if limit is not None and len(stops) + 1 > limit:
             noun = "sequence" if limit == 1 else "sequences"
             raise ConfigurationError(
                 f"{type(self).__name__} cannot add its action boundary stop: the "
@@ -1022,7 +1019,7 @@ class ReActPlanner(AbstractPlanner):
         llm = self.llm
         if not self._constrained_decoding_on():
             return _CallPath(False, None)
-        if not declares_response_schema(llm):
+        if "response_schema" not in llm.get_model_capabilities().generation_options:
             return _CallPath(False, None)
         schema = self._action_schema()
         reason = self._schema_refusal(llm, schema)

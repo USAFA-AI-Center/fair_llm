@@ -28,6 +28,7 @@ Run:
     python demos/usage_telemetry/demo_usage_telemetry.py
 """
 
+import asyncio
 import os
 from typing import Optional
 
@@ -47,13 +48,13 @@ def show(usage: Optional[Usage]) -> None:
     print(f"  done_reason:       {usage.done_reason} (raw: {usage.raw_done_reason})")
 
 
-def main() -> None:
+async def main() -> None:
     print(f"Model: {MODEL_NAME} via Ollama\n")
 
     model = ChatModel(OllamaAdapter(model_name=MODEL_NAME))
 
     print("A normal call - the reply carries what it cost and why it stopped:")
-    reply = model.invoke([Message.user("Name three primary colors.")])
+    reply = await model.ainvoke([Message.user("Name three primary colors.")])
     print(f'  reply: "{reply.text}"')
     show(reply.usage)
 
@@ -61,7 +62,7 @@ def main() -> None:
         "\nThe same question with a two-token output budget - the model is cut"
         "\noff mid-answer, and the truncation is not silent:"
     )
-    truncated = model.invoke(
+    truncated = await model.ainvoke(
         [Message.user("Name three primary colors.")],
         num_predict=2,
     )
@@ -87,4 +88,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

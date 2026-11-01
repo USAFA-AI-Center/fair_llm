@@ -5,8 +5,8 @@ The stub speaks the manager's wire (GET /supported_models, POST /chat) on
 127.0.0.1 and answers each request by the call id in its last user message,
 never by arrival order, so a retried request meets the same outcome and
 every assertion is about the call, not the scheduling. Each property runs
-on the sync entry (one thread per caller), the async entry (tasks on one
-loop) and the stream entry (consume_model_stream over astream).
+on ainvoke from one thread per caller, each on a loop of its own, on ainvoke from
+tasks on one loop, and on the stream entry (consume_model_stream over astream).
 """
 
 import asyncio
@@ -32,7 +32,7 @@ from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 from tests.wall_clock import within
 
 MODEL = "stub-model"
-MODES = ["sync", "async", "stream"]
+MODES = ["threads", "async", "stream"]
 _RATES = CostRates(usd_per_prompt_token=1e-6, usd_per_completion_token=2e-6)
 
 
@@ -204,11 +204,11 @@ def _call_all(
     bus: Optional[AgentEventBus] = None,
 ) -> List[object]:
     """Every call at once on one entry; each outcome is a reply Message or the exception."""
-    if mode == "sync":
+    if mode == "threads":
 
         def one(call_id: int) -> object:
             try:
-                return adapter.invoke(_request(call_id))
+                return asyncio.run(adapter.ainvoke(_request(call_id)))
             except Exception as exc:
                 return exc
 

@@ -56,7 +56,6 @@ from autograder_common import (
 )
 
 from fairlib import (
-    AbstractChatModel,
     AbstractTool,
     AgentEventBus,
     BasicSecurityManager,
@@ -298,7 +297,7 @@ def on_bounded_run(event: BoundedRunEvent) -> None:
 
 
 def build_committee(
-    llm: AbstractChatModel, case: Path, clerk: CaseClerk, run_tests: bool
+    llm: ChatModel, case: Path, clerk: CaseClerk, run_tests: bool
 ) -> SimpleAgent:
     """Build the manager over the committee, every tool rooted at the case folder."""
     # The reviewers are ordinary stateless SimpleAgents that read the case

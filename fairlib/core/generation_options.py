@@ -37,6 +37,7 @@ from fairlib.core.limits import (
 
 __all__ = [
     "CALL_ONLY_OPTION_NAMES",
+    "CALL_OPTION_NAMES",
     "GENERATION_OPTION_NAMES",
     "canonical_option_names",
     "checked_generation_options",
@@ -63,6 +64,10 @@ GENERATION_OPTION_NAMES: frozenset[str] = frozenset(
 # object) the reply is constrained to; a planner sets it for the call it
 # makes, and nothing else may apply it to a model's every call.
 CALL_ONLY_OPTION_NAMES: frozenset[str] = frozenset({"response_schema"})
+
+# The neutral names a model may declare and a call may carry: the run's
+# generation options and the call-only ones.
+CALL_OPTION_NAMES: frozenset[str] = GENERATION_OPTION_NAMES | CALL_ONLY_OPTION_NAMES
 
 _OPTION_LABEL_CAP = 80
 _OPTION_LIST_CAP = 5

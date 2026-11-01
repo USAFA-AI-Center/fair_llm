@@ -135,21 +135,22 @@ class TestBudgetAdmission:
         assert budget.calls == []
         assert budget.class_reads == 0
 
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("budget_type", [CostBudget, _FailingBudget])
-    def test_cost_budget_and_subclass_are_accepted_at_every_entry(self, budget_type):
+    async def test_cost_budget_and_subclass_are_accepted_at_every_entry(
+        self, budget_type
+    ):
         budget = budget_type()
         llm = ChatModel(FakeAdapter("ok"))
-        with ModelInvocation(
+        async with ModelInvocation(
             None, identity=None, messages=_messages(), budget=budget, llm=llm
         ) as call:
-            reply = call.completed(llm.invoke(_messages()))
+            reply = call.completed(await llm.ainvoke(_messages()))
         assert reply.text == "ok"
         with cost_budget_scope(budget):
             assert current_cost_budget() is budget
-            result = asyncio.run(
-                consume_model_stream(
-                    llm, _messages(), events=None, source=StreamSource.PLANNER
-                )
+            result = await consume_model_stream(
+                llm, _messages(), events=None, source=StreamSource.PLANNER
             )
         assert result.text == "ok"
         assert current_cost_budget() is None
@@ -187,9 +188,10 @@ class TestPolicy:
 
 
 class TestModelInvocationRoutesThroughThePolicy:
-    def test_a_settle_failure_keeps_the_reply_and_marks_the_ledger(self):
+    @pytest.mark.asyncio
+    async def test_a_settle_failure_keeps_the_reply_and_marks_the_ledger(self):
         budget = _FailingBudget(consume_error=OSError("disk gone"))
-        with ModelInvocation(
+        async with ModelInvocation(
             None,
             identity=None,
             messages=_messages(),
@@ -199,9 +201,10 @@ class TestModelInvocationRoutesThroughThePolicy:
             pass
         assert _refuses_next_reserve(budget)
 
-    def test_a_busy_settle_defers(self):
+    @pytest.mark.asyncio
+    async def test_a_busy_settle_defers(self):
         budget = _FailingBudget(consume_error=DayLedgerBusyError("busy"))
-        with ModelInvocation(
+        async with ModelInvocation(
             None,
             identity=None,
             messages=_messages(),
@@ -211,10 +214,11 @@ class TestModelInvocationRoutesThroughThePolicy:
             pass
         assert not _refuses_next_reserve(budget)
 
-    def test_a_release_failure_keeps_the_provider_error(self):
+    @pytest.mark.asyncio
+    async def test_a_release_failure_keeps_the_provider_error(self):
         budget = _FailingBudget(release_error=OSError("disk gone"))
         with pytest.raises(ValueError, match="provider"):
-            with ModelInvocation(
+            async with ModelInvocation(
                 None,
                 identity=None,
                 messages=_messages(),

@@ -91,7 +91,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Usage
+from fairlib.core.message import Message, ToolCallBlock, ToolResultBlock, Usage
 from fairlib.core.model_events import (
     ModelEvent,
     ModelFinished,
@@ -450,12 +450,27 @@ def _template_turns(messages: Sequence[Message]) -> List[Dict[str, Any]]:
     turns = []
     for msg in messages:
         turn: Dict[str, Any] = {"role": msg.role, "content": msg.text or ""}
-        if msg.name:
-            turn["name"] = msg.name
-        if msg.role == "assistant" and msg.tool_calls:
-            turn["tool_calls"] = [plain_data(call) for call in msg.tool_calls]
-        if msg.role == "tool" and msg.tool_call_id:
-            turn["tool_call_id"] = msg.tool_call_id
+        result = next(
+            (block for block in msg.content if isinstance(block, ToolResultBlock)),
+            None,
+        )
+        if result is not None and result.name:
+            turn["name"] = result.name
+        calls = [block for block in msg.content if isinstance(block, ToolCallBlock)]
+        if msg.role == "assistant" and calls:
+            turn["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": plain_data(call.arguments),
+                    },
+                }
+                for call in calls
+            ]
+        if msg.role == "tool" and result is not None and result.tool_call_id:
+            turn["tool_call_id"] = result.tool_call_id
         turns.append(turn)
     return turns
 
@@ -1399,7 +1414,6 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
-            vision=False,
             input_media=frozenset(),
             max_context_window=min(candidates) if candidates else None,
             # transformers has no stop, seed or penalty field on the

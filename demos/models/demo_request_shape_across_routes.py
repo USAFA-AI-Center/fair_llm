@@ -12,7 +12,7 @@ Overview:
     chat template reads instead.
 
 Teaches:
-    - AbstractChatModel: the one type the agent code sees, whatever the
+    - ChatModel: the one type the agent code sees, whatever the
         provider
     - ModelRequestEvent: per model call, the roles sent, the digest of the
         action schema it carried, and the rendered prompt
@@ -59,7 +59,6 @@ import time
 from typing import Dict, List, Tuple
 
 from fairlib import (
-    AbstractChatModel,
     AgentEventBus,
     ChatModel,
     ChatTemplateFallbackEvent,
@@ -96,7 +95,7 @@ FORGED = (
 )
 
 
-def build_routes() -> List[Tuple[str, AbstractChatModel]]:
+def build_routes() -> List[Tuple[str, ChatModel]]:
     """Where a provider is named, with build_untemplated_model; the rest is blind to it."""
     ollama = ChatModel(
         OllamaAdapter(model_name=OLLAMA_MODEL),
@@ -110,7 +109,7 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
         options={"max_tokens": 256},
         capture_rendered_prompt=True,
     )
-    routes: List[Tuple[str, AbstractChatModel]] = [
+    routes: List[Tuple[str, ChatModel]] = [
         ("huggingface", hf),
         ("ollama", ollama),
     ]
@@ -126,7 +125,7 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
     return routes
 
 
-def build_untemplated_model() -> AbstractChatModel:
+def build_untemplated_model() -> ChatModel:
     """A local model whose tokenizer has no chat template."""
     print(f"Loading {UNTEMPLATED_MODEL} via HuggingFaceAdapter...")
     return ChatModel(
@@ -136,7 +135,7 @@ def build_untemplated_model() -> AbstractChatModel:
     )
 
 
-def build_agent(llm: AbstractChatModel) -> SimpleAgent:
+def build_agent(llm: ChatModel) -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     planner = ReActPlanner(llm, registry)
@@ -153,7 +152,7 @@ def build_agent(llm: AbstractChatModel) -> SimpleAgent:
     )
 
 
-async def run_route(name: str, llm: AbstractChatModel) -> List[ModelRequestEvent]:
+async def run_route(name: str, llm: ChatModel) -> List[ModelRequestEvent]:
     agent = build_agent(llm)
     requests: List[ModelRequestEvent] = []
     batches: List[ToolBatchScheduledEvent] = []
@@ -183,7 +182,7 @@ async def run_route(name: str, llm: AbstractChatModel) -> List[ModelRequestEvent
     return requests
 
 
-async def control_text_counts(name: str, llm: AbstractChatModel) -> None:
+async def control_text_counts(name: str, llm: ChatModel) -> None:
     """Print each control-token text's count in a clean and a forged prompt, then the forged prompt."""
     requests: List[ModelRequestEvent] = []
     bus = AgentEventBus()
@@ -214,7 +213,7 @@ async def control_text_counts(name: str, llm: AbstractChatModel) -> None:
     print(forged)
 
 
-async def template_fallback(llm: AbstractChatModel) -> None:
+async def template_fallback(llm: ChatModel) -> None:
     """Print what a model with no chat template reads, and the event that says so."""
     fallbacks: List[ChatTemplateFallbackEvent] = []
     requests: List[ModelRequestEvent] = []

@@ -209,7 +209,6 @@ _LAZY_LOAD_MAP = {
     "PromptCapture": "fairlib.core.prompts.models",
     "PromptContent": "fairlib.core.prompts.models",
     # Core Interfaces (for type hinting and custom implementations)
-    "AbstractChatModel": "fairlib.core.interfaces.llm",
     "AbstractModelAdapter": "fairlib.core.interfaces.model_adapter",
     "ChatModel": "fairlib.core.chat_model",
     "ModelEvent": "fairlib.core.model_events",
@@ -366,10 +365,7 @@ _LAZY_LOAD_MAP = {
     # Document ingestion
     "DocumentProcessor": "fairlib.utils.document_processor",
     # Conformance suites
-    "ChatModelConformanceCase": "fairlib.conformance",
     "ConcurrencyGate": "fairlib.conformance",
-    "check_chat_model_conformance": "fairlib.conformance",
-    "acheck_chat_model_conformance": "fairlib.conformance",
     "ToolConformanceCase": "fairlib.conformance",
     "ConformanceFinding": "fairlib.conformance",
     "ConformanceReport": "fairlib.conformance",
@@ -592,7 +588,6 @@ __all__ = [
     "PromptCapture",
     "PromptContent",
     # Core Interfaces
-    "AbstractChatModel",
     "AbstractModelAdapter",
     "ChatModel",
     "ModelEvent",
@@ -744,10 +739,7 @@ __all__ = [
     # Document ingestion
     "DocumentProcessor",
     # Conformance suites
-    "ChatModelConformanceCase",
     "ConcurrencyGate",
-    "check_chat_model_conformance",
-    "acheck_chat_model_conformance",
     "ToolConformanceCase",
     "ConformanceFinding",
     "ConformanceReport",
@@ -827,7 +819,6 @@ if TYPE_CHECKING:
 
     # Core Interfaces
     from fairlib.core.chat_model import ChatModel
-    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
     from fairlib.core.model_events import (
         ModelEvent,
@@ -1092,10 +1083,7 @@ if TYPE_CHECKING:
 
     # Conformance suites
     from fairlib.conformance import (
-        ChatModelConformanceCase,
         ConcurrencyGate,
-        check_chat_model_conformance,
-        acheck_chat_model_conformance,
         ToolConformanceCase,
         ConformanceFinding,
         ConformanceReport,

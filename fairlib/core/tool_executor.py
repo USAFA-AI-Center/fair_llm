@@ -1253,7 +1253,7 @@ class ToolExecutor:
         egress = tool.network_egress
         if is_verified_no_agent_side_egress(egress):
             logger.info(
-                "Network egress: tool '%s' verified no agent-side TCP (stdio MCP).",
+                "Network egress: tool '%s' verified no agent-side TCP.",
                 tool.name,
             )
             return

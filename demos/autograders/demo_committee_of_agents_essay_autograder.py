@@ -56,7 +56,6 @@ from autograder_common import (
 )
 
 from fairlib import (
-    AbstractChatModel,
     AbstractTool,
     AgentEventBus,
     ChatModel,
@@ -335,7 +334,7 @@ def write_case_folder(case: Path, essay: str, rubric: str, fact_checked: bool) -
 
 
 def build_committee(
-    llm: AbstractChatModel,
+    llm: ChatModel,
     case: Path,
     clerk: CaseClerk,
     knowledge_base: Optional[ChromaDBVectorStore],

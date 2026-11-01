@@ -17,7 +17,7 @@ Teaches:
         text, and refuses anything that is not a user turn
     - AbstractAgent.role_description: a declared attribute, None until the worker
         is given its role
-    - AbstractChatModel.ainvoke: the worker's one model call per run
+    - ChatModel.ainvoke: the worker's one model call per run
     - WorkerAgentTool(worker, name=, description=): wraps any AbstractAgent as a
         tool a manager calls
     - build_worker_manager(llm, worker_tools): the manager, a plain
@@ -44,7 +44,6 @@ import os
 
 from fairlib import (
     AbstractAgent,
-    AbstractChatModel,
     AgentEventBus,
     ChatModel,
     HuggingFaceAdapter,
@@ -63,7 +62,7 @@ TASK = "Write glossary entries for the terms 'latency' and 'throughput'."
 class GlossaryWriter(AbstractAgent):
     """A worker of your own: one model call per run, in the role it was given."""
 
-    def __init__(self, llm: AbstractChatModel) -> None:
+    def __init__(self, llm: ChatModel) -> None:
         self.llm = llm
 
     async def arun(self, user_input: object, *, resume: bool = False) -> str:

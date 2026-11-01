@@ -109,8 +109,11 @@ class _RemoteAdapter(FakeAdapter):
         return (("grader.example.com", 443),)
 
 
-def _fake_llm(reply: str) -> ChatModel:
-    """A model over a fake adapter: one canned reply, no provider, at a model call's cost."""
+def _fake_llm(reply: str, *, remote: bool = True) -> ChatModel:
+    """A model over a fake adapter: one canned reply, no provider, at a model call's cost.
+
+    remote says whether its transport declares a host; a local model declares none.
+    """
 
     async def answer(request: ModelRequest) -> str:
         await asyncio.sleep(_COLLABORATOR_SECONDS)
@@ -119,7 +122,7 @@ def _fake_llm(reply: str) -> ChatModel:
             return "this is not the JSON you asked for"
         return reply
 
-    return ChatModel(_RemoteAdapter(answer))
+    return ChatModel((_RemoteAdapter if remote else FakeAdapter)(answer))
 
 
 # The shell's case sets this ceiling and asks for more on its failing input,
@@ -244,6 +247,52 @@ def _rag_case(tmp) -> ToolConformanceCase:
     )
 
 
+def _grade_essay_case(tmp: Path, *, remote: bool) -> ToolConformanceCase:
+    return ToolConformanceCase(
+        GradeEssayFromRubricTool(
+            _fake_llm(_GRADE_JSON, remote=remote), _grading_root(tmp)
+        ),
+        GradeEssayInput(
+            rubric_file="rubric.md",
+            essay_file="essay.txt",
+            content_feedback_file="content.md",
+            style_feedback_file="style.md",
+            fact_check_results_file="facts.md",
+        ),
+        "final_score",
+        failing_input=GradeEssayInput(
+            rubric_file="rubric.md",
+            essay_file="explode.txt",
+            content_feedback_file="content.md",
+            style_feedback_file="style.md",
+            fact_check_results_file="facts.md",
+        ),
+    )
+
+
+def _grade_code_case(tmp: Path, *, remote: bool) -> ToolConformanceCase:
+    return ToolConformanceCase(
+        GradeCodeFromRubricTool(
+            _fake_llm(_GRADE_JSON, remote=remote), _grading_root(tmp)
+        ),
+        GradeCodeInput(
+            rubric_file="rubric.md",
+            code_file="solution.py",
+            test_results_file="tests.txt",
+            static_analysis_file="static.md",
+            logic_review_file="logic.md",
+        ),
+        "final_score",
+        failing_input=GradeCodeInput(
+            rubric_file="rubric.md",
+            code_file="solution.py",
+            test_results_file="tests.txt",
+            static_analysis_file="static.md",
+            logic_review_file="not_written_yet.md",
+        ),
+    )
+
+
 CASES: Dict[str, Callable] = {
     "read_file": lambda tmp: ToolConformanceCase(
         ReadFileTool(_file_root(tmp)),
@@ -348,42 +397,10 @@ CASES: Dict[str, Callable] = {
         failing_input=RunPythonInput(file="missing.py"),
         security_manager=BasicSecurityManager(),
     ),
-    "grade_essay": lambda tmp: ToolConformanceCase(
-        GradeEssayFromRubricTool(_fake_llm(_GRADE_JSON), _grading_root(tmp)),
-        GradeEssayInput(
-            rubric_file="rubric.md",
-            essay_file="essay.txt",
-            content_feedback_file="content.md",
-            style_feedback_file="style.md",
-            fact_check_results_file="facts.md",
-        ),
-        "final_score",
-        failing_input=GradeEssayInput(
-            rubric_file="rubric.md",
-            essay_file="explode.txt",
-            content_feedback_file="content.md",
-            style_feedback_file="style.md",
-            fact_check_results_file="facts.md",
-        ),
-    ),
-    "grade_code": lambda tmp: ToolConformanceCase(
-        GradeCodeFromRubricTool(_fake_llm(_GRADE_JSON), _grading_root(tmp)),
-        GradeCodeInput(
-            rubric_file="rubric.md",
-            code_file="solution.py",
-            test_results_file="tests.txt",
-            static_analysis_file="static.md",
-            logic_review_file="logic.md",
-        ),
-        "final_score",
-        failing_input=GradeCodeInput(
-            rubric_file="rubric.md",
-            code_file="solution.py",
-            test_results_file="tests.txt",
-            static_analysis_file="static.md",
-            logic_review_file="not_written_yet.md",
-        ),
-    ),
+    "grade_essay": lambda tmp: _grade_essay_case(tmp, remote=True),
+    "grade_essay_local": lambda tmp: _grade_essay_case(tmp, remote=False),
+    "grade_code": lambda tmp: _grade_code_case(tmp, remote=True),
+    "grade_code_local": lambda tmp: _grade_code_case(tmp, remote=False),
     "rag_query": _rag_case,
     "worker_agent": lambda tmp: ToolConformanceCase(
         WorkerAgentTool(

@@ -53,7 +53,6 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 from fairlib import (
-    AbstractChatModel,
     ChatModel,
     DegradedResponse,
     DegradedResponseEvent,
@@ -110,7 +109,7 @@ def show_retry(event: ModelRetryEvent) -> None:
     )
 
 
-def build_agent(llm: AbstractChatModel) -> SimpleAgent:
+def build_agent(llm: ChatModel) -> SimpleAgent:
     """An agent with no tools over llm, printing its degraded and retry events."""
     agent = SimpleAgent(
         llm=llm, planner=ReActPlanner(llm), memory=WorkingMemory(), max_steps=3

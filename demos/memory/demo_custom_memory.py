@@ -45,7 +45,6 @@ from pathlib import Path
 from typing import List, Sequence
 
 from fairlib import (
-    AbstractChatModel,
     AbstractMemory,
     ChatModel,
     ConfigurationError,
@@ -113,7 +112,7 @@ class FileMemory(AbstractMemory):
         self.path.write_text(text, encoding="utf-8")
 
 
-def build_agent(llm: AbstractChatModel, memory: AbstractMemory) -> SimpleAgent:
+def build_agent(llm: ChatModel, memory: AbstractMemory) -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     planner = ReActPlanner(llm, registry)

@@ -54,7 +54,6 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from fairlib import (
-    AbstractChatModel,
     AbstractTool,
     BasicSecurityManager,
     BoundedRunEvent,
@@ -112,7 +111,7 @@ class ShareNoteTool(AbstractTool):
 
 
 def build_secure_agent(
-    llm: AbstractChatModel,
+    llm: ChatModel,
     registry: ToolRegistry,
     *,
     grants: CapabilityBag = CapabilityBag(),
@@ -129,7 +128,7 @@ def build_secure_agent(
 
 
 def build_isolated_agent(
-    llm: AbstractChatModel,
+    llm: ChatModel,
     registry: ToolRegistry,
     manager: Optional[BasicSecurityManager],
 ) -> SimpleAgent:

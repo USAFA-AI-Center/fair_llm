@@ -1,12 +1,11 @@
 # <NOT_REVIEWED>
 """Per-call accounting for one-shot model calls.
 
-ModelInvocation is the base-class seam every adapter wraps around its
-transport call for invoke and ainvoke: it times the call, digests the
-request, and emits exactly one ModelInvocationEvent on exit when an event
-bus is bound. With no bus bound it costs nothing beyond a clock read and
-resolves nothing, so an adapter used outside an agent never pays for
-observability it did not ask for. The run's CostBudget reserves against the
+ModelInvocation is what ChatModel wraps around one ainvoke: it times the call,
+digests the request, and emits exactly one ModelInvocationEvent on exit when an
+event bus is bound. With no bus bound it costs nothing beyond a clock read and
+resolves nothing, so a model used outside an agent never pays for observability
+it did not ask for. The run's CostBudget reserves against the
 exact transported messages on enter and settles via consume_reservation on
 exit (failure releases, unless it carries a billed reply's usage, which
 settles); the bus event is telemetry after settle.
@@ -250,7 +249,7 @@ class StreamBudgetHold:
     claims the hold, adopts the stream's reservation as its own and settles
     it, and the stream consumer then neither consumes nor settles, so the
     budget is charged once per provider call however an adapter composes
-    astream with invoke. The reservation moves without being released, so a
+    astream with ainvoke. The reservation moves without being released, so a
     concurrent caller on the same budget never sees its room free up. A
     claim needs the same budget object and the same request digest; a
     ModelInvocation for any other request accounts for itself and leaves
@@ -345,12 +344,10 @@ def stream_budget_scope(hold: StreamBudgetHold) -> Iterator[None]:
 
 
 class ModelInvocation:
-    """Context manager timing one model call and emitting its accounting event.
+    """Async context manager timing one model call and emitting its accounting event.
 
-    A sync adapter body opens it as a with-block and an async one as an
-    async with-block, whose budget steps run off the event loop (see
-    budget_step_off_loop). The adapter passes the returned reply through
-    completed() so the reply's usage record rides on the event. An
+    Its budget steps run off the event loop (see budget_step_off_loop). The caller
+    passes the reply through completed() so its usage record rides on the event. An
     exception leaving the block is recorded as a FAILED outcome with its
     type name and re-raised.
 
@@ -358,8 +355,8 @@ class ModelInvocation:
     construction: every read of caller or adapter data (the request
     messages, the reply) happens at entry or in completed(), through a
     total helper that yields a sentinel or None on any failure, and
-    __exit__ and __aexit__ read only values already materialized as base
-    types, then publish the event in a finally with one guarded emit. With
+    __aexit__ reads only values already materialized as base
+    types, then publishes the event in a finally with one guarded emit. With
     no emit target the block costs one clock read. measured is the request's
     digest and message count when the caller already took them, and the block
     then does not walk the messages for either.
@@ -403,11 +400,6 @@ class ModelInvocation:
         self._message_count = 0
         self._usage: Optional[Usage] = None
 
-    def __enter__(self) -> "ModelInvocation":
-        self._begin()
-        self._reserve_budget()
-        return self
-
     def _begin(self) -> None:
         self._start = time.monotonic() if self._started is None else self._started
         if self._emit is not None:
@@ -424,16 +416,8 @@ class ModelInvocation:
         self._usage = reply_usage(reply)
         return reply
 
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        error = exc if isinstance(exc, BaseException) else None
-        billed = failure_usage(error) if error is not None else None
-        try:
-            self._account(error is not None, billed)
-        finally:
-            self._publish(error, billed)
-
     async def __aenter__(self) -> "ModelInvocation":
-        """Open the block in an async adapter body; the budget steps run off the loop.
+        """Open the block; the budget steps run off the loop.
 
         The reservation (and the day-ledger read, write and fsync it makes)
         runs on the ledger's own thread through budget_step_off_loop, so the

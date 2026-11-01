@@ -167,7 +167,9 @@ def _adapter(rig: _Rig) -> LoadBalancerAdapter:
 def test_the_manager_speaks_the_load_balancers_wire_and_reports_health(rigs):
     rig = rigs()
     adapter = _adapter(rig)
-    reply = ChatModel(adapter, timeout=10.0).invoke([Message.user("call 1")])
+    reply = asyncio.run(
+        ChatModel(adapter, timeout=10.0).ainvoke([Message.user("call 1")])
+    )
     assert reply.text.startswith("42 backend-")
     assert reply.usage is not None and reply.usage.prompt_tokens == 5
     (body,) = [b for backend in rig.backends for b in backend.bodies]

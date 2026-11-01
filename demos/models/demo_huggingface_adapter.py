@@ -5,8 +5,8 @@ Wrap HuggingFaceAdapter in a ChatModel and chat with it through ainvoke and astr
 Overview:
     The demo wraps an adapter for a local Hugging Face model in a ChatModel,
     asks it one question with ainvoke, then streams its answer to a follow-up
-    with astream. Both calls belong to AbstractChatModel, the interface
-    ChatModel implements over any adapter, so they read the same on every model.
+    with astream. Both calls belong to ChatModel, which drives any adapter,
+    so they read the same on every model.
 
 Teaches:
     - ChatModel(HuggingFaceAdapter(model_name=...)): the first line of an agent.

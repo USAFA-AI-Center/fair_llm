@@ -13,10 +13,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from fairlib.core._model_gates import checked_messages
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import (
     Message,
     TextBlock,
@@ -38,7 +38,6 @@ class _GuardOnlySelf:
         return ModelCapabilities(
             streaming=False,
             tool_calling=False,
-            vision=False,
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=self.tool_results,
@@ -48,12 +47,6 @@ class _GuardOnlySelf:
 
     def control_token_texts(self) -> frozenset[str]:
         return frozenset()
-
-    _checked_messages = AbstractChatModel._checked_messages
-    _refuse_images_without_vision = AbstractChatModel._refuse_images_without_vision
-    _neutral_messages = AbstractChatModel._neutral_messages
-    _control_text_pattern = AbstractChatModel._control_text_pattern
-    _control_text_cache = None
 
 
 class _ToolResultsSelf(_GuardOnlySelf):
@@ -85,12 +78,12 @@ def _openai_adapter():
 
 def test_openai_keyed_tool_message_is_refused():
     with pytest.raises(ConfigurationError, match="OpenAIAdapter refused message 3"):
-        _openai_adapter().invoke(_history_with_tool(keyed=True))
+        asyncio.run(_openai_adapter().ainvoke(_history_with_tool(keyed=True)))
 
 
 def test_openai_unkeyed_tool_message_is_refused_not_sent_as_system():
     with pytest.raises(ConfigurationError, match="tool_results"):
-        _openai_adapter().invoke(_history_with_tool(keyed=False))
+        asyncio.run(_openai_adapter().ainvoke(_history_with_tool(keyed=False)))
 
 
 # --- Anthropic -----------------------------------------------------------------
@@ -116,12 +109,12 @@ def _anthropic_adapter():
 
 def test_anthropic_keyed_tool_message_is_refused():
     with pytest.raises(ConfigurationError, match="AnthropicAdapter refused message 3"):
-        _anthropic_adapter().invoke(_history_with_tool(keyed=True))
+        asyncio.run(_anthropic_adapter().ainvoke(_history_with_tool(keyed=True)))
 
 
 def test_anthropic_unkeyed_tool_message_is_refused_never_hoisted():
     with pytest.raises(ConfigurationError, match="tool_results"):
-        _anthropic_adapter().invoke(_history_with_tool(keyed=False))
+        asyncio.run(_anthropic_adapter().ainvoke(_history_with_tool(keyed=False)))
 
 
 # --- Gemini ----------------------------------------------------------------------
@@ -139,7 +132,7 @@ def _gemini_adapter():
 @pytest.mark.parametrize("keyed", [True, False])
 def test_gemini_tool_message_is_refused_not_sent_as_user_text(keyed):
     with pytest.raises(ConfigurationError, match="GeminiAdapter refused message 3"):
-        _gemini_adapter().invoke(_history_with_tool(keyed=keyed))
+        asyncio.run(_gemini_adapter().ainvoke(_history_with_tool(keyed=keyed)))
 
 
 # --- Ollama ----------------------------------------------------------------------
@@ -214,7 +207,7 @@ def _multi_tool_history():
 
 def test_anthropic_refuses_a_multi_tool_batch():
     with pytest.raises(ConfigurationError, match="tool_results"):
-        _anthropic_adapter().invoke(_multi_tool_history())
+        asyncio.run(_anthropic_adapter().ainvoke(_multi_tool_history()))
 
 
 def test_openai_does_not_emit_tool_call_id_on_non_tool_roles():
@@ -308,7 +301,7 @@ _WELL_FORMED_CALL = {
 )
 def test_tool_calls_on_a_non_assistant_message_are_refused(guard, history, index):
     with pytest.raises(ConfigurationError, match=f"refused message {index}") as info:
-        AbstractChatModel._checked_messages(guard(), history)
+        checked_messages(guard(), history)
     assert "tool_calls" in str(info.value)
     assert "assistant" in str(info.value)
 
@@ -339,7 +332,7 @@ def test_tool_calls_on_a_tool_message_are_refused():
         ),
     ]
     with pytest.raises(ConfigurationError, match="refused message 2"):
-        AbstractChatModel._checked_messages(_ToolResultsSelf(), history)
+        checked_messages(_ToolResultsSelf(), history)
 
 
 def test_ollama_emits_tool_calls_only_on_an_assistant_message():
@@ -432,4 +425,4 @@ def test_an_older_tool_turn_left_unpaired_is_refused_typed_when_used(model, show
         {"role": "tool", "content": "42", "tool_call_id": "c1", "name": "calc"},
     )
     with pytest.raises(ConfigurationError, match=shown):
-        AbstractChatModel._checked_messages(model(), list(record.messages))
+        checked_messages(model(), list(record.messages))

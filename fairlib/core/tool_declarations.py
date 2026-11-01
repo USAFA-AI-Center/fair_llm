@@ -32,7 +32,8 @@ from fairlib.core.types import (
     fold_label_case,
 )
 
-# Sentinel for a tool verified to make no agent-side TCP connections (stdio MCP).
+# Sentinel a tool declares when it opens no TCP connection on the agent's side;
+# stdio MCP is one such case.
 VERIFIED_NO_AGENT_SIDE_EGRESS = object()
 
 

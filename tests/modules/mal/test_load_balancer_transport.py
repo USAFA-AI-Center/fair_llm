@@ -23,7 +23,6 @@ from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.config import settings
 from fairlib.core.errors import ConfigurationError, DegradedResponse
-from fairlib.core.message import Message
 from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 from tests.modules.mal.adapter_access import adapter_of, use_client
 from tests.modules.mal.lb_transport import json_response, patched_transport
@@ -37,7 +36,7 @@ from tests.modules.mal.test_load_balancer_concurrency import (
 )
 from tests.wall_clock import within
 
-MODES = ["sync", "async", "stream"]
+MODES = ["threads", "async", "stream"]
 # Room for scheduling on a loaded host; a call that waited a second attempt takes at
 # least twice its timeout.
 _SLACK = 0.35
@@ -195,7 +194,7 @@ def test_a_reply_that_trickles_in_ends_at_the_deadline(managers):
     manager = managers(script=lambda call_id: "trickle")
     adapter = _adapter(manager, timeout=0.5)
     began = time.monotonic()
-    outcome = within(10, lambda: _one(adapter, "sync", 0))
+    outcome = within(10, lambda: _one(adapter, "threads", 0))
     elapsed = time.monotonic() - began
     assert _kind(outcome) == "timeout"
     assert elapsed < 0.5 + _SLACK
@@ -238,7 +237,7 @@ def test_the_breaker_refuses_every_call_entry_once_open(managers, breaker_settin
     manager = managers()
     adapter = _adapter(manager)
     manager.stop()
-    first = within(10, lambda: _one(adapter, "sync", 0))
+    first = within(10, lambda: _one(adapter, "threads", 0))
     assert _kind(first) == "connection"
 
     async def astreamed() -> object:
@@ -256,12 +255,10 @@ def test_the_breaker_refuses_every_call_entry_once_open(managers, breaker_settin
             return exc
 
     outcomes = [
-        caught(lambda: adapter.invoke(_request(1))),
         caught(lambda: asyncio.run(adapter.ainvoke(_request(1)))),
-        caught(lambda: list(adapter.stream(_request(1)))),
         asyncio.run(astreamed()),
     ]
-    assert [_kind(o) for o in outcomes] == ["circuit_open"] * 4
+    assert [_kind(o) for o in outcomes] == ["circuit_open"] * 2
 
 
 def test_a_back_off_holds_no_worker(managers):
@@ -343,33 +340,6 @@ def test_the_client_for_calls_is_built_with_no_connection_cap():
     assert built["timeout"] is None
 
 
-@pytest.mark.parametrize("entry", ["invoke", "stream"])
-def test_a_sync_entry_works_from_a_running_event_loop(entry, managers):
-    manager = managers(script=lambda call_id: "ok" if call_id == 3 else "stall")
-    adapter = _adapter(manager, timeout=0.5)
-
-    def call(call_id: int) -> object:
-        try:
-            if entry == "invoke":
-                return adapter.invoke(_request(call_id))
-            return list(adapter.stream(_request(call_id)))[0]
-        except DegradedResponse as exc:
-            return exc
-
-    async def main() -> tuple:
-        replied = call(3)
-        began = time.monotonic()
-        stalled = call(4)
-        return replied, stalled, time.monotonic() - began
-
-    replied, stalled, elapsed = within(10, lambda: asyncio.run(main()))
-    assert isinstance(replied, Message)
-    assert replied.text == "reply 3"
-    # A stalled call from the loop still ends at its deadline.
-    assert _kind(stalled) == "timeout"
-    assert elapsed < 0.5 + _SLACK
-
-
 # One generate is one request, whatever it gets. ChatModel's retry rule reads what it
 # raises.
 
@@ -428,7 +398,7 @@ def test_a_failure_is_one_request_and_a_chat_model_with_resends_sends_another(
     with patched_transport() as transport:
         adapter = _scripted_adapter(transport)
         transport.post.side_effect = [answer, _reply()]
-        outcome = _caught(lambda: adapter.invoke(_request(0)))
+        outcome = _caught(lambda: asyncio.run(adapter.ainvoke(_request(0))))
     assert _kind(outcome) == kind
     assert transport.post.call_count == 1
 
@@ -438,7 +408,7 @@ def test_a_failure_is_one_request_and_a_chat_model_with_resends_sends_another(
     ):
         adapter = _scripted_adapter(transport, max_retries=1)
         transport.post.side_effect = [answer, _reply()]
-        reply = adapter.invoke(_request(0))
+        reply = asyncio.run(adapter.ainvoke(_request(0)))
     assert reply.text == "resent"
     assert transport.post.call_count == 2
 
@@ -449,7 +419,7 @@ def test_a_429_carries_its_retry_after_as_the_wait_a_chat_model_reads():
     with patched_transport() as transport:
         adapter = _scripted_adapter(transport)
         transport.post.side_effect = [response, _reply()]
-        outcome = _caught(lambda: adapter.invoke(_request(0)))
+        outcome = _caught(lambda: asyncio.run(adapter.ainvoke(_request(0))))
     assert type(outcome) is DegradedResponse
     assert outcome.kind is DegradedResponse.Kind.RATE_LIMIT
     assert outcome.status_code == 429
@@ -496,7 +466,7 @@ def test_a_tls_context_that_cannot_be_built_refuses_the_call_typed(
     outcomes = [
         _caught_any(lambda: asyncio.run(adapter.ainvoke(_request(0)))),
         _caught_any(lambda: asyncio.run(_drained(adapter.astream(_request(1))))),
-        _caught_any(lambda: adapter.invoke(_request(2))),
+        _caught_any(lambda: asyncio.run(adapter.ainvoke(_request(2)))),
     ]
     for outcome in outcomes:
         assert type(outcome) is ConfigurationError
@@ -569,7 +539,8 @@ def test_every_client_the_adapter_builds_shares_one_tls_context(monkeypatch, man
     outcomes = within(
         10,
         lambda: (
-            [_one(adapter, "sync", i) for i in range(3)] + [_one(adapter, "async", 3)]
+            [_one(adapter, "threads", i) for i in range(3)]
+            + [_one(adapter, "async", 3)]
         ),
     )
     asyncio.run(adapter_of(adapter).get_supported_models())

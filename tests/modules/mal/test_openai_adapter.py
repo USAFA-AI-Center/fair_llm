@@ -20,9 +20,11 @@ from fairlib.core.message import (
     Message,
     TextBlock,
     ToolCallBlock,
+    ToolResultBlock,
 )
 from fairlib.core.model_events import ModelRequest
 from fairlib.core.types import ModelDescription
+from tests.fake_adapter import collected
 from tests.modules.mal.adapter_access import use_client
 
 # ---------------------------------------------------------------------------
@@ -153,9 +155,11 @@ class TestConstructor:
         adapter, _ = _make_adapter()
 
         with pytest.raises(ConfigurationError, match="transport setting") as caught:
-            adapter.invoke(
-                [Message.user("hi")],
-                extra_headers={"authorization": "Bearer transient"},
+            asyncio.run(
+                adapter.ainvoke(
+                    [Message.user("hi")],
+                    extra_headers={"authorization": "Bearer transient"},
+                )
             )
         assert "Bearer transient" not in str(caught.value)
 
@@ -185,6 +189,20 @@ class TestPrepareMessages:
         assert "tool_call_id" not in d
         assert "metadata" not in d
 
+    def test_a_tool_result_block_adds_no_tool_result_field(self):
+        """An adapter declaring tool_results False sends role and content only."""
+        _, mocks = _make_adapter()
+        result = _request_messages(
+            mocks,
+            [
+                Message(
+                    role="user",
+                    content=(TextBlock("q"), ToolResultBlock("c1", "f", "r")),
+                )
+            ],
+        )
+        assert set(result[0]) == {"role", "content"}
+
     def test_a_paired_tool_turn_is_refused(self):
         from fairlib.core.errors import ConfigurationError
 
@@ -197,21 +215,23 @@ class TestPrepareMessages:
         with pytest.raises(
             ConfigurationError, match="does not declare the tool_results"
         ):
-            adapter.invoke(
-                [
-                    Message.user("q"),
-                    Message(
-                        role="assistant",
-                        content=(
-                            ToolCallBlock(
-                                call["id"],
-                                call["function"]["name"],
-                                call["function"]["arguments"],
+            asyncio.run(
+                adapter.ainvoke(
+                    [
+                        Message.user("q"),
+                        Message(
+                            role="assistant",
+                            content=(
+                                ToolCallBlock(
+                                    call["id"],
+                                    call["function"]["name"],
+                                    call["function"]["arguments"],
+                                ),
                             ),
                         ),
-                    ),
-                    Message.tool_result("c1", "result", name="f"),
-                ]
+                        Message.tool_result("c1", "result", name="f"),
+                    ]
+                )
             )
 
     def test_a_late_system_message_is_refused_naming_the_adapter(self):
@@ -225,7 +245,7 @@ class TestPrepareMessages:
             Message.system("late"),
         ]
         with pytest.raises(ConfigurationError, match="OpenAIAdapter refused message 3"):
-            adapter.invoke(late)
+            asyncio.run(adapter.ainvoke(late))
         assert not mocks["async_client"].chat.completions.create.called
 
     def test_openai_carries_a_leading_system_run(self):
@@ -248,21 +268,21 @@ class TestPrepareMessages:
 # TestInvoke
 
 
-class TestInvoke:
+class TestAWholeReply:
     def test_constructor_defaults_apply_and_call_options_override(self):
         adapter, mocks = _make_adapter(options={"temperature": 0.2, "max_tokens": 64})
         response = MagicMock()
         response.choices = [MagicMock(message=MagicMock(content="ok", tool_calls=None))]
         mocks["async_client"].chat.completions.create.return_value = response
 
-        adapter.invoke([Message.user("hi")], temperature=0.4)
+        asyncio.run(adapter.ainvoke([Message.user("hi")], temperature=0.4))
 
         call = mocks["async_client"].chat.completions.create.call_args.kwargs
         assert call["temperature"] == 0.4
         assert call["max_completion_tokens"] == 64
         assert "max_tokens" not in call
 
-    def test_invoke_returns_message(self):
+    def test_ainvoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
@@ -270,12 +290,12 @@ class TestInvoke:
         mock_response.choices[0].message.tool_calls = None
         mocks["async_client"].chat.completions.create.return_value = mock_response
 
-        result = adapter.invoke([Message.user("hi")])
+        result = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert isinstance(result, Message)
         assert result.role == "assistant"
         assert result.text == "Hello there!"
 
-    def test_invoke_passes_model_name(self):
+    def test_ainvoke_passes_model_name(self):
         adapter, mocks = _make_adapter(model_name="gpt-3.5-turbo")
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
@@ -283,22 +303,22 @@ class TestInvoke:
         mock_response.choices[0].message.tool_calls = None
         mocks["async_client"].chat.completions.create.return_value = mock_response
 
-        adapter.invoke([Message.user("hi")])
+        asyncio.run(adapter.ainvoke([Message.user("hi")]))
         call_kwargs = mocks["async_client"].chat.completions.create.call_args
         assert call_kwargs.kwargs["model"] == "gpt-3.5-turbo"
 
-    def test_invoke_on_error_raises_adapter_error(self):
+    def test_ainvoke_on_error_raises_adapter_error(self):
         adapter, mocks = _make_adapter()
         mocks["async_client"].chat.completions.create.side_effect = Exception(
             "API down"
         )
 
         with pytest.raises(AdapterError) as ei:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.provider == "openai"
         assert "API down" in str(ei.value)
 
-    def test_invoke_classifies_rate_limit_as_degraded(self):
+    def test_ainvoke_classifies_rate_limit_as_degraded(self):
         adapter, mocks = _make_adapter()
 
         class RateLimitError(Exception):
@@ -310,14 +330,14 @@ class TestInvoke:
         )
 
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.kind is DegradedResponse.Kind.RATE_LIMIT
         assert ei.value.retryable is True
         assert ei.value.retry_after == 7.0
         assert ei.value.status_code == 429
         assert isinstance(ei.value.__cause__, RateLimitError)
 
-    def test_invoke_forwards_kwargs(self):
+    def test_ainvoke_forwards_kwargs(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
@@ -325,7 +345,9 @@ class TestInvoke:
         mock_response.choices[0].message.tool_calls = None
         mocks["async_client"].chat.completions.create.return_value = mock_response
 
-        adapter.invoke([Message.user("hi")], temperature=0.2, max_tokens=100)
+        asyncio.run(
+            adapter.ainvoke([Message.user("hi")], temperature=0.2, max_tokens=100)
+        )
         call_kwargs = mocks["async_client"].chat.completions.create.call_args.kwargs
         assert call_kwargs["temperature"] == 0.2
         assert call_kwargs["max_completion_tokens"] == 100
@@ -342,7 +364,7 @@ class TestInvoke:
         ]
         mocks["async_client"].chat.completions.create.return_value = response
 
-        adapter.invoke([Message.user("hi")])
+        asyncio.run(adapter.ainvoke([Message.user("hi")]))
 
         call_kwargs = mocks["async_client"].chat.completions.create.call_args.kwargs
         assert call_kwargs["max_completion_tokens"] == 100
@@ -356,7 +378,7 @@ class TestInvoke:
         ]
         mocks["async_client"].chat.completions.create.return_value = response
 
-        adapter.invoke([Message.user("hi")], max_tokens=100)
+        asyncio.run(adapter.ainvoke([Message.user("hi")], max_tokens=100))
 
         call_kwargs = mocks["async_client"].chat.completions.create.call_args.kwargs
         assert call_kwargs["max_completion_tokens"] == 100
@@ -367,10 +389,12 @@ class TestInvoke:
         with pytest.raises(
             ConfigurationError, match="max_tokens.*max_completion_tokens"
         ):
-            adapter.invoke(
-                [Message.user("hi")],
-                max_tokens=100,
-                max_completion_tokens=200,
+            asyncio.run(
+                adapter.ainvoke(
+                    [Message.user("hi")],
+                    max_tokens=100,
+                    max_completion_tokens=200,
+                )
             )
         mocks["async_client"].chat.completions.create.assert_not_called()
 
@@ -431,7 +455,7 @@ class TestStream:
             [chunk1, chunk2, chunk3]
         )
 
-        results = list(adapter.stream([Message.user("hi")]))
+        results = collected(adapter.astream([Message.user("hi")]))
         assert [m.text for m in results] == ["Hello", " world", ""]
         assert results[-1].usage.done_reason is DoneReason.OTHER
 
@@ -439,7 +463,7 @@ class TestStream:
         adapter, mocks = _make_adapter()
         mocks["async_client"].chat.completions.create.return_value = _played([])
 
-        list(adapter.stream([Message.user("hi")]))
+        collected(adapter.astream([Message.user("hi")]))
         call_kwargs = mocks["async_client"].chat.completions.create.call_args.kwargs
         assert call_kwargs["stream"] is True
 
@@ -450,7 +474,7 @@ class TestStream:
         )
 
         with pytest.raises(DegradedResponse) as ei:
-            list(adapter.stream([Message.user("hi")]))
+            collected(adapter.astream([Message.user("hi")]))
         assert ei.value.provider == "openai"
         assert "stream fail" in str(ei.value)
 
@@ -514,7 +538,7 @@ class TestStreamUsage:
         mocks["async_client"].chat.completions.create.return_value = _played(
             _usage_stream()
         )
-        results = list(adapter.stream([Message.user("hi")]))
+        results = collected(adapter.astream([Message.user("hi")]))
         assert [m.text for m in results] == ["Hel", "lo", ""]
         assert all(m.usage is None for m in results[:-1])
         usage = results[-1].usage
@@ -558,7 +582,7 @@ class TestGetModelCapabilities:
         assert caps.streaming is True
         assert caps.tool_calling is False
         assert caps.tool_results is False
-        assert caps.vision is False
+        assert caps.input_media == frozenset()
         assert caps.max_context_window == 128000
 
 
@@ -588,7 +612,7 @@ def test_hostile_sdk_exception_becomes_degraded_response():
     client = _Client()
     use_client(adapter, client)
     with pytest.raises(DegradedResponse) as info:
-        ChatModel(adapter).invoke([Message.user("hi")])
+        asyncio.run(ChatModel(adapter).ainvoke([Message.user("hi")]))
     assert "<unrenderable _HostileSdkException>" in str(info.value)
 
 
@@ -599,13 +623,15 @@ def test_images_are_refused_on_the_typed_channel():
 
     adapter, _ = _make_adapter()
     with pytest.raises(ConfigurationError, match="input_media"):
-        adapter.invoke(
-            [
-                Message(
-                    role="user",
-                    content=(TextBlock("look"), MediaBlock("image/png", b"img")),
-                )
-            ]
+        asyncio.run(
+            adapter.ainvoke(
+                [
+                    Message(
+                        role="user",
+                        content=(TextBlock("look"), MediaBlock("image/png", b"img")),
+                    )
+                ]
+            )
         )
 
 
@@ -622,7 +648,7 @@ def test_top_k_is_refused_typed_not_reported_as_a_provider_degradation():
 def test_an_undeclared_option_is_refused_without_its_value():
     adapter, mocks = _make_adapter()
     with pytest.raises(ConfigurationError, match="does not accept") as caught:
-        adapter.invoke([Message.user("hi")], logprobs="value-q7")
+        asyncio.run(adapter.ainvoke([Message.user("hi")], logprobs="value-q7"))
     assert "value-q7" not in str(caught.value)
     assert not mocks["async_client"].chat.completions.create.called
 
@@ -632,6 +658,6 @@ def test_a_declared_provider_name_reaches_the_request():
     response = MagicMock()
     response.choices = [MagicMock(message=MagicMock(content="ok"))]
     mocks["async_client"].chat.completions.create.return_value = response
-    adapter.invoke([Message.user("hi")], max_completion_tokens=7)
+    asyncio.run(adapter.ainvoke([Message.user("hi")], max_completion_tokens=7))
     kwargs = mocks["async_client"].chat.completions.create.call_args.kwargs
     assert kwargs["max_completion_tokens"] == 7

@@ -671,8 +671,8 @@ def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
 def _interface_module_bindings(scope: ast.AST, file: str) -> dict[str, str]:
     """Return what a scope's imports bind to an interface module: the bound text and the module.
 
-    from fairlib.core.interfaces import llm binds llm, and
-    import fairlib.core.interfaces.llm binds its whole dotted path.
+    from fairlib.core.interfaces import tools binds tools, and
+    import fairlib.core.interfaces.tools binds its whole dotted path.
     """
     bindings: dict[str, str] = {}
     prefix = f"{INTERFACE_PACKAGE}."
@@ -1831,7 +1831,7 @@ THROUGH_INTERFACE = {
         ),
         pytest.param(
             "from .tools import SideEffect\n",
-            "fairlib/core/interfaces/llm.py",
+            "fairlib/core/interfaces/memory.py",
             id="relative sibling",
         ),
         pytest.param(

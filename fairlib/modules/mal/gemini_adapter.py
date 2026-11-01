@@ -56,7 +56,7 @@ from fairlib.core.limits import (
     optional_int,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role, Usage
+from fairlib.core.message import MediaBlock, Message, Role, Usage
 from fairlib.core.model_events import (
     ModelEvent,
     ModelFinished,
@@ -325,8 +325,11 @@ class GeminiAdapter(AbstractModelAdapter):
         system_parts: List[str] = []
         contents: List[Dict[str, Any]] = []
         for message in messages:
+            images = [
+                block.data for block in message.content if isinstance(block, MediaBlock)
+            ]
             if message.role == "system":
-                if message.images:
+                if images:
                     raise ConfigurationError(
                         f"{type(self).__name__} cannot carry images on a system "
                         "message: the API's system instruction is text only. "
@@ -335,9 +338,9 @@ class GeminiAdapter(AbstractModelAdapter):
                 system_parts.append(message.text)
                 continue
             parts: List[Dict[str, Any]] = []
-            if message.text or not message.images:
+            if message.text or not images:
                 parts.append({"text": message.text})
-            parts.extend(self._image_part(image) for image in message.images)
+            parts.extend(self._image_part(image) for image in images)
             contents.append(
                 {
                     "role": "model" if message.role == "assistant" else "user",
@@ -515,15 +518,14 @@ class GeminiAdapter(AbstractModelAdapter):
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities.
 
-        Gemini models are natively multimodal, so vision is declared and the
-        payload path carries each image format the API accepts.
+        Gemini models are natively multimodal, so input_media names each image
+        format the API accepts and the payload path carries it.
         guaranteed_concurrent_calls is None: the adapter builds its httpx clients with
         no connection cap.
         """
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
-            vision=True,
             input_media=_IMAGE_MEDIA_TYPES,
             max_context_window=1048576,
             # The API answers 400 "Penalty is not enabled for this model"

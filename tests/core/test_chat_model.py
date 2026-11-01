@@ -6,19 +6,17 @@ in this file, the way an adopter would write one.
 """
 
 import asyncio
-import contextvars
 import dataclasses
 import inspect
 import json
 import threading
 from collections.abc import AsyncIterator, Iterator, Mapping
 from types import SimpleNamespace
-from typing import Any, Callable, List, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 import pytest
 
 from fairlib import (
-    AbstractChatModel,
     AbstractModelAdapter,
     AdapterError,
     AddedNullsRemovedEvent,
@@ -45,7 +43,7 @@ from fairlib import (
     UsageDelta,
 )
 from fairlib.conformance.partners import ScriptedAdapter
-from fairlib.core import _model_gates
+from fairlib.core import _option_values
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.chat_model import checked_chat_model, checked_construction
 from fairlib.core.events import ModelInvocationOutcome, StreamSource
@@ -58,6 +56,7 @@ from fairlib.core.message import (
     ToolCallBlock,
 )
 from fairlib.core.streaming import consume_model_stream
+from tests.fake_adapter import call_blocks
 
 CONVERSATION = [Message.system("Be brief."), Message.user("Hello")]
 USAGE = Usage(prompt_tokens=3, completion_tokens=2, done_reason=DoneReason.STOP)
@@ -68,7 +67,6 @@ def _capabilities(**overrides: Any) -> ModelCapabilities:
     values: dict[str, Any] = {
         "streaming": True,
         "tool_calling": False,
-        "vision": False,
         "max_context_window": None,
         "generation_options": frozenset(),
         "tool_results": False,
@@ -215,7 +213,6 @@ class _AdoptersAdapter(AbstractModelAdapter):
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
-            vision=False,
             max_context_window=8192,
             generation_options=frozenset({"max_tokens"}),
             tool_results=False,
@@ -277,10 +274,7 @@ class TestTheAdoptersPath:
 
 
 class TestConstruction:
-    def test_it_is_a_chat_model_so_callers_keep_working(self) -> None:
-        assert isinstance(ChatModel(ScriptedAdapter(["x"])), AbstractChatModel)
-
-    @pytest.mark.parametrize("value", [object(), "adapter", None, AbstractChatModel])
+    @pytest.mark.parametrize("value", [object(), "adapter", None, ChatModel])
     def test_anything_but_an_adapter_is_refused(self, value: object) -> None:
         with pytest.raises(ConfigurationError, match="AbstractModelAdapter"):
             ChatModel(value)  # type: ignore[arg-type]
@@ -300,7 +294,7 @@ class TestConstruction:
         class _Undeclared(_Yields):
             control_token_texts = AbstractModelAdapter.control_token_texts
 
-        with pytest.raises(ConfigurationError, match="control-token"):
+        with pytest.raises(ConfigurationError, match="_Undeclared.*control-token"):
             ChatModel(_Undeclared()).control_token_texts()
         assert ChatModel(ScriptedAdapter(["x"])).control_token_texts() == frozenset()
 
@@ -363,7 +357,7 @@ class TestReplies:
         )
 
         class _Keeps(_Declared):
-            capabilities = _capabilities(vision=True)
+            capabilities = _capabilities(input_media=frozenset({"image/png"}))
 
             def __init__(self) -> None:
                 self.seen: List[object] = []
@@ -504,7 +498,6 @@ class TestThinkingAndToolCalls:
             ToolCallBlock("c2", "neg", {}),
         )
         assert reply.usage == USAGE
-        assert reply.tool_calls is not None and len(reply.tool_calls) == 2
 
     def test_the_last_chunk_carries_the_tool_calls(self) -> None:
         call = ToolCallBlock("c1", "add", {"a": 1})
@@ -517,7 +510,7 @@ class TestThinkingAndToolCalls:
             ModelFinished(Message.assistant("")),
         )
         chunks = asyncio.run(_Bound(fragments).stream())
-        assert [c.tool_calls is not None for c in chunks] == [True]
+        assert [bool(call_blocks(c)) for c in chunks] == [True]
 
     @pytest.mark.parametrize(
         ("delta", "needle"),
@@ -1322,117 +1315,14 @@ class TestBudget:
         assert budget.session_spent_usd == 5.0
 
 
-_CALLER: contextvars.ContextVar[str] = contextvars.ContextVar("caller", default="none")
+class TestAModelCallIsAsync:
+    def test_the_model_has_no_sync_entry(self) -> None:
+        for name in ("invoke", "stream"):
+            assert not hasattr(ChatModel, name)
 
-
-class TestSyncEntries:
-    def _in_a_thread(self, work: Callable[[], Any]) -> Any:
-        results: List[Any] = []
-        errors: List[BaseException] = []
-
-        def run() -> None:
-            try:
-                results.append(work())
-            except BaseException as exc:
-                errors.append(exc)
-
-        thread = threading.Thread(target=run)
-        thread.start()
-        thread.join()
-        if errors:
-            raise errors[0]
-        return results[0]
-
-    def test_invoke_from_a_plain_thread(self) -> None:
+    def test_a_plain_script_runs_the_call_itself(self) -> None:
         model = ChatModel(_hello())
-        reply = self._in_a_thread(lambda: model.invoke(CONVERSATION))
-        assert (reply.text, reply.usage) == ("Hello", USAGE)
-
-    def test_invoke_from_inside_a_running_loop(self) -> None:
-        model = ChatModel(_hello())
-
-        async def run() -> Message:
-            return model.invoke(CONVERSATION)
-
-        assert asyncio.run(run()).text == "Hello"
-
-    def test_stream_from_a_plain_thread(self) -> None:
-        model = ChatModel(_hello())
-        chunks = self._in_a_thread(lambda: list(model.stream(CONVERSATION)))
-        assert [chunk.text for chunk in chunks] == ["Hel", "lo", ""]
-        assert chunks[-1].usage == USAGE
-
-    def test_stream_from_inside_a_running_loop(self) -> None:
-        model = ChatModel(_hello())
-
-        async def run() -> List[Message]:
-            return list(model.stream(CONVERSATION))
-
-        assert "".join(c.text for c in asyncio.run(run())) == "Hello"
-
-    def test_one_instance_serves_a_thread_a_running_loop_and_a_coroutine(self) -> None:
-        adapter = ScriptedAdapter(["one", "two", "three", "four", "five"])
-        model = ChatModel(adapter)
-        seen = [self._in_a_thread(lambda: model.invoke(CONVERSATION)).text]
-
-        async def run() -> None:
-            seen.append(model.invoke(CONVERSATION).text)
-            seen.append((await model.ainvoke(CONVERSATION)).text)
-            seen.append("".join(c.text for c in model.stream(CONVERSATION)))
-
-        asyncio.run(run())
-        seen.append("".join(c.text for c in model.stream(CONVERSATION)))
-        assert seen == ["one", "two", "three", "four", "five"]
-
-    @pytest.mark.parametrize("entry", ["invoke", "stream"])
-    def test_a_failure_reaches_the_sync_caller_typed(self, entry: str) -> None:
-        model = ChatModel(_Yields(ConnectionError("down")))
-        with pytest.raises(DegradedResponse, match="down"):
-            if entry == "invoke":
-                model.invoke(CONVERSATION)
-            else:
-                list(model.stream(CONVERSATION))
-
-    def test_a_failure_after_chunks_reaches_the_sync_stream_after_them(self) -> None:
-        model = ChatModel(_Yields(TextDelta("a"), ConnectionError("down")))
-        seen = []
-        with pytest.raises(DegradedResponse):
-            for chunk in model.stream(CONVERSATION):
-                seen.append(chunk.text)
-        assert seen == ["a"]
-
-    def test_an_abandoned_sync_stream_closes_the_iterator(self) -> None:
-        adapter = _Hangs()
-        stream = ChatModel(adapter).stream(CONVERSATION)
-        assert next(stream).text == "a"
-        assert adapter.reached.wait(5)
-        stream.close()
-        assert adapter.closed.wait(5)
-
-    def test_the_call_runs_in_the_callers_context(self) -> None:
-        seen: List[str] = []
-
-        class _Reads(_Declared):
-            async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
-                seen.append(_CALLER.get())
-                yield ModelFinished(Message.assistant("x"))
-
-        model = ChatModel(_Reads())
-        token = _CALLER.set("the caller")
-        try:
-            model.invoke(CONVERSATION)
-            list(model.stream(CONVERSATION))
-        finally:
-            _CALLER.reset(token)
-        assert seen == ["the caller", "the caller"]
-
-    def test_the_sync_entries_publish_one_request_each(self) -> None:
-        adapter = ScriptedAdapter(["one", "two"])
-        bound = _Bound(adapter)
-        bound.model.invoke(CONVERSATION)
-        list(bound.model.stream(CONVERSATION))
-        assert len(bound.requests) == 2
-        assert len(bound.invocations) == 1
+        assert asyncio.run(model.ainvoke(CONVERSATION)).text == "Hello"
 
 
 class TestConcurrency:
@@ -1487,11 +1377,8 @@ class TestDeclarations:
         with pytest.raises(ConfigurationError, match="_Forged.*_Claims"):
             ChatModel(_Forged([])).get_model_capabilities()
 
-    def test_input_media_defaults_to_not_declared(self) -> None:
-        assert _capabilities().input_media is None
-
     @pytest.mark.parametrize(
-        "value", [["image/png"], "image/png", frozenset({1}), frozenset({""})]
+        "value", [None, ["image/png"], "image/png", frozenset({1}), frozenset({""})]
     )
     def test_input_media_is_a_frozenset_of_media_types(self, value: Any) -> None:
         with pytest.raises(ConfigurationError, match="input_media"):
@@ -1508,8 +1395,8 @@ class TestDeclarations:
             _capabilities(tool_results=value)
 
     def test_the_other_flags_stay_strict_bools(self) -> None:
-        with pytest.raises(ConfigurationError, match="vision"):
-            _capabilities(vision=None)
+        with pytest.raises(ConfigurationError, match="tool_calling"):
+            _capabilities(tool_calling=None)
 
     def test_a_tool_turn_is_refused_while_tool_results_is_not_yet_known(self) -> None:
         class _Unknown(_Yields):
@@ -1536,20 +1423,10 @@ class TestDeclarations:
 
     def test_the_gate_reads_input_media_first(self) -> None:
         self._image_gate("image/png", input_media=frozenset({"image/png"}))
-        self._image_gate(
-            "image/png", input_media=frozenset({"image/png"}), vision=False
-        )
         with pytest.raises(ConfigurationError, match="image/jpeg"):
-            self._image_gate(
-                "image/jpeg", input_media=frozenset({"image/png"}), vision=True
-            )
+            self._image_gate("image/jpeg", input_media=frozenset({"image/png"}))
         with pytest.raises(ConfigurationError, match="image/png"):
-            self._image_gate("image/png", input_media=frozenset(), vision=True)
-
-    def test_the_gate_falls_to_vision_when_input_media_is_none(self) -> None:
-        self._image_gate("image/png", vision=True)
-        with pytest.raises(ConfigurationError, match="vision"):
-            self._image_gate("image/png", vision=False)
+            self._image_gate("image/png", input_media=frozenset())
 
     def test_an_empty_declaration_passes_a_turn_with_no_media(self) -> None:
         class _Media(_Yields):
@@ -1799,7 +1676,6 @@ class TestScriptedAdapter:
     def test_it_declares_the_least_and_takes_a_wider_declaration(self) -> None:
         least = ScriptedAdapter(["x"]).get_model_capabilities()
         assert least.tool_calling is False
-        assert least.vision is False
         assert least.input_media == frozenset()
         assert least.generation_options == frozenset()
         assert least.tool_results is False
@@ -1885,14 +1761,14 @@ class TestRefusedWithoutTheAdapter:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         scans: List[Any] = []
-        scan = _model_gates._credential_option_path
+        scan = _option_values.credential_option_path
 
         def counted(value: Any, *args: Any, **kwargs: Any) -> Any:
             if type(value) is dict and "stop" in value:
                 scans.append(value)
             return scan(value, *args, **kwargs)
 
-        monkeypatch.setattr(_model_gates, "_credential_option_path", counted)
+        monkeypatch.setattr(_option_values, "credential_option_path", counted)
         adapter = ScriptedAdapter(
             [], capabilities=_capabilities(generation_options=frozenset({"stop"}))
         )

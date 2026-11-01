@@ -33,7 +33,6 @@ from fairlib.core.generation_options import (
     generation_options_scope,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Message, normalize_user_input
 from fairlib.core.session import JsonSessionStore
@@ -80,7 +79,7 @@ class _Pauses(AbstractAgent):
 class _CallsModel(AbstractAgent):
     """An agent with a bus and a model, one model call per run."""
 
-    def __init__(self, llm: AbstractChatModel, events: AgentEventBus) -> None:
+    def __init__(self, llm: ChatModel, events: AgentEventBus) -> None:
         self.llm = llm
         self.events = events
 

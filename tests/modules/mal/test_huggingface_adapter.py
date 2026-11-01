@@ -154,6 +154,30 @@ class TestTemplateTurns:
         assert type(result[1]["tool_calls"][0]["function"]["arguments"]) is dict
         assert result[2]["tool_call_id"] == "abc123def"
 
+    def test_a_template_reads_the_tool_turns_byte_for_byte(self):
+        turns = _template_turns(
+            [
+                Message(
+                    role="assistant",
+                    content=(
+                        TextBlock("calling"),
+                        ToolCallBlock("c1", "search", {"q": {"deep": ["x", 1]}}),
+                        ToolCallBlock("c2", "read", {}),
+                    ),
+                ),
+                Message.tool_result("c1", "found", name="search"),
+            ]
+        )
+        assert json.dumps(turns) == (
+            '[{"role": "assistant", "content": "calling", "tool_calls": ['
+            '{"id": "c1", "type": "function", "function": {"name": "search", '
+            '"arguments": {"q": {"deep": ["x", 1]}}}}, '
+            '{"id": "c2", "type": "function", "function": {"name": "read", '
+            '"arguments": {}}}]}, '
+            '{"role": "tool", "content": "found", "name": "search", '
+            '"tool_call_id": "c1"}]'
+        )
+
     def test_tool_call_id_only_emitted_on_tool_role(self):
         # tool_call_id is valid only on a role="tool" message. It must never
         # ride along on another role (an out-of-schema shape a strict
@@ -355,7 +379,7 @@ class TestFormatPrompt:
 # TestInvoke
 
 
-class TestInvoke:
+class TestAWholeReply:
     """return_full_text=False used, correct Message returned."""
 
     def test_a_typed_failure_of_a_call_is_not_its_own_cause(self):
@@ -369,7 +393,7 @@ class TestInvoke:
         assert info.value is failure
         assert info.value.__cause__ is not failure
 
-    def test_invoke_returns_message(self):
+    def test_ainvoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].return_value = [{"generated_text": "  Sure thing!  "}]
         msgs = [Message.user("help me")]
@@ -378,7 +402,7 @@ class TestInvoke:
         assert result.role == "assistant"
         assert result.text == "Sure thing!"
 
-    def test_invoke_passes_return_full_text_false(self):
+    def test_ainvoke_passes_return_full_text_false(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].return_value = [{"generated_text": "reply"}]
         _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
@@ -426,7 +450,7 @@ class TestInvoke:
         )
         assert budget == 33
 
-    def test_invoke_merges_kwargs(self):
+    def test_ainvoke_merges_kwargs(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].return_value = [{"generated_text": "reply"}]
         _bounded(
@@ -612,7 +636,7 @@ class TestConstructorValidation:
 class TestStreaming:
     """stream and astream behavior on every instance."""
 
-    def test_a_default_adapter_streams_the_reply_invoke_returns(self):
+    def test_a_default_adapter_streams_the_reply_ainvoke_returns(self):
         adapter, mocks = _make_adapter()
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
@@ -1009,7 +1033,6 @@ class TestGetModelCapabilities:
         assert caps == ModelCapabilities(
             streaming=True,
             tool_calling=False,
-            vision=False,
             input_media=frozenset(),
             max_context_window=None,
             generation_options=frozenset(
@@ -1348,18 +1371,10 @@ class TestErrorHandling:
                 HuggingFaceAdapter(verbose=False)
             assert "causal" in str(exc_info.value).lower()
 
-    # --- Runtime errors (invoke / ainvoke / stream / astream) raise a
-    # typed DegradedResponse carrying classification + recovery policy.
+    # Runtime errors from ainvoke and astream raise a typed DegradedResponse
+    # carrying the classification and the recovery policy.
 
-    def test_invoke_raises_adapter_error(self):
-        adapter, mocks = _make_adapter()
-        mocks["generator"].side_effect = RuntimeError("some inference error")
-        with pytest.raises(AdapterError) as ei:
-            _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
-        assert ei.value.provider == "huggingface"
-        assert "some inference error" in str(ei.value)
-
-    def test_invoke_oom_raises_with_helpful_message(self):
+    def test_ainvoke_oom_raises_with_helpful_message(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].side_effect = RuntimeError(
             "CUDA out of memory. Tried to allocate 512 MiB"
@@ -1546,7 +1561,7 @@ class TestErrorHandling:
     # --- ainvoke error handling ---
 
     def test_ainvoke_raises_adapter_error(self):
-        """ainvoke should propagate AdapterError raised by invoke."""
+        """ainvoke should raise a typed AdapterError for a provider failure."""
         adapter, mocks = _make_adapter()
         mocks["generator"].side_effect = RuntimeError("ainvoke failure")
         with pytest.raises(AdapterError) as ei:
@@ -2038,7 +2053,7 @@ class TestGreedyDecoding:
             pytest.skip("this transformers has no defaults-only merge")
         sent.validate(strict=True)
 
-    def test_greedy_invoke_sends_only_neutral_sampling(self):
+    def test_greedy_ainvoke_sends_only_neutral_sampling(self):
         adapter, mocks = _make_adapter(do_sample=False)
         _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
         sent = _sent_generation_options(mocks)
@@ -2129,7 +2144,7 @@ class TestGreedyDecoding:
         with pytest.raises(ConfigurationError, match="do_sample"):
             ChatModel(adapter, options={"do_sample": False})
 
-    def test_sampling_invoke_still_sends_its_sampling_options(self):
+    def test_sampling_ainvoke_still_sends_its_sampling_options(self):
         adapter, mocks = _make_adapter()
         model = ChatModel(adapter, options={"temperature": 0.3, "top_p": 0.8})
         _bounded(model.ainvoke([Message.user("hi")], top_k=7))
@@ -2678,16 +2693,16 @@ def _cleanup_tokenizer(setting):
 
 
 class TestDecodeUsesTheTokenizerCleanup:
-    """invoke, the constrained path and astream decode as the tokenizer says."""
+    """ainvoke, the constrained path and astream decode as the tokenizer says."""
 
     @pytest.mark.parametrize("setting", [False, True])
-    def test_invoke_passes_the_tokenizer_setting(self, setting):
+    def test_ainvoke_passes_the_tokenizer_setting(self, setting):
         adapter, mocks = _make_adapter(tokenizer=_cleanup_tokenizer(setting))
         _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
         _, kwargs = mocks["generator"].call_args
         assert kwargs["clean_up_tokenization_spaces"] is setting
 
-    def test_the_constrained_invoke_passes_the_tokenizer_setting(self):
+    def test_the_constrained_ainvoke_passes_the_tokenizer_setting(self):
         processors = object()
         adapter, mocks = _make_adapter(
             {"_schema_processors": lambda schema: processors},
@@ -2742,7 +2757,7 @@ class TestDecodeUsesTheTokenizerCleanup:
 
 
 # The real Qwen tokenizer sets clean_up_tokenization_spaces to False. These rows
-# read the cached tokenizer only (no download, no weights): invoke runs the real
+# read the cached tokenizer only (no download, no weights): ainvoke runs the real
 # text-generation pipeline over a one-layer model whose forward pass returns a
 # fixed completion, and the streams decode through the real streamers.
 
@@ -2813,7 +2828,7 @@ class TestQwenCodeSurvivesTheDecode:
         adapter, _ = _make_adapter(tokenizer=tokenizer)
         return adapter, tokenizer(_CODE_LINE, add_special_tokens=False)["input_ids"]
 
-    def test_invoke(self):
+    def test_ainvoke(self):
         adapter, completion_ids = self._adapter()
         adapter.generator = _fixed_completion_pipeline(
             adapter.tokenizer, completion_ids
@@ -3277,7 +3292,7 @@ def test_queued_calls_need_no_thread_of_the_default_executor(stream):
 
 
 def test_calls_from_two_threads_take_turns():
-    """Each sync call runs a loop of its own, and the model is still held by one at a time."""
+    """Each thread's call runs a loop of its own, and the model is still held by one at a time."""
     adapter, mocks = _make_adapter()
     running = []
     peak = []
@@ -3292,7 +3307,10 @@ def test_calls_from_two_threads_take_turns():
     mocks["generator"].side_effect = whole
     model = ChatModel(adapter)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        calls = [pool.submit(model.invoke, [Message.user("hi")]) for _ in range(2)]
+        calls = [
+            pool.submit(asyncio.run, model.ainvoke([Message.user("hi")]))
+            for _ in range(2)
+        ]
         assert [call.result(timeout=10).text for call in calls] == ["ok", "ok"]
     assert max(peak) == 1
 
@@ -3327,3 +3345,13 @@ def test_a_generation_reads_the_context_of_its_caller(stream):
 
     assert _bounded(run()) == "ok"
     assert seen == ["the caller"]
+
+
+def test_a_grading_tool_over_a_local_model_declares_no_network(tmp_path):
+    from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
+    from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
+
+    adapter, _ = _make_adapter()
+    tool = GradeEssayFromRubricTool(ChatModel(adapter), tmp_path)
+    assert tool.network_egress is VERIFIED_NO_AGENT_SIDE_EGRESS
+    assert tool.reaches_network is False

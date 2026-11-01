@@ -387,7 +387,6 @@ class LoadBalancerAdapter(AbstractModelAdapter):
         self._capabilities = ModelCapabilities(
             streaming=False,
             tool_calling=False,
-            vision=False,
             input_media=frozenset(),
             max_context_window=None,
             generation_options=declared,

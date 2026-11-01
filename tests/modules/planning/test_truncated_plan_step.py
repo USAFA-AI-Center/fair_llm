@@ -166,7 +166,6 @@ def test_a_cut_reply_an_adapter_reports_never_reaches_the_tool(kind, stream):
             capabilities=ModelCapabilities(
                 streaming=True,
                 tool_calling=False,
-                vision=False,
                 max_context_window=None,
                 generation_options=frozenset(GENERATION_OPTION_NAMES),
                 tool_results=False,

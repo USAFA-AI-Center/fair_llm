@@ -24,8 +24,9 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelRequestEvent
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.core.model_events import ModelFinished, RenderedPrompt
+from tests.fake_adapter import FakeAdapter
 from tests.modules.mal.adapter_access import (
     breaker_registry_of,
     use_client,
@@ -49,7 +50,7 @@ def _bounded(coroutine: Any) -> Any:
     return asyncio.run(asyncio.wait_for(coroutine, 30))
 
 
-def _bound(adapter: AbstractChatModel) -> Tuple[List[ModelRequestEvent], list]:
+def _bound(adapter: ChatModel) -> Tuple[List[ModelRequestEvent], list]:
     bus = AgentEventBus()
     requests: List[ModelRequestEvent] = []
     invocations: list = []
@@ -144,7 +145,7 @@ def _chat_posts(client) -> list:
 @contextlib.contextmanager
 def _huggingface(
     capture_rendered_prompt: bool = False,
-) -> Iterator[Tuple[AbstractChatModel, MagicMock]]:
+) -> Iterator[Tuple[ChatModel, MagicMock]]:
     pytest.importorskip("transformers")
     module = "fairlib.modules.mal.huggingface_adapter"
     with contextlib.ExitStack() as stack:
@@ -221,7 +222,7 @@ def _call_huggingface():
 
 def _call_load_balancer():
     adapter, stack = _load_balancer()
-    return adapter, adapter.invoke, stack
+    return adapter, lambda messages: asyncio.run(adapter.ainvoke(messages)), stack
 
 
 _ADAPTERS = {
@@ -407,21 +408,8 @@ class TestRenderedPrompt:
 
 
 class TestEmitRequestSafety:
-    def _scripted(self):
-        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
-
-        return ConformingFakeModel()
-
-    def test_a_role_outside_the_vocabulary_is_not_published(self, caplog):
-        model = self._scripted()
-        requests, _ = _bound(model)
-        with caplog.at_level("WARNING"):
-            model._emit_request(CONVERSATION, ("system", "model"))
-        assert requests == []
-        assert "Role vocabulary" in caplog.text
-
     def test_a_bus_that_raises_never_fails_the_call(self, caplog):
-        model = self._scripted()
+        model = ChatModel(FakeAdapter("ok"))
 
         class _Exploding(AgentEventBus):
             def emit(self, event):
@@ -444,9 +432,7 @@ def _drain_async(adapter):
 
 
 _PATHS = {
-    "invoke": lambda adapter: adapter.invoke(CONVERSATION),
     "ainvoke": lambda adapter: asyncio.run(adapter.ainvoke(CONVERSATION)),
-    "stream": lambda adapter: list(adapter.stream(CONVERSATION)),
     "astream": _drain_async,
 }
 
@@ -488,37 +474,32 @@ def test_every_ollama_call_path_publishes_exactly_one_request_event(path):
     assert requests[0].roles == ROLES
 
 
-class TestCaptureOnTheInterface:
-    def _scripted(self):
-        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+class TestCaptureOnTheModel:
+    def test_capture_is_off_by_default(self):
+        assert ChatModel(FakeAdapter("ok")).capture_rendered_prompt is False
 
-        return ConformingFakeModel()
-
-    def test_capture_is_off_on_the_interface_by_default(self):
-        assert AbstractChatModel.capture_rendered_prompt is False
-        assert self._scripted().capture_rendered_prompt is False
-
-    def test_rendered_text_passed_without_the_flag_publishes_none(self):
-        model = self._scripted()
+    def test_a_rendered_prompt_is_published_once_the_flag_is_set(self):
+        rendered = (
+            RenderedPrompt("the prompt"),
+            ModelFinished(Message.assistant("ok")),
+        )
+        model = ChatModel(FakeAdapter(rendered), capture_rendered_prompt=True)
         requests, _ = _bound(model)
-        model._emit_request(CONVERSATION, ROLES, "tool output and user data")
+        asyncio.run(asyncio.wait_for(model.ainvoke(CONVERSATION), 5))
+        assert requests[0].rendered == "the prompt"
+
+    def test_without_the_flag_a_call_publishes_none(self):
+        model = ChatModel(FakeAdapter("ok"))
+        requests, _ = _bound(model)
+        asyncio.run(asyncio.wait_for(model.ainvoke(CONVERSATION), 5))
         assert len(requests) == 1
         assert requests[0].rendered is None
 
-    def test_rendered_text_is_published_once_the_flag_is_set(self):
-        model = self._scripted()
-        model.capture_rendered_prompt = True
-        requests, _ = _bound(model)
-        model._emit_request(CONVERSATION, ROLES, "the prompt")
-        assert requests[0].rendered == "the prompt"
-
     def test_the_describe_config_export_names_the_flag_only_when_on(self):
-        model = self._scripted()
-        assert model._capture_rendered_prompt_kwargs() == {}
-        model.capture_rendered_prompt = True
-        assert model._capture_rendered_prompt_kwargs() == {
-            "capture_rendered_prompt": True
-        }
+        kwargs = ChatModel(FakeAdapter("ok")).describe_config().adapter_kwargs
+        assert "capture_rendered_prompt" not in kwargs
+        model = ChatModel(FakeAdapter("ok"), capture_rendered_prompt=True)
+        assert model.describe_config().adapter_kwargs["capture_rendered_prompt"] is True
 
     def test_both_local_adapters_export_the_flag_when_on(self):
         adapter, _ = _ollama(capture_rendered_prompt=True)

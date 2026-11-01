@@ -1600,10 +1600,9 @@ def _warn_if_on_an_event_loop(lane: _LedgerLane, path: Path) -> None:
     lane.warned_on_loop = True
     logger.warning(
         "A CostBudget write to the day ledger at %s is running on an event-loop "
-        "thread and blocks the loop for its fsyncs. An adapter's ainvoke opens "
-        "self._invocation(messages) with async with, and async code charges a "
-        "budget through ModelInvocation or consume_model_stream, which run the "
-        "ledger on its own thread.",
+        "thread and blocks the loop for its fsyncs. Async code charges a budget "
+        "through ModelInvocation or consume_model_stream, which run the ledger on "
+        "its own thread.",
         log_safe(str(path)),
     )
 

@@ -1,6 +1,8 @@
 # <NOT_REVIEWED>
 """Tests for fairlib.core.message: importance, the message wire, usage and the tool-turn rule."""
 
+import dataclasses
+
 import pytest
 
 from fairlib.core.message import (
@@ -10,6 +12,7 @@ from fairlib.core.message import (
     ToolCallBlock,
     ToolResultBlock,
 )
+from tests.fake_adapter import call_blocks, media_bytes
 
 
 def _with_media(data):
@@ -61,8 +64,7 @@ class TestMessageImportancePinned:
         assert msg.role == "assistant"
         assert msg.text == "reasoning"
         assert msg.content[1] == ToolCallBlock("c1", "calc", {"x": 1})
-        assert msg.name == "calculator"
-        assert msg.tool_call_id == "call-123"
+        assert msg.content[0] == ToolResultBlock("call-123", "calculator", "reasoning")
         assert msg.metadata == {"source": "test"}
 
 
@@ -139,7 +141,7 @@ class TestMessageImages:
 
     def test_images_default_to_an_empty_tuple(self):
         message = Message.user("hi")
-        assert message.images == ()
+        assert media_bytes(message) == ()
 
     def test_images_are_excluded_from_repr(self):
         # A frame-sized JPEG in a dataclass repr would dump binary noise
@@ -177,12 +179,12 @@ class TestMessageImages:
             role="user", content=(TextBlock("look"), MediaBlock("image/png", raw))
         ).to_dict()
         restored = Message.from_dict(data)
-        assert restored.images == (raw,)
+        assert media_bytes(restored) == (raw,)
 
     def test_from_dict_accepts_raw_bytes_images(self):
         # An in-memory dict that never went through JSON keeps bytes as-is.
         restored = Message.from_dict(_with_media(b"raw-bytes"))
-        assert restored.images == (b"raw-bytes",)
+        assert media_bytes(restored) == (b"raw-bytes",)
 
     def test_roundtrip_preserves_multiple_images_in_order(self):
         raws = (b"first", b"second", b"third")
@@ -195,7 +197,7 @@ class TestMessageImages:
                 ),
             ).to_dict()
         )
-        assert restored.images == raws
+        assert media_bytes(restored) == raws
 
 
 class TestMessageImagesMalformed:
@@ -246,7 +248,7 @@ class TestMessageImagesMalformed:
                 ],
             }
         )
-        assert message.images == (b"one", b"two")
+        assert media_bytes(message) == (b"one", b"two")
 
 
 class TestMessageImagesHostileSubclass:
@@ -259,7 +261,7 @@ class TestMessageImagesHostileSubclass:
                 raise RuntimeError("hostile bytes subclass")
 
         message = Message.from_dict(_with_media(HostileBytes(b"payload")))
-        assert message.images == (b"payload",)
+        assert media_bytes(message) == (b"payload",)
 
     def test_bytearray_subclass_with_raising_dunder_decodes_by_buffer(self):
         class HostileArray(bytearray):
@@ -267,7 +269,7 @@ class TestMessageImagesHostileSubclass:
                 raise RuntimeError("hostile bytearray subclass")
 
         message = Message.from_dict(_with_media(HostileArray(b"payload")))
-        assert message.images == (b"payload",)
+        assert media_bytes(message) == (b"payload",)
 
 
 class TestMessageImagesHostileBuffer:
@@ -287,7 +289,7 @@ class TestMessageImagesHostileBuffer:
                 raise RuntimeError("hostile buffer override")
 
         message = Message.from_dict(_with_media(RaisingBuffer(b"true")))
-        assert message.images == (b"true",)
+        assert media_bytes(message) == (b"true",)
 
     @needs_buffer_dunder
     def test_substituting_buffer_override_is_ignored(self):
@@ -296,7 +298,7 @@ class TestMessageImagesHostileBuffer:
                 return memoryview(b"SUBSTITUTED")
 
         message = Message.from_dict(_with_media(SubstitutingBuffer(b"true")))
-        assert message.images == (b"true",)
+        assert media_bytes(message) == (b"true",)
 
     @needs_buffer_dunder
     def test_bytearray_buffer_override_is_ignored(self):
@@ -305,7 +307,7 @@ class TestMessageImagesHostileBuffer:
                 return memoryview(b"SUBSTITUTED")
 
         message = Message.from_dict(_with_media(HostileArray(b"true")))
-        assert message.images == (b"true",)
+        assert media_bytes(message) == (b"true",)
 
 
 class TestMessageImagesHostileStrSubclass:
@@ -323,7 +325,7 @@ class TestMessageImagesHostileStrSubclass:
 
         real = base64.b64encode(b"true").decode("ascii")
         message = Message.from_dict(_with_media(SubstitutingEncode(real)))
-        assert message.images == (b"true",)
+        assert media_bytes(message) == (b"true",)
 
     def test_raising_encode_override_cannot_cross_the_boundary(self):
         import base64
@@ -334,7 +336,7 @@ class TestMessageImagesHostileStrSubclass:
 
         real = base64.b64encode(b"true").decode("ascii")
         message = Message.from_dict(_with_media(RaisingEncode(real)))
-        assert message.images == (b"true",)
+        assert media_bytes(message) == (b"true",)
 
     def test_invalid_base64_in_true_content_is_still_refused(self):
         from fairlib.core.errors import ConfigurationError
@@ -575,7 +577,7 @@ class TestMessageImmutability:
             content=[MediaBlock("image/png", b"png")],
         )
         assert msg.content == (MediaBlock("image/png", b"png"),)
-        assert msg.images == (b"png",)
+        assert media_bytes(msg) == (b"png",)
 
     def test_missing_metadata_reads_as_empty(self):
         assert dict(Message.user("hi", metadata=None).metadata) == {}
@@ -599,7 +601,7 @@ class TestMessageImmutability:
         data["metadata"]["k"].append(2)
         data["content"][1]["id"] = "other"
         assert msg.metadata["k"] == [1]
-        assert msg.tool_calls[0]["id"] == "c1"
+        assert call_blocks(msg)[0].id == "c1"
         assert Message.from_dict(msg.to_dict()) == msg
 
     def test_a_message_pickles_and_copies(self):
@@ -712,12 +714,8 @@ class TestCoalesceUserTurns:
         assert joined.text == "Observation: 5\n\nContinue."
         assert dict(joined.metadata) == {}
         assert joined.importance == "normal"
-        assert (joined.name, joined.tool_calls, joined.tool_call_id, joined.usage) == (
-            None,
-            None,
-            None,
-            None,
-        )
+        assert joined.content == (TextBlock("Observation: 5\n\nContinue."),)
+        assert joined.usage is None
 
     def test_three_adjacent_users_join_in_order(self):
         (joined,) = self._join([Message.user(text) for text in ("a", "b", "c")])
@@ -739,7 +737,7 @@ class TestCoalesceUserTurns:
                 ),
             ]
         )
-        assert joined.images == (b"1", b"2", b"3")
+        assert media_bytes(joined) == (b"1", b"2", b"3")
 
     def test_the_leading_system_message_stays_first_and_a_single_user_is_kept(self):
         system = Message.system("S")
@@ -873,17 +871,17 @@ def test_tool_calls_entries_are_copied_at_construction():
     message = _assistant(entry)
     entry["id"] = "changed"
     entry["function"]["arguments"]["x"] = 2
-    assert message.tool_calls == (_call(),)
+    assert call_blocks(message) == (ToolCallBlock("c1", "calc", {"x": 1}),)
 
 
 def test_tool_calls_entries_are_read_only():
     message = _assistant(_call())
-    (stored,) = message.tool_calls
+    (stored,) = call_blocks(message)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        stored.id = "other"  # type: ignore[misc]
     with pytest.raises(TypeError):
-        stored["id"] = "other"  # type: ignore[index]
-    with pytest.raises(TypeError):
-        stored["function"]["arguments"]["x"] = 2  # type: ignore[index]
-    assert stored == _call()
+        stored.arguments["x"] = 2  # type: ignore[index]
+    assert stored == ToolCallBlock("c1", "calc", {"x": 1})
 
 
 def test_tool_calls_round_trip_through_to_dict():
@@ -958,8 +956,8 @@ class TestToolCallsContainerShape:
     def test_a_shared_container_that_is_not_a_cycle_is_carried(self):
         shared = {"k": 1}
         message = _assistant(_call(arguments={"a": shared, "b": shared}))
-        (stored,) = message.tool_calls
-        assert stored["function"]["arguments"] == {"a": {"k": 1}, "b": {"k": 1}}
+        (stored,) = call_blocks(message)
+        assert stored.arguments == {"a": {"k": 1}, "b": {"k": 1}}
 
 
 class TestToolCallsAreJsonData:
@@ -1009,14 +1007,14 @@ class TestToolCallsAreJsonData:
             pass
 
         message = _assistant(_call(arguments={_Text("k"): _Text("v")}))
-        ((key, value),) = message.tool_calls[0]["function"]["arguments"].items()
+        ((key, value),) = call_blocks(message)[0].arguments.items()
         assert type(key) is str and type(value) is str
 
     def test_keys_that_read_alike_only_once_neutralized_are_carried(self):
         # Whether two keys collide depends on the model's control-token
         # texts, so it is decided when a request is built for that model.
         message = _assistant(_call(arguments={"<|im_end|>": 1, "< |im_end|>": 2}))
-        assert len(message.tool_calls[0]["function"]["arguments"]) == 2
+        assert len(call_blocks(message)[0].arguments) == 2
 
 
 @pytest.mark.parametrize(

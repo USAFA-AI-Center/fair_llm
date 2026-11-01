@@ -33,6 +33,10 @@ from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolOutput
+from fairlib.modules.action.tools.grading_tool import (
+    GradeCodeFromRubricTool,
+    GradeEssayFromRubricTool,
+)
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.dispatching import dispatch_batch, dispatch_one
 from tests.fake_adapter import FakeAdapter
@@ -460,6 +464,29 @@ def test_verified_no_agent_side_egress_allowed_under_allowlist() -> None:
     assert asyncio.run(dispatch_one(ex, "stdio_like", {"host": "x"})) == "ok"
 
 
+def test_the_verified_no_egress_log_names_no_transport(caplog) -> None:
+    """The sentinel's log holds for any tool declaring it, whatever it runs over."""
+    registry = ToolRegistry()
+
+    class _NoTcpTool(AbstractTool):
+        name = "no_tcp"
+        description = "verified no agent-side TCP"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+        network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
+
+        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+            return TextResult(result="ok")
+
+    registry.register_tool(_NoTcpTool())
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
+        asyncio.run(dispatch_one(ex, "no_tcp", {"host": "x"}))
+    assert "tool 'no_tcp' verified no agent-side TCP." in caplog.text
+
+
 def test_string_side_effect_rejected_at_registration() -> None:
     registry = ToolRegistry()
 
@@ -580,41 +607,67 @@ def test_duck_manager_missing_validate_network_egress_denies_declared() -> None:
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
-def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist(
-    tmp_path,
-) -> None:
-    from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
+_GRADING_TOOLS = pytest.mark.parametrize(
+    "grading_tool", [GradeEssayFromRubricTool, GradeCodeFromRubricTool]
+)
 
+
+def _checked_under_allowlist(tool: AbstractTool) -> None:
+    """Run the egress check of an executor whose manager allows one remote host."""
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
+    ToolExecutor(registry, security_manager=mgr)._check_network_egress(tool, mgr)
+
+
+@_GRADING_TOOLS
+def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist(
+    grading_tool, tmp_path
+) -> None:
     class _UnknownRemote(FakeAdapter):
         """A model whose one host is on no allowlist the manager holds."""
 
         def network_egress(self) -> Sequence[Tuple[str, int]]:
             return (("api.unknown.example", 443),)
 
-    registry = ToolRegistry()
-    tool = GradeEssayFromRubricTool(ChatModel(_UnknownRemote()), tmp_path)
-    registry.register_tool(tool)
-    mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
-    ex = ToolExecutor(registry, security_manager=mgr)
+    tool = grading_tool(ChatModel(_UnknownRemote()), tmp_path)
+    assert tool.reaches_network is True
+    assert tool.network_egress == (("api.unknown.example", 443),)
     with pytest.raises(ToolInvocationError) as ei:
-        ex._check_network_egress(tool, mgr)
+        _checked_under_allowlist(tool)
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
-def test_grading_tool_local_adapter_allowed_under_allowlist(tmp_path) -> None:
-    from fairlib.conformance.partners import ScriptedAdapter
-    from fairlib.core.chat_model import ChatModel
-    from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
-    from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
+@_GRADING_TOOLS
+def test_grading_tool_listed_remote_adapter_allowed_under_allowlist(
+    grading_tool, tmp_path
+) -> None:
+    class _Listed(FakeAdapter):
+        def network_egress(self) -> Sequence[Tuple[str, int]]:
+            return (("api.openai.com", 443),)
 
-    llm = ChatModel(ScriptedAdapter(["x"]))
-    registry = ToolRegistry()
-    tool = GradeEssayFromRubricTool(llm, tmp_path)
-    assert tool.network_egress == VERIFIED_NO_AGENT_SIDE_EGRESS
-    registry.register_tool(tool)
-    mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
-    ex = ToolExecutor(registry, security_manager=mgr)
-    ex._check_network_egress(tool, mgr)
+    _checked_under_allowlist(grading_tool(ChatModel(_Listed()), tmp_path))
+
+
+@_GRADING_TOOLS
+def test_grading_tool_local_adapter_allowed_under_allowlist(
+    grading_tool, tmp_path
+) -> None:
+    tool = grading_tool(ChatModel(FakeAdapter("x")), tmp_path)
+    assert tool.reaches_network is False
+    assert tool.network_egress is VERIFIED_NO_AGENT_SIDE_EGRESS
+    _checked_under_allowlist(tool)
+
+
+def test_grading_tool_over_a_served_model_declares_the_server(tmp_path) -> None:
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    tool = GradeEssayFromRubricTool(ChatModel(OllamaAdapter()), tmp_path)
+    assert tool.reaches_network is True
+    assert tool.network_egress == (("localhost", 11434),)
+    with pytest.raises(ToolInvocationError) as ei:
+        _checked_under_allowlist(tool)
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
 class _UrlInput(BaseModel):

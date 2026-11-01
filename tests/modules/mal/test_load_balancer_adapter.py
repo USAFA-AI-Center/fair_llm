@@ -29,6 +29,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.model_events import ModelRequest
 from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+from tests.fake_adapter import collected
 from tests.modules.mal.adapter_access import adapter_of
 from tests.modules.mal.lb_transport import json_response, patched_transport
 
@@ -135,8 +136,8 @@ class TestConstructor:
                 LoadBalancerAdapter("10.0.0.1", "m"),
                 options={"temperature": 0.3, "max_tokens": 128},
             )
-            model.invoke([Message.user("hi")])
-            model.invoke([Message.user("hi")], max_tokens=9)
+            asyncio.run(model.ainvoke([Message.user("hi")]))
+            asyncio.run(model.ainvoke([Message.user("hi")], max_tokens=9))
             first, second = (
                 call.kwargs["json"] for call in transport.post.call_args_list
             )
@@ -199,7 +200,7 @@ class TestConstructor:
         self, adapter_and_mocks
     ):
         adapter, transport = adapter_and_mocks
-        adapter.invoke([Message.user("hi")])
+        asyncio.run(adapter.ainvoke([Message.user("hi")]))
         body = _posted_body(transport)
         assert (body["temperature"], body["max_tokens"]) == (0.7, 512)
 
@@ -219,8 +220,8 @@ class TestSettle:
     ):
         adapter, transport = adapter_and_mocks
         assert transport.get.call_count == 0
-        adapter.invoke([Message.user("hi")])
-        adapter.invoke([Message.user("hi")])
+        asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert transport.get.call_count == 1
         assert transport.get.call_args.args[0].endswith("/supported_models")
         assert transport.post.call_count == 2
@@ -233,14 +234,14 @@ class TestSettle:
             transport.post.return_value = _success_response()
             model = ChatModel(LoadBalancerAdapter("10.0.0.1", "unsupported-model"))
             with pytest.raises(AdapterError, match="not in the supported") as caught:
-                model.invoke([Message.user("hi")])
+                asyncio.run(model.ainvoke([Message.user("hi")]))
             assert caught.value.provider == "load_balancer"
             assert not transport.post.called
             # The manager comes to serve it, and the next call reads again.
             transport.get.return_value = json_response(
                 {"supported_models": ["unsupported-model"]}
             )
-            assert model.invoke([Message.user("hi")]).text == "reply"
+            assert asyncio.run(model.ainvoke([Message.user("hi")])).text == "reply"
             assert transport.get.call_count == 2
 
     def test_a_manager_that_cannot_be_reached_is_typed_and_not_kept(self):
@@ -249,13 +250,13 @@ class TestSettle:
             transport.post.return_value = _success_response()
             model = ChatModel(LoadBalancerAdapter("10.0.0.1", "m"))
             with pytest.raises(DegradedResponse) as caught:
-                model.invoke([Message.user("hi")])
+                asyncio.run(model.ainvoke([Message.user("hi")]))
             assert caught.value.kind is DegradedResponse.Kind.CONNECTION
             assert caught.value.provider == "load_balancer"
             assert not transport.post.called
             transport.get.side_effect = None
             transport.get.return_value = json_response({"supported_models": ["m"]})
-            assert model.invoke([Message.user("hi")]).text == "reply"
+            assert asyncio.run(model.ainvoke([Message.user("hi")])).text == "reply"
             assert transport.get.call_count == 2
 
     def test_the_read_runs_under_the_call_deadline(self):
@@ -277,9 +278,9 @@ class TestSettle:
             raw = LoadBalancerAdapter("10.0.0.1", "m")
             model = ChatModel(raw)
             with pytest.raises(DegradedResponse):
-                model.invoke([Message.user("hi")])
+                asyncio.run(model.ainvoke([Message.user("hi")]))
             with pytest.raises(DegradedResponse) as caught:
-                model.invoke([Message.user("hi")])
+                asyncio.run(model.ainvoke([Message.user("hi")]))
             assert caught.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN
             transport.get.return_value = json_response({"nodes": 3})
             health = asyncio.run(asyncio.wait_for(raw.get_health_status(), 5))
@@ -309,7 +310,7 @@ class TestPreparedMessages:
                 Message.tool_result(tool_call_id, "result"),
             ]
             with pytest.raises(ConfigurationError, match="tool_results"):
-                adapter.invoke(msgs)
+                asyncio.run(adapter.ainvoke(msgs))
 
     def test_a_late_system_message_is_refused_naming_the_adapter(
         self, adapter_and_mocks
@@ -323,16 +324,18 @@ class TestPreparedMessages:
         with pytest.raises(
             ConfigurationError, match="LoadBalancerAdapter refused message 2"
         ):
-            adapter.invoke(msgs)
+            asyncio.run(adapter.ainvoke(msgs))
 
     def test_load_balancer_carries_a_leading_system_run(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
-        adapter.invoke(
-            [
-                Message.system("Sys-A"),
-                Message.system("Sys-B"),
-                Message.user("U"),
-            ]
+        asyncio.run(
+            adapter.ainvoke(
+                [
+                    Message.system("Sys-A"),
+                    Message.system("Sys-B"),
+                    Message.user("U"),
+                ]
+            )
         )
         roles = [m["role"] for m in _posted_body(transport)["messages"]]
         assert roles == ["system", "system", "user"]
@@ -347,17 +350,17 @@ class TestPreparedMessages:
 # TestInvoke
 
 
-class TestInvoke:
-    def test_invoke_returns_message(self, adapter_and_mocks):
+class TestAWholeReply:
+    def test_ainvoke_returns_message(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response("Hello from LB!")
 
-        result = adapter.invoke([Message.user("hi")])
+        result = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert isinstance(result, Message)
         assert result.role == "assistant"
         assert result.text == "Hello from LB!"
 
-    def test_invoke_empty_choices_raises(self, adapter_and_mocks):
+    def test_ainvoke_empty_choices_raises(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
         resp = MagicMock()
         resp.json.return_value = {"choices": []}
@@ -366,7 +369,7 @@ class TestInvoke:
         transport.post.return_value = resp
 
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.provider == "load_balancer"
         assert "no choices" in str(ei.value).lower()
         assert ei.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
@@ -375,15 +378,17 @@ class TestInvoke:
         expected = DegradedResponse._POLICY[DegradedResponse.Kind.MALFORMED_RESPONSE]
         assert (ei.value.retryable, ei.value.should_compress) == expected
 
-    def test_invoke_posts_correct_payload(self, adapter_and_mocks):
+    def test_ainvoke_posts_correct_payload(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response()
 
-        adapter.invoke(
-            [
-                Message.system("sys"),
-                Message.user("hi"),
-            ]
+        asyncio.run(
+            adapter.ainvoke(
+                [
+                    Message.system("sys"),
+                    Message.user("hi"),
+                ]
+            )
         )
         call_args = transport.post.call_args
         payload = call_args.kwargs["json"]
@@ -399,7 +404,9 @@ class TestInvoke:
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response()
         with pytest.raises(ConfigurationError, match="does not accept the option"):
-            adapter.invoke([Message.user("hi")], model="other-model", max_tokens=9)
+            asyncio.run(
+                adapter.ainvoke([Message.user("hi")], model="other-model", max_tokens=9)
+            )
         assert not transport.post.called
 
     def test_a_model_key_whose_equality_lies_is_still_kept_off_the_payload(
@@ -417,9 +424,11 @@ class TestInvoke:
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response()
         with pytest.raises(ConfigurationError, match="'model'"):
-            adapter.invoke(
-                [Message.user("hi")],
-                **{_DeniesEquality("model"): "other-model"},
+            asyncio.run(
+                adapter.ainvoke(
+                    [Message.user("hi")],
+                    **{_DeniesEquality("model"): "other-model"},
+                )
             )
         assert not transport.post.called
 
@@ -445,7 +454,7 @@ class TestStream:
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response("full response")
 
-        text, closing = list(adapter.stream([Message.user("hi")]))
+        text, closing = collected(adapter.astream([Message.user("hi")]))
         assert text.text == "full response"
         assert closing.text == ""
         assert closing.usage.done_reason is DoneReason.OTHER
@@ -483,7 +492,7 @@ class TestGetModelCapabilities:
         caps = adapter.get_model_capabilities()
         assert caps.streaming is False
         assert caps.tool_calling is False
-        assert caps.vision is False
+        assert caps.input_media == frozenset()
         assert caps.max_context_window is None
         assert adapter.describe_config().model_name == (
             "mistralai/Mistral-7B-Instruct-v0.3"
@@ -514,7 +523,7 @@ class TestOneRequest:
         ]
 
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
         assert transport.post.call_count == 1
 
@@ -536,7 +545,7 @@ class TestOneRequest:
         adapter, transport = adapter_and_mocks
         transport.post.side_effect = [_busy(headers={"Retry-After": header})]
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.retry_after == stated
         assert transport.post.call_count == 1
 
@@ -553,7 +562,7 @@ class TestOneRequest:
         mock_503.headers = {}
         transport.post.side_effect = [mock_503]
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert len(ei.value.raw_output) <= RAW_OUTPUT_CHARS
         assert len(str(ei.value)) < 2 * RAW_OUTPUT_CHARS
 
@@ -562,7 +571,7 @@ class TestOneRequest:
         refused.json.return_value = {"error": {"detail": huge}}
         transport.post.side_effect = [refused]
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert len(str(ei.value)) < 2 * RAW_OUTPUT_CHARS
         assert ei.value.raw_output is not None
         assert len(ei.value.raw_output) <= RAW_OUTPUT_CHARS
@@ -575,7 +584,7 @@ class TestOneRequest:
         transport.post.return_value = mock_400
 
         with pytest.raises(DegradedResponse):
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
 
         assert transport.post.call_count == 1
 
@@ -584,7 +593,7 @@ class TestOneRequest:
         transport.post.side_effect = [_busy()]
 
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.provider == "load_balancer"
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.retryable is True
@@ -603,15 +612,14 @@ class TestOneRequest:
         transport.post.side_effect = [mock_503]
 
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.retryable is True
         assert ei.value.status_code == 503
         assert ei.value.retry_after == 7.0
 
-    @pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
     def test_503_with_a_deeply_nested_json_body_is_still_server_error(
-        self, adapter_and_mocks, entry
+        self, adapter_and_mocks
     ):
         # A body nested deeper than the JSON parser recurses raises a
         # RecursionError, which must not cross the MAL untyped.
@@ -626,10 +634,7 @@ class TestOneRequest:
 
         with pytest.raises(DegradedResponse) as ei:
             messages = [Message.user("hi")]
-            if entry == "invoke":
-                adapter.invoke(messages)
-            else:
-                asyncio.run(adapter.ainvoke(messages))
+            asyncio.run(adapter.ainvoke(messages))
         assert type(ei.value) is DegradedResponse
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.status_code == 503
@@ -644,7 +649,7 @@ class TestOneRequest:
         transport.post.side_effect = [mock_429]
 
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.kind is DegradedResponse.Kind.RATE_LIMIT
         assert ei.value.retryable is True
         assert ei.value.status_code == 429
@@ -725,7 +730,7 @@ class TestMalformedManagerBodies:
         resp.json.return_value = 42
         transport.post.return_value = resp
         with pytest.raises(DegradedResponse) as info:
-            adapter.invoke([Message.user("hi")])
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
     def test_supported_models_entry_that_is_not_a_list(self, adapter_and_mocks):
@@ -741,13 +746,15 @@ def test_images_are_refused_on_the_typed_channel(adapter_and_mocks):
     # carrying images is refused rather than silently flattened to text.
     adapter, _ = adapter_and_mocks
     with pytest.raises(ConfigurationError, match="input_media does not declare"):
-        adapter.invoke(
-            [
-                Message(
-                    role="user",
-                    content=(TextBlock("look"), MediaBlock("image/png", b"img")),
-                )
-            ]
+        asyncio.run(
+            adapter.ainvoke(
+                [
+                    Message(
+                        role="user",
+                        content=(TextBlock("look"), MediaBlock("image/png", b"img")),
+                    )
+                ]
+            )
         )
 
 
@@ -818,7 +825,7 @@ def test_the_load_balancer_declares_no_provider_names(adapter_and_mocks):
     adapter, transport = adapter_and_mocks
     assert type(adapter_of(adapter)).provider_option_names == frozenset()
     with pytest.raises(ConfigurationError, match="does not accept") as caught:
-        adapter.invoke([Message.user("hi")], best_of="value-q7")
+        asyncio.run(adapter.ainvoke([Message.user("hi")], best_of="value-q7"))
     assert "value-q7" not in str(caught.value)
     assert not transport.post.called
 
@@ -829,7 +836,7 @@ class TestReplyReading:
     ):
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response("hello")
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.usage.done_reason is DoneReason.OTHER
 
     def test_a_reply_cut_at_the_output_limit_states_length(self, adapter_and_mocks):
@@ -837,7 +844,7 @@ class TestReplyReading:
         transport.post.return_value = json_response(
             {"choices": [{"message": {"content": "cu"}, "finish_reason": "length"}]}
         )
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.text == "cu"
         assert reply.usage.done_reason is DoneReason.LENGTH
 
@@ -860,7 +867,9 @@ class TestReplyReading:
                 )
             )
             model.bind_event_bus(bus)
-            reply = model.invoke([Message.user("hi")], response_schema=schema)
+            reply = asyncio.run(
+                model.ainvoke([Message.user("hi")], response_schema=schema)
+            )
             body = _posted_body(transport)
         assert json.loads(reply.text) == {"a": "x"}
         assert body["response_format"]["type"] == "json_schema"

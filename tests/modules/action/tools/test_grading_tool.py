@@ -3,7 +3,7 @@
 """Tests for the rubric-aligner grading tools.
 
 Locks the MAL boundary contract: the tools hand Message objects to
-AbstractChatModel.ainvoke (never raw role/content dicts) and wrap the
+ChatModel.ainvoke (never raw role/content dicts) and wrap the
 validated grade in a GradeResult.
 """
 
@@ -20,6 +20,7 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import AdapterError, ConfigurationError, ToolInvocationError
 from fairlib.core.limits import exception_text
 from fairlib.core.message import Message
+from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.modules.action.tools.grading_tool import (
     GradeCodeFromRubricTool,
     GradeCodeInput,
@@ -575,7 +576,7 @@ def test_the_tools_declare_their_root_and_its_read_grant(case, tool_cls, tool_in
     assert tool.path_grants == PathGrants(read=(str(case.resolve()),))
     assert tool.side_effect is SideEffect.EXTERNAL
     assert tool.required_capability is None
-    assert tool.reaches_network is True
+    assert tool.reaches_network is False
     assert tool.output_schema.__name__ == "GradeResult"
     assert not hasattr(tool, "wall_seconds")
 
@@ -749,3 +750,52 @@ def test_the_old_text_inputs_are_gone():
         "static_analysis_file",
         "logic_review_file",
     }
+
+
+class _Stating(FakeAdapter):
+    """A fake that states a transport target of its own."""
+
+    def __init__(self, egress: object) -> None:
+        super().__init__("x")
+        self._egress = egress
+
+    def network_egress(self):  # type: ignore[no-untyped-def]
+        return self._egress
+
+
+def test_a_tool_over_a_remote_model_declares_what_the_model_states(case):
+    tool = GradeEssayFromRubricTool(
+        ChatModel(_Stating((("api.example.com", 443),))), case
+    )
+    assert tool.network_egress == (("api.example.com", 443),)
+    assert tool.reaches_network is True
+
+
+def test_a_tool_over_a_model_stating_no_target_reaches_no_network(case):
+    tool = GradeEssayFromRubricTool(ChatModel(_Stating(())), case)
+    assert tool.network_egress is VERIFIED_NO_AGENT_SIDE_EGRESS
+    assert tool.reaches_network is False
+
+
+def test_a_subclass_of_chat_model_answers_from_its_adapter_too(case):
+    class _Subclass(ChatModel):
+        pass
+
+    remote = GradeEssayFromRubricTool(
+        _Subclass(_Stating((("api.example.com", 443),))), case
+    )
+    assert remote.network_egress == (("api.example.com", 443),)
+    local = GradeEssayFromRubricTool(_Subclass(_Stating(())), case)
+    assert local.network_egress is VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
+def test_a_malformed_statement_of_egress_refuses_the_tool(case):
+    with pytest.raises(ConfigurationError, match="_Stating"):
+        GradeEssayFromRubricTool(ChatModel(_Stating("api.example.com")), case)
+
+
+def test_the_tools_take_no_egress_keyword(case):
+    with pytest.raises(TypeError):
+        GradeEssayFromRubricTool(  # type: ignore[call-arg]
+            ChatModel(_Stating(())), case, network_egress=()
+        )

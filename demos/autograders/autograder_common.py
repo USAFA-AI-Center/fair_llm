@@ -25,10 +25,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from fairlib import (
-    AbstractChatModel,
     AbstractSecurityManager,
     AbstractTool,
     AgentEventBus,
+    ChatModel,
     FinalGrade,
     GradeResult,
     LoopGuardTrippedEvent,
@@ -47,7 +47,7 @@ from fairlib import (
 
 
 def create_agent(
-    llm: AbstractChatModel,
+    llm: ChatModel,
     role_description: str,
     tools: List[AbstractTool],
     events: AgentEventBus,

@@ -8,9 +8,9 @@ Overview:
     built with vision=False, which refuses the image with a typed error.
 
 Teaches:
-    - Message images: raw image bytes carried on the message
-    - get_model_capabilities().vision: the flag code checks, never the adapter class
-    - ConfigurationError: raised when an image goes to a model without vision
+    - Message media blocks: an image carried on the message as a MediaBlock
+    - get_model_capabilities().input_media: the media types a model declares
+    - ConfigurationError: raised when a message carries media input_media does not name
 
 You will see:
     The model's two answers and the typed refusal from the text-only adapter.
@@ -24,11 +24,11 @@ Run:
     python demos/models/demo_vision_message.py
 """
 
+import asyncio
 import base64
 import os
 
 from fairlib import (
-    AbstractChatModel,
     ChatModel,
     ConfigurationError,
     MediaBlock,
@@ -69,9 +69,9 @@ SAMPLE_JPEG = base64.b64decode(
 )
 
 
-def ask(model: AbstractChatModel, question: str) -> str:
+async def ask(model: ChatModel, question: str) -> str:
     """Send the sample image with a question and return the reply text."""
-    reply = model.invoke(
+    reply = await model.ainvoke(
         [
             Message(
                 role="user",
@@ -82,33 +82,33 @@ def ask(model: AbstractChatModel, question: str) -> str:
     return reply.text
 
 
-def main() -> None:
+async def main() -> None:
     print(f"Model: {MODEL_NAME} via Ollama\n")
 
     vision = ChatModel(OllamaAdapter(model_name=MODEL_NAME, vision=True))
     print("We hand the model a small image as raw bytes on the Message and")
     print("just ask about it. The calling code never builds a provider")
-    print("payload, and get_model_capabilities() reports vision =", end=" ")
-    print(f"{vision.get_model_capabilities().vision}.\n")
+    print("payload, and get_model_capabilities() reports input_media =", end=" ")
+    print(f"{sorted(vision.get_model_capabilities().input_media)}.\n")
 
     first = "Describe this image in one short sentence."
     print(f"  you   > {first}")
-    print(f"  model > {ask(vision, first)}\n")
+    print(f"  model > {await ask(vision, first)}\n")
 
     second = (
         "Answer in one short phrase: what single shape is in the center, "
         "and what color is it?"
     )
     print(f"  you   > {second}")
-    print(f"  model > {ask(vision, second)}\n")
+    print(f"  model > {await ask(vision, second)}\n")
 
     print("Those answers came from the pixels we sent, not from the prompt text.\n")
 
     print("Route the same image to a text-only model and fairlib stops you.")
-    print("The vision flag, not the adapter class, is what code branches on:\n")
+    print("The input_media declaration, not the adapter class, is what it reads:\n")
     text_only = ChatModel(OllamaAdapter(model_name=MODEL_NAME, vision=False))
     try:
-        ask(text_only, "Describe this image.")
+        await ask(text_only, "Describe this image.")
         print("  no refusal (this line should never print)")
     except ConfigurationError as exc:
         print(f"  typed refusal: {exc}")
@@ -116,4 +116,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

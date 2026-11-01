@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""The response_schema call option on the AbstractChatModel option channel.
+"""The response_schema call option on ChatModel's option channel.
 
 response_schema is a call-only neutral option: a model declares it, a call
 carries it under its neutral name or a declared synonym, its value is a JSON
@@ -17,6 +17,11 @@ from typing import Any, Dict, Mapping, Optional
 
 import pytest
 
+from fairlib.core._model_options import (
+    call_response_schema,
+    checked_call_options,
+)
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelRequestEvent
@@ -26,10 +31,10 @@ from fairlib.core.generation_options import (
     checked_generation_options,
     generation_options_scope,
 )
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.message import Message
 from fairlib.core.model_invocation import response_schema_digest
-from fairlib.core.types import ModelCapabilities
-from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 _SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -38,9 +43,12 @@ _SCHEMA: Dict[str, Any] = {
     "additionalProperties": False,
 }
 _MESSAGES = [Message.user("hi")]
+_DECLARES = fake_capabilities(
+    generation_options=GENERATION_OPTION_NAMES | {"response_schema"}
+)
 
 
-class _Declaring(ConformingFakeModel):
+class _Declaring(FakeAdapter):
     """Declares response_schema and a synonym of it; refuses a schema holding 'not'."""
 
     provider_option_names = frozenset({"fake_budget", "fake_schema"})
@@ -48,12 +56,8 @@ class _Declaring(ConformingFakeModel):
         {"fake_budget": "max_tokens", "fake_schema": "response_schema"}
     )
 
-    def get_model_capabilities(self) -> ModelCapabilities:
-        record = super().get_model_capabilities()
-        return replace(
-            record,
-            generation_options=record.generation_options | {"response_schema"},
-        )
+    def __init__(self) -> None:
+        super().__init__("ok", capabilities=_DECLARES)
 
     def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
         if "not" in str(schema):
@@ -61,13 +65,11 @@ class _Declaring(ConformingFakeModel):
         return None
 
 
-class _DeclaringWithoutDialect(ConformingFakeModel):
-    def get_model_capabilities(self) -> ModelCapabilities:
-        record = super().get_model_capabilities()
-        return replace(
-            record,
-            generation_options=record.generation_options | {"response_schema"},
-        )
+class _DeclaringWithoutDialect(FakeAdapter):
+    response_schema_refusal = AbstractModelAdapter.response_schema_refusal
+
+    def __init__(self) -> None:
+        super().__init__("ok", capabilities=_DECLARES)
 
 
 def test_response_schema_is_the_one_call_only_name():
@@ -135,7 +137,7 @@ def test_a_model_setting_cannot_carry_the_schema(kwargs):
 
 
 def test_a_record_may_declare_response_schema_and_nothing_outside_the_vocabulary():
-    record = ConformingFakeModel().get_model_capabilities()
+    record = fake_capabilities()
     assert (
         "response_schema"
         in replace(
@@ -187,17 +189,19 @@ def _deep(levels: int) -> Dict[str, Any]:
     ],
 )
 def test_a_value_that_is_not_a_json_schema_object_is_refused(value, fragment):
-    model = _Declaring()
+    adapter = _Declaring()
+    model = ChatModel(adapter)
     with pytest.raises(
         ConfigurationError, match="refuses the response_schema option"
     ) as info:
         asyncio.run(model.ainvoke(_MESSAGES, response_schema=value))
     assert fragment in str(info.value)
-    assert model.requests == []
+    assert adapter.requests == []
 
 
 def test_a_refusal_never_echoes_the_schema():
-    model = _Declaring()
+    adapter = _Declaring()
+    model = ChatModel(adapter)
     secret = {"type": "string", "description": "do-not-echo-this"}
     with pytest.raises(ConfigurationError) as info:
         asyncio.run(model.ainvoke(_MESSAGES, response_schema=secret))
@@ -211,37 +215,38 @@ def test_a_shared_subschema_is_a_json_value_not_a_cycle():
         "properties": {"a": shared, "b": shared},
         "additionalProperties": False,
     }
-    model = _Declaring()
+    adapter = _Declaring()
+    model = ChatModel(adapter)
     asyncio.run(model.ainvoke(_MESSAGES, response_schema=schema))
-    assert model.requests[-1]["generation"]["response_schema"] is schema
+    assert adapter.requests[-1].response_schema == schema
 
 
 def test_a_model_that_does_not_declare_it_refuses_the_call():
-    model = ConformingFakeModel()
-    assert model.response_schema_refusal(_SCHEMA) == (
-        "ConformingFakeModel does not declare response_schema"
-    )
+    adapter = FakeAdapter("ok")
+    model = ChatModel(adapter)
     with pytest.raises(ConfigurationError, match="does not carry the generation"):
         asyncio.run(model.ainvoke(_MESSAGES, response_schema=_SCHEMA))
-    assert model.requests == []
+    assert adapter.requests == []
 
 
 def test_a_declarer_without_a_dialect_refuses_every_schema():
-    model = _DeclaringWithoutDialect()
+    adapter = _DeclaringWithoutDialect()
+    model = ChatModel(adapter)
     reason = model.response_schema_refusal(_SCHEMA)
-    assert reason is not None and "names no schema dialect" in reason
-    with pytest.raises(ConfigurationError, match="names no schema dialect"):
+    assert reason is not None and "names no response_schema dialect" in reason
+    with pytest.raises(ConfigurationError, match="names no response_schema dialect"):
         asyncio.run(model.ainvoke(_MESSAGES, response_schema=_SCHEMA))
-    assert model.requests == []
+    assert adapter.requests == []
 
 
 @pytest.mark.parametrize("name", ["response_schema", "fake_schema"])
 def test_a_schema_the_dialect_refuses_is_refused_before_the_transport(name):
-    model = _Declaring()
+    adapter = _Declaring()
+    model = ChatModel(adapter)
     schema = {"type": "object", "properties": {"a": {"not": {"type": "string"}}}}
     with pytest.raises(ConfigurationError, match="cannot express the keyword 'not'"):
-        model.invoke(_MESSAGES, **{name: schema})
-    assert model.requests == []
+        asyncio.run(model.ainvoke(_MESSAGES, **{name: schema}))
+    assert adapter.requests == []
 
 
 def test_a_refusal_method_that_raises_raw_is_refused_typed():
@@ -249,10 +254,11 @@ def test_a_refusal_method_that_raises_raw_is_refused_typed():
         def response_schema_refusal(self, schema):
             raise RuntimeError("dialect bug")
 
-    model = _Raising()
+    adapter = _Raising()
+    model = ChatModel(adapter)
     with pytest.raises(ConfigurationError, match="could not judge the response_schema"):
         asyncio.run(model.ainvoke(_MESSAGES, response_schema=_SCHEMA))
-    assert model.requests == []
+    assert adapter.requests == []
 
 
 def test_a_refusal_method_that_raises_a_fairlib_error_passes_it_through():
@@ -261,7 +267,7 @@ def test_a_refusal_method_that_raises_a_fairlib_error_passes_it_through():
             raise ToolInvocationError("typed", tool_name="t")
 
     with pytest.raises(ToolInvocationError):
-        asyncio.run(_Raising().ainvoke(_MESSAGES, response_schema=_SCHEMA))
+        asyncio.run(ChatModel(_Raising()).ainvoke(_MESSAGES, response_schema=_SCHEMA))
 
 
 def test_a_refusal_method_returning_a_non_str_is_refused():
@@ -270,17 +276,19 @@ def test_a_refusal_method_returning_a_non_str_is_refused():
             return 42
 
     with pytest.raises(ConfigurationError, match="returned int"):
-        asyncio.run(_Odd().ainvoke(_MESSAGES, response_schema=_SCHEMA))
+        asyncio.run(ChatModel(_Odd()).ainvoke(_MESSAGES, response_schema=_SCHEMA))
 
 
 def test_a_synonym_gets_the_value_rule():
-    model = _Declaring()
+    adapter = _Declaring()
+    model = ChatModel(adapter)
     with pytest.raises(ConfigurationError, match=r"'fake_schema' \(response_schema\)"):
         asyncio.run(model.ainvoke(_MESSAGES, fake_schema=["not", "a", "dict"]))
 
 
 def test_the_neutral_name_beside_its_synonym_is_refused():
-    model = _Declaring()
+    adapter = _Declaring()
+    model = ChatModel(adapter)
     with pytest.raises(
         ConfigurationError, match="each spells the generation option response_schema"
     ):
@@ -292,34 +300,21 @@ def test_the_neutral_name_beside_its_synonym_is_refused():
 @pytest.mark.parametrize("name", ["response_schema", "fake_schema"])
 def test_construction_options_refuse_the_schema_under_any_spelling(name):
     with pytest.raises(ConfigurationError, match="per-call option"):
-        _Declaring()._checked_persisted_options({name: _SCHEMA})
+        ChatModel(_Declaring(), options={name: _SCHEMA})
 
 
 @pytest.mark.parametrize("name", ["response_schema", "fake_schema"])
 def test_call_response_schema_pops_the_one_spelling(name):
-    model = _Declaring()
-    options = model._checked_call_options({name: _SCHEMA, "max_tokens": 5})
-    assert model._call_response_schema(options) is _SCHEMA
+    adapter = _Declaring()
+    options = checked_call_options(adapter, {name: _SCHEMA, "max_tokens": 5})
+    assert call_response_schema(adapter, options) is _SCHEMA
     assert options == {"max_tokens": 5}
-    assert model._call_response_schema(options) is None
-
-
-class _EmittingDeclarer(_Declaring):
-    """Passes the popped schema to _emit_request, as a declaring adapter does."""
-
-    def _record(self, messages, options=None):
-        self._checked_messages(messages)
-        checked = self._checked_call_options(options or {})
-        schema = self._call_response_schema(checked)
-        self._emit_request(
-            messages, tuple(m.role for m in messages), response_schema=schema
-        )
-        self.requests.append({"generation": checked, "schema": schema})
+    assert call_response_schema(adapter, options) is None
 
 
 @pytest.mark.parametrize("name", ["response_schema", "fake_schema"])
 def test_the_request_event_states_the_schema_digest(name):
-    model = _EmittingDeclarer()
+    model = ChatModel(_Declaring())
     bus = AgentEventBus()
     events = []
     bus.subscribe(ModelRequestEvent, events.append)

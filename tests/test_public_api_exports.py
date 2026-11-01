@@ -233,7 +233,6 @@ def test_the_mcp_specs_and_the_chunking_protocol_load_without_their_extras() -> 
 
 def test_conformance_suite_importable_from_fairlib() -> None:
     from fairlib import (
-        ChatModelConformanceCase,
         CheckStatus,
         ConformanceCase,
         ConformanceFinding,
@@ -241,9 +240,7 @@ def test_conformance_suite_importable_from_fairlib() -> None:
         SecurityManagerCase,
         ToolConformanceCase,
         VectorStoreCase,
-        acheck_chat_model_conformance,
         acheck_tool_conformance,
-        check_chat_model_conformance,
         check_conformance,
         check_tool_conformance,
     )
@@ -255,9 +252,6 @@ def test_conformance_suite_importable_from_fairlib() -> None:
     assert VectorStoreCase is not None
     assert callable(check_tool_conformance)
     assert callable(acheck_tool_conformance)
-    assert callable(check_chat_model_conformance)
-    assert callable(acheck_chat_model_conformance)
-    assert ChatModelConformanceCase is not None
     assert ToolConformanceCase is not None
     assert ConformanceFinding is not None
     assert ConformanceReport is not None

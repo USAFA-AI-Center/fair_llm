@@ -3,7 +3,7 @@ import ssl
 
 import pytest
 
-from fairlib.modules.mal import _sync_bridge
+from fairlib.modules.mal import client_per_loop
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def break_tls_context(request, monkeypatch, tmp_path):
             bundle = tmp_path / "missing.pem"
             expected = FileNotFoundError
         monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
-        monkeypatch.setattr(_sync_bridge, "_tls_context", None)
+        monkeypatch.setattr(client_per_loop, "_tls_context", None)
         return expected
 
     return apply

@@ -35,6 +35,7 @@ from fairlib.core.types import (
 from fairlib.modules.memory.summarization import _is_observation, _sanitize_history
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.dispatching import dispatch_batch
+from tests.fake_adapter import result_block
 
 
 class _MinimalPlanner(AbstractPlanner):
@@ -96,7 +97,7 @@ def test_default_observation_is_a_user_turn_with_nothing_to_write():
     assert msg.role == "user"
     assert msg.text == '<observation tool="echo_tool">\n42\n</observation>'
     assert msg.text == observation_text("echo_tool", "42")
-    assert msg.tool_call_id is None
+    assert result_block(msg) is None
     assert msg.provenance is None
 
 
@@ -109,7 +110,7 @@ def test_default_observation_ignores_call_id_on_the_user_shape():
         "echo_tool", "42", call_id="call_abc"
     )
     assert msg.role == "user"
-    assert msg.tool_call_id is None
+    assert result_block(msg) is None
     assert msg.provenance is None
 
 
@@ -122,7 +123,7 @@ def test_a_batch_planner_takes_the_same_block_and_no_id():
     msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
     assert msg.text == observation_text("echo_tool", "42")
     assert msg.role == "user"
-    assert msg.tool_call_id is None  # the user-role shape carries no call id
+    assert result_block(msg) is None  # the user-role shape carries no call id
     assert msg.provenance is None
 
 
@@ -145,7 +146,7 @@ def test_a_one_action_planner_takes_the_interface_observation(reply_format):
         expected.text,
         expected.metadata,
     )
-    assert msg.tool_call_id is None
+    assert result_block(msg) is None
 
 
 # --- Executor threading -------------------------------------------------------

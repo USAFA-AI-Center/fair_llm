@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from contextlib import aclosing
 from typing import (
@@ -19,7 +20,7 @@ from typing import (
 
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
-from fairlib.core.message import Message
+from fairlib.core.message import MediaBlock, Message, ToolCallBlock, ToolResultBlock
 from fairlib.core.model_events import (
     ModelEvent,
     ModelFinished,
@@ -32,12 +33,47 @@ from fairlib.core.types import ModelCapabilities, ModelDescription
 Reply = Union[str, Message, Exception, Tuple[Any, ...]]
 
 
+def collected(
+    stream: AsyncIterator[Message], into: Optional[List[Message]] = None
+) -> List[Message]:
+    """The chunks of an astream call, drained from sync code.
+
+    into, when given, receives each chunk as it comes, so a test reads what arrived
+    before the stream failed.
+    """
+    chunks: List[Message] = [] if into is None else into
+
+    async def drain() -> None:
+        async for chunk in stream:
+            chunks.append(chunk)
+
+    asyncio.run(asyncio.wait_for(drain(), 60))
+    return chunks
+
+
+def media_bytes(message: Message) -> Tuple[bytes, ...]:
+    """The bytes of a message's media blocks, in order."""
+    return tuple(b.data for b in message.content if isinstance(b, MediaBlock))
+
+
+def call_blocks(message: Message) -> Tuple[ToolCallBlock, ...]:
+    """A message's tool call blocks, in order."""
+    return tuple(b for b in message.content if isinstance(b, ToolCallBlock))
+
+
+def result_block(message: Message) -> Optional[ToolResultBlock]:
+    """A message's tool result block, or None when it holds none."""
+    for block in message.content:
+        if isinstance(block, ToolResultBlock):
+            return block
+    return None
+
+
 def fake_capabilities(**changes: Any) -> ModelCapabilities:
     """The ModelCapabilities a fake declares: it streams and takes every run option."""
     declared: dict[str, Any] = {
         "streaming": True,
         "tool_calling": False,
-        "vision": False,
         "max_context_window": None,
         "generation_options": frozenset(GENERATION_OPTION_NAMES),
         "tool_results": False,

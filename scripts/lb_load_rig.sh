@@ -24,7 +24,7 @@
 #   check     one repetition of every normal cell against the baseline
 #   demo      run demos/multi_agent/demo_multi_agent_load_balancer.py against the rig
 #
-# Normal cells: levels 1 16 30 60 120 x entries invoke ainvoke astream. At 30,
+# Normal cells: levels 1 16 30 60 120 x entries ainvoke astream. At 30,
 # 60 and 120 the manager's peak count of admitted requests in flight must equal
 # the level. A cell that exits 1 (timing outside the margin) is run once more
 # and fails if it exits 1 again; exit 3 (an invariant, or the peak) and exit 2
@@ -64,7 +64,7 @@ OUT="${LB_RIG_OUT:-$ROOT/outputs/load/$(date -u +%Y%m%dT%H%M%SZ)}"
 STATE_BASE="${XDG_RUNTIME_DIR:-${HOME:+$HOME/.cache}}"
 STATE="${STATE_BASE:+$STATE_BASE/fairlib-lb-rig}"
 LEVELS=(1 16 30 60 120)
-ENTRIES=(invoke ainvoke astream)
+ENTRIES=(ainvoke astream)
 PEAK_LEVELS=" 30 60 120 "
 # The levels load run gates against a baseline by default, read from
 # fairlib.evaluation.load once the checks pass; a cell of another level runs

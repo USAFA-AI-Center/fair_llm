@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""response_schema on every entry point of every shipped adapter: invoke, ainvoke, stream and astream.
+"""response_schema on every entry point of every shipped adapter: ainvoke and astream.
 
 Each entry point re-reads a call's options, so each is held to the same
 contract: the schema reaches the provider field in the adapter's dialect,
@@ -31,7 +31,7 @@ from tests.modules.mal.test_response_schema_per_adapter import (
 )
 
 _MESSAGES = [Message.user("hi")]
-_ENTRIES = ["invoke", "ainvoke", "stream", "astream"]
+_ENTRIES = ["ainvoke", "astream"]
 
 
 class _Recorded(RuntimeError):
@@ -193,13 +193,8 @@ def _call(adapter: Any, entry: str, **options: Any) -> None:
 
     def enter() -> None:
         try:
-            if entry == "invoke":
-                adapter.invoke(_MESSAGES, **options)
-            elif entry == "ainvoke":
+            if entry == "ainvoke":
                 asyncio.run(adapter.ainvoke(_MESSAGES, **options))
-            elif entry == "stream":
-                for _ in adapter.stream(_MESSAGES, **options):
-                    pass
             else:
                 asyncio.run(drain_async())
         except (_Recorded, DegradedResponse):
@@ -287,12 +282,7 @@ def _openai_streaming(chunks: List[Any]) -> Any:
     return adapter
 
 
-def _streamed(adapter: Any, entry: str, schema: Dict[str, Any]) -> List[str]:
-    if entry == "stream":
-        return [
-            m.text for m in adapter.stream(_MESSAGES, response_schema=schema) if m.text
-        ]
-
+def _streamed(adapter: Any, schema: Dict[str, Any]) -> List[str]:
     async def drain() -> List[str]:
         return [
             m.text
@@ -303,21 +293,19 @@ def _streamed(adapter: Any, entry: str, schema: Dict[str, Any]) -> List[str]:
     return asyncio.run(drain())
 
 
-@pytest.mark.parametrize("entry", ["stream", "astream"])
-def test_an_openai_stream_drops_the_null_its_dialect_added_in_one_joined_message(entry):
+def test_an_openai_stream_drops_the_null_its_dialect_added_in_one_joined_message():
     parts = ['{"answer": ', '"a", "count"', ": null}"]
     adapter = _openai_streaming(_openai_chunks(parts))
     schema = {**_SCHEMA, "required": ["answer"]}
-    chunks = _streamed(adapter, entry, schema)
+    chunks = _streamed(adapter, schema)
     assert len(chunks) == 1
     assert json.loads(chunks[0]) == {"answer": "a"}
 
 
-@pytest.mark.parametrize("entry", ["stream", "astream"])
-def test_an_openai_stream_whose_schema_adds_no_null_passes_its_chunks_live(entry):
+def test_an_openai_stream_whose_schema_adds_no_null_passes_its_chunks_live():
     parts = ['{"answer": ', '"a", "count"', ": 1}"]
     adapter = _openai_streaming(_openai_chunks(parts))
-    assert _streamed(adapter, entry, _SCHEMA) == parts
+    assert _streamed(adapter, _SCHEMA) == parts
 
 
 def _openai_refusing(entry: str, usage: Any = None) -> Any:
@@ -342,7 +330,7 @@ def _openai_refusing(entry: str, usage: Any = None) -> Any:
         usage=usage,
         choices=[SimpleNamespace(delta=delta, finish_reason="stop")],
     )
-    if entry in ("invoke", "ainvoke"):
+    if entry == "ainvoke":
 
         async def create(**kwargs: Any) -> Any:
             return reply
@@ -365,12 +353,8 @@ def test_an_openai_refusal_is_a_typed_failure_carrying_its_text(entry):
             pass
 
     with pytest.raises(DegradedResponse) as caught:
-        if entry == "invoke":
-            adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
-        elif entry == "ainvoke":
+        if entry == "ainvoke":
             asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
-        elif entry == "stream":
-            list(adapter.stream(_MESSAGES, response_schema=_SCHEMA))
         else:
             asyncio.run(drain())
     assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
@@ -390,10 +374,10 @@ def test_a_load_balancer_refusal_is_a_typed_failure_carrying_its_text():
     }
     adapter._transport.post.return_value = reply
     with pytest.raises(DegradedResponse) as caught:
-        adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
+        asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
     assert caught.value.raw_output == "No."
     reply.json.return_value = {"choices": [{"message": {"content": None}}]}
-    assert adapter.invoke(_MESSAGES).text == ""
+    assert asyncio.run(adapter.ainvoke(_MESSAGES)).text == ""
 
 
 def test_an_openai_reply_with_no_text_reads_as_the_empty_text():
@@ -404,11 +388,10 @@ def test_an_openai_reply_with_no_text_reads_as_the_empty_text():
         choices=[SimpleNamespace(message=SimpleNamespace(content=None, refusal=None))],
         usage=None,
     )
-    assert adapter.invoke(_MESSAGES).text == ""
+    assert asyncio.run(adapter.ainvoke(_MESSAGES)).text == ""
 
 
-@pytest.mark.parametrize("entry", ["stream", "astream"])
-def test_the_null_removal_is_stated_by_an_event_naming_its_paths(entry):
+def test_the_null_removal_is_stated_by_an_event_naming_its_paths():
     from fairlib.core.events import AddedNullsRemovedEvent
 
     parts = ['{"answer": ', '"a", "count"', ": null}"]
@@ -417,14 +400,13 @@ def test_the_null_removal_is_stated_by_an_event_naming_its_paths(entry):
     removed: List[AddedNullsRemovedEvent] = []
     bus.subscribe(AddedNullsRemovedEvent, removed.append)
     adapter.bind_event_bus(bus)
-    _streamed(adapter, entry, {**_SCHEMA, "required": ["answer"]})
+    _streamed(adapter, {**_SCHEMA, "required": ["answer"]})
     assert [(event.provider, event.paths) for event in removed] == [
         ("openai", ("#/count",))
     ]
 
 
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
-def test_the_null_removal_of_a_whole_reply_is_stated_by_the_same_event(entry):
+def test_the_null_removal_of_a_whole_reply_is_stated_by_the_same_event():
     from fairlib.core.events import AddedNullsRemovedEvent
     from tests.modules.mal.test_openai_adapter import _make_adapter
 
@@ -444,12 +426,9 @@ def test_the_null_removal_of_a_whole_reply_is_stated_by_the_same_event(entry):
     bus.subscribe(AddedNullsRemovedEvent, removed.append)
     adapter.bind_event_bus(bus)
     schema = {**_SCHEMA, "required": ["answer"]}
-    if entry == "invoke":
-        reply = adapter.invoke(_MESSAGES, response_schema=schema)
-    else:
-        reply = asyncio.run(
-            asyncio.wait_for(adapter.ainvoke(_MESSAGES, response_schema=schema), 5)
-        )
+    reply = asyncio.run(
+        asyncio.wait_for(adapter.ainvoke(_MESSAGES, response_schema=schema), 5)
+    )
     assert reply.text == '{"answer": "a"}'
     assert [(event.provider, event.paths) for event in removed] == [
         ("openai", ("#/count",))
@@ -568,19 +547,15 @@ def test_an_openai_refusal_carries_the_usage_of_the_billed_reply(entry):
             pass
 
     with pytest.raises(DegradedResponse) as caught:
-        if entry == "invoke":
-            adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
-        elif entry == "ainvoke":
+        if entry == "ainvoke":
             asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
-        elif entry == "stream":
-            list(adapter.stream(_MESSAGES, response_schema=_SCHEMA))
         else:
             asyncio.run(drain())
     usage = caught.value.usage
     assert (usage.prompt_tokens, usage.completion_tokens) == (1000, 50)
 
 
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke", "astream"])
+@pytest.mark.parametrize("entry", ["ainvoke", "astream"])
 def test_an_openai_refusal_is_charged_to_the_cost_budget_once(entry):
     from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 
@@ -592,9 +567,7 @@ def test_an_openai_refusal_is_charged_to_the_cost_budget_once(entry):
         bus.subscribe(ModelInvocationEvent, invocations.append)
         adapter.bind_event_bus(bus)
         with pytest.raises(DegradedResponse) as caught:
-            if entry == "invoke":
-                adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
-            elif entry == "ainvoke":
+            if entry == "ainvoke":
                 asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
             else:
                 _consume_stream(adapter)
@@ -606,8 +579,7 @@ def test_an_openai_refusal_is_charged_to_the_cost_budget_once(entry):
             ]
 
 
-@pytest.mark.parametrize("entry", ["invoke", "astream"])
-def test_a_load_balancer_refusal_is_charged_to_the_cost_budget_once(entry):
+def test_a_load_balancer_refusal_is_charged_to_the_cost_budget_once():
     from tests.modules.mal.test_response_schema_per_adapter import (
         _load_balancer as built,
     )
@@ -622,17 +594,13 @@ def test_a_load_balancer_refusal_is_charged_to_the_cost_budget_once(entry):
     budget = _billing_budget()
     with cost_budget_scope(budget):
         with pytest.raises(DegradedResponse) as caught:
-            if entry == "invoke":
-                adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
-            else:
-                _consume_stream(adapter)
+            _consume_stream(adapter)
         assert caught.value.usage.prompt_tokens == 1000
         assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
         assert budget.reserved_usd == 0.0
 
 
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
-def test_an_anthropic_reply_with_no_text_is_charged_to_the_cost_budget(entry):
+def test_an_anthropic_reply_with_no_text_is_charged_to_the_cost_budget():
     from tests.modules.mal.test_anthropic_adapter import _make_adapter
 
     adapter, mocks = _make_adapter()
@@ -650,10 +618,7 @@ def test_an_anthropic_reply_with_no_text_is_charged_to_the_cost_budget(entry):
     budget = _billing_budget()
     with cost_budget_scope(budget):
         with pytest.raises(DegradedResponse) as caught:
-            if entry == "invoke":
-                adapter.invoke(_MESSAGES)
-            else:
-                asyncio.run(adapter.ainvoke(_MESSAGES))
+            asyncio.run(adapter.ainvoke(_MESSAGES))
         assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
         assert caught.value.usage.prompt_tokens == 1000
         assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
@@ -668,7 +633,7 @@ def test_an_openai_failure_with_no_billed_reply_releases_uncharged():
     budget = _billing_budget()
     with cost_budget_scope(budget):
         with pytest.raises(DegradedResponse) as caught:
-            adapter.invoke(_MESSAGES)
+            asyncio.run(adapter.ainvoke(_MESSAGES))
         assert caught.value.usage is None
         assert budget.session_spent_usd == 0.0
         assert budget.reserved_usd == 0.0
@@ -683,14 +648,8 @@ def _raised_and_charged(adapter: Any, call: Callable[[Any], None]) -> Any:
         return caught.value, budget
 
 
-def _one_shot(entry: str) -> Callable[[Any], None]:
-    def call(adapter: Any) -> None:
-        if entry == "invoke":
-            adapter.invoke(_MESSAGES)
-        else:
-            asyncio.run(adapter.ainvoke(_MESSAGES))
-
-    return call
+def _one_shot(adapter: Any) -> None:
+    asyncio.run(adapter.ainvoke(_MESSAGES))
 
 
 def _assert_billed_once(failure: Any, budget: Any) -> None:
@@ -700,8 +659,7 @@ def _assert_billed_once(failure: Any, budget: Any) -> None:
     assert budget.reserved_usd == 0.0
 
 
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
-def test_a_gemini_response_with_no_candidate_is_charged_to_the_cost_budget(entry):
+def test_a_gemini_response_with_no_candidate_is_charged_to_the_cost_budget():
     genai_types = pytest.importorskip("google.genai.types")
     from tests.modules.mal.test_gemini_adapter import _make_adapter
 
@@ -718,7 +676,7 @@ def test_a_gemini_response_with_no_candidate_is_charged_to_the_cost_budget(entry
         return blocked
 
     client.aio.models.generate_content = MagicMock(side_effect=generate)
-    _assert_billed_once(*_raised_and_charged(adapter, _one_shot(entry)))
+    _assert_billed_once(*_raised_and_charged(adapter, _one_shot))
 
 
 def _ollama_counting(body: Dict[str, Any], lines: List[Dict[str, Any]]) -> Any:
@@ -753,13 +711,10 @@ def _ollama_counting(body: Dict[str, Any], lines: List[Dict[str, Any]]) -> Any:
 _OLLAMA_COUNTS = {"prompt_eval_count": 1000, "eval_count": 50, "done": True}
 
 
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
-def test_an_ollama_body_whose_content_cannot_be_read_is_charged_to_the_cost_budget(
-    entry,
-):
+def test_an_ollama_body_whose_content_cannot_be_read_is_charged_to_the_cost_budget():
     body = {"message": {"role": "assistant", "content": 5}, **_OLLAMA_COUNTS}
     adapter = _ollama_counting(body, [])
-    _assert_billed_once(*_raised_and_charged(adapter, _one_shot(entry)))
+    _assert_billed_once(*_raised_and_charged(adapter, _one_shot))
 
 
 def test_an_ollama_terminal_frame_whose_content_cannot_be_read_is_charged_once():
@@ -792,11 +747,10 @@ def test_a_load_balancer_response_with_no_choices_is_charged_to_the_cost_budget(
     }
     adapter._transport.post.return_value = reply
     adapter._transport.post.side_effect = None
-    _assert_billed_once(*_raised_and_charged(adapter, _one_shot("invoke")))
+    _assert_billed_once(*_raised_and_charged(adapter, _one_shot))
 
 
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
-def test_an_openai_reply_with_no_choice_is_charged_to_the_cost_budget(entry):
+def test_an_openai_reply_with_no_choice_is_charged_to_the_cost_budget():
     from tests.modules.mal.test_openai_adapter import _make_adapter
 
     adapter, mocks = _make_adapter()
@@ -806,7 +760,7 @@ def test_an_openai_reply_with_no_choice_is_charged_to_the_cost_budget(entry):
         return reply
 
     mocks["async_client"].chat.completions.create.side_effect = create
-    _assert_billed_once(*_raised_and_charged(adapter, _one_shot(entry)))
+    _assert_billed_once(*_raised_and_charged(adapter, _one_shot))
 
 
 _LB_USAGE = {"prompt_tokens": 1000, "completion_tokens": 50}
@@ -836,13 +790,12 @@ def _load_balancer_answering(body: Any) -> Any:
     return adapter
 
 
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
 @pytest.mark.parametrize("shape", sorted(_LB_UNREADABLE))
 def test_a_load_balancer_choice_that_is_not_an_object_is_charged_to_the_cost_budget(
-    shape, entry
+    shape,
 ):
     adapter = _load_balancer_answering({**_LB_UNREADABLE[shape], "usage": _LB_USAGE})
-    failure, budget = _raised_and_charged(adapter, _one_shot(entry))
+    failure, budget = _raised_and_charged(adapter, _one_shot)
     _assert_billed_once(failure, budget)
     assert failure.provider == "load_balancer"
 
@@ -852,7 +805,7 @@ def test_a_load_balancer_failure_carries_the_body_cut_to_the_raw_output_bound():
 
     body = {"choices": [], "pad": "x" * 5_000_000, "usage": _LB_USAGE}
     adapter = _load_balancer_answering(body)
-    failure, budget = _raised_and_charged(adapter, _one_shot("invoke"))
+    failure, budget = _raised_and_charged(adapter, _one_shot)
     _assert_billed_once(failure, budget)
     assert len(failure.raw_output) == RAW_OUTPUT_CHARS
     assert failure.raw_output.endswith("...")
@@ -863,7 +816,7 @@ def test_a_load_balancer_choice_with_no_message_reads_as_the_empty_reply(choice)
     adapter = _load_balancer_answering({"choices": [choice], "usage": _LB_USAGE})
     budget = _billing_budget()
     with cost_budget_scope(budget):
-        reply = adapter.invoke(_MESSAGES)
+        reply = asyncio.run(adapter.ainvoke(_MESSAGES))
         assert reply.text == ""
         assert (reply.usage.prompt_tokens, reply.usage.completion_tokens) == (
             1000,
@@ -899,13 +852,10 @@ def _openai_answering(choices: Any) -> Any:
     return adapter
 
 
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
 @pytest.mark.parametrize("shape", sorted(_OPENAI_UNREADABLE))
-def test_an_openai_choice_that_cannot_be_read_is_charged_to_the_cost_budget(
-    shape, entry
-):
+def test_an_openai_choice_that_cannot_be_read_is_charged_to_the_cost_budget(shape):
     adapter = _openai_answering(_OPENAI_UNREADABLE[shape])
-    failure, budget = _raised_and_charged(adapter, _one_shot(entry))
+    failure, budget = _raised_and_charged(adapter, _one_shot)
     _assert_billed_once(failure, budget)
     assert failure.provider == "openai"
 
@@ -914,7 +864,7 @@ def test_an_openai_choice_whose_message_is_null_reads_as_the_empty_reply():
     adapter = _openai_answering([SimpleNamespace(message=None)])
     budget = _billing_budget()
     with cost_budget_scope(budget):
-        reply = adapter.invoke(_MESSAGES)
+        reply = asyncio.run(adapter.ainvoke(_MESSAGES))
         assert reply.text == ""
         assert reply.usage.prompt_tokens == 1000
         assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
@@ -933,6 +883,6 @@ def test_an_anthropic_failure_carries_the_reply_cut_to_the_raw_output_bound():
         usage=SimpleNamespace(input_tokens=1000, output_tokens=50),
     )
     with pytest.raises(DegradedResponse) as caught:
-        adapter.invoke(_MESSAGES)
+        asyncio.run(adapter.ainvoke(_MESSAGES))
     assert len(caught.value.raw_output) == RAW_OUTPUT_CHARS
     assert caught.value.raw_output.endswith("...")

@@ -742,76 +742,6 @@ class Message:
             blocks.insert(0, TextBlock(text))
         return replace(self, content=tuple(blocks))
 
-    @property
-    def images(self) -> Tuple[bytes, ...]:
-        """The bytes of the media blocks, for an adapter that has not moved to blocks.
-
-        It goes when the adapters read blocks.
-
-        Raises:
-            ConfigurationError: When a media block is not an image: an adapter
-                reading this could only drop it, so it is refused instead.
-        """
-        images: List[bytes] = []
-        for block in self.content:
-            if isinstance(block, MediaBlock):
-                if not block.media_type.startswith("image/"):
-                    raise ConfigurationError(
-                        f"A message carries {bounded(block.media_type, 80)} media, "
-                        "and this adapter delivers images only."
-                    )
-                images.append(block.data)
-        return tuple(images)
-
-    @property
-    def tool_calls(self) -> Optional[Tuple[Mapping[str, Any], ...]]:
-        """The tool call blocks as read-only mappings, for an adapter not on blocks yet.
-
-        Each entry is {"id": str, "type": "function", "function": {"name": str,
-        "arguments": mapping}}; None on a turn with no call. It goes when the
-        adapters read blocks.
-        """
-        calls = tuple(
-            MappingProxyType(
-                {
-                    "id": block.id,
-                    "type": "function",
-                    "function": MappingProxyType(
-                        {"name": block.name, "arguments": block.arguments}
-                    ),
-                }
-            )
-            for block in self.content
-            if isinstance(block, ToolCallBlock)
-        )
-        return calls or None
-
-    def _result_block(self) -> Optional[ToolResultBlock]:
-        for block in self.content:
-            if isinstance(block, ToolResultBlock):
-                return block
-        return None
-
-    @property
-    def tool_call_id(self) -> Optional[str]:
-        """The result block's tool_call_id, for an adapter not on blocks yet.
-
-        None on a turn with no result block. It goes when the adapters read
-        blocks.
-        """
-        result = self._result_block()
-        return None if result is None else result.tool_call_id
-
-    @property
-    def name(self) -> Optional[str]:
-        """The result block's tool name, for an adapter not on blocks yet.
-
-        None on a turn with no result block. It goes when the adapters read
-        blocks.
-        """
-        result = self._result_block()
-        return None if result is None else result.name
-
     def __reduce__(self) -> Tuple[Any, ...]:
         # A read-only mapping cannot be pickled or deep-copied, so a message
         # reduces to its constructor arguments with metadata as a plain dict.
@@ -1093,7 +1023,14 @@ def tool_turn_violation(messages: Sequence[Message]) -> Optional[str]:
                 ids.add(call_id)
             open_ids = ids
         elif message.role == "tool":
-            call_id = message.tool_call_id
+            call_id = next(
+                (
+                    block.tool_call_id
+                    for block in message.content
+                    if isinstance(block, ToolResultBlock)
+                ),
+                None,
+            )
             if type(call_id) is not str or not call_id:
                 return f"message {index}: a role 'tool' message has no tool_call_id"
             if call_id in answered:

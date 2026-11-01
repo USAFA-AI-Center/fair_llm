@@ -4,12 +4,12 @@
 import importlib
 import inspect
 import typing
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 
 import pytest
 
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_executor import ToolExecutor
 
@@ -33,18 +33,13 @@ def test_the_executor_types_its_event_bus_at_runtime() -> None:
     assert hints["bus"] is AgentEventBus
 
 
-def test_abstract_astream_is_a_plain_method() -> None:
-    assert not inspect.iscoroutinefunction(AbstractChatModel.astream)
+def test_abstract_generate_is_a_plain_method() -> None:
+    assert not inspect.iscoroutinefunction(AbstractModelAdapter.generate)
 
 
-def test_the_chat_model_types_its_streams_as_iterators() -> None:
-    kinds = {
-        name: typing.get_origin(
-            typing.get_type_hints(getattr(AbstractChatModel, name))["return"]
-        )
-        for name in ("stream", "astream")
-    }
-    assert kinds == {"stream": Iterator, "astream": AsyncIterator}
+def test_the_adapter_types_its_generate_as_an_async_iterator() -> None:
+    hints = typing.get_type_hints(AbstractModelAdapter.generate)
+    assert typing.get_origin(hints["return"]) is AsyncIterator
 
 
 @pytest.mark.parametrize(

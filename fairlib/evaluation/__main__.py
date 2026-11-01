@@ -30,7 +30,6 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError, FairlibError
-from fairlib.core.interfaces.llm import declares_response_schema
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.evaluation import _load_files as files
@@ -371,7 +370,9 @@ async def _run(args: argparse.Namespace) -> int:
         logger.info(
             "route %s %s response_schema",
             route,
-            "declares" if declares_response_schema(llm) else "does not declare",
+            "declares"
+            if "response_schema" in llm.get_model_capabilities().generation_options
+            else "does not declare",
         )
         for planner_name in planners:
             builder = grid_builder(llm, planner_name)

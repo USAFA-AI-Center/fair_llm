@@ -36,11 +36,7 @@ from fairlib.core.errors import (
     ConfigurationError,
     ToolInvocationError,
 )
-from fairlib.core.generation_options import (
-    CALL_ONLY_OPTION_NAMES,
-    GENERATION_OPTION_NAMES,
-    option_name_labels,
-)
+from fairlib.core.generation_options import CALL_OPTION_NAMES, option_name_labels
 from fairlib.core.limits import bounded, exact_isinstance, exact_str, type_name
 from fairlib.core.security_context import is_security_refusal
 
@@ -350,23 +346,18 @@ class ModelDescription:
     adapter_kwargs: Dict[str, Any]
 
 
-_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
-
-# The neutral names a model may declare and a call may carry: the run's
-# generation options and the call-only ones.
-_CALL_OPTION_NAMES: frozenset[str] = GENERATION_OPTION_NAMES | CALL_ONLY_OPTION_NAMES
+_CAPABILITY_FLAGS = ("streaming", "tool_calling")
 
 
 @dataclass(frozen=True)
 class ModelCapabilities:
     """What a chat model can do, declared by its adapter in provider-neutral terms.
 
-    Every field is required, so an adapter states the whole vocabulary and
-    a consumer branches on the record without knowing which provider it
-    holds. streaming is whether stream and astream deliver the reply as it
+    Every field but input_media is required, so an adapter states the whole
+    vocabulary and a consumer branches on the record without knowing which
+    provider it holds. streaming is whether astream delivers the reply as it
     is generated rather than in one piece; tool_calling whether the
-    provider takes native tool definitions; vision whether the payload
-    path carries a message's images; max_context_window the model's
+    provider takes native tool definitions; max_context_window the model's
     context length in tokens, or None when the adapter cannot know it;
     generation_options the provider-neutral option names the adapter
     carries to the provider (a subset of GENERATION_OPTION_NAMES and
@@ -400,7 +391,7 @@ class ModelCapabilities:
     caller that adds stops of its own, as the text planners add their
     action boundary, reads the limit first.
 
-    guaranteed_concurrent_calls is a floor: invoke and ainvoke each serve
+    guaranteed_concurrent_calls is a floor: ainvoke serves
     at least that many calls in flight at once (the largest count so
     guaranteed) before any call can wait on a bound of the adapter's client
     side, such as a local model's one generation at a time or a transport's
@@ -409,8 +400,8 @@ class ModelCapabilities:
     bound ends in a typed outcome within its timeout.
 
     input_media is the media types the payload path carries, such as image/png,
-    each a non-empty str. None means the adapter has not declared them, and the
-    media gate reads vision instead.
+    each a non-empty str. A record that names none declares none, and a message
+    carrying media the record does not name is refused before any transport call.
 
     A value of the wrong type, a window, a stop limit or a concurrency
     floor that is not a positive int, or an option name outside the neutral
@@ -422,13 +413,12 @@ class ModelCapabilities:
 
     streaming: bool
     tool_calling: bool
-    vision: bool
     max_context_window: Optional[int]
     generation_options: frozenset[str]
     tool_results: Optional[bool]
     max_stop_sequences: Optional[int]
     guaranteed_concurrent_calls: Optional[int]
-    input_media: Optional[frozenset[str]] = None
+    input_media: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         for name in _CAPABILITY_FLAGS:
@@ -444,13 +434,12 @@ class ModelCapabilities:
                 f"{type_name(results)}"
             )
         media = self.input_media
-        if media is not None and (
-            type(media) is not frozenset
-            or not all(type(name) is str and name for name in media)
+        if type(media) is not frozenset or not all(
+            type(name) is str and name for name in media
         ):
             raise ConfigurationError(
                 "ModelCapabilities.input_media must be a frozenset of non-empty str "
-                f"media types or None, got {type_name(media)}"
+                f"media types, got {type_name(media)}"
             )
         window = self.max_context_window
         if window is not None and type(window) is not int:
@@ -502,12 +491,12 @@ class ModelCapabilities:
         unknown = [
             name
             for name in options
-            if type(name) is not str or name not in _CALL_OPTION_NAMES
+            if type(name) is not str or name not in CALL_OPTION_NAMES
         ]
         if unknown:
             raise ConfigurationError(
                 "ModelCapabilities.generation_options names outside the neutral "
-                f"vocabulary ({', '.join(sorted(_CALL_OPTION_NAMES))}): "
+                f"vocabulary ({', '.join(sorted(CALL_OPTION_NAMES))}): "
                 f"{option_name_labels(unknown)}"
             )
 

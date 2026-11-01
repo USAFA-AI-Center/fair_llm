@@ -74,10 +74,9 @@ def test_each_adapter_declares_its_provider_synonyms(name):
 
 
 @pytest.mark.parametrize("order", ["neutral-first", "synonym-first"])
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
 @pytest.mark.parametrize("name, synonym, target", _PAIRS)
 def test_a_neutral_option_and_its_synonym_together_are_refused(
-    name, synonym, target, entry, order
+    name, synonym, target, order
 ):
     adapter, sent = _ADAPTERS[name]()
     value = _VALUES[target]
@@ -87,10 +86,7 @@ def test_a_neutral_option_and_its_synonym_together_are_refused(
     options = dict(pairs)
     messages = [Message.user("hi")]
     with pytest.raises(ConfigurationError) as info:
-        if entry == "invoke":
-            adapter.invoke(messages, **options)
-        else:
-            asyncio.run(adapter.ainvoke(messages, **options))
+        asyncio.run(adapter.ainvoke(messages, **options))
     text = str(info.value)
     assert f"'{target}'" in text and f"'{synonym}'" in text
     assert not sent()
@@ -119,7 +115,9 @@ def test_gemini_carries_a_synonym_alone_under_the_sdk_name():
 
     adapter, client, _ = _make_adapter()
     client.aio.models.generate_content.return_value = _response()
-    adapter.invoke([Message.user("u")], stop_sequences="END", max_output_tokens=9)
+    asyncio.run(
+        adapter.ainvoke([Message.user("u")], stop_sequences="END", max_output_tokens=9)
+    )
     config = client.aio.models.generate_content.call_args.kwargs["config"]
     assert config["stop_sequences"] == ["END"]
     assert config["max_output_tokens"] == 9

@@ -37,6 +37,7 @@ from fairlib.core.model_events import (
     UsageDelta,
 )
 from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+from tests.fake_adapter import collected
 from tests.modules.mal.adapter_access import (
     adapter_of,
     breaker_registry_of,
@@ -339,7 +340,7 @@ class TestGetModelCapabilities:
         caps = adapter.get_model_capabilities()
         assert caps.tool_calling is False
         assert caps.streaming is True
-        assert caps.vision is False
+        assert caps.input_media == frozenset()
         assert caps.max_context_window is None
 
 
@@ -470,7 +471,7 @@ class TestVisionPayload:
         assert "images" not in payload["messages"][0]
 
     def test_text_only_payload_shape_is_unchanged(self):
-        # A conversation with no images produces exactly the pre-vision
+        # A conversation with no images produces exactly the text-only
         # payload: role and content per entry, nothing else.
         adapter, _ = _make_adapter()
         payload = _payload(
@@ -517,15 +518,15 @@ class TestVisionPayload:
 
 
 class TestVisionCapability:
-    """The vision flag rides the capabilities record, never the adapter type."""
+    """The constructor's vision choice is declared in input_media, never by adapter type."""
 
     def test_vision_defaults_to_false(self):
         adapter, _ = _make_adapter()
-        assert adapter.get_model_capabilities().vision is False
+        assert adapter.get_model_capabilities().input_media == frozenset()
 
     def test_vision_flag_reaches_capabilities(self):
         adapter, _ = _make_adapter(vision=True)
-        assert adapter.get_model_capabilities().vision is True
+        assert "image/png" in adapter.get_model_capabilities().input_media
 
     def test_vision_flag_reaches_describe_config(self):
         adapter, _ = _make_adapter(host="http://ollama:11434", vision=True)
@@ -589,7 +590,7 @@ class TestUsageMapping:
                 "done_reason": "stop",
             }
         )
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.usage is not None
         assert reply.usage.prompt_tokens == 11
         assert reply.usage.completion_tokens == 7
@@ -609,7 +610,7 @@ class TestUsageMapping:
                 "eval_count": 0,
             }
         )
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert reply.usage.raw_done_reason == "length"
 
@@ -621,7 +622,7 @@ class TestUsageMapping:
                 "done_reason": "load",
             }
         )
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.usage.done_reason is DoneReason.OTHER
         assert reply.usage.raw_done_reason == "load"
 
@@ -629,7 +630,7 @@ class TestUsageMapping:
         adapter = _adapter_with_response(
             {"message": {"role": "assistant", "content": "ok"}}
         )
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.usage == Usage(done_reason=DoneReason.OTHER)
 
 
@@ -647,7 +648,7 @@ class TestUsageMappingHostileBody:
                 "done_reason": "stop",
             }
         )
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.usage.total_duration_ms is None
         assert reply.usage.prompt_tokens == 5
 
@@ -660,7 +661,7 @@ class TestUsageMappingHostileBody:
                 "eval_count": 3,
             }
         )
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.usage.done_reason is DoneReason.OTHER
         assert reply.usage.raw_done_reason is None
         assert reply.usage.completion_tokens == 3
@@ -674,7 +675,7 @@ class TestUsageMappingHostileBody:
                 "eval_count": 4,
             }
         )
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.usage.total_duration_ms is None
         assert reply.usage.completion_tokens == 4
 
@@ -686,7 +687,7 @@ class TestUsageMappingHostileBody:
                 "eval_count": 6,
             }
         )
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.usage.prompt_tokens is None
         assert reply.usage.completion_tokens == 6
 
@@ -698,7 +699,7 @@ class TestUsageMappingHostileBody:
                 "prompt_eval_count": "garbage",
             }
         )
-        reply = adapter.invoke([Message.user("hi")])
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.usage == Usage(done_reason=DoneReason.OTHER)
 
 
@@ -1459,12 +1460,8 @@ def _rebuild_on_a_new_loop(adapter, messages):
     asyncio.run(adapter.ainvoke(messages))
 
 
-def _sync_invoke(adapter, messages):
-    adapter.invoke(messages)
-
-
-def _sync_stream(adapter, messages):
-    list(adapter.stream(messages))
+def _stream_on_a_new_loop(adapter, messages):
+    collected(adapter.astream(messages))
 
 
 def test_concurrent_calls_past_httpx_default_pool_reach_the_server_together():
@@ -1528,22 +1525,8 @@ def test_concurrent_calls_past_httpx_default_pool_reach_the_server_together():
     assert [reply.text for reply in replies] == ["hi"] * calls
 
 
-def test_invoke_works_from_a_running_event_loop():
-    # A notebook cell runs inside an event loop; the synchronous entry still
-    # returns the reply there instead of failing on the running loop.
-    adapter = _adapter_with_response(
-        {"message": {"role": "assistant", "content": "from the loop"}}
-    )
-
-    async def main() -> Message:
-        return adapter.invoke([Message.user("hi")])
-
-    reply = asyncio.run(main())
-    assert reply.text == "from the loop"
-
-
 def test_every_client_the_adapter_builds_shares_one_tls_context():
-    """Per-call sync clients reuse the adapter family's one TLS context, never building one."""
+    """A client per event loop reuses the adapter family's one TLS context, never building one."""
     import ssl
 
     built = []
@@ -1551,10 +1534,10 @@ def test_every_client_the_adapter_builds_shares_one_tls_context():
     with patch("fairlib.modules.mal.client_per_loop.httpx", _recording_httpx(built)):
         adapter = _model(model_name="llama3")
         _rebuild_on_a_new_loop(adapter, messages)
-        _sync_invoke(adapter, messages)
-        _sync_stream(adapter, messages)
+        asyncio.run(adapter.ainvoke(messages))
+        _stream_on_a_new_loop(adapter, messages)
     verifies = [kwargs.get("verify") for kwargs in built]
-    # One client per event loop: the two calls, the invoke and the stream.
+    # One client per event loop, and each of the four calls ran on a new one.
     assert len(verifies) == 4
     assert isinstance(verifies[0], ssl.SSLContext)
     assert all(verify is verifies[0] for verify in verifies)
@@ -2045,7 +2028,7 @@ def test_generation_options_and_capture_belong_to_the_chat_model():
 
 
 def test_the_adapter_keeps_nothing_of_a_chat_models_surface():
-    for name in ("invoke", "stream", "ainvoke", "astream", "client", "options"):
+    for name in ("ainvoke", "astream", "client", "options"):
         assert not hasattr(OllamaAdapter(), name)
 
 
@@ -2066,10 +2049,8 @@ def test_generation_options_reach_the_call_through_the_chat_model():
         (lambda model: None, 1),
         (lambda model: _ask(model), 1),
         (lambda model: (_ask(model), _ask(model)), 2),
-        (lambda model: model.invoke([Message.user("hi")]), 1),
-        (lambda model: list(model.stream([Message.user("hi")])), 1),
     ],
-    ids=["constructor", "one-loop", "two-loops", "invoke", "stream"],
+    ids=["constructor", "one-loop", "two-loops"],
 )
 def test_every_client_the_adapter_builds_has_no_connection_cap(use, expected):
     built = []
@@ -2106,8 +2087,6 @@ def test_a_tls_context_that_cannot_be_built_refuses_the_call_typed(break_tls_con
     outcomes = [
         caught(lambda: asyncio.run(model.ainvoke(messages))),
         caught(lambda: asyncio.run(drained())),
-        caught(lambda: model.invoke(messages)),
-        caught(lambda: list(model.stream(messages))),
     ]
     for outcome in outcomes:
         assert type(outcome) is ConfigurationError

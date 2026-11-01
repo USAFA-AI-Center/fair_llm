@@ -219,8 +219,6 @@ class TestFactories:
         assert message.role == "tool"
         assert message.content == (ToolResultBlock("c1", "calc", "42"),)
         assert message.text == "42"
-        assert message.tool_call_id == "c1"
-        assert message.name == "calc"
         assert message.metadata == {"a": 1}
 
     def test_a_tool_result_takes_no_importance(self):
@@ -355,66 +353,14 @@ class TestText:
         assert changed.content == (TextBlock("t"), call)
 
 
-class TestDerivedProperties:
-    def test_tool_calls_keep_the_mapping_shape(self):
-        message = Message(
-            role="assistant",
-            content=(TextBlock("t"), ToolCallBlock("c1", "calc", {"x": [1]})),
-        )
-        assert message.tool_calls == (
-            {
-                "id": "c1",
-                "type": "function",
-                "function": {"name": "calc", "arguments": {"x": (1,)}},
-            },
-        )
-        (entry,) = message.tool_calls
-        assert isinstance(entry, MappingProxyType)
-        assert isinstance(entry["function"], MappingProxyType)
-        assert isinstance(entry["function"]["arguments"], MappingProxyType)
-
-    def test_tool_calls_are_none_on_a_turn_without_calls(self):
-        assert Message.assistant("x").tool_calls is None
-
-    def test_tool_call_id_and_name_read_the_result_block(self):
-        message = Message.tool_result("c1", "42", name="calc")
-        assert message.tool_call_id == "c1"
-        assert message.name == "calc"
-
-    def test_tool_call_id_and_name_are_none_without_a_result_block(self):
-        message = Message.user("x")
-        assert message.tool_call_id is None
-        assert message.name is None
-
-    def test_images_are_the_bytes_of_the_image_blocks(self):
-        message = Message(
-            role="user",
-            content=(
-                TextBlock("look"),
-                MediaBlock("image/png", b"one"),
-                MediaBlock("image/jpeg", b"two"),
-            ),
-        )
-        assert message.images == (b"one", b"two")
-
-    def test_images_are_empty_on_a_message_without_media(self):
-        assert Message.user("x").images == ()
-
-    def test_media_that_is_not_an_image_is_refused_rather_than_dropped(self):
-        message = Message(
-            role="user", content=(TextBlock("x"), MediaBlock("audio/wav", b"r"))
-        )
-        with pytest.raises(ConfigurationError, match="audio/wav"):
-            _ = message.images
-
-    @pytest.mark.parametrize("name", ["images", "tool_calls", "tool_call_id", "name"])
-    def test_a_derived_property_is_read_only(self, name):
-        with pytest.raises(dataclasses.FrozenInstanceError):
-            setattr(Message.user("x"), name, None)
-
-    def test_a_derived_property_is_not_a_field(self):
+class TestTextIsTheOneDerivedProperty:
+    def test_text_is_not_a_field(self):
         names = {item.name for item in dataclasses.fields(Message)}
-        assert not names & {"images", "tool_calls", "tool_call_id", "name", "text"}
+        assert "text" not in names
+
+    def test_text_is_read_only(self):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(Message.user("x"), "text", "y")
 
 
 class TestToolTurnRule:

@@ -3,17 +3,16 @@
 
 run_load drives one ChatModel at a fixed concurrency on one call
 entry, closed loop: each client sends its next call when its last one has
-ended, until the profile's calls are spent. invoke runs on as many threads
-of their own as there are clients, ainvoke and astream on as many tasks.
+ended, until the profile's calls are spent. Each client is a task.
 The LoadReport it returns holds the throughput, the latency percentiles,
 the time to the first content of a stream, the outcomes by DegradedResponse
 kind, the peak count of calls in flight, the model's declared
 guaranteed_concurrent_calls, and the invariants every run holds exactly:
 each call ends in a reply or a typed error, each publishes one event
-(a ModelInvocationEvent on invoke and ainvoke, a ModelStreamEndEvent on a
-stream) carrying its own request's digest, the budget spends what those
-events owe and holds no reservation after, and no call fails at a level of
-16 or less. LoadReport.compare measures a run against a baseline's margin.
+(a ModelInvocationEvent on ainvoke, a ModelStreamEndEvent on a stream)
+carrying its own request's digest, the budget spends what those events owe
+and holds no reservation after, and no call fails at a level of 16 or less.
+LoadReport.compare measures a run against a baseline's margin.
 A prompt is written only as its digest.
 
 The module reads fairlib's core and the standard library only; the command
@@ -24,11 +23,9 @@ evaluation grid's composition root.
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import hashlib
 import math
 import platform
-import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -79,8 +76,8 @@ __all__ = [
     "run_load",
 ]
 
-ENTRIES: Tuple[str, ...] = ("invoke", "ainvoke", "astream")
-"""The call entries a run drives: invoke from threads, ainvoke and astream from tasks."""
+ENTRIES: Tuple[str, ...] = ("ainvoke", "astream")
+"""The call entries a run drives."""
 
 PROMPTS: Tuple[str, ...] = (
     "Reply with only the integer that follows 41",
@@ -462,14 +459,12 @@ class _Call(NamedTuple):
 
 
 class _Recorder:
-    """What a run hands out, measures and hears, under one lock.
+    """What a run hands out, measures and hears.
 
-    Calls end on several threads on the invoke entry, and the model's
-    events arrive on those threads, so every count is taken under the lock.
+    Every client is a task on the run's loop, and the model's events arrive on it.
     """
 
     def __init__(self, calls: int) -> None:
-        self._lock = threading.Lock()
         self._next = 0
         self._inside = 0
         self._stopped = False
@@ -481,36 +476,30 @@ class _Recorder:
 
     def take(self) -> Optional[int]:
         """The next call's index, or None when every call has been handed out or the run stopped."""
-        with self._lock:
-            if self._stopped or self._next >= self.calls:
-                return None
-            index = self._next
-            self._next += 1
-            return index
+        if self._stopped or self._next >= self.calls:
+            return None
+        index = self._next
+        self._next += 1
+        return index
 
     def stop(self) -> None:
         """Hand out no further call: the run ended early."""
-        with self._lock:
-            self._stopped = True
+        self._stopped = True
 
     def enter(self) -> float:
-        with self._lock:
-            self._inside += 1
-            self.peak = max(self.peak, self._inside)
+        self._inside += 1
+        self.peak = max(self.peak, self._inside)
         return time.monotonic()
 
     def leave(self, index: int, call: _Call) -> None:
-        with self._lock:
-            self._inside -= 1
-            self.results[index] = call
+        self._inside -= 1
+        self.results[index] = call
 
     def hear_invocation(self, event: ModelInvocationEvent) -> None:
-        with self._lock:
-            self.invocations.append(event)
+        self.invocations.append(event)
 
     def hear_stream_end(self, event: ModelStreamEndEvent) -> None:
-        with self._lock:
-            self.stream_ends.append(event)
+        self.stream_ends.append(event)
 
 
 _INTERRUPTED = "interrupted"
@@ -543,16 +532,8 @@ class _Driver:
         self.options = dict(options)
         self.requests = requests
         self.recorder = recorder
-        # The first error that is not a FairlibError a client thread raised.
-        self._escaped: Optional[BaseException] = None
 
     async def run(self) -> None:
-        if self.profile.entry == "invoke":
-            await self._threads()
-        else:
-            await self._tasks()
-
-    async def _tasks(self) -> None:
         tasks = [
             asyncio.ensure_future(self._task_client(client))
             for client in range(self.profile.concurrency)
@@ -607,70 +588,6 @@ class _Driver:
             generation_options=self.options,
         )
         return "reply", result.usage
-
-    async def _threads(self) -> None:
-        loop = asyncio.get_running_loop()
-        finished = asyncio.Event()
-        lock = threading.Lock()
-        remaining = [self.profile.concurrency]
-        self._escaped = None
-
-        def run(client: int) -> None:
-            try:
-                self._thread_client(client)
-            except BaseException as exc:  # noqa: BLE001 - re-raised on the run's task
-                # The other clients send no further call.
-                self.recorder.stop()
-                with lock:
-                    if self._escaped is None:
-                        self._escaped = exc
-            finally:
-                with lock:
-                    remaining[0] -= 1
-                    last = remaining[0] == 0
-                if last:
-                    try:
-                        loop.call_soon_threadsafe(finished.set)
-                    except RuntimeError:
-                        # The run was cancelled and its loop has closed.
-                        pass
-
-        # Daemon threads: a client still in a call when the run is
-        # cancelled ends with that call and never holds the process open.
-        # Each runs in a copy of this context, so the run's budget reaches it.
-        threads = [
-            threading.Thread(
-                target=contextvars.copy_context().run,
-                args=(run, client),
-                name=f"fairlib-load-{client}",
-                daemon=True,
-            )
-            for client in range(self.profile.concurrency)
-        ]
-        for thread in threads:
-            thread.start()
-        try:
-            await finished.wait()
-        except BaseException:
-            self.recorder.stop()
-            raise
-        for thread in threads:
-            thread.join()
-        if self._escaped is not None:
-            raise self._escaped
-
-    def _thread_client(self, client: int) -> None:
-        while (index := self.recorder.take()) is not None:
-            started = self.recorder.enter()
-            kind, usage = _INTERRUPTED, None
-            try:
-                reply = self.model.invoke(self.requests[index], **self.options)
-                kind, usage = "reply", reply.usage
-            except FairlibError as exc:
-                kind = _failure_kind(exc)
-            finally:
-                call = _Call(client, started, time.monotonic(), kind, None, usage)
-                self.recorder.leave(index, call)
 
 
 def _percentile(values: Sequence[float], q: int) -> Optional[float]:
@@ -823,10 +740,8 @@ async def run_load(
     spend; with none in force it opens a scope on a fixed-rate one of its own.
     A call that raises anything but a FairlibError (a cancellation, an
     interrupt, a raw error), or a cancellation of the run itself, ends the run with
-    it, and no client sends another call: on ainvoke and astream every
-    other client is cancelled before the run re-raises, and on invoke a
-    thread that is still in a call finishes that call on its own, after
-    the run has ended, and then stops.
+    it, and no client sends another call: every other client is cancelled
+    before the run re-raises.
 
     Args:
         model: The chat model under load.

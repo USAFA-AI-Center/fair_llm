@@ -368,10 +368,23 @@ class _DeniesEquality(str):
 def test_a_direct_call_cannot_slip_an_undeclared_option_past_the_model():
     """A key whose equality lies is checked under the name it reads as."""
     with pytest.raises(ConfigurationError, match="seed"):
-        _limited_model().invoke([Message.user("hi")], **{_DeniesEquality("seed"): 7})
+        asyncio.run(
+            _limited_model().ainvoke(
+                [Message.user("hi")], **{_DeniesEquality("seed"): 7}
+            )
+        )
 
 
 def test_a_declared_option_travels_under_its_plain_name():
-    options = _limited_model()._checked_call_options({_DeniesEquality("max_tokens"): 5})
+    adapter = FakeAdapter("ok")
+    asyncio.run(
+        asyncio.wait_for(
+            ChatModel(adapter).ainvoke(
+                [Message.user("hi")], **{_DeniesEquality("max_tokens"): 5}
+            ),
+            5,
+        )
+    )
+    options = adapter.requests[0].options
     assert options == {"max_tokens": 5}
     assert type(next(iter(options))) is str

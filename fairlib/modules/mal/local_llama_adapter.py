@@ -332,9 +332,9 @@ class OllamaAdapter(AbstractModelAdapter):
             model_name: Name of a model served by Ollama, such as llama3.
             host: URL of the running Ollama server.
             vision: Whether the served model accepts images. The caller
-                declares it because Ollama serves whatever model the name
-                points at; the flag surfaces in get_model_capabilities so
-                callers branch on capability, never on adapter type.
+                states it because Ollama serves whatever model the name
+                points at; it sets the input_media the adapter declares, so
+                callers read the declaration, never the adapter type.
 
         Raises:
             ConfigurationError: If host is not a credential-free http(s) URL, or if
@@ -349,7 +349,7 @@ class OllamaAdapter(AbstractModelAdapter):
         self._tool_results: Optional[bool] = None
         self._vocabulary: Optional[frozenset[str]] = None
         self.model_name = model_name
-        self.vision = bool(vision)
+        self._vision = bool(vision)
         self.host = _parse_ollama_host(host)
         parsed = urlsplit(self.host)
         # The transport's port: the URL's, else 443 for https and 80 for http, as
@@ -375,7 +375,7 @@ class OllamaAdapter(AbstractModelAdapter):
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="ollama",
-            adapter_kwargs={"host": self.host, "vision": self.vision},
+            adapter_kwargs={"host": self.host, "vision": self._vision},
         )
 
     def network_egress(self) -> Sequence[Tuple[str, int]]:
@@ -578,7 +578,6 @@ class OllamaAdapter(AbstractModelAdapter):
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
-            vision=self.vision,
             max_context_window=None,
             # Every neutral option, and response_schema, which the server
             # takes as its format field.
@@ -588,5 +587,5 @@ class OllamaAdapter(AbstractModelAdapter):
             max_stop_sequences=None,
             # The adapter builds its httpx clients with no connection cap.
             guaranteed_concurrent_calls=None,
-            input_media=_IMAGE_MEDIA_TYPES if self.vision else frozenset(),
+            input_media=_IMAGE_MEDIA_TYPES if self._vision else frozenset(),
         )

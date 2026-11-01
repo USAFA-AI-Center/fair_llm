@@ -523,37 +523,6 @@ def test_a_decline_reason_is_bounded_and_a_non_text_one_is_named_by_type(
         assert event.reason == expected
 
 
-@pytest.mark.parametrize("declared", [set, list], ids=["set", "list"])
-def test_options_declared_in_a_collection_that_is_not_a_frozenset_declare_nothing(
-    declared,
-):
-    from fairlib.core.types import ModelCapabilities
-
-    class _Loose(FakeAdapter):
-        def get_model_capabilities(self) -> Any:
-            record = object.__new__(ModelCapabilities)
-            for field_name in ModelCapabilities.__dataclass_fields__:
-                object.__setattr__(
-                    record,
-                    field_name,
-                    getattr(SCHEMA_CAPABILITIES, field_name),
-                )
-            object.__setattr__(
-                record,
-                "generation_options",
-                declared({"max_tokens", "response_schema"}),
-            )
-            return record
-
-    bus = AgentEventBus()
-    events: List[Any] = []
-    bus.subscribe(ConstrainedDecodingDeclinedEvent, events.append)
-    adapter = _Loose(_json_reply("json_action", "clock", {}))
-    _plan(_planner("json_action", ChatModel(adapter)), bus)
-    assert adapter.requests[0].response_schema is None
-    assert events == []
-
-
 def test_a_refusal_check_that_raises_a_fairlib_error_propagates_it_unchanged():
     class _Typed(FakeAdapter):
         def response_schema_refusal(self, schema: Any) -> Optional[str]:
@@ -747,7 +716,7 @@ def test_a_stream_that_states_no_format_gets_no_filter():
 _SETTLED_DIGESTS = {
     "_ACTION_BOUNDARY_STOP": "9a112687edfe614794080c137022542790c28029883d5a26edf3c7e2d3d79d80",
     "_CONTINUATION_PROMPT": "4c5d81fa6d1cb7c00c314f2eed8b92dd068053f69900def5e0a40de4df34b158",
-    "_with_boundary_stop": "f0cc32c3af8345f90613f6e314fa43d2671c3c0fd49e4dace7ad149f7822ef2f",
+    "_with_boundary_stop": "7f6d63a8fd5da676488dc67acdc8a8f084f5e7c0ee91bf737d24adf957bfc5f1",
     "_continuation_prompt": "83ce12c5b15d4163047a60b67d4d337df3e1066a8b5862c7d31bd28ad79c70d6",
 }
 

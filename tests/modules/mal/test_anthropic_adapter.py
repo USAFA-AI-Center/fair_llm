@@ -27,6 +27,7 @@ from fairlib.core.message import (
     TextBlock,
 )
 from fairlib.core.model_events import ModelRequest
+from tests.fake_adapter import collected
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
@@ -198,11 +199,13 @@ class TestPrepareMessages:
 
         adapter, _ = _make_adapter()
         with pytest.raises(ConfigurationError, match="tool_results"):
-            adapter.invoke(
-                [
-                    Message.user("q"),
-                    Message.tool_result(tool_call_id, "r"),
-                ]
+            asyncio.run(
+                adapter.ainvoke(
+                    [
+                        Message.user("q"),
+                        Message.tool_result(tool_call_id, "r"),
+                    ]
+                )
             )
 
 
@@ -320,15 +323,15 @@ class TestAInvoke:
 # TestInvoke
 
 
-class TestInvoke:
-    def test_invoke_runs_the_async_client_to_its_end(self):
+class TestAWholeReply:
+    def test_ainvoke_runs_the_async_client_to_its_end(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
         mock_response.content = [_text_block("sync reply")]
         mock_response.usage = MagicMock(input_tokens=4, output_tokens=2)
         mock_response.stop_reason = "end_turn"
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
-        result = adapter.invoke([Message.user("hi")])
+        result = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert result.text == "sync reply"
         assert mocks["async_client"].messages.create.call_count == 1
 
@@ -346,7 +349,7 @@ class TestInvoke:
         stream_cm.__aenter__ = AsyncMock(return_value=stream_obj)
         stream_cm.__aexit__ = AsyncMock(return_value=False)
         mocks["async_client"].messages.stream = MagicMock(return_value=stream_cm)
-        chunks = list(adapter.stream([Message.user("hi")]))
+        chunks = collected(adapter.astream([Message.user("hi")]))
         assert [c.text for c in chunks] == ["sync ", "stream", ""]
         assert chunks[-1].usage.completion_tokens == 3
 
@@ -449,7 +452,7 @@ class TestGetModelCapabilities:
         caps = adapter.get_model_capabilities()
         assert caps.streaming is True
         assert caps.tool_calling is False
-        assert caps.vision is False
+        assert caps.input_media == frozenset()
         assert caps.max_context_window == 200000
 
 
@@ -466,7 +469,7 @@ def test_prepare_routes_temperature_to_extra_body():
     assert out["extra_body"] == {"temperature": 0.3, "top_p": 0.9}
 
 
-def test_invoke_temperature_reaches_api_via_extra_body():
+def test_ainvoke_temperature_reaches_api_via_extra_body():
     """Regression: anthropic 1.2 Messages.create rejects temperature= kwarg."""
     import json
 
@@ -541,13 +544,15 @@ def test_images_are_refused_on_the_typed_channel():
 
     adapter, _ = _make_adapter()
     with pytest.raises(ConfigurationError, match="input_media"):
-        adapter.invoke(
-            [
-                Message(
-                    role="user",
-                    content=(TextBlock("look"), MediaBlock("image/png", b"img")),
-                )
-            ]
+        asyncio.run(
+            adapter.ainvoke(
+                [
+                    Message(
+                        role="user",
+                        content=(TextBlock("look"), MediaBlock("image/png", b"img")),
+                    )
+                ]
+            )
         )
 
 
@@ -770,13 +775,12 @@ def _consumed_stream(adapter):
         return budget, ends, caught.value
 
 
-def test_a_sync_stream_yields_the_snapshot_usage_before_failing():
+def test_a_stream_yields_the_snapshot_usage_before_failing():
     adapter, mocks = _make_adapter()
     mocks["async_client"].messages.stream = MagicMock(return_value=_failing_stream())
     chunks = []
     with pytest.raises(DegradedResponse):
-        for chunk in adapter.stream([Message.user("hi")]):
-            chunks.append(chunk)
+        collected(adapter.astream([Message.user("hi")]), chunks)
     assert [c.text for c in chunks] == ["Hel", ""]
     partial = chunks[-1].usage
     assert (partial.prompt_tokens, partial.completion_tokens) == (7, 1)

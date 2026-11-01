@@ -54,7 +54,6 @@ from pathlib import Path
 
 from fairlib import (
     AbstractAgent,
-    AbstractChatModel,
     AgentBuilder,
     ChatModel,
     CheckContext,
@@ -129,7 +128,7 @@ TASKS = [
 ]
 
 
-def arithmetic_agents(llm: AbstractChatModel, with_calculator: bool) -> AgentBuilder:
+def arithmetic_agents(llm: ChatModel, with_calculator: bool) -> AgentBuilder:
     """A builder of new arithmetic agents, with or without the calculator."""
 
     async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:

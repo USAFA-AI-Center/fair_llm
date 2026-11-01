@@ -328,7 +328,6 @@ class AnthropicAdapter(AbstractModelAdapter):
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
-            vision=False,
             input_media=frozenset(),
             max_context_window=200000,
             # The Messages API has no seed or penalty fields; stop is

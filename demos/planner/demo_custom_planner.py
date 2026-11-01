@@ -53,7 +53,6 @@ import os
 from typing import Any, List, Mapping, Optional, Union
 
 from fairlib import (
-    AbstractChatModel,
     AbstractPlanner,
     Action,
     ChatModel,
@@ -79,12 +78,12 @@ QUESTION = "What is 4821 * 37?"
 class LinePlanner(AbstractPlanner):
     """A planner whose model replies with one line: CALL <tool> <input>, or ANSWER <text>."""
 
-    def __init__(self, llm: AbstractChatModel, tool_registry: ToolRegistry) -> None:
+    def __init__(self, llm: ChatModel, tool_registry: ToolRegistry) -> None:
         self._llm = llm
         self._tool_registry = tool_registry
 
     @property
-    def llm(self) -> AbstractChatModel:
+    def llm(self) -> ChatModel:
         return self._llm
 
     @property
@@ -165,9 +164,7 @@ class LinePlanner(AbstractPlanner):
     def plan(
         self, messages: List[Message], user_input: Optional[str] = None, **kwargs: Any
     ) -> Union[ToolCallBatch, FinalAnswer]:
-        options: Mapping[str, Any] = kwargs.get("generation_options") or {}
-        reply = self._llm.invoke(self.build_request(messages, user_input), **options)
-        return self.parse(reply)
+        return asyncio.run(self.aplan(messages, user_input, **kwargs))
 
     def format_turn_for_memory(
         self, step: Union[ToolCallBatch, FinalAnswer]

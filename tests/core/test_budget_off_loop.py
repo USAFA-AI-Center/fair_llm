@@ -102,33 +102,6 @@ def test_an_async_invocation_writes_the_day_ledger_off_the_event_loop(
     assert budget.reserved_usd == 0.0
 
 
-def test_a_sync_invocation_still_charges_the_ledger_on_its_own_thread(
-    tmp_path: Path, ledger_writes: list[bool]
-) -> None:
-    ledger = tmp_path / "day.json"
-    budget = _budget(ledger)
-    caller = threading.get_ident()
-    threads: list[int] = []
-    real_reserve = budget.reserve_before_call
-
-    def recording_reserve(estimated_usd: float) -> float:
-        threads.append(threading.get_ident())
-        return real_reserve(estimated_usd)
-
-    budget.reserve_before_call = recording_reserve  # type: ignore[method-assign]
-    with ModelInvocation(
-        None,
-        identity=None,
-        messages=_MESSAGES,
-        budget=budget,
-        llm=ChatModel(_FourTokens()),
-    ) as call:
-        call.completed(Message.assistant("ok", usage=_USAGE))
-
-    assert threads == [caller]
-    assert _day_total(ledger) == pytest.approx(_CHARGE)
-
-
 def test_a_consumed_stream_writes_the_day_ledger_off_the_event_loop(
     tmp_path: Path, ledger_writes: list[bool]
 ) -> None:

@@ -38,7 +38,6 @@ import asyncio
 import os
 
 from fairlib import (
-    AbstractChatModel,
     AbstractTool,
     BasicSecurityManager,
     CapabilityAttenuationError,
@@ -81,7 +80,7 @@ class _ShellTool(AbstractTool):
         return TextResult(result="should-not-run")
 
 
-def create_worker(llm: AbstractChatModel) -> SimpleAgent:
+def create_worker(llm: ChatModel) -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     registry.register_tool(_ShellTool())
@@ -106,7 +105,7 @@ class _ShellProbeWorker(SimpleAgent):
             return f"denied:{exc.kind.value}"
 
 
-def _shell_probe_worker(llm: AbstractChatModel) -> _ShellProbeWorker:
+def _shell_probe_worker(llm: ChatModel) -> _ShellProbeWorker:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     registry.register_tool(_ShellTool())

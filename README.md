@@ -620,7 +620,7 @@ Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework"**
 The FAIR Agentic Framework is organized into a modular architecture. Below is an overview of the most critical components:
 
   * `core/`: Contains the architectural DNA of the framework.
-      * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractAgent`, `AbstractChatModel`, `AbstractPlanner`, `AbstractMemory`, `AbstractTool`, `AbstractEmbedder`, `AbstractSecurityManager`). This is the key to the framework's modularity.
+      * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractAgent`, `AbstractModelAdapter`, `AbstractPlanner`, `AbstractMemory`, `AbstractTool`, `AbstractEmbedder`, `AbstractSecurityManager`). This is the key to the framework's modularity.
       * `message.py`: Core conversational data structures - `Message`, `Thought`, `Action`, `Observation`, and `FinalAnswer` - that flow between all components.
       * `types.py`: Domain data types such as `Document`, `GradingCriterion`, and `FinalGrade`.
       * `prompts/`: The prompt engineering package - prompt item types in `items.py`, builders in `builders.py`, the wire models in `models.py`, and lazy re-exports of every public name from `__init__.py`.
@@ -654,8 +654,8 @@ fair_llm/
 |   |   |   |-- embedder.py
 |   |   |   |-- evaluation.py      (AgentBuilder, Checker)
 |   |   |   |-- extraction.py      (TextExtractor)
-|   |   |   |-- llm.py
 |   |   |   |-- memory.py
+|   |   |   |-- model_adapter.py
 |   |   |   |-- planner.py
 |   |   |   |-- security.py
 |   |   |   |-- tools.py

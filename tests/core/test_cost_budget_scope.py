@@ -17,7 +17,6 @@ from fairlib.core.budget import (
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.events import StreamSource
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_events import ModelEvent
 from fairlib.core.streaming import consume_model_stream
@@ -86,7 +85,7 @@ class _NotesTheBudget(ScriptedAdapter):
 
 
 def _agent(
-    model: AbstractChatModel,
+    model: ChatModel,
     budget: Optional[CostBudget] = None,
     *,
     registry: Optional[ToolRegistry] = None,
@@ -102,7 +101,7 @@ def _agent(
 
 
 def _delegating_manager(
-    model: AbstractChatModel,
+    model: ChatModel,
     worker: SimpleAgent,
     budget: Optional[CostBudget],
 ) -> SimpleAgent:
@@ -196,33 +195,6 @@ class TestABareModelCall:
                 model, CONVERSATION, events=None, source=StreamSource.PLANNER
             )
         assert budget.session_spent_usd == 2.0
-        assert budget.reserved_usd == 0.0
-
-    def test_a_sync_invoke_with_no_loop_running_is_charged(self) -> None:
-        """No loop runs on this thread, so the call runs here and reads the scope."""
-        budget = _budget(2.0)
-        model = ChatModel(ScriptedAdapter([_billed("one")]))
-        with cost_budget_scope(budget):
-            model.invoke(CONVERSATION)
-        assert budget.session_spent_usd == 2.0
-
-    @pytest.mark.asyncio
-    async def test_invoke_inside_a_running_loop_charges_from_its_worker_thread(
-        self,
-    ) -> None:
-        """A running loop sends the call to a worker thread, which the scope reaches."""
-        budget = _budget(2.0)
-        model = ChatModel(ScriptedAdapter([_billed("one")]))
-        with cost_budget_scope(budget):
-            model.invoke(CONVERSATION)
-        assert budget.session_spent_usd == 2.0
-        assert budget.reserved_usd == 0.0
-
-    def test_a_sync_stream_under_a_scope_reads_the_same_budget(self) -> None:
-        budget = _budget(2.0)
-        model = ChatModel(ScriptedAdapter([_billed("one")]))
-        with cost_budget_scope(budget):
-            assert "".join(c.text for c in model.stream(CONVERSATION)) == "one"
         assert budget.reserved_usd == 0.0
 
 

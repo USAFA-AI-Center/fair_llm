@@ -31,9 +31,9 @@ Copy this construction to start an agent with default-deny:
 
 ```python
 from fairlib import (
-    AbstractChatModel,
     BasicSecurityManager,
     CapabilityBag,
+    ChatModel,
     ReActPlanner,
     SimpleAgent,
     ToolExecutor,
@@ -43,7 +43,7 @@ from fairlib import (
 
 
 def build_secure_agent(
-    llm: AbstractChatModel,
+    llm: ChatModel,
     registry: ToolRegistry,
     *,
     grants: CapabilityBag = CapabilityBag(),
@@ -94,9 +94,8 @@ remains permissive for grant checks.
 ## Message roles and tool output
 
 Tool output and a worker's reply reach a model as user-role turns or as
-native tool turns, never as system text. Every chat model adapter enforces
-the message-role contract before any provider call
-(`AbstractChatModel._checked_messages`): the leading run of system messages
+native tool turns, never as system text. `ChatModel` enforces the message-role
+contract before any provider call: the leading run of system messages
 is the only system instruction, and a system message anywhere after the
 conversation begins is refused with `ConfigurationError`, never moved into
 the instruction or sent in place. Only an assistant message carries
@@ -124,7 +123,7 @@ Every chat model declares its control-token texts (`control_token_texts`; the
 default refuses, so an undeclared adapter is never read as having none), and
 `ChatModel` passes every message of the adapter it drives through one
 neutralizing step, which
-writes an ASCII space after the first character of each declared text in a message's content, name and tool_call_id and in a tool
+writes an ASCII space after the first character of each declared text in a message's text, a tool result's name and tool_call_id, and a tool
 call's id, function name and arguments (`<|im_end|>` becomes `< |im_end|>`).
 A tool output, a user input, a resumed session record or a worker reply that
 spells `<|im_end|>` followed by `<|im_start|>system` therefore reaches the
@@ -164,12 +163,10 @@ What stays open:
   tests prove. A declaration is compared with the model's real vocabulary by the
   conformance check `control_token_texts_complete` only when the case states
   that vocabulary (`expected_control_texts`); an empty declaration for a
-  templated model with no expected set is the adapter author's word. A class
-  that implements `AbstractChatModel` directly and never calls
-  `_neutral_messages` is caught by no check. OpenAI-compatible servers
-  and the load balancer's nodes, which apply a template on their side, are
-  the same residual: fairlib sends them structured messages and neutralizes
-  nothing.
+  templated model with no expected set is the adapter author's word.
+  OpenAI-compatible servers and the load balancer's nodes, which apply a
+  template on their side, are a residual too: fairlib sends them structured
+  messages and neutralizes nothing.
 - Semantic injection remains: a model told in plain text to ignore its
   instructions may comply. Narrow capability grants stay the defense for
   agents that read untrusted text.

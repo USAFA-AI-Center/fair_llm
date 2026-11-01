@@ -38,6 +38,7 @@ from fairlib.core.model_events import (
 )
 from fairlib.core.trace import _TRACE_EVENT_TYPES
 from fairlib.core.types import ModelDescription
+from tests.fake_adapter import call_blocks
 
 Kind = DegradedResponse.Kind
 HELLO = [Message.user("hello")]
@@ -325,9 +326,9 @@ class TestDeadlineOnAinvoke:
     ) -> None:
         raw = TimeoutError("upstream socket timed out after 2s")
         adapter = _Transport([raw, "the reply"])
-        assert ChatModel(adapter, timeout=BOUND, max_retries=1).invoke(HELLO).text == (
-            "the reply"
-        )
+        assert asyncio.run(
+            ChatModel(adapter, timeout=BOUND, max_retries=1).ainvoke(HELLO)
+        ).text == ("the reply")
         assert adapter.calls == 2
         failure = _timed(lambda: _ainvoke(ChatModel(_Transport([raw]), timeout=BOUND)))[
             0
@@ -511,7 +512,7 @@ class TestTheRetryRule:
         chunks, failure = _astream(ChatModel(adapter, max_retries=2))
         assert failure is None
         assert "".join(chunk.text for chunk in chunks) == "the reply"
-        assert not chunks[-1].tool_calls
+        assert not call_blocks(chunks[-1])
         assert adapter.calls == 3
 
     def test_ainvoke_discards_the_partial_reply_of_a_failed_attempt(
@@ -1101,22 +1102,6 @@ class TestTheAdaptersIteratorIsClosed:
             assert adapter.closed == adapter.calls == 1
 
         asyncio.run(asyncio.wait_for(run(), BOUND))
-
-
-class TestSyncEntries:
-    def test_invoke_runs_the_same_rule(self, quick_backoff: None) -> None:
-        adapter = _Transport([_transient(), "the reply"])
-        assert ChatModel(adapter, max_retries=1).invoke(list(HELLO)).text == "the reply"
-
-    def test_stream_runs_the_same_rule(self, quick_backoff: None) -> None:
-        adapter = _Transport([_transient(), "the reply"])
-        chunks = list(ChatModel(adapter, max_retries=1).stream(list(HELLO)))
-        assert "".join(chunk.text for chunk in chunks) == "the reply"
-
-    def test_invoke_has_the_deadline(self) -> None:
-        with pytest.raises(DegradedResponse) as caught:
-            ChatModel(_Transport(hangs=1), timeout=SHORT).invoke(list(HELLO))
-        assert caught.value.kind is Kind.TIMEOUT
 
 
 def test_the_shipped_settings_state_retry_off_with_its_backoff() -> None:

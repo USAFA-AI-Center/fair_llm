@@ -16,7 +16,6 @@ import asyncio
 import json
 import logging
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
@@ -53,9 +52,8 @@ class _Fake(FakeAdapter):
 
     outcome maps the call's index to "reply" or a DegradedResponse kind value.
     final is the usage a reply finishes with.
-    hold is awaited, and sync_hold called, ahead of the reply, so a test can gate
-    calls in flight; the sync one runs on a call's own loop, under the invoke
-    entry. ttft_delay is the wait between the stream's first usage and its first
+    hold is awaited ahead of the reply, so a test can gate calls in flight.
+    ttft_delay is the wait between the stream's first usage and its first
     content.
     """
 
@@ -66,7 +64,6 @@ class _Fake(FakeAdapter):
         floor: Optional[int] = None,
         outcome: Optional[Callable[[int], str]] = None,
         hold: Optional[Callable[[], Any]] = None,
-        sync_hold: Optional[Callable[[], None]] = None,
         ttft_delay: float = 0.0,
         final: Optional[Usage] = _FINAL,
     ) -> None:
@@ -82,7 +79,6 @@ class _Fake(FakeAdapter):
         self.streaming = streaming
         self.outcome = outcome or (lambda index: "reply")
         self.hold = hold
-        self.sync_hold = sync_hold
         self.ttft_delay = ttft_delay
         self.final = final
         self._lock = threading.Lock()
@@ -92,8 +88,6 @@ class _Fake(FakeAdapter):
         with self._lock:
             index = self.calls
             self.calls += 1
-        if self.sync_hold is not None:
-            self.sync_hold()
         if self.hold is not None:
             await self.hold()
         what = self.outcome(index)
@@ -299,31 +293,6 @@ def test_a_raw_error_out_of_the_model_ends_the_run_and_cancels_its_siblings():
     assert within(30, lambda: asyncio.run(scenario())) == ["cancelled"]
 
 
-def test_a_raw_error_out_of_a_thread_client_waits_for_its_siblings_to_finish():
-    ended: List[str] = []
-    first_caller = threading.Lock()
-    release = threading.Event()
-
-    class _Leaks(ChatModel):
-        """Holds the first client on an event the next releases before its raw error."""
-
-        def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-            if not first_caller.acquire(blocking=False):
-                release.set()
-                raise ValueError("raw")
-            release.wait(25)
-            time.sleep(0.05)
-            ended.append("finished")
-            return Message.assistant("after the release")
-
-    async def scenario() -> List[str]:
-        with pytest.raises(ValueError, match="raw"):
-            await run_load(_Leaks(_Fake()), LoadProfile(concurrency=2, entry="invoke"))
-        return list(ended)
-
-    assert within(30, lambda: asyncio.run(scenario())) == ["finished"]
-
-
 def test_time_to_first_content_skips_a_content_less_first_chunk():
     report = _run(
         ChatModel(_Fake(ttft_delay=0.2)), concurrency=2, entry="astream", min_calls=4
@@ -490,7 +459,7 @@ def test_a_run_writes_only_under_out(fake_route, tmp_path):
             "--levels",
             "2",
             "--entries",
-            "invoke,ainvoke",
+            "ainvoke,astream",
             "--out",
             str(out),
         ]
@@ -501,8 +470,8 @@ def test_a_run_writes_only_under_out(fake_route, tmp_path):
     assert sorted(p.name for p in (out / "cells").iterdir()) == [
         "2-ainvoke-rep1.json",
         "2-ainvoke-rep1.jsonl",
-        "2-invoke-rep1.json",
-        "2-invoke-rep1.jsonl",
+        "2-astream-rep1.json",
+        "2-astream-rep1.jsonl",
     ]
 
 
@@ -567,17 +536,6 @@ def test_an_already_bound_budget_is_measured_by_its_delta():
         assert report.invariant_breaches == ()
 
 
-def test_the_invoke_clients_charge_the_budget_in_force_on_their_own_threads():
-    budget = CostBudget(
-        rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=2e-3)
-    )
-    budget.settle_usd(0.5)
-    with cost_budget_scope(budget):
-        report = _run(ChatModel(_Fake()), concurrency=4, entry="invoke")
-    assert report.spent_usd > 0.0
-    assert report.spent_usd == pytest.approx(budget.session_spent_usd - 0.5, rel=1e-9)
-
-
 def test_the_stream_entry_counts_stream_end_events():
     report = _run(ChatModel(_Fake()), concurrency=4, entry="astream")
     assert report.events == 32
@@ -585,20 +543,6 @@ def test_the_stream_entry_counts_stream_end_events():
     assert report.reserved_usd == 0.0
     assert report.spent_usd == pytest.approx(report.owed_usd, rel=1e-9)
     assert report.spent_usd > 0.0
-    assert report.invariant_breaches == ()
-
-
-def test_the_sync_entry_runs_level_threads_together():
-    together = threading.Barrier(64, timeout=5.0)
-    report = _run(
-        ChatModel(_Fake(sync_hold=lambda: together.wait())),
-        concurrency=64,
-        entry="invoke",
-        calls_per_client=1,
-        min_calls=64,
-    )
-    assert report.outcomes == {"reply": 64}
-    assert report.peak_in_flight == 64
     assert report.invariant_breaches == ()
 
 
@@ -694,7 +638,7 @@ def test_the_load_balancer_on_a_loopback_manager_holds_every_invariant(level, tm
                     "--levels",
                     str(level),
                     "--entries",
-                    "invoke,ainvoke,astream",
+                    "ainvoke,astream",
                     "--out",
                     str(out),
                 ]
@@ -704,7 +648,7 @@ def test_the_load_balancer_on_a_loopback_manager_holds_every_invariant(level, tm
         stub.stop()
     assert code == 0
     calls = max(32, 4 * level)
-    for entry in ("invoke", "ainvoke", "astream"):
+    for entry in ("ainvoke", "astream"):
         data = json.loads((out / "cells" / f"{level}-{entry}-rep1.json").read_text())
         assert data["outcomes"] == {"reply": calls}
         assert data["events"] == calls
@@ -712,7 +656,7 @@ def test_the_load_balancer_on_a_loopback_manager_holds_every_invariant(level, tm
         assert data["declared_floor"] is None
         assert data["ttft_simulated"] is (entry == "astream")
         assert data["peak_in_flight"] == level
-    assert sum(stub.hits.values()) == 3 * calls
+    assert sum(stub.hits.values()) == 2 * calls
 
 
 def test_past_the_knee_the_report_says_whether_calls_queue_or_are_refused():
@@ -779,53 +723,16 @@ def test_a_level_past_the_knee_states_its_p95_once():
         assert line.count("p95") == 1, line
 
 
+def test_a_profile_on_no_model_entry_is_refused():
+    with pytest.raises(ConfigurationError, match="must be one of ainvoke, astream"):
+        LoadProfile(concurrency=1, entry="invoke")
+
+
 def test_the_load_module_publishes_only_the_run_its_profile_and_its_report():
     assert sorted(load_module.__all__) == ["LoadProfile", "LoadReport", "run_load"]
     # The command line's settings stay readable module attributes.
     assert load_module.GATED_LEVELS == (30, 60)
-    assert load_module.ENTRIES == ("invoke", "ainvoke", "astream")
-
-
-def test_a_cancelled_run_on_the_invoke_entry_starts_no_further_call(monkeypatch):
-    import time
-
-    level = 4
-    raised: List[BaseException] = []
-    monkeypatch.setattr(
-        threading, "excepthook", lambda args: raised.append(args.exc_value)
-    )
-    lock = threading.Lock()
-    cancelled = threading.Event()
-    started_after_cancel = [0]
-
-    def sync_hold() -> None:
-        with lock:
-            if cancelled.is_set():
-                started_after_cancel[0] += 1
-        time.sleep(0.05)
-
-    adapter = _Fake(sync_hold=sync_hold)
-    model = ChatModel(adapter)
-    profile = LoadProfile(concurrency=level, entry="invoke", calls_per_client=50)
-
-    async def main() -> None:
-        run = asyncio.ensure_future(run_load(model, profile))
-        await asyncio.sleep(0.3)
-        cancelled.set()
-        run.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await run
-
-    within(10, lambda: asyncio.run(main()))
-    until = time.monotonic() + 10.0
-    while any(t.name.startswith("fairlib-load-") for t in threading.enumerate()):
-        assert time.monotonic() < until, "a client thread outlived its last call"
-        time.sleep(0.02)
-    # Each thread may have been between calls when the run was cancelled,
-    # so at most one call per client starts after it, and none after that.
-    assert started_after_cancel[0] <= level
-    assert adapter.calls < 200
-    assert raised == []
+    assert load_module.ENTRIES == ("ainvoke", "astream")
 
 
 @pytest.mark.parametrize("entry", ["ainvoke", "astream"])
@@ -934,7 +841,7 @@ def test_an_unreadable_baseline_refuses_a_run_before_any_call(
     "option",
     [
         ["--levels", "\u00b2"],
-        ["--cell", "\u00b2:invoke"],
+        ["--cell", "\u00b2:ainvoke"],
         ["--levels", "2", "--gated-levels", "\u00b3"],
         ["--levels", "\u0661\u0666"],
     ],
@@ -1146,8 +1053,7 @@ def test_compare_refuses_a_baseline_of_another_cell(other):
         _report().compare(_report(**other))
 
 
-@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
-def test_a_reply_without_usage_charged_the_reserve_floor_is_owed_what_it_spent(entry):
+def test_a_reply_without_usage_charged_the_reserve_floor_is_owed_what_it_spent():
     model = ChatModel(_Fake(final=None))
     budget = CostBudget(
         session_usd_ceiling=100.0,
@@ -1155,7 +1061,7 @@ def test_a_reply_without_usage_charged_the_reserve_floor_is_owed_what_it_spent(e
         estimated_completion_tokens=50,
     )
     with cost_budget_scope(budget):
-        report = _run(model, concurrency=2, entry=entry)
+        report = _run(model, concurrency=2, entry="ainvoke")
     assert report.spent_usd > 0.0
     assert report.owed_usd == pytest.approx(report.spent_usd, rel=1e-9)
     assert report.invariant_breaches == ()

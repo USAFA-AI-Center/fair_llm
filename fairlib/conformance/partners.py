@@ -264,7 +264,6 @@ class ScriptedAdapter(AbstractModelAdapter):
         self._capabilities = capabilities or ModelCapabilities(
             streaming=True,
             tool_calling=False,
-            vision=False,
             max_context_window=None,
             generation_options=frozenset(),
             tool_results=False,

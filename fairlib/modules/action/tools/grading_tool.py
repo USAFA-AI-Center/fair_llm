@@ -13,7 +13,7 @@ assignments.
 
 import json
 from pathlib import Path
-from typing import Annotated, Any, List, Optional, Sequence, Tuple
+from typing import Annotated, Any, List
 
 from pydantic import AfterValidator, BaseModel, Field, ValidationError
 
@@ -35,15 +35,12 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
+from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.types import SideEffect, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedContentTool,
     checked_relative_path,
     looks_binary,
-)
-from fairlib.modules.mal.egress_targets import (
-    declared_egress_for_llm,
-    is_local_llm_adapter,
 )
 
 logger = get_logger(__name__)
@@ -98,25 +95,6 @@ class GradeCodeInput(BaseModel):
     logic_review_file: _CaseFile = _case_file(
         "the logic and efficiency review of the submission"
     )
-
-
-def _wire_grading_network_egress(
-    tool: AbstractTool,
-    llm: ChatModel,
-    *,
-    network_egress: Optional[Sequence[Tuple[str, int]]] = None,
-) -> None:
-    """Set static egress for grading tools: derived, local sentinel, or fail-closed."""
-    from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
-
-    if network_egress is not None:
-        tool.network_egress = network_egress
-        return
-    derived = declared_egress_for_llm(llm)
-    if derived is not None:
-        tool.network_egress = derived
-    elif is_local_llm_adapter(llm):
-        tool.network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
 
 
 # How many responses the model gets to produce a valid grade: the first,
@@ -225,23 +203,19 @@ class _RubricGradingTool(RootedContentTool):
     output_schema = GradeResult
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
-    reaches_network = True
 
     GRADER_INSTRUCTIONS_TEMPLATE: str
     GRADING_REQUEST_TEMPLATE: str
 
-    def __init__(
-        self,
-        llm: ChatModel,
-        root: "str | Path | None",
-        *,
-        network_egress: Optional[Sequence[Tuple[str, int]]] = None,
-    ) -> None:
+    def __init__(self, llm: ChatModel, root: "str | Path | None") -> None:
         """Grade with llm from the files of root, the case folder.
 
+        The tool reaches what llm's transport contacts: the targets llm states, or
+        no network when it states none, as a model running in this process does.
+
         Raises:
-            ConfigurationError: llm is not a ChatModel, or root is missing or not a
-                directory.
+            ConfigurationError: llm is not a ChatModel, its network egress is
+                malformed, or root is missing or not a directory.
         """
         from fairlib.core.config import resolve_setting
 
@@ -251,7 +225,9 @@ class _RubricGradingTool(RootedContentTool):
         self._max_read_bytes = exact_int(
             0 if cap is None else cap, f"{type_name(self)} max_read_bytes"
         )
-        _wire_grading_network_egress(self, llm, network_egress=network_egress)
+        egress = self.llm.network_egress()
+        self.reaches_network = bool(egress)
+        self.network_egress = egress or VERIFIED_NO_AGENT_SIDE_EGRESS
 
     def _read_texts(self, *candidates: str) -> List[str]:
         """The UTF-8 text of each file, each within the read limit.

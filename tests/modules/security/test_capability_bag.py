@@ -457,7 +457,6 @@ def test_model_capability_blocks_grading_tool_ainvoke(tmp_path):
     tool = GradeEssayFromRubricTool(
         gated_script_model(grade_json, model_name="denied-model"),
         tmp_path,
-        network_egress=[("localhost", 1)],
     )
     bag = CapabilityBag.from_grants(
         models=["other-model"],

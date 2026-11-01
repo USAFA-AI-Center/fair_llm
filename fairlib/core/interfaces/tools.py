@@ -94,7 +94,8 @@ class AbstractTool(ABC):
     # Declared outbound targets for network-reaching tools. The executor
     # validates each declared (host, port) against the security manager
     # before dispatch; it checks the declaration, not a destination the tool
-    # takes from its input. Use VERIFIED_NO_AGENT_SIDE_EGRESS for stdio MCP.
+    # takes from its input. A tool that opens no TCP connection on the agent's
+    # side declares VERIFIED_NO_AGENT_SIDE_EGRESS; stdio MCP is one such case.
     network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
     # The isolation a dispatch of this tool runs under through an executor
     # that holds a security manager. None, the default, runs in-process

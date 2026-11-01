@@ -47,7 +47,6 @@ import os
 import time
 
 from fairlib import (
-    AbstractChatModel,
     BreakerStateChangeEvent,
     ChatModel,
     DegradedResponse,
@@ -166,7 +165,7 @@ def show_state_change(event: BreakerStateChangeEvent) -> None:
     )
 
 
-def build_agent(llm: AbstractChatModel) -> SimpleAgent:
+def build_agent(llm: ChatModel) -> SimpleAgent:
     """An agent with no tools over llm, printing the breaker's state changes."""
     agent = SimpleAgent(
         llm=llm, planner=ReActPlanner(llm), memory=WorkingMemory(), max_steps=3

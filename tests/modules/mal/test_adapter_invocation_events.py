@@ -18,6 +18,7 @@ from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.message import DoneReason, Message
+from tests.fake_adapter import collected
 from tests.modules.mal.adapter_access import use_client
 from tests.modules.mal.test_ollama_adapter import _ShowAnswered
 
@@ -57,11 +58,11 @@ def _openai_adapter(failure=None):
 
 
 class TestOpenAI:
-    def test_invoke_surfaces_usage_and_emits_one_event(self):
+    def test_ainvoke_surfaces_usage_and_emits_one_event(self):
         adapter = _openai_adapter()
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
-        reply = adapter.invoke(_MESSAGES)
+        reply = asyncio.run(adapter.ainvoke(_MESSAGES))
         assert reply.usage.prompt_tokens == 5
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert len(seen) == 1
@@ -83,7 +84,7 @@ class TestOpenAI:
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
         with pytest.raises(DegradedResponse):
-            adapter.invoke(_MESSAGES)
+            asyncio.run(adapter.ainvoke(_MESSAGES))
         assert len(seen) == 1
         assert seen[0].outcome is ModelInvocationOutcome.FAILED
         assert seen[0].error_type == "DegradedResponse"
@@ -120,11 +121,11 @@ class TestAnthropic:
         assert len(seen) == 1
         assert seen[0].provider == "anthropic"
 
-    def test_invoke_run_to_its_end_emits_one_event(self):
+    def test_ainvoke_run_to_its_end_emits_one_event(self):
         adapter = _anthropic_adapter()
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
-        reply = adapter.invoke(_MESSAGES)
+        reply = asyncio.run(adapter.ainvoke(_MESSAGES))
         assert reply.usage.completion_tokens == 3
         assert len(seen) == 1
 
@@ -176,11 +177,11 @@ class TestGemini:
         assert seen[0].provider == "gemini"
         assert seen[0].usage == reply.usage
 
-    def test_invoke_run_to_its_end_emits_one_event(self):
+    def test_ainvoke_run_to_its_end_emits_one_event(self):
         adapter = _gemini_adapter()
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
-        reply = adapter.invoke(_MESSAGES)
+        reply = asyncio.run(adapter.ainvoke(_MESSAGES))
         assert reply.usage.completion_tokens == 3
         assert len(seen) == 1
         assert seen[0].outcome is ModelInvocationOutcome.COMPLETED
@@ -196,7 +197,7 @@ class TestGemini:
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
         with pytest.raises(DegradedResponse):
-            adapter.invoke(_MESSAGES)
+            asyncio.run(adapter.ainvoke(_MESSAGES))
         assert len(seen) == 1
         assert seen[0].outcome is ModelInvocationOutcome.FAILED
         assert seen[0].error_type == "DegradedResponse"
@@ -241,7 +242,7 @@ def _hf_adapter():
 
 
 class TestHuggingFace:
-    def test_invoke_measures_usage_with_the_tokenizer(self):
+    def test_ainvoke_measures_usage_with_the_tokenizer(self):
         with _hf_adapter() as adapter:
             bus, seen = _bus()
             model = ChatModel(adapter)
@@ -304,11 +305,11 @@ def _lb_adapter():
 
 
 class TestLoadBalancer:
-    def test_invoke_surfaces_usage_and_emits_one_event(self):
+    def test_ainvoke_surfaces_usage_and_emits_one_event(self):
         with _lb_adapter() as adapter:
             bus, seen = _bus()
             adapter.bind_event_bus(bus)
-            reply = adapter.invoke(_MESSAGES)
+            reply = asyncio.run(adapter.ainvoke(_MESSAGES))
         assert reply.usage.prompt_tokens == 4
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert len(seen) == 1
@@ -320,7 +321,7 @@ class TestLoadBalancer:
             adapter.bind_event_bus(bus)
             asyncio.run(adapter.ainvoke(_MESSAGES))
             assert len(seen) == 1
-            chunks = list(adapter.stream(_MESSAGES))
+            chunks = collected(adapter.astream(_MESSAGES))
             assert len(seen) == 1
             assert chunks[-1].usage.completion_tokens == 1
 

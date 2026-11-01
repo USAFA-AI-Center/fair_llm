@@ -90,7 +90,8 @@ def test_corrupt_day_ledger_fails_closed(tmp_path: Path):
         )
 
 
-def test_settle_ledger_failure_keeps_reply_and_fails_closed(
+@pytest.mark.asyncio
+async def test_settle_ledger_failure_keeps_reply_and_fails_closed(
     tmp_path: Path, monkeypatch
 ):
     """Settle I/O failure must not discard paid output; corrupt file stays closed."""
@@ -112,7 +113,7 @@ def test_settle_ledger_failure_keeps_reply_and_fails_closed(
 
     monkeypatch.setattr(budget, "_apply_day_deltas_locked", _boom)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
@@ -133,7 +134,8 @@ def test_settle_ledger_failure_keeps_reply_and_fails_closed(
     budget.reserve_before_call(0.01)
 
 
-def test_release_ledger_failure_does_not_mask_provider_error(
+@pytest.mark.asyncio
+async def test_release_ledger_failure_does_not_mask_provider_error(
     tmp_path: Path, monkeypatch
 ):
     """Release ledger failure must not replace the provider error."""
@@ -156,7 +158,7 @@ def test_release_ledger_failure_does_not_mask_provider_error(
     monkeypatch.setattr(budget, "_apply_day_deltas_locked", _boom)
 
     with pytest.raises(RuntimeError, match="provider boom"):
-        with ModelInvocation(
+        async with ModelInvocation(
             None, identity=None, messages=messages, budget=budget, llm=llm
         ):
             raise RuntimeError("provider boom")
@@ -190,7 +192,8 @@ def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
     assert any(op & lock_mod.fcntl.LOCK_NB for op in seen if isinstance(op, int))
 
 
-def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
+@pytest.mark.asyncio
+async def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
     tmp_path: Path, monkeypatch
 ):
     """Busy peer lock at settle must keep spend and not poison later reserves.
@@ -228,7 +231,7 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
 
     monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         call.completed(
@@ -250,7 +253,7 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
 
     monkeypatch.setattr(budget, "consume_reservation", _consume_with_busy_lock)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
@@ -273,7 +276,8 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
     )
 
 
-def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
+@pytest.mark.asyncio
+async def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
     tmp_path: Path, monkeypatch
 ):
     """Transient settle write failure must keep spend, like busy-lock.
@@ -315,7 +319,7 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
 
     monkeypatch.setattr(Path, "replace", _replace)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
@@ -332,7 +336,8 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
     assert sum(float(v) for v in days.values()) == pytest.approx(0.04)
 
 
-def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
+@pytest.mark.asyncio
+async def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
     tmp_path: Path, monkeypatch
 ):
     """OSError on every write after the reserve must not drop paid spend.
@@ -371,7 +376,7 @@ def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
 
     monkeypatch.setattr(Path, "replace", _replace)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(

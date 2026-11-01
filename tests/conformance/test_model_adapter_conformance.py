@@ -88,7 +88,6 @@ _ROWS_THROUGH_PREPARE = {
 _WIDE_CAPABILITIES = ModelCapabilities(
     streaming=True,
     tool_calling=True,
-    vision=True,
     max_context_window=100000,
     generation_options=frozenset(
         {
@@ -1660,9 +1659,9 @@ class _DeclaresAudio(_Wide):
         return _with(input_media=frozenset({"image/png", "audio/wav"}))
 
 
-class _CarriesNoMediaDeclaration(_Wide):
+class _NamesNoMedia(_Wide):
     def get_model_capabilities(self) -> ModelCapabilities:
-        return _with(input_media=None)
+        return _with(input_media=frozenset())
 
 
 class _ToolResultsNotStated(_Wide):
@@ -1692,9 +1691,9 @@ def test_a_sample_the_case_gives_is_sent() -> None:
     assert _status(report, "image_carried") is CheckStatus.PASSED
 
 
-def test_undeclared_media_is_not_observed_and_vision_is_never_read() -> None:
-    report = _check(_wide_case(_CarriesNoMediaDeclaration))
-    assert _status(report, "image_carried") is CheckStatus.NOT_OBSERVED
+def test_a_record_naming_no_media_has_none_to_carry() -> None:
+    report = _check(_wide_case(_NamesNoMedia))
+    assert _status(report, "image_carried") is CheckStatus.NOT_APPLICABLE
 
 
 def test_tool_results_not_yet_stated_is_not_observed() -> None:

@@ -5,8 +5,8 @@ Build LoadBalancerAdapter and chat with it through ainvoke and astream.
 Overview:
     The demo wraps an adapter for a vllm_load_manager in a ChatModel, asks the
     model it serves one question with ainvoke, then asks a follow-up with
-    astream. Both calls belong to AbstractChatModel, the interface ChatModel
-    implements over any adapter, so they read the same on every model. The
+    astream. Both calls belong to ChatModel, which drives any adapter, so they
+    read the same on every model. The
     manager returns each reply whole, so astream yields its text as one chunk.
 
 Teaches:

@@ -512,9 +512,9 @@ def test_rejects_non_mapping_adapter_options(options):
     ],
 )
 def test_credential_option_path_spellings(options, expected):
-    from fairlib.core._model_gates import _credential_option_path
+    from fairlib.core._option_values import credential_option_path
 
-    assert _credential_option_path(options) == expected
+    assert credential_option_path(options) == expected
 
 
 @pytest.mark.parametrize(
@@ -777,7 +777,6 @@ def test_every_evaluation_route_builds_with_its_options(monkeypatch):
         stack.enter_context(patch.object(genai, "Client", MagicMock()))
         for name in manager.list_models():
             model = manager.get_model(name)
-            model._checked_call_options({})
             built[name] = type(model).__name__
             described[name] = model.describe_config()
     for name in ("hf-qwen25-14b", "hf-qwen25-7b", "hf-gemma3-12b"):

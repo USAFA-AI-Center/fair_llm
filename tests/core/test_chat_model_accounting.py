@@ -44,7 +44,7 @@ from fairlib.core.security_context import security_manager_scope
 from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
-ENTRIES = ["ainvoke", "astream", "invoke", "stream"]
+ENTRIES = ["ainvoke", "astream"]
 HELLO = [Message.system("Be brief."), Message.user("Hello")]
 # A call's bound, so a gate that wedges fails its test rather than the run.
 BOUND_SECONDS = 10
@@ -76,7 +76,6 @@ class _Yields(ScriptedAdapter):
                 **{
                     "streaming": True,
                     "tool_calling": False,
-                    "vision": False,
                     "max_context_window": None,
                     "generation_options": frozenset(),
                     "tool_results": False,
@@ -115,9 +114,6 @@ def _call(entry: str, model: ChatModel, messages: List[Message], **options: Any)
         return asyncio.run(
             asyncio.wait_for(_drain(model, messages, **options), BOUND_SECONDS)
         )
-    if entry == "invoke":
-        return model.invoke(messages, **options)
-    return list(model.stream(messages, **options))
 
 
 def _consume(model: ChatModel, messages: List[Message], **options: Any) -> Any:
@@ -178,11 +174,10 @@ class _RecordingBudget(CostBudget):
 
 
 class TestOneInvocationEvent:
-    @pytest.mark.parametrize("entry", ["ainvoke", "invoke"])
-    def test_a_reply_publishes_one_with_the_replys_usage(self, entry: str) -> None:
+    def test_a_reply_publishes_one_with_the_replys_usage(self) -> None:
         model = ChatModel(_Yields())
         heard = _Heard(model)
-        reply = _call(entry, model, HELLO)
+        reply = _call("ainvoke", model, HELLO)
         (event,) = heard.invocations
         assert event.outcome is ModelInvocationOutcome.COMPLETED
         assert event.usage == reply.usage == USAGE
@@ -198,12 +193,11 @@ class TestOneInvocationEvent:
         assert event.outcome is ModelInvocationOutcome.COMPLETED
         assert event.usage is None
 
-    @pytest.mark.parametrize("entry", ["ainvoke", "invoke"])
-    def test_a_failure_publishes_one_failed_naming_its_type(self, entry: str) -> None:
+    def test_a_failure_publishes_one_failed_naming_its_type(self) -> None:
         model = ChatModel(_Yields(ConnectionError("down")))
         heard = _Heard(model)
         with pytest.raises(DegradedResponse):
-            _call(entry, model, HELLO)
+            _call("ainvoke", model, HELLO)
         (event,) = heard.invocations
         assert event.outcome is ModelInvocationOutcome.FAILED
         assert event.error_type == "DegradedResponse"
@@ -268,11 +262,10 @@ class TestOneRequestEvent:
         assert event.rendered is None
         assert event.response_schema_digest is None
 
-    @pytest.mark.parametrize("entry", ["ainvoke", "invoke"])
-    def test_it_joins_its_invocation_on_a_reply(self, entry: str) -> None:
+    def test_it_joins_its_invocation_on_a_reply(self) -> None:
         model = ChatModel(_Yields())
         heard = _Heard(model)
-        _call(entry, model, HELLO)
+        _call("ainvoke", model, HELLO)
         (request,) = heard.requests
         (invocation,) = heard.invocations
         assert request.request_digest == invocation.request_digest
@@ -281,7 +274,6 @@ class TestOneRequestEvent:
             invocation.model_name,
         )
 
-    @pytest.mark.parametrize("entry", ["ainvoke", "invoke"])
     @pytest.mark.parametrize(
         "steps",
         [
@@ -290,13 +282,11 @@ class TestOneRequestEvent:
         ],
         ids=["before its first event", "after its first event"],
     )
-    def test_it_joins_its_invocation_on_a_failure(
-        self, entry: str, steps: Tuple[Any, ...]
-    ) -> None:
+    def test_it_joins_its_invocation_on_a_failure(self, steps: Tuple[Any, ...]) -> None:
         model = ChatModel(_Yields(*steps))
         heard = _Heard(model)
         with pytest.raises(DegradedResponse):
-            _call(entry, model, HELLO)
+            _call("ainvoke", model, HELLO)
         (request,) = heard.requests
         (invocation,) = heard.invocations
         assert invocation.outcome is ModelInvocationOutcome.FAILED
@@ -435,7 +425,7 @@ REFUSED = {
     "a transport setting": (HELLO, {"timeout": 1}),
     "an option not declared": (HELLO, {"temperature": 0.1}),
     "a schema not declared": (HELLO, {"response_schema": {"type": "object"}}),
-    "images with no vision": (
+    "images with no input_media": (
         [Message(role="user", content=(MediaBlock("image/png", b"bytes"),))],
         {},
     ),
@@ -479,11 +469,10 @@ class TestARefusalReservesNothing:
 
 
 class TestABilledRefusalIsChargedOnce:
-    @pytest.mark.parametrize("entry", ["ainvoke", "invoke"])
-    def test_on_a_reply(self, entry: str) -> None:
+    def test_on_a_reply(self) -> None:
         budget = _RecordingBudget()
         with cost_budget_scope(budget), pytest.raises(DegradedResponse) as caught:
-            _call(entry, ChatModel(_Yields(_billed())), HELLO)
+            _call("ainvoke", ChatModel(_Yields(_billed())), HELLO)
         assert caught.value.usage == USAGE
         assert budget.settled_once(USAGE_USD)
 
@@ -618,7 +607,7 @@ class TestConcurrentCalls:
             replies = asyncio.run(asyncio.wait_for(main(), BOUND_SECONDS * 2))
         self._check(replies, requests, heard, budget, gate)
 
-    def test_on_invoke_from_threads_each_has_its_event_and_its_charge(self) -> None:
+    def test_from_threads_each_has_its_event_and_its_charge(self) -> None:
         gate = ConcurrencyGate(self.COUNT, wait_seconds=BOUND_SECONDS)
         model = ChatModel(_Held(gate))
         heard = _Heard(model)
@@ -627,7 +616,11 @@ class TestConcurrentCalls:
         with cost_budget_scope(budget):
             with ThreadPoolExecutor(max_workers=self.COUNT) as pool:
                 futures = [
-                    pool.submit(contextvars.copy_context().run, model.invoke, request)
+                    pool.submit(
+                        contextvars.copy_context().run,
+                        asyncio.run,
+                        model.ainvoke(request),
+                    )
                     for request in requests
                 ]
                 replies = [

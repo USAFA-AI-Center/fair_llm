@@ -3,7 +3,7 @@
 
 Each provider adapter holds an async SDK client whose connection pool belongs to the
 loop that opened it, and a caller may run each call on a fresh loop: asyncio.run
-twice, ChatModel.invoke twice, or two threads at once. A mock cannot show what the
+twice, or two threads at once. A mock cannot show what the
 pool does across loops, so these tests point the real client at a real local server
 with keep-alive on (http_stub) and read what arrives.
 """
@@ -126,32 +126,6 @@ def test_two_asyncio_runs_in_a_row(served: Tuple[ChatModel, Stub], read: Any) ->
 
     def body() -> List[str]:
         return [asyncio.run(read(llm)), asyncio.run(read(llm))]
-
-    assert _on_a_thread(body) == [REPLY_TEXT, REPLY_TEXT]
-    assert len(stub.bodies()) == 2
-
-
-def test_two_sync_invokes_in_a_row(served: Tuple[ChatModel, Stub]) -> None:
-    llm, stub = served
-
-    def body() -> List[str]:
-        return [
-            llm.invoke([Message.user("hi")]).text,
-            llm.invoke([Message.user("hi")]).text,
-        ]
-
-    assert _on_a_thread(body) == [REPLY_TEXT, REPLY_TEXT]
-    assert len(stub.bodies()) == 2
-
-
-def test_two_sync_streams_in_a_row(served: Tuple[ChatModel, Stub]) -> None:
-    llm, stub = served
-
-    def body() -> List[str]:
-        return [
-            "".join(chunk.text for chunk in llm.stream([Message.user("hi")])),
-            "".join(chunk.text for chunk in llm.stream([Message.user("hi")])),
-        ]
 
     assert _on_a_thread(body) == [REPLY_TEXT, REPLY_TEXT]
     assert len(stub.bodies()) == 2

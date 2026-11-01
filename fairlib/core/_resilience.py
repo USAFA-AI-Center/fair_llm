@@ -3,8 +3,7 @@
 
 An adapter writes none of it. Resilience validates the timeout, states what one call
 has left of its deadline, owns the model's circuit breaker, which fails fast while a
-provider is unhealthy, and decides whether a failure is resent. A synchronous
-entry that runs the async path to its end on a loop of its own gets all of this too.
+provider is unhealthy, and decides whether a failure is resent.
 """
 
 from __future__ import annotations

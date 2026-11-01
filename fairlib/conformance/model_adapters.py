@@ -73,8 +73,7 @@ from fairlib.conformance._runner import (
     touch,
     typed_refusal,
 )
-from fairlib.core._model_gates import (
-    concurrency_floor,
+from fairlib.core._model_options import (
     provider_option_aliases,
     provider_option_names,
 )
@@ -126,14 +125,12 @@ class ConcurrencyGate:
     """Holds calls until enough are in flight together.
 
     The model adapter suite's concurrency_floor_honest row holds each call here at
-    its first event. The chat model suite's concurrent_calls check builds one gate
-    per batch of calls and hands it to the case's concurrency_gate hook, which
-    installs it in the fake transport: a reply served on a thread is wrapped in
-    hold(), a reply served by a task in ahold(). The gate opens when the number of holders
-    inside it at once reaches target, never on arrivals alone, so a holder
-    that left and came back cannot open it. Until then each holder waits,
-    bounded by wait_seconds; the first wait that runs out expires the gate
-    and releases every holder, so a bound below target ends the batch
+    its first event. A fake transport may hold in a gate of its own: a reply served
+    on a thread is wrapped in hold(), a reply served by a task in ahold(). The gate
+    opens when the number of holders inside it at once reaches target, never on
+    arrivals alone, so a holder that left and came back cannot open it. Until then
+    each holder waits, bounded by wait_seconds; the first wait that runs out expires
+    the gate and releases every holder, so a bound below target ends the batch
     rather than hanging it. One lock guards the count, so holders on
     several threads and several event loops share one gate, and a waiting
     task is woken on its own loop. A release never raises.
@@ -748,7 +745,6 @@ async def _capabilities_record(
         for name, value in (
             ("streaming", record.streaming),
             ("tool_calling", record.tool_calling),
-            ("vision", record.vision),
         )
         if value
     ]
@@ -1198,8 +1194,6 @@ async def _image_carried(
     """A media type the model declares reaches the payload as base64 or as raw bytes."""
     check = "image_carried"
     declared = (await _capabilities(case, adapter)).input_media
-    if declared is None:
-        return not_observed(check, "the model does not state input_media")
     if not declared:
         return not_applicable(check, "the model declares no input_media")
     samples = {"image/png": _TINY_PNG, **case.media_samples}
@@ -1871,7 +1865,7 @@ async def _concurrency_floor_honest(
     when that gate does not open.
     """
     check = "concurrency_floor_honest"
-    floor = concurrency_floor(await _capabilities(case, subject))
+    floor = (await _capabilities(case, subject)).guaranteed_concurrent_calls
     if floor is None:
         return not_applicable(
             check, "the model declares no guaranteed_concurrent_calls"

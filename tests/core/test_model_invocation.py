@@ -1,6 +1,7 @@
 # <NOT_REVIEWED>
 """ModelInvocation: one accounting event per one-shot model call, never content."""
 
+import asyncio
 import dataclasses
 
 import pytest
@@ -11,7 +12,6 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
@@ -22,7 +22,7 @@ from fairlib.core.model_invocation import (
     resolve_model_identity,
     stream_budget_scope,
 )
-from fairlib.core.types import ModelCapabilities, ModelDescription
+from fairlib.core.types import ModelDescription
 from tests.fake_adapter import FakeAdapter
 
 
@@ -49,11 +49,12 @@ def _collect(bus):
 
 
 class TestCompletedCall:
-    def test_emits_exactly_one_event_with_the_reply_usage(self):
+    @pytest.mark.asyncio
+    async def test_emits_exactly_one_event_with_the_reply_usage(self):
         bus = AgentEventBus()
         seen = _collect(bus)
         usage = Usage(prompt_tokens=3, completion_tokens=2, done_reason=DoneReason.STOP)
-        with ModelInvocation(
+        async with ModelInvocation(
             bus.emit, identity=_IDENTITY, messages=_messages()
         ) as call:
             reply = call.completed(Message.assistant("ok", usage=usage))
@@ -68,19 +69,21 @@ class TestCompletedCall:
         assert event.message_count == 2
         assert event.duration_ms >= 0.0
 
-    def test_a_reply_without_usage_reports_none(self):
+    @pytest.mark.asyncio
+    async def test_a_reply_without_usage_reports_none(self):
         bus = AgentEventBus()
         seen = _collect(bus)
-        with ModelInvocation(
+        async with ModelInvocation(
             bus.emit, identity=_IDENTITY, messages=_messages()
         ) as call:
             call.completed(Message.assistant("ok"))
         assert seen[0].usage is None
 
-    def test_the_event_carries_a_digest_not_the_request(self):
+    @pytest.mark.asyncio
+    async def test_the_event_carries_a_digest_not_the_request(self):
         bus = AgentEventBus()
         seen = _collect(bus)
-        with ModelInvocation(
+        async with ModelInvocation(
             bus.emit, identity=_IDENTITY, messages=_messages()
         ) as call:
             call.completed(Message.assistant("ok"))
@@ -93,11 +96,14 @@ class TestCompletedCall:
 
 
 class TestFailedCall:
-    def test_a_typed_error_is_recorded_by_type_and_re_raised(self):
+    @pytest.mark.asyncio
+    async def test_a_typed_error_is_recorded_by_type_and_re_raised(self):
         bus = AgentEventBus()
         seen = _collect(bus)
         with pytest.raises(DegradedResponse):
-            with ModelInvocation(bus.emit, identity=_IDENTITY, messages=_messages()):
+            async with ModelInvocation(
+                bus.emit, identity=_IDENTITY, messages=_messages()
+            ):
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT, "slow", provider="fake"
                 )
@@ -106,13 +112,14 @@ class TestFailedCall:
         assert seen[0].error_type == "DegradedResponse"
         assert seen[0].usage is None
 
-    def test_a_failure_carrying_a_billed_reply_settles_it_once(self):
+    @pytest.mark.asyncio
+    async def test_a_failure_carrying_a_billed_reply_settles_it_once(self):
         bus = AgentEventBus()
         seen = _collect(bus)
         budget = _RecordingBudget(reserve=2.0)
         usage = Usage(prompt_tokens=7, completion_tokens=3, done_reason=DoneReason.STOP)
         with pytest.raises(DegradedResponse):
-            with ModelInvocation(
+            async with ModelInvocation(
                 bus.emit,
                 identity=_IDENTITY,
                 messages=_messages(),
@@ -131,6 +138,7 @@ class TestFailedCall:
         assert seen[0].usage == usage
         assert seen[0].reserved_usd == 0.0
 
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "failure",
         [
@@ -138,10 +146,10 @@ class TestFailedCall:
             ConfigurationError("not a billed reply"),
         ],
     )
-    def test_a_failure_without_a_billed_reply_releases_uncharged(self, failure):
+    async def test_a_failure_without_a_billed_reply_releases_uncharged(self, failure):
         budget = _RecordingBudget(reserve=2.0)
         with pytest.raises(type(failure)):
-            with ModelInvocation(
+            async with ModelInvocation(
                 None,
                 identity=None,
                 messages=_messages(),
@@ -153,8 +161,9 @@ class TestFailedCall:
 
 
 class TestNoBus:
-    def test_no_bus_means_no_emission_and_no_identity_needed(self):
-        with ModelInvocation(None, identity=None, messages=_messages()) as call:
+    @pytest.mark.asyncio
+    async def test_no_bus_means_no_emission_and_no_identity_needed(self):
+        async with ModelInvocation(None, identity=None, messages=_messages()) as call:
             reply = call.completed(Message.assistant("ok"))
         assert reply.text == "ok"
 
@@ -165,48 +174,6 @@ class TestNoBus:
         # is refused at construction, never inside the accounting after it.
         with pytest.raises(ConfigurationError, match="emit target"):
             ModelInvocation(AgentEventBus().emit, identity=None, messages=_messages())
-
-    def test_an_override_that_stores_its_own_bus_changes_nothing_delivered(self):
-        from fairlib.core.interfaces.llm import AbstractChatModel
-
-        class _Storing(AbstractChatModel):
-            def bind_event_bus(self, bus):
-                self.stored = bus
-
-            def invoke(self, messages, **kwargs):
-                with self._invocation(messages) as call:
-                    return call.completed(Message.assistant("ok"))
-
-            async def ainvoke(self, messages, **kwargs):
-                return self.invoke(messages)
-
-            def stream(self, messages, **kwargs):
-                yield self.invoke(messages)
-
-            async def astream(self, messages, **kwargs):
-                yield self.invoke(messages)
-
-            def get_model_capabilities(self) -> ModelCapabilities:
-                return ModelCapabilities(
-                    streaming=False,
-                    tool_calling=False,
-                    vision=False,
-                    max_context_window=None,
-                    generation_options=frozenset(GENERATION_OPTION_NAMES),
-                    tool_results=False,
-                    max_stop_sequences=None,
-                    guaranteed_concurrent_calls=None,
-                )
-
-            def describe_config(self) -> ModelDescription:
-                return _describe()
-
-        model = _Storing()
-        bus = AgentEventBus()
-        seen = _collect(bus)
-        model.bind_event_bus(bus)
-        assert model.invoke(_messages()).text == "ok"
-        assert seen == []
 
 
 class TestIdentity:
@@ -264,47 +231,21 @@ class TestIdentity:
         )
 
     def test_binding_a_bus_resolves_identity_once_at_wiring_time(self):
-        from fairlib.core.interfaces.llm import AbstractChatModel
-
-        class _Model(AbstractChatModel):
+        class _Counted(FakeAdapter):
             calls = 0
-
-            def invoke(self, messages, **kwargs):
-                with self._invocation(messages) as call:
-                    return call.completed(Message.assistant("ok"))
-
-            async def ainvoke(self, messages, **kwargs):
-                return self.invoke(messages)
-
-            def stream(self, messages, **kwargs):
-                yield self.invoke(messages)
-
-            async def astream(self, messages, **kwargs):
-                yield self.invoke(messages)
-
-            def get_model_capabilities(self) -> ModelCapabilities:
-                return ModelCapabilities(
-                    streaming=False,
-                    tool_calling=False,
-                    vision=False,
-                    max_context_window=None,
-                    generation_options=frozenset(GENERATION_OPTION_NAMES),
-                    tool_results=False,
-                    max_stop_sequences=None,
-                    guaranteed_concurrent_calls=None,
-                )
 
             def describe_config(self) -> ModelDescription:
                 type(self).calls += 1
                 return _describe()
 
-        model = _Model()
+        model = ChatModel(_Counted("ok"))
         bus = AgentEventBus()
         seen = _collect(bus)
         model.bind_event_bus(bus)
-        model.invoke(_messages())
-        model.invoke(_messages())
-        assert _Model.calls == 1
+        wired = _Counted.calls
+        asyncio.run(model.ainvoke(_messages()))
+        asyncio.run(model.ainvoke(_messages()))
+        assert _Counted.calls == wired
         assert [e.model_name for e in seen] == ["fake-1", "fake-1"]
 
 
@@ -322,7 +263,8 @@ class TestRequestDigest:
             message = Message.user("hi", metadata=meta)
             assert request_digest([message]) == DIGEST_UNAVAILABLE
 
-    def test_a_failing_call_with_an_unserializable_request_still_emits_its_real_error(
+    @pytest.mark.asyncio
+    async def test_a_failing_call_with_an_unserializable_request_still_emits_its_real_error(
         self,
     ):
         from fairlib.core.model_invocation import DIGEST_UNAVAILABLE
@@ -333,7 +275,7 @@ class TestRequestDigest:
         seen = _collect(bus)
         messages = [Message.user("hi", metadata=circular)]
         with pytest.raises(DegradedResponse):
-            with ModelInvocation(bus.emit, identity=_IDENTITY, messages=messages):
+            async with ModelInvocation(bus.emit, identity=_IDENTITY, messages=messages):
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT, "slow", provider="fake"
                 )
@@ -393,8 +335,8 @@ class _RaisingBus(AgentEventBus):
         raise RuntimeError("hostile bus")
 
 
-def _run(bus, messages, reply=None, fail=False):
-    with ModelInvocation(bus.emit, identity=_IDENTITY, messages=messages) as call:
+async def _run(bus, messages, reply=None, fail=False):
+    async with ModelInvocation(bus.emit, identity=_IDENTITY, messages=messages) as call:
         if fail:
             raise DegradedResponse.for_kind(
                 DegradedResponse.Kind.TIMEOUT, "slow", provider="fake"
@@ -405,30 +347,38 @@ def _run(bus, messages, reply=None, fail=False):
 class TestAccountingIsTotal:
     """Every read of caller or adapter data is total; the call and its error are untouched."""
 
-    def test_a_messages_list_whose_len_raises_still_emits(self):
+    @pytest.mark.asyncio
+    async def test_a_messages_list_whose_len_raises_still_emits(self):
         bus = AgentEventBus()
         seen = _collect(bus)
-        _run(bus, _HostileList(_messages(), len_raises=True))
+        await _run(bus, _HostileList(_messages(), len_raises=True))
         assert len(seen) == 1
         assert seen[0].message_count == 2
 
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("lie", [10**9, -5])
-    def test_a_messages_list_with_a_lying_len_reports_the_true_count(self, lie):
+    async def test_a_messages_list_with_a_lying_len_reports_the_true_count(self, lie):
         bus = AgentEventBus()
         seen = _collect(bus)
-        _run(bus, _HostileList(_messages(), len_value=lie))
+        await _run(bus, _HostileList(_messages(), len_value=lie))
         assert seen[0].message_count == 2
 
-    def test_a_messages_list_whose_iter_raises_is_walked_through_the_base_type(self):
+    @pytest.mark.asyncio
+    async def test_a_messages_list_whose_iter_raises_is_walked_through_the_base_type(
+        self,
+    ):
         # The list's own iterator never runs, so it can neither raise nor
         # hide the request: the digest and the count are the true ones.
         bus = AgentEventBus()
         seen = _collect(bus)
-        _run(bus, _HostileList(_messages(), iter_raises=True))
+        await _run(bus, _HostileList(_messages(), iter_raises=True))
         assert seen[0].request_digest == request_digest(_messages())
         assert seen[0].message_count == 2
 
-    def test_a_non_list_request_that_cannot_be_walked_digests_to_the_sentinel(self):
+    @pytest.mark.asyncio
+    async def test_a_non_list_request_that_cannot_be_walked_digests_to_the_sentinel(
+        self,
+    ):
         from fairlib.core.model_invocation import DIGEST_UNAVAILABLE
 
         class _Unwalkable:
@@ -437,28 +387,32 @@ class TestAccountingIsTotal:
 
         bus = AgentEventBus()
         seen = _collect(bus)
-        _run(bus, _Unwalkable())
+        await _run(bus, _Unwalkable())
         assert seen[0].request_digest == DIGEST_UNAVAILABLE
         assert seen[0].message_count == 0
 
-    def test_a_reply_whose_usage_shifts_between_reads_cannot_put_a_non_usage_on_the_event(
+    @pytest.mark.asyncio
+    async def test_a_reply_whose_usage_shifts_between_reads_cannot_put_a_non_usage_on_the_event(
         self,
     ):
         bus = AgentEventBus()
         seen = _collect(bus)
-        _run(bus, _messages(), reply=_ShiftingUsageMessage.assistant("x"))
+        await _run(bus, _messages(), reply=_ShiftingUsageMessage.assistant("x"))
         assert seen[0].usage is None or isinstance(seen[0].usage, Usage)
         assert not isinstance(seen[0].usage, str)
 
-    def test_a_reply_whose_to_dict_raises_does_not_fail_the_call(self):
+    @pytest.mark.asyncio
+    async def test_a_reply_whose_to_dict_raises_does_not_fail_the_call(self):
         bus = AgentEventBus()
         seen = _collect(bus)
-        _run(bus, [_RaisingToDictMessage.user("hi")])
+        await _run(bus, [_RaisingToDictMessage.user("hi")])
         assert len(seen) == 1
 
-    def test_a_bus_whose_emit_raises_does_not_fail_the_call(self):
-        _run(_RaisingBus(), _messages())
+    @pytest.mark.asyncio
+    async def test_a_bus_whose_emit_raises_does_not_fail_the_call(self):
+        await _run(_RaisingBus(), _messages())
 
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "messages, bus",
         [
@@ -474,16 +428,17 @@ class TestAccountingIsTotal:
             ([Message.user("hi")], _RaisingBus()),
         ],
     )
-    def test_accounting_never_replaces_the_in_flight_error(self, messages, bus):
+    async def test_accounting_never_replaces_the_in_flight_error(self, messages, bus):
         with pytest.raises(DegradedResponse) as raised:
-            _run(bus, messages, fail=True)
+            await _run(bus, messages, fail=True)
         assert raised.value.__context__ is None
 
     def test_a_bus_without_an_identity_is_refused_at_construction(self):
         with pytest.raises(ConfigurationError):
             ModelInvocation(AgentEventBus().emit, identity=None, messages=_messages())
 
-    def test_no_bus_touches_nothing(self):
+    @pytest.mark.asyncio
+    async def test_no_bus_touches_nothing(self):
         class _Untouchable(list):
             def __iter__(self):
                 raise AssertionError("must not iterate without a bus")
@@ -491,7 +446,9 @@ class TestAccountingIsTotal:
             def __len__(self) -> int:
                 raise AssertionError("must not measure without a bus")
 
-        with ModelInvocation(None, identity=None, messages=_Untouchable([])) as call:
+        async with ModelInvocation(
+            None, identity=None, messages=_Untouchable([])
+        ) as call:
             call.completed(Message.assistant("ok"))
 
 
@@ -514,43 +471,14 @@ class TestIdentityBoundary:
     def test_a_model_whose_describe_config_attribute_raises_is_a_configuration_error(
         self,
     ):
-        from fairlib.core.interfaces.llm import AbstractChatModel
-
-        class _NoDescribe(AbstractChatModel):
+        class _NoDescribe(FakeAdapter):
             def __getattribute__(self, name: str):
                 if name == "describe_config":
                     raise RuntimeError("hostile attribute")
                 return super().__getattribute__(name)
 
-            def invoke(self, messages, **kwargs):
-                return Message.assistant("ok")
-
-            async def ainvoke(self, messages, **kwargs):
-                return self.invoke(messages)
-
-            def stream(self, messages, **kwargs):
-                yield self.invoke(messages)
-
-            async def astream(self, messages, **kwargs):
-                yield self.invoke(messages)
-
-            def get_model_capabilities(self) -> ModelCapabilities:
-                return ModelCapabilities(
-                    streaming=False,
-                    tool_calling=False,
-                    vision=False,
-                    max_context_window=None,
-                    generation_options=frozenset(GENERATION_OPTION_NAMES),
-                    tool_results=False,
-                    max_stop_sequences=None,
-                    guaranteed_concurrent_calls=None,
-                )
-
-            def describe_config(self) -> ModelDescription:
-                return _describe()
-
         with pytest.raises(ConfigurationError):
-            _NoDescribe().bind_event_bus(AgentEventBus())
+            ChatModel(_NoDescribe()).bind_event_bus(AgentEventBus())
 
 
 def test_an_enum_in_metadata_digests_as_its_value():
@@ -657,11 +585,12 @@ class TestStreamBudgetHold:
         assert hold.claim(budget, DIGEST_UNAVAILABLE) is None
         assert hold.claimed is False
 
-    def test_an_invocation_for_the_held_request_adopts_the_reservation(self):
+    @pytest.mark.asyncio
+    async def test_an_invocation_for_the_held_request_adopts_the_reservation(self):
         budget = _RecordingBudget(reserve=1.0)
         hold = _held(budget)
         with stream_budget_scope(hold):
-            with ModelInvocation(
+            async with ModelInvocation(
                 None,
                 identity=None,
                 messages=_messages(),
@@ -673,10 +602,11 @@ class TestStreamBudgetHold:
         assert budget.calls == [("consume", 2.0)]
         assert hold.claimed is True
 
-    def test_an_invocation_with_a_bus_adopts_through_its_own_digest(self):
+    @pytest.mark.asyncio
+    async def test_an_invocation_with_a_bus_adopts_through_its_own_digest(self):
         budget = _RecordingBudget(reserve=1.0)
         with stream_budget_scope(_held(budget)):
-            with ModelInvocation(
+            async with ModelInvocation(
                 AgentEventBus().emit,
                 identity=_IDENTITY,
                 messages=_messages(),
@@ -686,12 +616,13 @@ class TestStreamBudgetHold:
                 pass
         assert budget.calls == [("consume", 2.0)]
 
-    def test_an_invocation_for_another_request_reserves_for_itself(self):
+    @pytest.mark.asyncio
+    async def test_an_invocation_for_another_request_reserves_for_itself(self):
         budget = _RecordingBudget(reserve=1.0)
         hold = _held(budget)
         side = [Message.user("bookkeeping")]
         with stream_budget_scope(hold):
-            with ModelInvocation(
+            async with ModelInvocation(
                 None,
                 identity=None,
                 messages=side,
@@ -703,11 +634,12 @@ class TestStreamBudgetHold:
         assert hold.claimed is False
         assert hold.take() == 2.0
 
-    def test_an_invocation_adopts_a_zero_priced_stream_reservation(self):
+    @pytest.mark.asyncio
+    async def test_an_invocation_adopts_a_zero_priced_stream_reservation(self):
         budget = _RecordingBudget(reserve=1.0)
         hold = StreamBudgetHold(budget, 0.0, request_digest(_messages()))
         with stream_budget_scope(hold):
-            with ModelInvocation(
+            async with ModelInvocation(
                 None,
                 identity=None,
                 messages=_messages(),
@@ -720,13 +652,16 @@ class TestStreamBudgetHold:
         assert budget.calls == []
         assert hold.claimed is True
 
-    def test_an_invocation_after_the_stream_took_its_hold_reserves_and_is_gated(self):
+    @pytest.mark.asyncio
+    async def test_an_invocation_after_the_stream_took_its_hold_reserves_and_is_gated(
+        self,
+    ):
         budget = _RecordingBudget(reserve=1.0)
         hold = _held(budget)
         with stream_budget_scope(hold):
             # The stream has taken its hold back when a late claimant comes.
             hold.take()
-            with ModelInvocation(
+            async with ModelInvocation(
                 None,
                 identity=None,
                 messages=_messages(),
@@ -737,12 +672,13 @@ class TestStreamBudgetHold:
         assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
         assert hold.claimed is False
 
-    def test_a_zero_priced_hold_the_stream_took_back_still_gates_the_call(self):
+    @pytest.mark.asyncio
+    async def test_a_zero_priced_hold_the_stream_took_back_still_gates_the_call(self):
         budget = _RecordingBudget(reserve=1.0)
         hold = StreamBudgetHold(budget, 0.0, request_digest(_messages()))
         with stream_budget_scope(hold):
             hold.take()
-            with ModelInvocation(
+            async with ModelInvocation(
                 None,
                 identity=None,
                 messages=_messages(),
@@ -754,11 +690,12 @@ class TestStreamBudgetHold:
         assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
         assert hold.claimed is False
 
-    def test_a_second_invocation_for_the_held_request_reserves_for_itself(self):
+    @pytest.mark.asyncio
+    async def test_a_second_invocation_for_the_held_request_reserves_for_itself(self):
         budget = _RecordingBudget(reserve=1.0)
         hold = _held(budget)
         with stream_budget_scope(hold):
-            with ModelInvocation(
+            async with ModelInvocation(
                 None,
                 identity=None,
                 messages=_messages(),
@@ -766,7 +703,7 @@ class TestStreamBudgetHold:
                 llm=ChatModel(ScriptedAdapter([])),
             ):
                 pass
-            with ModelInvocation(
+            async with ModelInvocation(
                 None,
                 identity=None,
                 messages=_messages(),
@@ -776,11 +713,12 @@ class TestStreamBudgetHold:
                 pass
         assert budget.calls == [("consume", 2.0), ("reserve", 1.0), ("consume", 1.0)]
 
-    def test_the_scope_ends_with_its_with_block(self):
+    @pytest.mark.asyncio
+    async def test_the_scope_ends_with_its_with_block(self):
         budget = _RecordingBudget(reserve=1.0)
         with stream_budget_scope(_held(budget)):
             pass
-        with ModelInvocation(
+        async with ModelInvocation(
             None,
             identity=None,
             messages=_messages(),
@@ -791,16 +729,17 @@ class TestStreamBudgetHold:
         assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "answer",
     ["1.0", True, float("inf"), float("nan"), object()],
     ids=["str", "bool", "inf", "nan", "object"],
 )
-def test_a_reservation_that_is_not_a_finite_number_is_refused(answer):
+async def test_a_reservation_that_is_not_a_finite_number_is_refused(answer):
     """A budget that cannot say what it reserved stops the call; it is never read as zero."""
     budget = _RecordingBudget(reserve=answer)
     with pytest.raises(ConfigurationError, match="reserve_before_model"):
-        with ModelInvocation(
+        async with ModelInvocation(
             None,
             identity=None,
             messages=_messages(),
@@ -811,12 +750,13 @@ def test_a_reservation_that_is_not_a_finite_number_is_refused(answer):
     assert budget.calls == [("reserve", answer)]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "answer", [None, 0, 0.0, -2.5], ids=["none", "0", "0.0", "neg"]
 )
-def test_a_reservation_of_nothing_reserves_nothing(answer):
+async def test_a_reservation_of_nothing_reserves_nothing(answer):
     budget = _RecordingBudget(reserve=answer)
-    with ModelInvocation(
+    async with ModelInvocation(
         None,
         identity=None,
         messages=_messages(),
@@ -841,16 +781,17 @@ class _ClaimsToBeNothing:
         return False
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "answer",
     [_RefusesTruthiness(), _ClaimsToBeNothing(), "", [], False],
     ids=["truth-test-raises", "claims-false", "empty-str", "empty-list", "false"],
 )
-def test_a_reservation_is_read_by_its_type_never_by_its_own_truth_test(answer):
+async def test_a_reservation_is_read_by_its_type_never_by_its_own_truth_test(answer):
     """Only None and a real zero reserve nothing; a falsy non-number is refused."""
     budget = _RecordingBudget(reserve=answer)
     with pytest.raises(ConfigurationError, match="reserve_before_model"):
-        with ModelInvocation(
+        async with ModelInvocation(
             None,
             identity=None,
             messages=_messages(),
@@ -872,15 +813,18 @@ class _ComparisonRefused(float):
     __lt__ = __ge__ = __le__ = __gt__
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("answer", "expected"),
     [(_LiesInFloat(3), 3.0), (_ComparisonRefused(2.5), 2.5)],
     ids=["int-subclass-lies-in-float", "float-subclass-refuses-comparison"],
 )
-def test_a_subclass_reservation_is_held_as_the_plain_float_it_stores(answer, expected):
+async def test_a_subclass_reservation_is_held_as_the_plain_float_it_stores(
+    answer, expected
+):
     """The amount fairlib holds and hands back is an exact float of the real value."""
     budget = _RecordingBudget(reserve=answer)
-    with ModelInvocation(
+    async with ModelInvocation(
         None,
         identity=None,
         messages=_messages(),
@@ -1003,7 +947,8 @@ class _InterruptingBudget(CostBudget):
         raise _Interrupt("settle interrupted")
 
 
-def test_a_sync_exit_whose_accounting_raises_still_publishes_its_event():
+@pytest.mark.asyncio
+async def test_an_exit_whose_accounting_raises_still_publishes_its_event():
     bus = AgentEventBus()
     seen = _collect(bus)
 
@@ -1017,7 +962,7 @@ def test_a_sync_exit_whose_accounting_raises_still_publishes_its_event():
         session_usd_ceiling=10.0, rates=CostRates(usd_per_prompt_token=0.001)
     )
     with pytest.raises(_Interrupt):
-        with ModelInvocation(
+        async with ModelInvocation(
             bus.emit,
             identity=_IDENTITY,
             messages=_messages(),
