@@ -14,7 +14,7 @@ Teaches:
         adapter a settings row names
     - load_settings: reads a settings YAML file into AppSettings
     - llm.timeout: the settings key for the per-call deadline ModelManager
-        passes to the constructor of every adapter it builds
+        hands to the ChatModel around every adapter it builds
     - models.<alias>.kwargs: adapter arguments a row passes beside its flat
         fields, here the Hugging Face do_sample that turns sampling off
     - api_keys.gemini_api_key: the key ModelManager passes to the Gemini
@@ -24,7 +24,7 @@ Teaches:
 
 You will see:
     Each settings file (or its diff from the laptop file, with the key shown
-    as a placeholder), the role table with the arguments each adapter was
+    as a placeholder), the role table with the arguments each model was
     built with, and one student, tutor and judge reply. The typo file's judge
     prints the ConfigurationError while the other roles still resolve.
 

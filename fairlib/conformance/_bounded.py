@@ -45,7 +45,7 @@ class SubjectInterruptError(FairlibError):
     """The subject raised an interrupt during a touch, on the touch's own thread."""
 
 
-def _read_outcome(body: "asyncio.Future[Any]") -> None:
+def read_outcome(body: "asyncio.Future[Any]") -> None:
     """Mark what a body raised as read, so one left behind never warns at collection."""
     if not body.cancelled():
         body.exception()
@@ -75,7 +75,7 @@ async def bounded_await(awaitable: Awaitable[_T], timeout_seconds: float) -> _T:
         return await awaitable
     started = time.perf_counter()
     body = asyncio.ensure_future(awaitable)
-    body.add_done_callback(_read_outcome)
+    body.add_done_callback(read_outcome)
     try:
         async with asyncio.timeout(timeout_seconds):
             await asyncio.wait({body})

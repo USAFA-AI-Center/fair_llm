@@ -93,12 +93,17 @@ def _make(scenario: ModelScenario) -> OllamaAdapter:
     if scenario is ModelScenario.SETTLE_FAILURE:
         failures.append(httpx.ConnectError("the server is still starting"))
 
+    hung: List[bool] = []
+
     async def serve(request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(0)
         if request.url.path == "/api/show":
             if failures:
                 raise failures.pop()
             return httpx.Response(200, json=_SHOW)
+        if scenario is ModelScenario.HANGS and not hung:
+            hung.append(True)
+            await asyncio.Event().wait()
         return _chat(scenario, json.loads(request.content))
 
     adapter = OllamaAdapter(model_name="conformance-llama", vision=True)

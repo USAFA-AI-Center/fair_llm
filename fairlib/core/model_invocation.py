@@ -369,6 +369,8 @@ class ModelInvocation:
     no emit target the block costs one clock read. measured is the request's
     digest and message count when the caller already took them, and the block
     then does not walk the messages for either.
+    started is the clock reading the call began at, when it began before the block
+    opened, so the event's duration covers the time before it.
 
     Construction refuses a non-None budget outside the CostBudget hierarchy
     with ConfigurationError, before any reservation or provider call.
@@ -383,6 +385,7 @@ class ModelInvocation:
         budget: Optional["CostBudget"] = None,
         llm: Optional["AbstractChatModel"] = None,
         measured: Optional[Tuple[str, int]] = None,
+        started: Optional[float] = None,
     ) -> None:
         budget = require_cost_budget(budget)
         if emit is not None and identity is None:
@@ -400,6 +403,7 @@ class ModelInvocation:
         self._budget = budget
         self._llm = llm
         self._reserved_usd = 0.0
+        self._started = started
         self._start = 0.0
         self._digest = DIGEST_UNAVAILABLE
         self._message_count = 0
@@ -411,7 +415,7 @@ class ModelInvocation:
         return self
 
     def _begin(self) -> None:
-        self._start = time.monotonic()
+        self._start = time.monotonic() if self._started is None else self._started
         if self._emit is not None:
             self._digest, self._message_count = self._measurement()
 

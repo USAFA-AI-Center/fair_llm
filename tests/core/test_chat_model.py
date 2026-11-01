@@ -1478,12 +1478,12 @@ class TestModelManager:
                 },
                 default_model="row",
                 api_keys=APIKeys(),
-                llm=SimpleNamespace(timeout=None),
+                llm=SimpleNamespace(timeout=None, max_retries=0),
             )
         )
 
     class _Built(_Declared):
-        def __init__(self, model_name: str, timeout: Any) -> None:
+        def __init__(self, model_name: str) -> None:
             self.model_name = model_name
 
         async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
@@ -1563,7 +1563,6 @@ class TestModelManager:
 
         def factory(
             model_name: str,
-            timeout: Any,
             capture_rendered_prompt: bool = False,
         ) -> AbstractModelAdapter:
             taken.append(capture_rendered_prompt)
@@ -1611,7 +1610,6 @@ class TestModelManager:
             def __init__(
                 self,
                 model_name: str,
-                timeout: Any,
                 capture_rendered_prompt: bool = False,
             ) -> None:
                 taken.append(capture_rendered_prompt)
@@ -1627,7 +1625,7 @@ class TestModelManager:
         built: List[str] = []
 
         class _Counted(self._Built):
-            def __init__(self, model_name: str, timeout: Any) -> None:
+            def __init__(self, model_name: str) -> None:
                 built.append(model_name)
                 self.model_name = model_name
 

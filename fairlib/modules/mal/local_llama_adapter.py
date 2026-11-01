@@ -49,7 +49,6 @@ from fairlib.core.model_events import (
 )
 from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.mal.client_per_loop import ClientPerLoop, new_http_client
-from fairlib.modules.mal.resilience import Resilience, log_breaker_change
 from fairlib.modules.mal.schema_dialects import (
     GRAMMAR,
     prepared_schema,
@@ -326,26 +325,21 @@ class OllamaAdapter(AbstractModelAdapter):
         self,
         model_name: str = "llama3",
         host: str = "http://localhost:11434",
-        timeout: Optional[float] = None,
         vision: bool = False,
     ):
         """
         Args:
             model_name: Name of a model served by Ollama, such as llama3.
             host: URL of the running Ollama server.
-            timeout: Wall-clock deadline in seconds per call; None means
-                no deadline.
             vision: Whether the served model accepts images. The caller
                 declares it because Ollama serves whatever model the name
                 points at; the flag surfaces in get_model_capabilities so
                 callers branch on capability, never on adapter type.
 
         Raises:
-            ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric, if host is not a credential-free http(s) URL, or
-                if the adapter cannot build its HTTP client (the shared TLS
-                context failing to build from a bad SSL_CERT_FILE, say), the
-                cause chained.
+            ConfigurationError: If host is not a credential-free http(s) URL, or if
+                the adapter cannot build its HTTP client (the shared TLS context
+                failing to build from a bad SSL_CERT_FILE, say), the cause chained.
         """
         # Cleared when the server answers a render request without the text.
         self._server_renders = True
@@ -368,11 +362,8 @@ class OllamaAdapter(AbstractModelAdapter):
         )
         self.api_url = f"{self.host}/api/chat"
         self.show_url = f"{self.host}/api/show"
-        self._resilience = Resilience(
-            provider="ollama", timeout=timeout, emit=log_breaker_change
-        )
-        self.timeout = self._resilience.timeout
-        self._clients = ClientPerLoop(partial(new_http_client, timeout=self.timeout))
+        # ChatModel bounds a call, so the client sets it no deadline of its own.
+        self._clients = ClientPerLoop(partial(new_http_client, timeout=None))
         logger.info(
             "OllamaAdapter initialized for model '%s' at '%s'",
             self.model_name,
@@ -399,11 +390,9 @@ class OllamaAdapter(AbstractModelAdapter):
 
         The reply settles whether the served model renders a paired tool turn (see
         _declares_tool_results) and its control-token vocabulary (see
-        _show_vocabulary); both are kept for the adapter's life. The read runs under
-        the adapter's deadline and circuit breaker, so an open breaker sends nothing,
-        and the reply is parsed off the event loop. A failed read is not kept, so the
-        next call reads again; two first calls at once may both read, which costs
-        only time.
+        _show_vocabulary); both are kept for the adapter's life. The reply is parsed
+        off the event loop. A failed read is not kept, so the next call reads again;
+        two first calls at once may both read, which costs only time.
 
         Raises:
             DegradedResponse: When the transport fails (the server cannot be reached,
@@ -413,21 +402,15 @@ class OllamaAdapter(AbstractModelAdapter):
         """
         if self._vocabulary is not None:
             return
-
-        async def show() -> Tuple[frozenset[str], bool]:
-            client = self._clients.current()
-            try:
-                response = await client.post(
-                    self.show_url, json={"model": self.model_name, "verbose": True}
-                )
-                response.raise_for_status()
-            except httpx.HTTPError as e:
-                raise DegradedResponse.classify(e, provider="ollama") from e
-            return await asyncio.to_thread(_settled_show, response)
-
-        vocabulary, tool_results = await self._resilience.invoke_async(
-            show, operation="show"
-        )
+        client = self._clients.current()
+        try:
+            response = await client.post(
+                self.show_url, json={"model": self.model_name, "verbose": True}
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as e:
+            raise DegradedResponse.classify(e, provider="ollama") from e
+        vocabulary, tool_results = await asyncio.to_thread(_settled_show, response)
         # The vocabulary goes last: it is what says the read was made.
         self._tool_results = tool_results
         self._vocabulary = vocabulary
@@ -489,18 +472,16 @@ class OllamaAdapter(AbstractModelAdapter):
         """
         prepared = cast(Dict[str, Any], payload)
         body: Dict[str, Any] = prepared["request"]
-        if prepared["render"] and not self._resilience.circuit_open():
+        if prepared["render"]:
             rendered = await self._server_render(body)
             if rendered is not None:
                 yield RenderedPrompt(rendered)
         if body["stream"]:
-            async with aclosing(
-                self._resilience.stream_async(lambda: self._stream(body))
-            ) as events:
+            async with aclosing(self._stream(body)) as events:
                 async for event in events:
                     yield event
             return
-        reply = await self._resilience.invoke_async(lambda: self._reply(body))
+        reply = await self._reply(body)
         if reply.text:
             yield TextDelta(reply.text)
         yield ModelFinished(reply)
@@ -508,9 +489,8 @@ class OllamaAdapter(AbstractModelAdapter):
     async def _server_render(self, body: Dict[str, Any]) -> Optional[str]:
         """The prompt text the server renders for body, or None when it gives none.
 
-        The render is observability: a server that refuses the request, or
-        does not answer within the call deadline, is logged and the call
-        proceeds, and capture then publishes the payload. The request runs no
+        The render is observability: a server that refuses the request is logged and
+        the call proceeds, and capture then publishes the payload. The request runs no
         inference and asks for at most one token, so a server that ignores the
         render-only flag cannot run a second full generation. A server that
         answers without the rendered text does not support the render, so it
@@ -526,9 +506,7 @@ class OllamaAdapter(AbstractModelAdapter):
         }
         try:
             client = self._clients.current()
-            response = await asyncio.wait_for(
-                client.post(self.api_url, json=asked), self.timeout
-            )
+            response = await client.post(self.api_url, json=asked)
             response.raise_for_status()
             text = response.json().get("_debug_info", {}).get("rendered_template")
         except Exception as exc:  # noqa: BLE001 - the render is observability
@@ -557,8 +535,7 @@ class OllamaAdapter(AbstractModelAdapter):
                 data = response.json()
             except ValueError:
                 data = None
-        # Every httpx failure is typed; httpx's own timeout surfaces as the
-        # same TIMEOUT as the outer deadline.
+        # Every httpx failure is typed.
         except httpx.HTTPError as e:
             raise DegradedResponse.classify(e, provider="ollama") from e
         usage = usage_from_ollama_json(data)

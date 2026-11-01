@@ -60,6 +60,8 @@ _PROVIDERS: Dict[str, Union[AdapterFactory, LazyFactory]] = {
 
 _CAPTURE_KEY = "capture_rendered_prompt"
 _OPTIONS_KEY = "options"
+_TIMEOUT_KEY = "timeout"
+_RETRIES_KEY = "max_retries"
 
 
 def _takes(factory: AdapterFactory, key: str) -> bool:
@@ -86,10 +88,10 @@ class ModelManager:
     takes the same shape: model_name, optional timeout, optional options
     under the neutral generation names in fairlib.core.generation_options,
     plus api_key when the settings row's provider has one set. An
-    AbstractModelAdapter takes no options, which its ChatModel holds. Adapters
-    own their own spellings and refusals. The manager binds those kwargs against
-    the constructor so typos fail before construction, then calls the
-    factory. Successful instances stay in _models for the life of the
+    AbstractModelAdapter takes no options, timeout or max_retries, which its
+    ChatModel holds. Adapters own their own spellings and refusals. The manager
+    binds those kwargs against the constructor so typos fail before construction,
+    then calls the factory. Successful instances stay in _models for the life of the
     manager; later get_model calls return the same object.
     """
 
@@ -169,9 +171,9 @@ class ModelManager:
     def _adapter_kwargs(self, config: ModelSettings) -> dict:
         """Translate one model setting into shared adapter constructor kwargs.
 
-        Every adapter takes model_name, optional timeout, and options under
-        the neutral generation names. Explicit entries under the row's kwargs
-        win via setdefault for model_name, timeout, and an options mapping.
+        They carry model_name, optional timeout, and options under the neutral
+        generation names, for _build_model to hand on. Explicit entries under the
+        row's kwargs win via setdefault for model_name, timeout, and an options mapping.
         A flat spelling of the same generation slot in kwargs is not an
         override: the adapter refuses the contradictory row. api_key is only
         passed when set so the adapter's own environment lookup still
@@ -180,8 +182,8 @@ class ModelManager:
         """
         kwargs = dict(config.kwargs)
         kwargs.setdefault("model_name", config.model_name)
-        # Every adapter takes timeout; None is its own "no deadline".
-        kwargs.setdefault("timeout", self.settings.llm.timeout)
+        # None is its own "no deadline".
+        kwargs.setdefault(_TIMEOUT_KEY, self.settings.llm.timeout)
         configured = kwargs.pop("options", None)
         if configured is not None and not isinstance(configured, Mapping):
             raise ConfigurationError("Model 'options' must be a mapping or null.")
@@ -206,11 +208,15 @@ class ModelManager:
         that does not take it is refused like any other unknown key, unless it is an
         AbstractModelAdapter class, whose ChatModel reads the key.
 
-        A row's options reach one owner. The ChatModel around a built
-        AbstractModelAdapter holds them, so an AbstractModelAdapter class is built
-        without them. A function shows what it builds only by building it, so one
-        takes options exactly when it builds something else, which holds them
-        itself; a function that breaks this is refused once it has built.
+        A row's options, timeout and max_retries reach one owner. The ChatModel around
+        a built AbstractModelAdapter holds them, the timeout and max_retries falling
+        back to settings.llm, so an AbstractModelAdapter class is built without them. A
+        function shows what it builds only by building it, so it takes options and
+        timeout exactly when it builds something else, which holds them itself, and
+        max_retries reaches it only when the row states it, refused like any other
+        unknown key when it does not take it. A function that breaks this is refused
+        once it has built: one handed any of them that builds an AbstractModelAdapter,
+        and one without options or timeout that builds anything else.
         """
         provider = config.provider.lower()
         factory = self._resolve_factory(provider)
@@ -222,14 +228,19 @@ class ModelManager:
             ) from exc
         capture = kwargs.get(_CAPTURE_KEY, False)
         options = kwargs[_OPTIONS_KEY]
+        timeout = kwargs[_TIMEOUT_KEY]
+        max_retries = kwargs.get(_RETRIES_KEY, self.settings.llm.max_retries)
         if isinstance(factory, type):
             if issubclass(factory, AbstractModelAdapter):
-                del kwargs[_OPTIONS_KEY]
+                del kwargs[_OPTIONS_KEY], kwargs[_TIMEOUT_KEY]
+                kwargs.pop(_RETRIES_KEY, None)
                 if not _takes(factory, _CAPTURE_KEY):
                     kwargs.pop(_CAPTURE_KEY, None)
-        elif not _takes(factory, _OPTIONS_KEY):
-            del kwargs[_OPTIONS_KEY]
-        handed_options = _OPTIONS_KEY in kwargs
+        else:
+            if not _takes(factory, _OPTIONS_KEY):
+                del kwargs[_OPTIONS_KEY]
+            if not _takes(factory, _TIMEOUT_KEY):
+                del kwargs[_TIMEOUT_KEY]
         try:
             # Refuse a typo in the settings row before any client, socket, or
             # model weight is created.
@@ -241,20 +252,30 @@ class ModelManager:
         try:
             built = factory(**kwargs)
             if exact_isinstance(built, AbstractModelAdapter):
-                if handed_options:
+                handed = [
+                    key
+                    for key in (_OPTIONS_KEY, _TIMEOUT_KEY, _RETRIES_KEY)
+                    if key in kwargs
+                ]
+                if handed:
                     raise ConfigurationError(
-                        "the factory takes options and built an "
-                        "AbstractModelAdapter, whose ChatModel holds them; a "
-                        "factory that builds an adapter takes no options."
+                        f"the factory was handed {', '.join(handed)} and built an "
+                        "AbstractModelAdapter, whose ChatModel holds what the row "
+                        "states; a factory that builds an adapter takes no options, "
+                        "timeout or max_retries."
                     )
                 return ChatModel(
-                    built, options=options, capture_rendered_prompt=capture
+                    built,
+                    options=options,
+                    capture_rendered_prompt=capture,
+                    timeout=timeout,
+                    max_retries=max_retries,
                 )
-            if not handed_options:
+            if _OPTIONS_KEY not in kwargs or _TIMEOUT_KEY not in kwargs:
                 raise ConfigurationError(
-                    f"the factory takes no options and built a {type_name(built)}, "
-                    "which holds them itself; a factory that builds anything but "
-                    "an AbstractModelAdapter takes options."
+                    "the factory takes no options or no timeout and built a "
+                    f"{type_name(built)}, which holds them itself; a factory that "
+                    "builds anything but an AbstractModelAdapter takes both."
                 )
             return built
         except ConfigurationError as exc:

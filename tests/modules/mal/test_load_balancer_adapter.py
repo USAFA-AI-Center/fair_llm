@@ -9,15 +9,15 @@ All tests script the adapter's httpx transport - no real vLLM server needed.
 import asyncio
 import inspect
 import json
-import logging
 import socket
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
 from fairlib.core.budget import cost_budget_scope
 from fairlib.core.chat_model import ChatModel
+from fairlib.core.config import settings
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import AddedNullsRemovedEvent
@@ -29,7 +29,6 @@ from fairlib.core.message import (
 )
 from fairlib.core.model_events import ModelRequest
 from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-from fairlib.modules.mal.resilience import Resilience, log_breaker_change
 from tests.modules.mal.adapter_access import adapter_of
 from tests.modules.mal.lb_transport import json_response, patched_transport
 
@@ -86,7 +85,6 @@ class TestConstructor:
             "manager_ip",
             "model_name",
             "port",
-            "timeout",
             "generation_options",
         ]
 
@@ -260,13 +258,13 @@ class TestSettle:
             assert model.invoke([Message.user("hi")]).text == "reply"
             assert transport.get.call_count == 2
 
-    def test_the_read_runs_under_the_adapters_deadline(self):
+    def test_the_read_runs_under_the_call_deadline(self):
         async def never_answers(url, **kwargs):
             await asyncio.sleep(5)
 
         with patched_transport() as transport:
             transport.get.side_effect = never_answers
-            model = ChatModel(LoadBalancerAdapter("10.0.0.1", "m", timeout=0.05))
+            model = ChatModel(LoadBalancerAdapter("10.0.0.1", "m"), timeout=0.05)
             with pytest.raises(DegradedResponse) as caught:
                 asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")]), 2))
         assert caught.value.kind is DegradedResponse.Kind.TIMEOUT
@@ -276,10 +274,7 @@ class TestSettle:
         with patched_transport() as transport:
             transport.get.return_value = json_response({"supported_models": ["m"]})
             transport.post.side_effect = httpx.ReadError("connection reset")
-            raw = LoadBalancerAdapter("10.0.0.1", "m", timeout=10.0)
-            raw._resilience = Resilience(
-                provider="load_balancer", timeout=10.0, emit=log_breaker_change
-            )
+            raw = LoadBalancerAdapter("10.0.0.1", "m")
             model = ChatModel(raw)
             with pytest.raises(DegradedResponse):
                 model.invoke([Message.user("hi")])
@@ -495,17 +490,27 @@ class TestGetModelCapabilities:
         )
 
 
-# TestRetryLogic
+# TestOneRequest
 
 
-class TestRetryLogic:
-    def test_a_read_timeout_is_final(self, adapter_and_mocks):
-        # The request was sent, so the manager may have run it: a second
-        # request could run the work twice.
+def _busy(**fields):
+    """A 503 from the manager, as a mock response."""
+    response = MagicMock()
+    response.status_code = 503
+    response.json.return_value = {"error": "queue full"}
+    response.text = "queue full"
+    response.headers = {}
+    for name, value in fields.items():
+        setattr(response, name, value)
+    return response
+
+
+class TestOneRequest:
+    def test_a_read_timeout_is_one_request(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
         transport.post.side_effect = [
             httpx.ReadTimeout("timed out"),
-            _success_response("retry ok"),
+            _success_response("never read"),
         ]
 
         with pytest.raises(DegradedResponse) as ei:
@@ -513,62 +518,27 @@ class TestRetryLogic:
         assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
         assert transport.post.call_count == 1
 
-    def test_503_retries_once(self, adapter_and_mocks):
-        adapter, transport = adapter_and_mocks
-        mock_503 = MagicMock()
-        mock_503.status_code = 503
-        mock_503.json.return_value = {"error": "queue full"}
-
-        transport.post.side_effect = [mock_503, _success_response("after retry")]
-
-        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
-            result = adapter.invoke([Message.user("hi")])
-        assert result.text == "after retry"
-
-    def test_503_retry_honors_bounded_retry_after(self, adapter_and_mocks):
-        adapter, transport = adapter_and_mocks
-        adapter_of(adapter).timeout = 120.0
-        mock_503 = MagicMock()
-        mock_503.status_code = 503
-        mock_503.json.return_value = {"error": "queue full"}
-        mock_503.headers = {"Retry-After": "90"}
-        transport.post.side_effect = [mock_503, _success_response("after retry")]
-
-        with patch(f"{MODULE}.limit_float", return_value=0.0):
-            with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
-                adapter.invoke([Message.user("hi")])
-
-        sleep.assert_called_once_with(90.0)
-
-    def test_retry_after_nan_uses_default_and_stays_in_mal(self, adapter_and_mocks):
-        adapter, transport = adapter_and_mocks
-        mock_503 = MagicMock()
-        mock_503.status_code = 503
-        mock_503.json.return_value = {"error": "queue full"}
-        mock_503.headers = {"Retry-After": "nan"}
-        transport.post.side_effect = [mock_503, _success_response("after retry")]
-
-        with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
-            adapter.invoke([Message.user("hi")])
-
-        sleep.assert_called_once_with(5.0)
-
-    def test_exhausted_503_reports_same_retry_after_as_sleep_parse(
-        self, adapter_and_mocks
+    @pytest.mark.parametrize(
+        ("header", "stated"),
+        [
+            ("90", 90.0),
+            ("nan", None),
+            ("-5", 0.0),
+            ("1e308", 1e308),
+        ],
+        ids=["as-stated", "not-a-number", "below-zero", "huge"],
+    )
+    def test_a_503_states_its_retry_after(
+        self, adapter_and_mocks, header, stated, monkeypatch
     ):
+        # The ceiling on the wait is ChatModel's; the failure states the header.
+        monkeypatch.setattr(settings.limits.mal, "max_retry_after_seconds", 60.0)
         adapter, transport = adapter_and_mocks
-        mock_503 = MagicMock()
-        mock_503.status_code = 503
-        mock_503.json.return_value = {"error": "queue full"}
-        mock_503.text = "queue full"
-        mock_503.headers = {"Retry-After": "-5"}
-        transport.post.side_effect = [mock_503, mock_503]
-
-        with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
-            with pytest.raises(DegradedResponse) as ei:
-                adapter.invoke([Message.user("hi")])
-        sleep.assert_called_once_with(0.0)
-        assert ei.value.retry_after == 0.0
+        transport.post.side_effect = [_busy(headers={"Retry-After": header})]
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message.user("hi")])
+        assert ei.value.retry_after == stated
+        assert transport.post.call_count == 1
 
     def test_a_transport_error_body_is_bounded_on_both_failure_paths(
         self, adapter_and_mocks
@@ -581,10 +551,9 @@ class TestRetryLogic:
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": huge}
         mock_503.headers = {}
-        transport.post.side_effect = [mock_503, mock_503]
-        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
-            with pytest.raises(DegradedResponse) as ei:
-                adapter.invoke([Message.user("hi")])
+        transport.post.side_effect = [mock_503]
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message.user("hi")])
         assert len(ei.value.raw_output) <= RAW_OUTPUT_CHARS
         assert len(str(ei.value)) < 2 * RAW_OUTPUT_CHARS
 
@@ -598,71 +567,7 @@ class TestRetryLogic:
         assert ei.value.raw_output is not None
         assert len(ei.value.raw_output) <= RAW_OUTPUT_CHARS
 
-    def test_the_retry_line_bounds_the_transport_error_body(
-        self, adapter_and_mocks, caplog
-    ):
-        from fairlib.modules.mal.schema_dialects import RAW_OUTPUT_CHARS
-
-        adapter, transport = adapter_and_mocks
-        failing = MagicMock()
-        failing.status_code = 503
-        failing.json.return_value = {"error": "E" * 1_000_000}
-        failing.headers = {}
-        transport.post.side_effect = [failing, failing]
-        caplog.set_level(logging.INFO)
-        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
-            with pytest.raises(DegradedResponse):
-                adapter.invoke([Message.user("hi")])
-        failed = [
-            r.getMessage()
-            for r in caplog.records
-            if r.getMessage().startswith("Request failed")
-        ]
-        assert failed
-        assert all(len(text) < 2 * RAW_OUTPUT_CHARS for text in failed)
-
-    def test_exhausted_503_capped_retry_after_matches_sleep(self, adapter_and_mocks):
-        # When limits.mal.max_retry_after_seconds caps the header, sleep and
-        # DegradedResponse.retry_after must report that same capped delay.
-        adapter, transport = adapter_and_mocks
-        mock_503 = MagicMock()
-        mock_503.status_code = 503
-        mock_503.json.return_value = {"error": "queue full"}
-        mock_503.text = "queue full"
-        mock_503.headers = {"Retry-After": "3600"}
-        transport.post.side_effect = [mock_503, mock_503]
-
-        with patch(f"{MODULE}.limit_float", return_value=60.0):
-            with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
-                with pytest.raises(DegradedResponse) as ei:
-                    adapter.invoke([Message.user("hi")])
-        sleep.assert_called_once_with(60.0)
-        assert ei.value.retry_after == 60.0
-
-    def test_exhausted_503_timeout_bounds_retry_after_when_cap_off(
-        self, adapter_and_mocks
-    ):
-        adapter, transport = adapter_and_mocks
-        adapter_of(adapter).timeout = 30.0
-        mock_503 = MagicMock()
-        mock_503.status_code = 503
-        mock_503.json.return_value = {"error": "queue full"}
-        mock_503.text = "queue full"
-        mock_503.headers = {"Retry-After": "1e308"}
-        transport.post.side_effect = [mock_503, mock_503]
-
-        with patch(f"{MODULE}.limit_float", return_value=0.0):
-            with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
-                with pytest.raises(DegradedResponse) as ei:
-                    adapter.invoke([Message.user("hi")])
-        # The header is bounded by the timeout, and a 30 s back-off would end
-        # past the 30 s deadline, so the busy answer ends the call at once.
-        assert transport.post.call_count == 1
-        sleep.assert_not_called()
-        assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
-        assert ei.value.retry_after == 30.0
-
-    def test_non_retryable_400_is_attempted_once(self, adapter_and_mocks):
+    def test_a_400_is_one_request(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
         mock_400 = MagicMock()
         mock_400.status_code = 400
@@ -674,38 +579,31 @@ class TestRetryLogic:
 
         assert transport.post.call_count == 1
 
-    def test_503_exhausted_raises_degraded_server_error(self, adapter_and_mocks):
+    def test_a_503_is_a_retryable_server_error(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
-        mock_503 = MagicMock()
-        mock_503.status_code = 503
-        mock_503.json.return_value = {"error": "queue full"}
-        mock_503.headers = {}
-        # Both attempts return 503 -> retry exhausted -> SERVER_ERROR directly.
-        transport.post.side_effect = [mock_503, mock_503]
+        transport.post.side_effect = [_busy()]
 
-        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
-            with pytest.raises(DegradedResponse) as ei:
-                adapter.invoke([Message.user("hi")])
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message.user("hi")])
         assert ei.value.provider == "load_balancer"
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.retryable is True
         assert ei.value.status_code == 503
+        assert transport.post.call_count == 1
 
     def test_503_with_non_json_body_still_server_error(self, adapter_and_mocks):
-        # Regression: a reverse proxy answering 503 returns HTML or an empty
-        # body. The json parse failure must not change the classification -
-        # the 503 is plainly retryable SERVER_ERROR either way.
+        # A reverse proxy answering 503 returns HTML or an empty body, and that does
+        # not change the classification.
         adapter, transport = adapter_and_mocks
-        mock_503 = MagicMock()
-        mock_503.status_code = 503
+        mock_503 = _busy(
+            text="<html>503 Service Unavailable</html>",
+            headers={"Retry-After": "7"},
+        )
         mock_503.json.side_effect = ValueError("No JSON object could be decoded")
-        mock_503.text = "<html>503 Service Unavailable</html>"
-        mock_503.headers = {"Retry-After": "7"}
-        transport.post.side_effect = [mock_503, mock_503]
+        transport.post.side_effect = [mock_503]
 
-        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
-            with pytest.raises(DegradedResponse) as ei:
-                adapter.invoke([Message.user("hi")])
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message.user("hi")])
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.retryable is True
         assert ei.value.status_code == 503
@@ -724,36 +622,29 @@ class TestRetryLogic:
             content=b"[" * depth + b"]" * depth,
             headers={"Retry-After": "1"},
         )
-        transport.post.side_effect = [nested, nested]
+        transport.post.side_effect = [nested]
 
-        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
-            with pytest.raises(DegradedResponse) as ei:
-                messages = [Message.user("hi")]
-                if entry == "invoke":
-                    adapter.invoke(messages)
-                else:
-                    asyncio.run(adapter.ainvoke(messages))
+        with pytest.raises(DegradedResponse) as ei:
+            messages = [Message.user("hi")]
+            if entry == "invoke":
+                adapter.invoke(messages)
+            else:
+                asyncio.run(adapter.ainvoke(messages))
         assert type(ei.value) is DegradedResponse
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.status_code == 503
-        assert transport.post.call_count == 2
+        assert transport.post.call_count == 1
 
-    def test_429_exhausted_classified_as_retryable_rate_limit(self, adapter_and_mocks):
-        # Regression: the adapter flattens transport failures into a
-        # RuntimeError. The upstream 429 status must survive that so
-        # DegradedResponse.classify() types it as a retryable RATE_LIMIT. The error text is
-        # deliberately keyword-free ("throttled by upstream"), so only the
-        # preserved status code can produce the right kind - without it the
-        # failure would fall through to UNKNOWN / not-retryable.
+    def test_a_429_is_a_retryable_rate_limit(self, adapter_and_mocks):
+        # The error text is keyword-free, so only the status code can give the kind.
         adapter, transport = adapter_and_mocks
         mock_429 = MagicMock()
         mock_429.status_code = 429
         mock_429.json.return_value = {"error": "throttled by upstream"}
-        transport.post.side_effect = [mock_429, mock_429]
+        transport.post.side_effect = [mock_429]
 
-        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
-            with pytest.raises(DegradedResponse) as ei:
-                adapter.invoke([Message.user("hi")])
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message.user("hi")])
         assert ei.value.kind is DegradedResponse.Kind.RATE_LIMIT
         assert ei.value.retryable is True
         assert ei.value.status_code == 429

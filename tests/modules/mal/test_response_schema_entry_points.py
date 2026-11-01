@@ -141,6 +141,7 @@ def _huggingface() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]]
 
     adapter._grammar_compiler = lambda: _Compiler()
     adapter.generator.side_effect = generation
+    adapter.model.generate.side_effect = generation
     patchers = [
         patch.object(
             huggingface_adapter,
@@ -149,13 +150,6 @@ def _huggingface() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]]
         ),
         patch(
             "xgrammar.contrib.hf.LogitsProcessor", side_effect=lambda grammar: grammar
-        ),
-        patch.object(
-            huggingface_adapter,
-            "_start_stream_worker",
-            side_effect=lambda model, inputs, generation_args, streamer: generation(
-                **generation_args
-            ),
         ),
     ]
     for patcher in patchers:

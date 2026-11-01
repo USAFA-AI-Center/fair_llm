@@ -37,7 +37,11 @@ from fairlib.core.model_events import (
     UsageDelta,
 )
 from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
-from tests.modules.mal.adapter_access import adapter_of, use_client
+from tests.modules.mal.adapter_access import (
+    adapter_of,
+    breaker_registry_of,
+    use_client,
+)
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
@@ -69,12 +73,15 @@ class _ShowAnswered:
         return self.chats.stream(*args, **kwargs)
 
 
-def _model(*args, options=None, capture_rendered_prompt=False, **adapter_keywords):
+def _model(
+    *args, options=None, capture_rendered_prompt=False, timeout=None, **adapter_keywords
+):
     """A ChatModel over an OllamaAdapter, each keyword going to the one that takes it."""
     return ChatModel(
         OllamaAdapter(*args, **adapter_keywords),
         options=options,
         capture_rendered_prompt=capture_rendered_prompt,
+        timeout=timeout,
     )
 
 
@@ -1745,7 +1752,7 @@ def test_an_open_breaker_sends_no_read():
         DegradedResponse.Kind.CIRCUIT_OPEN, "open", provider="ollama"
     )
     with patch.object(
-        adapter_of(adapter)._resilience._breaker_registry,
+        breaker_registry_of(adapter),
         "acall",
         AsyncMock(side_effect=refusal),
     ):
@@ -1962,14 +1969,6 @@ def test_a_server_that_does_not_render_is_never_asked_again():
         assert type(events[0]) is TextDelta
     assert len(renders) == 1
     assert len(chats) == 2
-
-
-def test_an_open_breaker_asks_for_no_render():
-    adapter, _, renders = _rendering(lambda: httpx.Response(200, json={"a": 1}))
-    payload = _prepared(adapter, Message.user("hi"), capture=True).payload
-    with patch.object(adapter._resilience, "circuit_open", return_value=True):
-        _collected(adapter, payload)
-    assert renders == []
 
 
 def test_capture_with_no_bus_sends_no_render_request_and_with_a_bus_sends_one():

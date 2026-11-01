@@ -10,6 +10,20 @@ project follows Semantic Versioning 2.0.0 as
 ## [Unreleased]
 
 ### Added
+- `ChatModel(adapter, *, options=None, capture_rendered_prompt=False, timeout=None, max_retries=0)` takes `timeout` and `max_retries`. A deadline bounds a whole `ainvoke` across attempts and each chunk of `astream`; its expiry is `DegradedResponse` of kind `TIMEOUT` and is not resent. Resending is off by default, and `llm.max_retries` and `llm.retry_backoff_seconds` set it. A failure is resent when it is `retryable`, nothing has reached the caller, no usage was seen, attempts remain and the wait fits. A `timeout` that is not a positive finite number of seconds is refused with `ConfigurationError`, an infinite one and an int too large for a float among them.
+- **Breaking:** `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter`, `OllamaAdapter`, `LoadBalancerAdapter` and `HuggingFaceAdapter` take no `timeout`, and hold no deadline, breaker or resend. Migration: `ChatModel(Adapter("m", timeout=30))` is `ChatModel(Adapter("m"), timeout=30)`, with `max_retries=n` for resends.
+- **Breaking:** the OpenAI and Anthropic clients are built with `max_retries=0` and no timeout, so a 429 is not resent unless `max_retries` is set. `GeminiAdapter` runs on an httpx client of its own, so the SDK's aiohttp resend never runs, and it declares `guaranteed_concurrent_calls=None`.
+- `ModelManager` hands a row's `timeout` and `max_retries`, or else `llm.timeout` and `llm.max_retries`, to the `ChatModel` around an adapter.
+- **Breaking:** a `ModelManager` function factory that builds an `AbstractModelAdapter` and was handed `options`, `timeout` or a row's `max_retries` is refused with `ConfigurationError`, since the `ChatModel` around the adapter holds all three. Migration: the factory takes none of them, and the row's values reach the `ChatModel`.
+- A `LoadBalancerAdapter` `generate` makes one request and raises what it gets, with the header's value on `retry_after`. Resends come from `ChatModel(max_retries=n)`, which resends any retryable failure, including one the manager may have processed.
+- `ModelRetryEvent` is published before each resend's wait, with `retry_attempt`, `max_retries`, `kind` and `delay_seconds`. `BreakerStateChangeEvent` reaches a `ChatModel`'s bound bus. `demos/reliability/demo_error_routing.py` prints each resend, and `demos/reliability/demo_circuit_breaker.py` each state change.
+- **Breaking:** `fairlib.modules.mal.resilience` and `fairlib.modules.mal.circuit_breaker` are private `core` modules. Migration: configure `breaker.*`, `llm.timeout` and `llm.max_retries`, or pass `timeout` and `max_retries` to `ChatModel`; `retyped(failure, kind)` is `failure.retyped(kind)`.
+- `AbstractModelAdapter`: a cancelled `generate` stops at once, and `generate` leaves its payload unchanged, since it may be given it again. The model adapter suite has the rows `cancelled_generate_stops` and `generate_leaves_its_payload`, and `ModelScenario.HANGS`: the transport takes the first call and never answers, and a later call answers. A next call that does not answer within the case's bound fails the row; a `make` that returns None for `HANGS` leaves it not observed. `construction_keywords` binds `model_name` only.
+- `ChatModel` does not resend after a `UsageDelta`. A `DegradedResponse` that ends `ainvoke` with no usage of its own carries the last `UsageDelta`, so the budget charges it.
+- `HuggingFaceAdapter` sends no `max_time` and no streamer timeout. A cancelled call leaves at once, its stop criterion ends generation, and the worker gives the model back. Calls queue with no deadline of their own and are not refused for waiting, and the worker thread runs in a copy of the caller's context.
+- `limits.mal.max_retry_after_seconds` is read by `ChatModel`, as the longest wait for any adapter's `retry_after`; 0 means no ceiling.
+- `OllamaAdapter`'s render request has no deadline of its own: a render past the call's deadline ends the call with `TIMEOUT`.
+- `ModelInvocationEvent.duration_ms` on a failed `settle` covers the read.
 - `AbstractModelAdapter` has an optional `async def settle`, which makes the one read a model's declarations rest on and is idempotent; the default does nothing. `ChatModel` awaits it before the gates on every entry, types a raw failure of it, and a failed settle on `ainvoke` or `invoke` publishes one failed `ModelInvocationEvent` (digest `DIGEST_UNAVAILABLE`, message count 0), runs no budget accounting, so a budget out of room does not hide the failure, and publishes no `ModelRequestEvent`.
 - `ModelScenario.SETTLE_FAILURE` is the conformance scenario in which the read `settle` makes fails once and then succeeds. The row `settle_failure_reads_again` reads it, and is not applicable to an adapter that leaves the default `settle`.
 - **Breaking:** `OllamaAdapter` is an `AbstractModelAdapter` that `ChatModel` drives. Migration: `OllamaAdapter(..., options=X, capture_rendered_prompt=Y)` is `ChatModel(OllamaAdapter(...), options=X, capture_rendered_prompt=Y)`; `ModelManager().get_model(alias)` returns the `ChatModel`.
@@ -86,7 +100,7 @@ project follows Semantic Versioning 2.0.0 as
 - `demos/conformance/demo_chat_model_conformance.py` runs `ModelAdapterCase` on the real tokenizer with stand-in generation, then `probe_live_adapter` on the real model.
 - **Breaking:** `OpenAIAdapter`, `AnthropicAdapter` and `GeminiAdapter` implement `AbstractModelAdapter`, and `ChatModel` drives them. They have
   no `invoke`, `ainvoke`, `stream`, `astream`, `options`, `bind_event_bus` or synchronous SDK client, and their constructors take `api_key`,
-  `model_name` and `timeout`. Migration: `llm = ChatModel(OpenAIAdapter(model_name="gpt-4o"), options={"temperature": 0})`;
+  `model_name`. Migration: `llm = ChatModel(OpenAIAdapter(model_name="gpt-4o"), options={"temperature": 0})`;
   `ModelManager().get_model("alias")` already returns the `ChatModel`. Their `invoke` and `stream` are `ChatModel`'s, run on the async client.
 - **Breaking:** the reply of these three adapters always states a done reason: a provider that names none reads as `DoneReason.OTHER` with
   `raw_done_reason` None, so `reply.usage` is never None on a reply. A failure still carries the usage as the provider reported it.
@@ -95,8 +109,7 @@ project follows Semantic Versioning 2.0.0 as
   `async_client` or `client` attribute. A closed loop's client is dropped at the next call, and a fresh loop's first call builds one.
 - `ModelEvent` holds `FairlibEvent`: an adapter has no bus, so its `generate` yields any event to publish, before its `ModelFinished`, and
   `ChatModel` publishes it on every bound bus. It is no first event, so a `RenderedPrompt` may follow it, and it reaches no caller. `ScriptedAdapter` plays one in a stream step.
-- `OpenAIAdapter`, `AnthropicAdapter` and `GeminiAdapter` publish `AddedNullsRemovedEvent` through `ChatModel`, and a breaker state change of these
-  three reaches the log through `log_breaker_change` in `fairlib.modules.mal.resilience`, and no bus.
+- `OpenAIAdapter`, `AnthropicAdapter` and `GeminiAdapter` publish `AddedNullsRemovedEvent` through `ChatModel`.
 - `AnthropicAdapter` and `GeminiAdapter` read a provider's plain 400 by its wording: `prompt is too long` and `exceeds the maximum number of tokens` are
   `DegradedResponse.Kind.CONTEXT_LENGTH`, so the agent compresses, and Gemini's `API key not valid` is `DegradedResponse.Kind.AUTH`. The failure's message is
   the classified one followed by `(read as <kind>)`.
@@ -108,8 +121,7 @@ project follows Semantic Versioning 2.0.0 as
 - The prepared payload of these three adapters is a plain dict: `request`, the SDK call's arguments, and `stream`, plus `strict_schema` on OpenAI. Gemini's
   `contents` and `config` are dicts the SDK accepts, so `capture_rendered_prompt=True` publishes them as JSON on `ModelRequestEvent.rendered`. Equal requests
   give equal payloads, also when a strict schema adds nulls.
-- `Resilience.stream_async` closes the generator it was given on every path, so a caller that stops reading ends the provider's stream, and it takes a
-  function returning an async generator. `declared_egress_for_llm` answers these three adapters through `ChatModel.network_egress()`.
+- `ChatModel.astream` closes the adapter's iterator on every path, so a caller that stops reading ends the provider's stream. `declared_egress_for_llm` answers these three adapters through `ChatModel.network_egress()`.
 - `ConcurrencyGate` moved to `fairlib.conformance.model_adapters`, and `fairlib` and `fairlib.conformance` still export it.
 - **Breaking:** `consume_model_stream` makes no second call when a model's `astream` raises `NotImplementedError`: that is an ordinary
   failure, which propagates, and `ChatModel` types it as it types any raw failure. A model with no native stream yields one chunk.
@@ -1212,12 +1224,9 @@ project follows Semantic Versioning 2.0.0 as
   (locks, semaphores, executors). Migration: run `check_chat_model_conformance`; an adapter that keeps per-call
   state on the instance moves it into the call.
 - **Breaking:** `LoadBalancerAdapter` serves `invoke`, `ainvoke`, `stream` and `astream` through one async path over
-  httpx under the MAL resilience guard:
+  httpx:
   - concurrent calls are not limited by a thread pool or a connection pool;
   - a cancelled `ainvoke` or `astream` closes its request and is not charged;
-  - `breaker.enabled` applies to every call entry;
-  - `timeout` is the whole call's budget - every attempt, back-off and wait included. A back-off that would end past
-    it is not slept, and the call ends with the failure it would have retried (carrying `retry_after`).
   - Construction and `get_health_status` keep their 30 s per-request bound.
   - Every client it builds verifies with one TLS context, built once per process the way httpx builds its default
     (`SSL_CERT_FILE` / `SSL_CERT_DIR` are read when it is built), so a synchronous call does not build one.
@@ -1226,8 +1235,7 @@ project follows Semantic Versioning 2.0.0 as
     construction, before any request.
   - A client failure outside httpx's own errors (a URL httpx refuses, a client closed or bound to another event loop)
     ends the call with a typed `DegradedResponse`, as the construction and health reads do.
-  Migration: size `timeout` (through ModelManager, `llm.timeout`, default 120) as the whole call's budget; pass
-  `port` as an int. Tests that patched `fairlib.modules.mal.load_balancer_adapter.requests` patch the module's
+  Migration: pass `port` as an int. Tests that patched `fairlib.modules.mal.load_balancer_adapter.requests` patch the module's
   `httpx` for construction, and for calls either keep that patch active or install a test double that is not an
   `httpx.AsyncClient` (an object with an async `post`) on the adapter's `client` attribute; or they run a loopback
   manager.
@@ -1238,13 +1246,8 @@ project follows Semantic Versioning 2.0.0 as
   construction). The error names the cause's type and bounded text and chains it, and the client the adapter holds
   stays in service. A `FairlibError`, a cancellation or an interrupt from the client factory passes through
   unchanged.
-- **Breaking:** `LoadBalancerAdapter` retries a request once only when it was never sent (a connection failure or
-  connect timeout) or when the manager answered that it did not process it (503, 429). A read timeout, a write
-  failure, a connection dropped after the request was sent, and a 500, 502 or 504 are final. A 503 or 429 that ends
-  the call carries its Retry-After as `retry_after` on either attempt, and a 503 whose body cannot be parsed (a
-  proxy's HTML, JSON nested deeper than the parser recurses) is still `SERVER_ERROR`. Retry log lines are
-  WARNING when `verbose` is set and DEBUG otherwise. Migration: a caller that wants another attempt retries on
-  `DegradedResponse.retryable` itself.
+- A 503 from the manager whose body cannot be parsed (a proxy's HTML, JSON nested deeper than the parser recurses) is
+  `SERVER_ERROR` on `LoadBalancerAdapter`.
 - **Breaking:** A stream that receives usage before its end yields it on a chunk with empty content and a cumulative
   `Usage` without `done_reason`, only when a token count changed; the last chunk carries the final `Usage` with its
   `done_reason`. `consume_model_stream` charges the last usage seen when the stream ends in a `DegradedResponse` that
@@ -1829,13 +1832,11 @@ project follows Semantic Versioning 2.0.0 as
   and two runs in progress on one shared model each receive that model's
   events; a model call made outside a run reaches a bus only if the caller
   bound it. `ModelInvocation`'s first
-  argument is an `emit` callable (the model's delivery to its bound buses),
-  and `Resilience` requires a keyword-only `emit` at construction, its one
-  path for breaker state changes (`Resilience.bind_event_bus` is removed).
+  argument is an `emit` callable (the model's delivery to its bound buses).
   Migration: an application
   that calls a model directly and wants its events binds and unbinds its own
-  bus; an adapter publishes through the base class, overrides neither
-  method, and passes `emit=self._emit_event` to its `Resilience`.
+  bus; an adapter publishes through the base class and overrides neither
+  method.
 
 - **Breaking:** call options and constructor `options` are the neutral names
   the model declares plus the provider names in the adapter's
@@ -1843,7 +1844,7 @@ project follows Semantic Versioning 2.0.0 as
   `ConfigurationError`, and a refused value is never echoed. Transport
   settings are not options: `extra_headers`, `extra_body`, `extra_query`,
   `headers`, `http_options`, `base_url` and a call-time `timeout` are refused
-  on every adapter, and `timeout` is a constructor argument. HuggingFace load
+  on every adapter, and `timeout` is an argument of `ChatModel`. HuggingFace load
   settings (`batch_size`, `device_map`, `dtype`, `torch_dtype`,
   `trust_remote_code`, `verbose`) are constructor keywords, not `options`
   entries. The declared
@@ -1854,7 +1855,7 @@ project follows Semantic Versioning 2.0.0 as
   `max_new_tokens`; Ollama `num_predict`, `num_ctx`; the load balancer none (a
   per-call `model=` is refused). A `stop` value is a non-empty str, or a
   non-empty list or tuple of non-empty str (a tuple is carried as a list).
-  Migration: pass `timeout` to the constructor (settings `llm.timeout`); drop
+  Migration: pass `timeout` to `ChatModel` (settings `llm.timeout`); drop
   transport names from `options`; a third-party adapter declares
   `provider_option_names = frozenset({...})` for every provider-specific name
   it accepts, because the default (empty) refuses them all.
@@ -1917,7 +1918,7 @@ project follows Semantic Versioning 2.0.0 as
   model's description cannot supply them. Conformance check `streaming_usage`.
 
 - `OllamaAdapter` classifies a malformed body or stream line as
-  `MALFORMED_RESPONSE`. `ModelManager` always passes `timeout` to the adapter
+  `MALFORMED_RESPONSE`. `ModelManager` always passes `timeout` to the `ChatModel`
   (None for no deadline).
 
 - The `AbstractChatModel` docstring states the surface, reply, role,
@@ -3775,11 +3776,6 @@ project follows Semantic Versioning 2.0.0 as
   bag (intersected with the parent bag) and the evaluation grid's per-task
   bag are both built with it.
 
-- `Resilience.circuit_open()`: whether the provider's circuit breaker would
-  refuse a call now, answered without changing it (no breaker created, no
-  state moved, no probe slot taken; `CircuitBreaker.refuses_calls` and
-  `CircuitBreakerRegistry.refuses` underneath).
-
 - `fairlib.evaluation`, a shipped proving instrument beside
   `fairlib.conformance`: a typed set of 24 multi-step tasks with
   deterministic checkers over packaged fixtures (dependent chains,
@@ -4428,8 +4424,7 @@ project follows Semantic Versioning 2.0.0 as
   and identify a chunker by its type.
 - **Breaking:** the root does not export `CircuitBreakerRegistry`; a breaker is configured through `settings.breaker`
   (`enabled`, `failure_threshold`, `window_seconds`, `cooldown_seconds`), and its state changes reach the bus as
-  `BreakerStateChangeEvent`. The registry has no `state_of`, `reset`, `reset_all` or `on_state_change`, and `Resilience`
-  takes no `breaker` keyword. Migration: set `breaker.enabled` in settings and subscribe to `BreakerStateChangeEvent`.
+  `BreakerStateChangeEvent`. Migration: set `breaker.enabled` in settings and subscribe to `BreakerStateChangeEvent`.
   fairlib-tutorials chapter 07 migrates at its v1 migration.
 - **Breaking:** `AbstractTraceRecorder` is removed; `TraceRecorder` is a context manager of its own
   (`with TraceRecorder(bus) as recorder:`). Migration: a custom trace subscribes to the event bus.

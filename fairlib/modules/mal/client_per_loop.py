@@ -55,9 +55,9 @@ class ClientPerLoop:
     """One client for each running event loop, for an adapter calling through an SDK.
 
     A client's connection pool belongs to the loop that opened it. On another loop
-    a pooled connection takes the request and never hands back the reply, so the
-    SDK retries and the provider sees the call twice, or it raises outright. One
-    adapter serves calls on many loops at once, and each loop gets its own client.
+    a pooled connection takes the request and never hands back the reply, or it
+    raises outright. One adapter serves calls on many loops at once, and each loop
+    gets its own client.
 
     factory runs once here, so a client that cannot be built fails where the adapter
     is constructed, and the first loop to call takes that client. A closed loop's

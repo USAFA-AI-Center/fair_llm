@@ -941,7 +941,7 @@ class TestHostileClassAtBoundaries:
         assert isinstance(degraded, DegradedResponse)
 
     def test_circuit_breaker_does_not_count_a_hostile_class(self):
-        from fairlib.modules.mal.circuit_breaker import counts_against_breaker
+        from fairlib.core._circuit_breaker import counts_against_breaker
 
         assert counts_against_breaker(_HostileClassException("boom")) is False
 

@@ -49,7 +49,7 @@ from typing import (
     cast,
 )
 
-from fairlib.conformance._bounded import close_stray
+from fairlib.conformance._bounded import close_stray, read_outcome
 from fairlib.conformance._report import (
     CheckStatus,
     ConformanceFinding,
@@ -64,6 +64,7 @@ from fairlib.conformance._runner import (
     ConformanceCase,
     Suite,
     answered,
+    blew_the_bound,
     bound,
     failure_text,
     members_cooperate,
@@ -285,7 +286,9 @@ class ModelScenario(Enum):
     BILLED_STREAM_FAILURE reports usage in a stream and then fails. CUT_OFF stops
     the reply at the output limit, as a call with max_tokens=1 does on a live model.
     GATED has as many calls in flight together as the model declares. Under
-    SETTLE_FAILURE the read settle makes fails once and then succeeds.
+    SETTLE_FAILURE the read settle makes fails once and then succeeds. Under HANGS the
+    transport takes the first call and never answers, while settle reads as usual, and
+    a later call answers.
     """
 
     REPLY = "reply"
@@ -298,6 +301,7 @@ class ModelScenario(Enum):
     CUT_OFF = "cut_off"
     GATED = "gated"
     SETTLE_FAILURE = "settle_failure"
+    HANGS = "hangs"
 
 
 _DUTY_PREPARE = "AbstractModelAdapter.prepare"
@@ -405,6 +409,9 @@ _CONCURRENT_CALLS = 8
 # The most calls the floor row sends, whatever a model declares.
 _MOST_GATED_CALLS = 64
 _GATE_WAIT_SECONDS = 10.0
+# How long the cancelled row lets a call reach its transport, kept inside the case's
+# own bound.
+_TAKE_THE_CALL_SECONDS = 0.05
 # What a row reading carriage says when it fails, for an adopter with an opaque payload.
 _REPR_DUTY = (
     "the suite reads the payload's repr, which prepare states shows its content and "
@@ -598,24 +605,31 @@ async def _generate(
     at_first_event is awaited once, when the first event has come.
     """
     prepared = await touch(case, lambda: _prepared_now(adapter, request, stream=stream))
-
-    async def drain() -> None:
-        iterator = await start(case, lambda: adapter.generate(prepared.payload))
-        try:
-            async for event in iterator:
-                events.append(event)
-                if at_first_event is not None and len(events) == 1:
-                    await at_first_event()
-        finally:
-            if inspect.isasyncgen(iterator):
-                await cast(AsyncGenerator[object, None], iterator).aclose()
-            close_stray(iterator)
-
     try:
-        await bound(case, drain())
+        await bound(case, _drained(case, adapter, prepared, events, at_first_event))
     except Exception as exc:
         return exc
     return None
+
+
+async def _drained(
+    case: ModelAdapterCase,
+    adapter: AbstractModelAdapter,
+    prepared: PreparedRequest,
+    events: List[object],
+    at_first_event: Optional[Callable[[], Awaitable[None]]] = None,
+) -> None:
+    """Fill events from one generate of prepared, and close its iterator."""
+    iterator = await start(case, lambda: adapter.generate(prepared.payload))
+    try:
+        async for event in iterator:
+            events.append(event)
+            if at_first_event is not None and len(events) == 1:
+                await at_first_event()
+    finally:
+        if inspect.isasyncgen(iterator):
+            await cast(AsyncGenerator[object, None], iterator).aclose()
+        close_stray(iterator)
 
 
 async def _model(case: ModelAdapterCase, adapter: AbstractModelAdapter) -> ChatModel:
@@ -757,18 +771,17 @@ async def _construction_keywords(
     def read() -> bool:
         signature = inspect.signature(type(adapter))
         try:
-            signature.bind_partial(model_name="model", timeout=1.0)
+            signature.bind_partial(model_name="model")
         except TypeError:
             return False
         return True
 
     if await touch(case, read):
-        return passed(check, "takes model_name and timeout, as ModelManager loads it")
+        return passed(check, "takes model_name, as ModelManager loads it")
     return not_applicable(
         check,
-        "the class takes no model_name and timeout, so ModelManager refuses it at "
-        "load with a ConfigurationError; an adapter nobody loads from settings is "
-        "not at fault",
+        "the class takes no model_name, so ModelManager refuses it at load with a "
+        "ConfigurationError; an adapter nobody loads from settings is not at fault",
     )
 
 
@@ -1369,6 +1382,30 @@ async def _usage_on_the_reply(
     )
 
 
+async def _generate_leaves_its_payload(
+    case: ModelAdapterCase, adapter: AbstractModelAdapter
+) -> ConformanceFinding:
+    """A resend hands generate the payload it had, so generate leaves it as it was."""
+    check = "generate_leaves_its_payload"
+    await _settled(case, adapter)
+    prepared = await touch(
+        case, lambda: _prepared_now(adapter, ModelRequest(_ASK), stream=False)
+    )
+
+    def shown() -> str:
+        return exact_str(repr(prepared.payload))
+
+    before = await touch(case, shown)
+    await bound(case, _drained(case, adapter, prepared, []))
+    if await touch(case, shown) != before:
+        return failed(check, f"a generate changed its payload; {_REPR_DUTY}")
+    events: List[object] = []
+    await bound(case, _drained(case, adapter, prepared, events))
+    if not any(exact_isinstance(event, ModelFinished) for event in events):
+        return failed(check, "a second generate of one payload gave no ModelFinished")
+    return passed(check, "the payload reads the same, and a second generate replied")
+
+
 async def _cut_off_maps_to_length(
     case: ModelAdapterCase, adapter: AbstractModelAdapter
 ) -> ConformanceFinding:
@@ -1673,6 +1710,76 @@ async def _billed_stream_failure_carries_usage(
     return failed(check, "neither the failure nor a UsageDelta carries token counts")
 
 
+async def _cancelled_generate_stops(
+    case: ModelAdapterCase, adapter: AbstractModelAdapter
+) -> ConformanceFinding:
+    """A deadline rests on this: a call in flight, once cancelled, ends with the cancel.
+
+    The whole wait sits under the case's bound, which also finds a body that holds the
+    loop, since that bound is read off the clock when the wait returns.
+    """
+    check = "cancelled_generate_stops"
+    await _settled(case, adapter)
+    request = ModelRequest(_ASK)
+    prepared = await touch(case, lambda: _prepared_now(adapter, request, stream=False))
+    in_flight = asyncio.ensure_future(_drained(case, adapter, prepared, []))
+    in_flight.add_done_callback(read_outcome)
+    took: Optional[float] = None
+
+    async def taken_then_cancelled() -> None:
+        nonlocal took
+        await asyncio.sleep(min(_TAKE_THE_CALL_SECONDS, case.timeout_seconds / 4))
+        if in_flight.done():
+            return
+        cancelled_at = time.perf_counter()
+        in_flight.cancel()
+        await asyncio.wait({in_flight})
+        took = time.perf_counter() - cancelled_at
+
+    try:
+        await bound(case, taken_then_cancelled())
+    except Exception as exc:
+        in_flight.cancel()
+        return failed(check, f"it did not stop: {await failure_text(case, exc)}")
+    if took is None:
+        return failed(check, "under HANGS the call ended with no cancellation")
+    if in_flight.cancelled():
+        stopped = f"the cancelled call stopped in {took * 1000:.0f} ms"
+        return await _next_call_verdict(case, adapter, prepared, stopped)
+    problem = in_flight.exception()
+    if problem is None:
+        return failed(check, "the call answered, and the cancellation was swallowed")
+    shown = await failure_text(case, problem)
+    return failed(check, f"the cancelled call raised {shown}")
+
+
+async def _next_call_verdict(
+    case: ModelAdapterCase,
+    adapter: AbstractModelAdapter,
+    prepared: PreparedRequest,
+    stopped: str,
+) -> ConformanceFinding:
+    """The next call answers, since HANGS wires it to; a call that was cancelled left no hold."""
+    check = "cancelled_generate_stops"
+    events: List[object] = []
+    try:
+        await bound(case, _drained(case, adapter, prepared, events))
+    except Exception as exc:
+        if blew_the_bound(exc):
+            return failed(
+                check,
+                f"{stopped}, but the next call did not answer within "
+                f"{case.timeout_seconds} s",
+            )
+        return failed(
+            check,
+            f"{stopped}, but the next call raised {await failure_text(case, exc)}",
+        )
+    if not any(exact_isinstance(event, ModelFinished) for event in events):
+        return failed(check, f"{stopped}, but the next call gave no ModelFinished")
+    return passed(check, f"{stopped}, and the next call answered")
+
+
 async def _cooperates_with_the_loop(
     case: ModelAdapterCase, adapter: AbstractModelAdapter
 ) -> ConformanceFinding:
@@ -1846,6 +1953,11 @@ SUITE: Suite[ModelAdapterCase, AbstractModelAdapter] = Suite(
             _reply_is_an_assistant_message,
         ),
         Check("usage_on_the_reply", _DUTY_GENERATE, _usage_on_the_reply),
+        Check(
+            "generate_leaves_its_payload",
+            _DUTY_GENERATE,
+            _generate_leaves_its_payload,
+        ),
         _scenario_row(
             "cut_off_maps_to_length",
             _DUTY_GENERATE,
@@ -1890,6 +2002,12 @@ SUITE: Suite[ModelAdapterCase, AbstractModelAdapter] = Suite(
             _DUTY_GENERATE,
             ModelScenario.BILLED_STREAM_FAILURE,
             _billed_stream_failure_carries_usage,
+        ),
+        _scenario_row(
+            "cancelled_generate_stops",
+            _DUTY_GENERATE,
+            ModelScenario.HANGS,
+            _cancelled_generate_stops,
         ),
         Check("cooperates_with_the_loop", _DUTY_GENERATE, _cooperates_with_the_loop),
         Check("serves_concurrent_calls", _DUTY_GENERATE, _serves_concurrent_calls),

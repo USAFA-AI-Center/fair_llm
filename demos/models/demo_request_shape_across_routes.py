@@ -99,9 +99,10 @@ FORGED = (
 def build_routes() -> List[Tuple[str, AbstractChatModel]]:
     """Where a provider is named, with build_untemplated_model; the rest is blind to it."""
     ollama = ChatModel(
-        OllamaAdapter(model_name=OLLAMA_MODEL, timeout=300),
+        OllamaAdapter(model_name=OLLAMA_MODEL),
         options={"temperature": 0.0},
         capture_rendered_prompt=True,
+        timeout=300,
     )
     print(f"Loading {HF_MODEL} via HuggingFaceAdapter...")
     hf = ChatModel(
@@ -115,8 +116,9 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
     ]
     if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
         gemini = ChatModel(
-            GeminiAdapter(model_name=GEMINI_MODEL, timeout=60),
+            GeminiAdapter(model_name=GEMINI_MODEL),
             options={"temperature": 0.0},
+            timeout=60,
         )
         routes.append(("gemini", gemini))
     else:

@@ -9,6 +9,7 @@ are the real ones, so a stream runs the path a local model runs.
 
 import asyncio
 import json
+import time
 from typing import Any, Dict, Iterator, List, Mapping
 from unittest.mock import patch
 
@@ -25,6 +26,12 @@ _MODULE = "fairlib.modules.mal.huggingface_adapter"
 _TOKEN = "hf-conformance-token"
 _CONTROL_TEXTS = frozenset({"<|im_start|>", "<|im_end|>"})
 _END_ID = 99
+# The longest a hung generation holds its thread when nothing ever stops it, so a
+# defect fails its row and leaves no thread behind.
+_HANG_SECONDS = 30.0
+# What a local model gives when its device is held elsewhere for the moment: the
+# device may be free when the call goes out again.
+_DEVICE_BUSY = "CUDA error: CUDA-capable device(s) is/are busy or unavailable"
 
 
 class _Encoded(dict):
@@ -76,7 +83,20 @@ class _Model:
     device = "cpu"
 
     def __init__(self, scenario: ModelScenario) -> None:
-        self._scenario = scenario
+        self.scenario = scenario
+        self._hung = False
+
+    def run_scenario(self, criteria: Any) -> None:
+        """Fail or hang as the scenario says: the first call only hangs, a later one replies."""
+        if self.scenario is ModelScenario.TRANSIENT_FAILURE:
+            raise RuntimeError(_DEVICE_BUSY)
+        if self.scenario is ModelScenario.HANGS and not self._hung:
+            self._hung = True
+            ends = time.monotonic() + _HANG_SECONDS
+            while time.monotonic() < ends:
+                if any(criterion(None, None) for criterion in criteria):
+                    return
+                time.sleep(0.001)
 
     def named_parameters(self) -> Iterator[Any]:
         return iter(())
@@ -84,6 +104,7 @@ class _Model:
     def generate(
         self, input_ids: Any, _prompt: str, streamer: Any, **keywords: Any
     ) -> None:
+        self.run_scenario(keywords["stopping_criteria"])
         text = _reply_text(_prompt)
         streamer.on_finalized_text(text[:3])
         streamer.on_finalized_text(text[3:])
@@ -99,7 +120,8 @@ class _Pipeline:
         self._tokenizer = tokenizer
 
     def __call__(self, prompt: str, **keywords: Any) -> List[Dict[str, str]]:
-        scenario = self.model._scenario
+        scenario = self.model.scenario
+        self.model.run_scenario(keywords["stopping_criteria"])
         if scenario is ModelScenario.CONTEXT_OVERFLOW:
             # A prompt past what the GPU holds ends here: a local model has no
             # provider to word the refusal, and the recovery is the same.
@@ -116,9 +138,7 @@ class _Pipeline:
         return [{"generated_text": _reply_text(prompt)}]
 
 
-def _adapter(
-    scenario: ModelScenario, do_sample: bool, timeout: Any
-) -> HuggingFaceAdapter:
+def _make(scenario: ModelScenario, do_sample: bool = True) -> HuggingFaceAdapter:
     tokenizer = _Tokenizer()
     model = _Model(scenario)
     with (
@@ -132,24 +152,13 @@ def _adapter(
             "fake/conformance",
             auth_token=_TOKEN,
             do_sample=do_sample,
-            timeout=timeout,
             verbose=False,
         )
 
 
-@pytest.mark.parametrize("do_sample", [True, False], ids=["sampling", "greedy"])
-def test_huggingface_adapter_conforms(do_sample: bool) -> None:
-    def make(scenario: ModelScenario) -> HuggingFaceAdapter:
-        if scenario is ModelScenario.TRANSIENT_FAILURE:
-            # What fails and may pass when sent again on a local model is another
-            # generation holding the model past this call's wait for it.
-            adapter = _adapter(scenario, do_sample, 0.05)
-            adapter._generation_lock.acquire()
-            return adapter
-        return _adapter(scenario, do_sample, None)
-
+def _report(do_sample: bool) -> Any:
     case = ModelAdapterCase(
-        make=make,
+        make=lambda scenario: _make(scenario, do_sample),
         credential=_TOKEN,
         expected_control_texts=_CONTROL_TEXTS,
         cannot_happen=frozenset(
@@ -162,6 +171,13 @@ def test_huggingface_adapter_conforms(do_sample: bool) -> None:
             }
         ),
     )
-    report = asyncio.run(asyncio.wait_for(check_conformance(case), 120))
+    return asyncio.run(asyncio.wait_for(check_conformance(case), 120))
+
+
+@pytest.mark.parametrize("do_sample", [True, False], ids=["sampling", "greedy"])
+def test_huggingface_adapter_conforms(do_sample: bool) -> None:
+    report = _report(do_sample)
     assert report.ok, report.render()
     assert report.subject == "HuggingFaceAdapter", report.render()
+    (cancelled,) = [f for f in report.findings if f.check == "cancelled_generate_stops"]
+    assert "the next call answered" in cancelled.detail, report.render()

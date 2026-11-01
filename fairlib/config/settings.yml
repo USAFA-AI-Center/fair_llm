@@ -111,6 +111,13 @@ rag_system:
 # --- LLM Configuration ---
 llm:
   timeout: 120
+  # Resends of one model call whose failure may clear by itself (rate limit,
+  # timeout, connection, 5xx), while none of its reply has reached the caller;
+  # 0 disables. Every resend publishes ModelRetryEvent.
+  max_retries: 0
+  # The first wait before a resend, in seconds, doubling each time. A failure's
+  # own retry_after beats it.
+  retry_backoff_seconds: 0.5
 
 # --- Tool Dispatch Configuration ---
 # How a turn's batch of tool calls is scheduled. Read-only calls may run
@@ -210,7 +217,7 @@ limits:
     max_schema_text_chars: 0     # one schema property description or field name
     max_tool_name_chars: 0       # server-declared tool name
   mal:
-    max_retry_after_seconds: 0   # ceiling on a provider-supplied Retry-After; 0 = adapter timeout bound
+    max_retry_after_seconds: 0   # longest wait ChatModel gives a failure's retry_after before a resend; 0 = none
     max_rendered_prompt_chars: 0 # rendered prompt a local adapter captures on ModelRequestEvent (capture_rendered_prompt)
   documents:
     max_upload_name_chars: 0     # stored upload filename

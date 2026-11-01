@@ -13,7 +13,7 @@ import asyncio
 import itertools
 import json
 from typing import Any, Callable, Dict, List, Optional
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -65,11 +65,16 @@ def _make(scenario: ModelScenario) -> LoadBalancerAdapter:
     if scenario is ModelScenario.SETTLE_FAILURE:
         failures.append(httpx.ConnectError("the manager is still starting"))
 
-    def serve(request: httpx.Request) -> httpx.Response:
+    hung: List[bool] = []
+
+    async def serve(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/supported_models":
             if failures:
                 raise failures.pop()
             return httpx.Response(200, json={"supported_models": [_MODEL]})
+        if scenario is ModelScenario.HANGS and not hung:
+            hung.append(True)
+            await asyncio.Event().wait()
         return _chat(scenario, json.loads(request.content))
 
     host = f"manager-{next(_HOSTS)}"
@@ -79,7 +84,7 @@ def _make(scenario: ModelScenario) -> LoadBalancerAdapter:
 
 async def _route(request: httpx.Request) -> httpx.Response:
     await asyncio.sleep(0)
-    return _SERVED[request.url.host](request)
+    return await _SERVED[request.url.host](request)
 
 
 def _fake_client(*, timeout: Optional[float]) -> httpx.AsyncClient:
@@ -101,12 +106,7 @@ def _report() -> Any:
             }
         ),
     )
-    # A connection failure waits a back-off before its second attempt, and the run
-    # spends no real time waiting.
-    with (
-        patch.object(lb_module, "new_http_client", _fake_client),
-        patch.object(lb_module, "back_off", AsyncMock()),
-    ):
+    with patch.object(lb_module, "new_http_client", _fake_client):
         return asyncio.run(asyncio.wait_for(check_conformance(case), 120))
 
 

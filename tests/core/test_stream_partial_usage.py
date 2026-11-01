@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator, Iterator, List, Optional
 
 import pytest
 
+from fairlib.core._resilience import Resilience
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
@@ -21,7 +22,6 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.types import ModelCapabilities, ModelDescription
-from fairlib.modules.mal.resilience import Resilience
 
 # 100 prompt tokens at 0.001 and 5 completion tokens at 0.002 cost 0.11 USD.
 _PARTIAL = Usage(prompt_tokens=100, completion_tokens=5)
@@ -70,7 +70,8 @@ class _Scripted(AbstractChatModel):
             if self.end == "stall":
                 await asyncio.sleep(10)
 
-        async for chunk in self._resilience.stream_async(scripted):
+        guard = self._resilience
+        async for chunk in guard.stream_async(scripted, call=guard.call(per_wait=True)):
             yield chunk
 
     def get_model_capabilities(self) -> ModelCapabilities:

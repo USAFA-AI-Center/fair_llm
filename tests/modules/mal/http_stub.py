@@ -4,7 +4,8 @@
 running_stub() starts it on a free port, with keep-alive on, so a real SDK client
 pointed at it pools a real connection as it would against the provider. It goes no
 further than the loopback address. Stub records every POST's path and JSON body and
-counts the connections it accepted and those still open, and answers by path: a chat
+counts the connections it accepted and those still open, can refuse or drop every
+call, and otherwise answers by path: a chat
 completion, a Messages API message, a generateContent response, an Ollama chat reply,
 whole or as a stream, or a load manager's whole chat reply, and the Ollama /api/show
 and load manager /supported_models reads an adapter makes before a call. It reads each
@@ -194,6 +195,10 @@ class Stub(ThreadingHTTPServer):
         self.open_connections = 0
         # Set, every request waits here until the barrier's count of them is in flight.
         self.hold: Optional[threading.Barrier] = None
+        # Set, every call is answered with this status and no reply.
+        self.refuse_with: Optional[int] = None
+        # Set, every call's connection closes with nothing answered.
+        self.drop_calls = False
 
     @property
     def url(self) -> str:
@@ -246,6 +251,14 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.requests.append({"path": self.path, "body": body})
         if self.server.hold is not None:
             self.server.hold.wait()
+        if self.path != "/api/show":
+            if self.server.drop_calls:
+                self.close_connection = True
+                return
+            if self.server.refuse_with is not None:
+                failure = {"error": {"type": "refused", "message": "refused"}}
+                self._whole(failure, status=self.server.refuse_with)
+                return
         if self.path.endswith("/chat/completions"):
             if body.get("stream"):
                 self._events(_openai_stream())

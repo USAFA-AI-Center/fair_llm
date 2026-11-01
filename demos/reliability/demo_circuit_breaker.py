@@ -6,9 +6,10 @@ Overview:
     The demo puts a small proxy, opened by this file, between an OllamaAdapter
     and the running Ollama server. While its outage lasts, the proxy answers
     every request with HTTP 503 after a one second pause, the way an
-    overloaded server does. The adapter is built inside settings_overlay with
-    breaker.enabled set, so it guards its calls with a circuit breaker. Five
-    slow failures open the breaker, and the calls after that fail at once
+    overloaded server does. The ChatModel around that adapter is built inside
+    settings_overlay with breaker.enabled set, so the ChatModel holds a circuit
+    breaker around its calls and the adapter knows nothing of it. Five slow
+    failures open the breaker, and the calls after that fail at once
     without reaching the network. main() then ends the outage, waits out the
     cooldown, and asks again: the breaker lets one probe request through to
     the real server, the probe succeeds, the breaker closes, and the model
@@ -16,7 +17,7 @@ Overview:
 
 Teaches:
     - breaker.enabled, breaker.failure_threshold, breaker.cooldown_seconds:
-        the settings an adapter reads when it is built; settings_overlay sets
+        the settings a ChatModel reads when it is built; settings_overlay sets
         them for the construction only
     - BreakerStateChangeEvent: one per state change ("closed", "open",
         "half_open"), heard on the agent's bus while a run calls the model
@@ -158,7 +159,7 @@ class OutageProxy:
 
 
 def show_state_change(event: BreakerStateChangeEvent) -> None:
-    """Print one breaker transition the adapter published."""
+    """Print one breaker transition the model published."""
     print(
         f"  [event] breaker for {event.provider}: {event.old_state} -> "
         f"{event.new_state} ({event.failure_count} failures in the window)"
@@ -176,7 +177,7 @@ def build_agent(llm: AbstractChatModel) -> SimpleAgent:
 
 async def main() -> None:
     async with OutageProxy() as proxy:
-        # The adapter reads the breaker settings when it is built, so the
+        # The ChatModel reads the breaker settings when it is built, so the
         # overlay only has to cover its construction.
         with settings_overlay(
             {
@@ -186,7 +187,7 @@ async def main() -> None:
             }
         ):
             llm = ChatModel(
-                OllamaAdapter(model_name=MODEL_NAME, host=proxy.url, timeout=300)
+                OllamaAdapter(model_name=MODEL_NAME, host=proxy.url), timeout=300
             )
         agent = build_agent(llm)
 

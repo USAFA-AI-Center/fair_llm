@@ -53,9 +53,8 @@ def _load_balancer():
         # The SDK clients' connection pools.
         (_openai, 1000),
         (_anthropic, 1000),
-        # The synchronous calls' connection pool.
-        (_gemini, 100),
         # The adapter builds its clients with no connection cap.
+        (_gemini, None),
         (_ollama, None),
         # The manager admits and queues; its clients carry no connection cap.
         (_load_balancer, None),

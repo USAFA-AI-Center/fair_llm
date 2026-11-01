@@ -948,14 +948,14 @@ class TestModelManager:
                 },
                 default_model="row",
                 api_keys=APIKeys(),
-                llm=SimpleNamespace(timeout=None),
+                llm=SimpleNamespace(timeout=None, max_retries=0),
             )
         )
 
     class _TakesNoOptions(_Bare):
         capabilities = _capabilities(generation_options=frozenset({"temperature"}))
 
-        def __init__(self, model_name: str, timeout: Any) -> None:
+        def __init__(self, model_name: str) -> None:
             super().__init__()
             self.model_name = model_name
 
@@ -991,10 +991,8 @@ class TestModelManager:
         class _AddsItsOwn(self._TakesNoOptions):
             capabilities = _capabilities(generation_options=frozenset({"stop"}))
 
-            def __init__(
-                self, model_name: str, timeout: Any, options: Any = None
-            ) -> None:
-                super().__init__(model_name, timeout)
+            def __init__(self, model_name: str, options: Any = None) -> None:
+                super().__init__(model_name)
                 self.held = options or {}
 
             def prepare(
@@ -1023,9 +1021,9 @@ class TestModelManager:
         built: List[str] = []
 
         class _Requires(self._TakesNoOptions):
-            def __init__(self, model_name: str, timeout: Any, options: Any) -> None:
+            def __init__(self, model_name: str, options: Any) -> None:
                 built.append(model_name)
-                super().__init__(model_name, timeout)
+                super().__init__(model_name)
 
         with pytest.raises(ConfigurationError, match="options"):
             self._manager(monkeypatch, _Requires).get_model("row")
@@ -1034,8 +1032,8 @@ class TestModelManager:
     def test_a_function_factory_that_takes_no_options_reaches_the_chat_model(
         self, monkeypatch: Any
     ) -> None:
-        def factory(model_name: str, timeout: Any) -> AbstractModelAdapter:
-            return self._TakesNoOptions(model_name, timeout)
+        def factory(model_name: str) -> AbstractModelAdapter:
+            return self._TakesNoOptions(model_name)
 
         manager = self._manager(
             monkeypatch, factory, kwargs={"options": {"temperature": 0.2}}
@@ -1046,10 +1044,10 @@ class TestModelManager:
         self, monkeypatch: Any
     ) -> None:
         def named(model_name: str, timeout: Any, options: Any) -> AbstractModelAdapter:
-            return self._TakesNoOptions(model_name, timeout)
+            return self._TakesNoOptions(model_name)
 
         def by_kwargs(**kwargs: Any) -> AbstractModelAdapter:
-            return self._TakesNoOptions(kwargs["model_name"], kwargs["timeout"])
+            return self._TakesNoOptions(kwargs["model_name"])
 
         for factory in (named, by_kwargs):
             with pytest.raises(ConfigurationError, match="ChatModel holds"):
@@ -1059,7 +1057,7 @@ class TestModelManager:
         self, monkeypatch: Any
     ) -> None:
         def factory(model_name: str, timeout: Any) -> ChatModel:
-            return ChatModel(self._TakesNoOptions(model_name, timeout))
+            return ChatModel(self._TakesNoOptions(model_name))
 
         with pytest.raises(ConfigurationError, match="holds them itself"):
             self._manager(monkeypatch, factory).get_model("row")

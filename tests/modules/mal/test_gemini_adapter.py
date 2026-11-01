@@ -54,10 +54,10 @@ def _make_bare(**kwargs):
     return adapter, client, mock_genai
 
 
-def _make_adapter(options=None, **kwargs):
+def _make_adapter(options=None, timeout=None, **kwargs):
     """A ChatModel over a GeminiAdapter whose SDK client is a MagicMock."""
     adapter, client, mock_genai = _make_bare(**kwargs)
-    return ChatModel(adapter, options=options), client, mock_genai
+    return ChatModel(adapter, options=options, timeout=timeout), client, mock_genai
 
 
 def _arguments(adapter, messages, **options):
@@ -143,15 +143,9 @@ class TestConstructor:
     def test_construction_touches_no_network_and_stores_identity(self):
         adapter, client, mock_genai = _make_bare(model_name="gemini-2.5-pro")
         assert adapter.model_name == "gemini-2.5-pro"
-        assert adapter.timeout is None
         assert client.aio.models.generate_content.call_count == 0
         options = mock_genai.Client.call_args.kwargs["http_options"]
         assert options.timeout is None and options.base_url is None
-
-    def test_timeout_reaches_the_sdk_in_milliseconds(self):
-        adapter, _, mock_genai = _make_bare(timeout=7)
-        assert adapter.timeout == 7.0
-        assert mock_genai.Client.call_args.kwargs["http_options"].timeout == 7000
 
     def test_describe_config_names_the_provider(self):
         adapter, _, _ = _make_bare()
@@ -755,7 +749,7 @@ def _live_jpeg() -> bytes:
 
 @pytest.mark.skipif(not _LIVE_KEY, reason="GEMINI_API_KEY (or GOOGLE_API_KEY) not set")
 def test_live_public_gemini_invocation():
-    _live_checks(ChatModel(GeminiAdapter(model_name=_LIVE_MODEL, timeout=60)))
+    _live_checks(ChatModel(GeminiAdapter(model_name=_LIVE_MODEL), timeout=60))
 
 
 def test_an_undeclared_option_is_refused_without_its_value():
@@ -858,15 +852,14 @@ def test_an_async_stream_stalled_past_the_chunk_deadline_is_charged_its_usage():
     assert budget.reserved_usd == 0.0
 
 
-@pytest.fixture(params=[True, False], ids=["aiohttp", "httpx"])
-def real_sdk(request, monkeypatch):
-    """A GeminiAdapter on the real SDK aimed at a local server, on each transport it has."""
+@pytest.fixture
+def real_sdk(monkeypatch):
+    """A GeminiAdapter on the real SDK aimed at a local server."""
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     monkeypatch.setenv("no_proxy", "127.0.0.1")
-    monkeypatch.setattr("google.genai._api_client.has_aiohttp", request.param)
     with running_stub() as stub:
         monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", stub.url)
-        yield GeminiAdapter(api_key="stub-key", model_name="stub", timeout=20), stub
+        yield GeminiAdapter(api_key="stub-key", model_name="stub"), stub
 
 
 _WIRE_SCHEMA = {
@@ -969,19 +962,20 @@ def test_the_real_sdk_sends_the_prepared_schema(real_sdk, entry):
     }
 
 
-def test_the_real_sdk_carries_the_declared_concurrent_calls(real_sdk):
+def test_the_real_sdk_carries_more_calls_at_once_than_httpxs_default_pool(real_sdk):
+    """The adapter's client has no connection cap, as its None floor declares."""
     adapter, stub = real_sdk
-    floor = adapter.get_model_capabilities().guaranteed_concurrent_calls
-    stub.hold = threading.Barrier(floor, timeout=15)
+    calls = 101
+    stub.hold = threading.Barrier(calls, timeout=15)
     llm = ChatModel(adapter)
 
     async def together() -> list:
         return await asyncio.gather(
-            *(llm.ainvoke([Message.user("q")]) for _ in range(floor))
+            *(llm.ainvoke([Message.user("q")]) for _ in range(calls))
         )
 
     replies = asyncio.run(asyncio.wait_for(together(), 20))
-    assert [reply.text for reply in replies] == [REPLY_TEXT] * floor
+    assert [reply.text for reply in replies] == [REPLY_TEXT] * calls
 
 
 def test_an_empty_tools_keyword_is_a_call_with_no_tools():

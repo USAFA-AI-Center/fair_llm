@@ -10,10 +10,10 @@ drives it, does the rest.
 
 import asyncio
 import concurrent.futures
+import contextvars
 import importlib.util
 import json
 import os
-import time
 from contextlib import aclosing
 from threading import Event, Lock, Thread
 from types import MappingProxyType
@@ -29,6 +29,7 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    TypeVar,
     cast,
 )
 
@@ -100,7 +101,6 @@ from fairlib.core.model_events import (
     TextDelta,
 )
 from fairlib.core.types import ModelCapabilities, ModelDescription
-from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     GRAMMAR,
     prepared_schema,
@@ -120,11 +120,17 @@ GRAMMAR_INSTALLED = importlib.util.find_spec("xgrammar") is not None
 # compiled once per tokenizer while it stays under it.
 _GRAMMAR_CACHE_BYTES = 64 * 1024 * 1024
 
+# How often a call waiting for the model looks again. The wait stays on the event
+# loop, so a queued call holds no thread and ends the moment it is cancelled.
+_CLAIM_POLL_SECONDS = 0.01
+
 logger = get_logger(__name__)
+
+_Result = TypeVar("_Result")
 
 
 class _StopOnEvent:
-    """Cooperatively stop transformers generation when a consumer leaves."""
+    """Stop transformers generation when its call is cancelled or its consumer leaves."""
 
     def __init__(self, event: Event) -> None:
         self.event = event
@@ -177,48 +183,6 @@ class _GeneratedLength:
                 dtype=torch.bool,
             )
         return False
-
-
-def _start_stream_worker(
-    model: Any,
-    inputs: Dict[str, Any],
-    generation_args: Dict[str, Any],
-    streamer: Any,
-) -> Tuple[Thread, Event, "concurrent.futures.Future[None]"]:
-    """Start generation with cancellation and exception handoff.
-
-    The returned future holds the exception generate raised, set by the
-    worker thread; it is never resolved otherwise, so a done future is a
-    failed generation.
-    """
-    stop = Event()
-    existing = generation_args.get("stopping_criteria") or ()
-    generation_args["stopping_criteria"] = transformers.StoppingCriteriaList(
-        [*existing, _StopOnEvent(stop)]
-    )
-    outcome: "concurrent.futures.Future[None]" = concurrent.futures.Future()
-
-    def generate(**worker_args: Any) -> None:
-        try:
-            model.generate(**inputs, **worker_args)
-        except BaseException as exc:  # noqa: BLE001 - hand off to the consumer
-            # BaseException is deliberate: KeyboardInterrupt/SystemExit from a
-            # worker are re-raised raw at the consumer; only Exception becomes
-            # DegradedResponse. Worker threads do not receive real interrupts.
-            outcome.set_exception(exc)
-            try:
-                streamer.end()
-            except Exception as end_exc:
-                logger.debug(
-                    "streamer.end() after generate failure: %s",
-                    exception_type_name(end_exc),
-                )
-
-    # Non-daemon: process exit waits if generate is stuck; callers must
-    # serialize and observe is_alive after a bounded join.
-    thread = Thread(target=generate, kwargs=generation_args, daemon=False)
-    thread.start()
-    return thread, stop, outcome
 
 
 # Short aliases for popular models.
@@ -528,7 +492,6 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         revision: Optional[str] = None,
         *,
         do_sample: bool = True,
-        timeout: Optional[float] = None,
         verbose: bool = True,
         batch_size: Optional[int] = None,
         device_map: Any = "auto",
@@ -543,8 +506,6 @@ class HuggingFaceAdapter(AbstractModelAdapter):
                 HUGGING_FACE_HUB_TOKEN when omitted. Nothing keeps it after the load.
             revision: The repository revision to load.
             do_sample: Sample when True, decode greedily when False.
-            timeout: Wall-clock deadline in seconds per generation and per wait
-                for the model; None means no deadline.
             verbose: Log the load and its failures.
             batch_size: Passed to the text-generation pipeline when given.
             device_map: Where the weights go, as from_pretrained takes it.
@@ -553,8 +514,7 @@ class HuggingFaceAdapter(AbstractModelAdapter):
                 source you trust: it runs Python from the model repository.
 
         Raises:
-            ConfigurationError: If do_sample is not a bool, or timeout is zero,
-                negative, NaN, or non-numeric.
+            ConfigurationError: If do_sample is not a bool.
             MissingExtraError: If torch or transformers is not installed.
             DegradedResponse: If the tokenizer, the model or the pipeline fails
                 to load.
@@ -567,9 +527,6 @@ class HuggingFaceAdapter(AbstractModelAdapter):
 
         self.model_name = MODEL_REGISTRY.get(model_name.lower(), model_name)
         self.verbose = verbose
-        # None means no generation deadline; zero, negative, or NaN raise
-        # ConfigurationError.
-        self.timeout = Resilience.normalize_timeout(timeout)
 
         # HF_TOKEN is the env var huggingface_hub reads; HUGGING_FACE_HUB_TOKEN
         # is the older name and remains accepted.
@@ -654,173 +611,77 @@ class HuggingFaceAdapter(AbstractModelAdapter):
                 cause=e,
             )
 
-        # One generate at a time per adapter; a cancelled stream that outlives
-        # its join must not overlap a second generate on the same model.
+        # One generate at a time per adapter. A call takes it on the event loop and
+        # its worker thread gives it back, so a cancelled call never overlaps a next.
         self._generation_lock = Lock()
-        self._active_generation_thread: Optional[Thread] = None
         # Built at the first constrained call (_grammar_compiler).
         self._compiler: Optional["xgrammar.GrammarCompiler"] = None
         # Read from the tokenizer at the first request.
         self._control_texts: Optional[frozenset[str]] = None
 
-    def _lock_wait_timeout(self) -> DegradedResponse:
-        """TIMEOUT refusal when the generation lock cannot be claimed in time."""
-        return DegradedResponse.for_kind(
-            DegradedResponse.Kind.TIMEOUT,
-            "huggingface generation lock wait exceeded timeout; "
-            "refusing concurrent generate on this adapter",
-            provider="huggingface",
-        )
+    async def _start_generation(
+        self, work: Callable[[], _Result], *, phase: str
+    ) -> "concurrent.futures.Future[_Result]":
+        """Wait for the model, then run work on a worker thread that holds it.
 
-    def _claim_generation(self, cancel: Optional[Event] = None) -> bool:
-        """Serialize generate; refuse if a prior cancel left a live worker.
+        The worker gives the model back when work ends, whether or not anyone is still
+        reading the returned future, so a call that is cancelled leaves at once and the
+        next call runs as soon as the generation has stopped. A raw failure of work
+        becomes the typed failure of phase on that future. A BaseException reaches the
+        reader raw; worker threads do not receive real interrupts.
 
-        Returns True if the caller holds _generation_lock. When cancel is set
-        mid-wait (a stream's cancellation), returns False and never leaves the
-        lock held: if this thread wins the lock after cancel, it releases.
-
-        When self.timeout is set, acquire and any stale-worker join share one
-        deadline; contention or a still-live stale worker raises the same
-        TIMEOUT DegradedResponse. timeout=None keeps a no-deadline wait (a whole
-        reply) or cancel-slice polling (a stream), with a 1s stale join.
+        The thread runs in a copy of the caller's context, and it is not a daemon:
+        process exit waits for a generate that is stuck.
         """
-        deadline = (
-            None if self.timeout is None else time.monotonic() + float(self.timeout)
-        )
-        # Short slices so a cancelled stream's waiter can stop waiting promptly.
-        slice_s = 0.05
+        while not self._generation_lock.acquire(blocking=False):
+            await asyncio.sleep(_CLAIM_POLL_SECONDS)
+        outcome: "concurrent.futures.Future[_Result]" = concurrent.futures.Future()
+        # A running future refuses the cancel of a reader that left, so the worker can
+        # always state its result.
+        outcome.set_running_or_notify_cancel()
 
-        while True:
-            if cancel is not None and cancel.is_set():
-                return False
-
-            if cancel is None:
-                if deadline is None:
-                    self._generation_lock.acquire()
-                else:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not self._generation_lock.acquire(
-                        timeout=remaining
-                    ):
-                        raise self._lock_wait_timeout()
-                break
-
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise self._lock_wait_timeout()
-                wait = min(slice_s, remaining)
+        def run() -> None:
+            try:
+                try:
+                    result = self._typed(work, phase)
+                finally:
+                    self._generation_lock.release()
+            except BaseException as exc:  # noqa: BLE001 - handed to the reader
+                outcome.set_exception(exc)
             else:
-                wait = slice_s
-            if self._generation_lock.acquire(timeout=wait):
-                break
+                outcome.set_result(result)
 
-        if cancel is not None and cancel.is_set():
-            self._generation_lock.release()
-            return False
-
-        stale = self._active_generation_thread
-        if stale is not None and stale.is_alive():
-            # Share the claim deadline; do not stack a second full timeout.
-            if deadline is None:
-                join_timeout = 1.0
-            else:
-                join_timeout = max(deadline - time.monotonic(), 0.0)
-            stale.join(timeout=join_timeout)
-            if stale.is_alive():
-                self._generation_lock.release()
-                raise DegradedResponse.for_kind(
-                    DegradedResponse.Kind.TIMEOUT,
-                    "huggingface generation still running after cancel; "
-                    "refusing concurrent generate on this adapter",
-                    provider="huggingface",
-                )
-        self._active_generation_thread = None
-        return True
-
-    def _release_generation(self) -> None:
-        """Drop the generation lock; safe if claim never succeeded."""
         try:
+            Thread(
+                target=contextvars.copy_context().run, args=(run,), daemon=False
+            ).start()
+        except BaseException:
             self._generation_lock.release()
-        except RuntimeError:
-            pass
+            raise
+        return outcome
 
-    def _join_stream_worker(self, thread: Thread, stop: Event) -> None:
-        """Signal stop, join with timeout, and record a stuck worker."""
-        stop.set()
-        thread.join(timeout=self.timeout or 1.0)
-        if thread.is_alive():
-            logger.warning(
-                "HuggingFace stream worker still alive after join timeout "
-                "(model=%s); subsequent generate on this adapter is refused "
-                "until the worker exits",
-                self.model_name,
-            )
-            self._active_generation_thread = thread
-        else:
-            self._active_generation_thread = None
+    def _typed(self, work: Callable[[], _Result], phase: str) -> _Result:
+        """Run work; a raw failure becomes the DegradedResponse of phase."""
+        try:
+            return work()
+        except ConfigurationError:
+            # A grammar the backend cannot serve is the caller's to fix, not a
+            # degradation of this provider.
+            raise
+        except DegradedResponse:
+            raise
+        except Exception as e:
+            raise self._degraded(e, phase=phase) from e
 
-    async def _await_off_loop(
-        self,
-        fn: Callable[..., Any],
-        /,
-        *args: Any,
-        on_cancel: Optional[Callable[[], None]] = None,
-        on_abandoned: Optional[Callable[[Any], None]] = None,
+    def _criteria(
+        self, stops: Sequence[str], observed: "_GeneratedLength", stop: Event
     ) -> Any:
-        """Run fn in the executor; cancel never drops the thread's result.
-
-        The executor future is only awaited through asyncio.shield, and the
-        coroutine keeps listening until the pool work finishes. A cancel that
-        arrives after a claim has already returned True releases the lock
-        before CancelledError propagates. Repeated cancels during a join hop
-        still wait for bookkeeping. When cancel was seen, CancelledError wins
-        over any exception the thread later raises (the thread has already
-        cleaned up its own lock state).
-        """
-        loop = asyncio.get_running_loop()
-        inner = loop.run_in_executor(None, fn, *args)
-        cancelled = False
-        while not inner.done():
-            try:
-                await asyncio.shield(inner)
-            except asyncio.CancelledError:
-                cancelled = True
-                if on_cancel is not None:
-                    on_cancel()
-            except Exception:
-                # Pool work finished with an error; handle via result() below.
-                break
-        if cancelled:
-            try:
-                result = inner.result()
-            except Exception:
-                result = None
-            if on_abandoned is not None:
-                on_abandoned(result)
-            raise asyncio.CancelledError()
-        return inner.result()
-
-    async def _aclaim_generation(self) -> None:
-        """Claim off the loop; cancel abandons wait without stranding the lock."""
-        cancel = Event()
-
-        def release_if_claimed(result: Any) -> None:
-            if result is True:
-                self._release_generation()
-
-        await self._await_off_loop(
-            self._claim_generation,
-            cancel,
-            on_cancel=cancel.set,
-            on_abandoned=release_if_claimed,
-        )
-
-    async def _arun_generation_thread(
-        self, fn: Callable[..., Any], /, *args: Any
-    ) -> Any:
-        """Run bound join/claim work in a thread; cancel still waits for finish."""
-        return await self._await_off_loop(fn, *args)
+        """The stopping criteria of one generation, built on its worker thread."""
+        criteria: List[Any] = [observed]
+        if stops:
+            criteria.append(_StopStrings(self.tokenizer, stops))
+        criteria.append(_StopOnEvent(stop))
+        return transformers.StoppingCriteriaList(criteria)
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
@@ -1287,14 +1148,13 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         """Run the one generation the payload states.
 
         A stream arrives through AsyncTextIteratorStreamer. A call that does not
-        stream runs off the loop and yields one TextDelta and the finish. Neither
-        yields a UsageDelta: a local model bills nothing, so only the finish holds
-        the usage.
+        stream yields one TextDelta and the finish. Neither yields a UsageDelta: a
+        local model bills nothing, so only the finish holds the usage. Both generate
+        on a worker thread, whose stop criterion fires when the call is cancelled.
 
         Raises:
             ConfigurationError: When the grammar backend cannot serve the schema.
-            DegradedResponse: When generation fails, or waits past timeout for
-                the model or a stream's next chunk.
+            DegradedResponse: When generation fails.
         """
         prepared = cast(Dict[str, Any], payload)
         if prepared["capture"]:
@@ -1312,149 +1172,119 @@ class HuggingFaceAdapter(AbstractModelAdapter):
                 async for event in events:
                     yield event
             return
-        reply = await asyncio.to_thread(self._whole_reply, prepared)
+        stop = Event()
+        worker = await self._start_generation(
+            lambda: self._whole_reply(prepared, stop), phase="inference"
+        )
+        try:
+            reply = await asyncio.wrap_future(worker)
+        finally:
+            stop.set()
         if reply.text:
             yield TextDelta(reply.text)
         yield ModelFinished(reply)
 
-    def _whole_reply(self, prepared: Mapping[str, Any]) -> Message:
-        """Run the pipeline once, on the calling thread, and build the reply and its usage.
+    def _whole_reply(self, prepared: Mapping[str, Any], stop: Event) -> Message:
+        """Run the pipeline once, on the worker thread, and build the reply and its usage.
 
         return_full_text=False makes the pipeline return only the completion,
         which stays correct when the tokenizer re-encodes the prompt differently.
-        Local inference has no transport to cancel, so the wall-clock bound
-        is transformers' cooperative max_time deadline.
         """
-        self._claim_generation()
-        try:
-            try:
-                processors = self._schema_processors(prepared["schema"])
-                stops = prepared["stop"]
-                prompt_string = prepared["prompt"]
-                observed = _GeneratedLength()
-                criteria: List[Any] = [observed]
-                if stops:
-                    criteria.append(_StopStrings(self.tokenizer, stops))
-                stopping_criteria = transformers.StoppingCriteriaList(criteria)
-                generation = dict(prepared["generation"])
-                if self.timeout is not None:
-                    generation["max_time"] = self.timeout
-                call_args: Dict[str, Any] = {
-                    "return_full_text": False,
-                    "add_special_tokens": prepared["add_special_tokens"],
-                    "stopping_criteria": stopping_criteria,
-                    **_decode_options(self.tokenizer),
-                }
-                if processors is not None:
-                    call_args["logits_processor"] = processors
-                call_args["generation_config"] = GenerationConfig(
-                    **generation, max_length=None
-                )
-                result = self.generator(prompt_string, **call_args)
-                # A stop string ends the reply before it: generation stops
-                # just after the string, so the text is cut at its start.
-                assistant_reply, stopped = _cut_at_stop(
-                    result[0]["generated_text"], stops
-                )
-                return Message.assistant(
-                    assistant_reply.strip(),
-                    usage=self._usage_of(prepared, observed, stopped),
-                )
-            except ConfigurationError:
-                # A grammar the backend cannot serve is the caller's to fix, not
-                # a degradation of this provider.
-                raise
-            except DegradedResponse:
-                raise
-            except Exception as e:
-                raise self._degraded(e, phase="inference") from e
-        finally:
-            self._release_generation()
+        processors = self._schema_processors(prepared["schema"])
+        stops = prepared["stop"]
+        observed = _GeneratedLength()
+        call_args: Dict[str, Any] = {
+            "return_full_text": False,
+            "add_special_tokens": prepared["add_special_tokens"],
+            "stopping_criteria": self._criteria(stops, observed, stop),
+            **_decode_options(self.tokenizer),
+        }
+        if processors is not None:
+            call_args["logits_processor"] = processors
+        call_args["generation_config"] = GenerationConfig(
+            **prepared["generation"], max_length=None
+        )
+        result = self.generator(prepared["prompt"], **call_args)
+        # A stop string ends the reply before it: generation stops just after the
+        # string, so the text is cut at its start.
+        assistant_reply, stopped = _cut_at_stop(result[0]["generated_text"], stops)
+        return Message.assistant(
+            assistant_reply.strip(),
+            usage=self._usage_of(prepared, observed, stopped),
+        )
 
     async def _stream(
         self, prepared: Mapping[str, Any]
     ) -> AsyncGenerator[ModelEvent, None]:
         """The events of one stream, while a worker thread runs generate.
 
-        The claim and the worker's join run in a thread pool, so calls waiting
-        for the model wait off the event loop. Two cooperative deadlines bound
-        this path: max_time stops generate from inside its loop, and the
-        streamer's timeout raises when no chunk arrives in time.
+        A caller that stops reading, or a cancellation, sets the stop event: the stop
+        criterion ends generate, and the worker gives the model back.
         """
-        await self._aclaim_generation()
+        from transformers import AsyncTextIteratorStreamer
+
+        # skip_special_tokens keeps streamed text identical to the whole reply,
+        # which strips specials when decoding.
+        streamer = AsyncTextIteratorStreamer(
+            self.tokenizer,
+            skip_prompt=True,
+            skip_special_tokens=True,
+            **_decode_options(self.tokenizer),
+        )
+        cutter = _StopCutter(prepared["stop"])
+        observed = _GeneratedLength()
+        stop = Event()
+        worker = await self._start_generation(
+            lambda: self._generate_into(streamer, prepared, observed, stop),
+            phase="streaming",
+        )
         try:
-            try:
-                from transformers import AsyncTextIteratorStreamer
-
-                # The grammar compiles, and the tensors are built, off the loop.
-                processors = await asyncio.to_thread(
-                    self._schema_processors, prepared["schema"]
-                )
-                inputs = await asyncio.to_thread(self._model_inputs, prepared)
-                # skip_special_tokens keeps streamed text identical to the
-                # whole reply, which strips specials when decoding.
-                async_streamer = AsyncTextIteratorStreamer(
-                    self.tokenizer,
-                    skip_prompt=True,
-                    skip_special_tokens=True,
-                    timeout=self.timeout,
-                    **_decode_options(self.tokenizer),
-                )
-                stops = prepared["stop"]
-                cutter = _StopCutter(stops)
-                generation_args = dict(prepared["generation"])
-                if self.timeout is not None:
-                    generation_args["max_time"] = self.timeout
-                if processors is not None:
-                    generation_args["logits_processor"] = processors
-                generation_args["streamer"] = async_streamer
-                observed = _GeneratedLength()
-                generation_args["stopping_criteria"] = [observed] + (
-                    [_StopStrings(self.tokenizer, stops)] if stops else []
-                )
-
-                thread, stop, outcome = _start_stream_worker(
-                    self.model, inputs, generation_args, async_streamer
-                )
-                try:
-                    async for text_chunk in async_streamer:
-                        text = cutter.feed(text_chunk) if text_chunk else ""
-                        if text:
-                            yield TextDelta(text)
-                    tail = cutter.flush()
-                    if tail:
-                        yield TextDelta(tail)
-                finally:
-                    # Transformers cancel is cooperative; a bounded join and
-                    # is_alive tracking avoid a second overlapping generate when
-                    # a backend kernel ignores StoppingCriteria. Shielded: cancel
-                    # must not unlock before the join's bookkeeping.
-                    await self._arun_generation_thread(
-                        self._join_stream_worker, thread, stop
-                    )
-                failure = outcome.exception() if outcome.done() else None
-                if failure is not None:
-                    raise failure
-                yield ModelFinished(
-                    Message.assistant(""),
-                    self._usage_of(prepared, observed, cutter.stopped),
-                )
-            except asyncio.TimeoutError as e:
-                raise DegradedResponse.for_kind(
-                    DegradedResponse.Kind.TIMEOUT,
-                    f"huggingface stream produced no chunk within {self.timeout}s",
-                    provider="huggingface",
-                ) from e
-            except ConfigurationError:
-                # A grammar the backend cannot serve is the caller's to fix, not
-                # a degradation of this provider.
-                raise
-            except DegradedResponse:
-                raise
-            except Exception as e:
-                raise self._degraded(e, phase="streaming") from e
+            async for text_chunk in streamer:
+                text = cutter.feed(text_chunk) if text_chunk else ""
+                if text:
+                    yield TextDelta(text)
+            tail = cutter.flush()
+            if tail:
+                yield TextDelta(tail)
         finally:
-            self._release_generation()
+            stop.set()
+        await asyncio.wrap_future(worker)
+        yield ModelFinished(
+            Message.assistant(""),
+            self._usage_of(prepared, observed, cutter.stopped),
+        )
+
+    def _generate_into(
+        self,
+        streamer: Any,
+        prepared: Mapping[str, Any],
+        observed: "_GeneratedLength",
+        stop: Event,
+    ) -> None:
+        """Run generate on the worker thread, building its arguments there too.
+
+        Any failure ends the streamer as well, so its reader stops waiting and finds
+        the failure on the worker's future.
+        """
+        try:
+            generation_args = dict(prepared["generation"])
+            processors = self._schema_processors(prepared["schema"])
+            if processors is not None:
+                generation_args["logits_processor"] = processors
+            generation_args["streamer"] = streamer
+            generation_args["stopping_criteria"] = self._criteria(
+                prepared["stop"], observed, stop
+            )
+            self.model.generate(**self._model_inputs(prepared), **generation_args)
+        except BaseException:
+            try:
+                streamer.end()
+            except Exception as end_exc:  # noqa: BLE001 - the original failure stands
+                logger.debug(
+                    "streamer.end() after generate failure: %s",
+                    exception_type_name(end_exc),
+                )
+            raise
 
     def _model_inputs(self, prepared: Mapping[str, Any]) -> Any:
         """The prompt as tensors on the model's device."""
@@ -1534,7 +1364,7 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         """Describe the loaded model's capabilities.
 
         guaranteed_concurrent_calls is 1: one generation runs at a time per
-        instance, and a call that waits past its timeout is a TIMEOUT.
+        instance, and other calls queue for it.
         The context window is the smaller of the tokenizer's advertised
         length and the model config's positional limit, or None when
         neither is a sane value.

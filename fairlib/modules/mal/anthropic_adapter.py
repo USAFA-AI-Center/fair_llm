@@ -54,7 +54,6 @@ from fairlib.core.model_events import (
 )
 from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.mal.client_per_loop import ClientPerLoop
-from fairlib.modules.mal.resilience import Resilience, log_breaker_change, retyped
 from fairlib.modules.mal.schema_dialects import (
     ANTHROPIC,
     RAW_OUTPUT_CHARS,
@@ -98,7 +97,7 @@ def _degraded(exc: Exception) -> DegradedResponse:
     """The typed failure of a raw one; the API words an overflow on a plain 400."""
     failure = DegradedResponse.classify(exc, provider="anthropic")
     if "prompt is too long" in (failure.raw_output or "").lower():
-        return retyped(failure, DegradedResponse.Kind.CONTEXT_LENGTH)
+        return failure.retyped(DegradedResponse.Kind.CONTEXT_LENGTH)
     return failure
 
 
@@ -164,22 +163,17 @@ class AnthropicAdapter(AbstractModelAdapter):
         self,
         api_key: Optional[str] = None,
         model_name: str = "claude-opus-4-8",
-        timeout: Optional[float] = None,
     ):
         """
         Args:
             api_key: Anthropic API key; read from ANTHROPIC_API_KEY when
                 omitted.
             model_name: Anthropic model to call.
-            timeout: Wall-clock deadline in seconds per call; None means
-                no deadline.
 
         Raises:
             MissingExtraError: If anthropic is not installed (the anthropic
                 extra).
             AdapterError: If no API key is available.
-            ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric.
         """
         if not ANTHROPIC_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
@@ -195,14 +189,12 @@ class AnthropicAdapter(AbstractModelAdapter):
                 provider="anthropic",
             )
 
-        self._resilience = Resilience(
-            provider="anthropic", timeout=timeout, emit=log_breaker_change
-        )
-        self.timeout = self._resilience.timeout
-        # The SDK-native timeout is what cancels a hung request (the SDK
-        # default is 600s); the Resilience deadline sits on top of it.
+        # ChatModel bounds a call and resends it, so a client default of its own
+        # would bound or resend it unseen.
         self._clients = ClientPerLoop(
-            partial(AsyncAnthropic, api_key=resolved_api_key, timeout=self.timeout)
+            partial(
+                AsyncAnthropic, api_key=resolved_api_key, timeout=None, max_retries=0
+            )
         )
         self.model_name = model_name
 
@@ -279,13 +271,11 @@ class AnthropicAdapter(AbstractModelAdapter):
         prepared = cast(Dict[str, Any], payload)
         arguments: Dict[str, Any] = prepared["request"]
         if prepared["stream"]:
-            async with aclosing(
-                self._resilience.stream_async(lambda: self._stream(arguments))
-            ) as events:
+            async with aclosing(self._stream(arguments)) as events:
                 async for event in events:
                     yield event
             return
-        reply = await self._resilience.invoke_async(lambda: self._reply(arguments))
+        reply = await self._reply(arguments)
         if reply.text:
             yield TextDelta(reply.text)
         yield ModelFinished(reply)

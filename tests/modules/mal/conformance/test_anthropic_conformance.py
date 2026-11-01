@@ -77,8 +77,13 @@ def _reply_text(arguments: dict) -> str:
 
 
 def _client(scenario: ModelScenario) -> SimpleNamespace:
+    hung: List[bool] = []
+
     async def create(**arguments: Any) -> Any:
         await asyncio.sleep(0)
+        if scenario is ModelScenario.HANGS and not hung:
+            hung.append(True)
+            await asyncio.Event().wait()
         if scenario is ModelScenario.TRANSIENT_FAILURE:
             raise anthropic.APIConnectionError(request=_REQUEST)
         if scenario is ModelScenario.AUTH_FAILURE:

@@ -217,6 +217,7 @@ class ScriptedAdapter(AbstractModelAdapter):
     FairlibEvent goes to ChatModel to publish. In place of
     the list, a ModelScenario is the step that behaves as it says, built afresh for
     every call with no count, so ScriptedAdapter is the make of a ModelAdapterCase.
+    Under ModelScenario.HANGS its first call never answers and its later calls reply.
     prepare returns the request as the payload, so it reads nothing and carries no
     rendered prompt. It declares the least by default; capabilities widens that.
     """
@@ -229,6 +230,7 @@ class ScriptedAdapter(AbstractModelAdapter):
     ) -> None:
         self._steps: Deque[_Step] = deque()
         self._scenario: Optional[ModelScenario] = None
+        self._hung = False
         if exact_isinstance(steps, ModelScenario):
             self._scenario = cast(ModelScenario, steps)
             steps = ()
@@ -275,6 +277,9 @@ class ScriptedAdapter(AbstractModelAdapter):
         return PreparedRequest(request, tuple(m.role for m in request.messages))
 
     async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        if self._scenario is ModelScenario.HANGS and not self._hung:
+            self._hung = True
+            await asyncio.Event().wait()
         if self._scenario is not None:
             step = _scenario_step(self._scenario)
         else:

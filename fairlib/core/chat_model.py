@@ -4,10 +4,12 @@
 An adapter states a provider's payload and makes its one transport call.
 ChatModel does the rest: it gates and settles the request, publishes the request
 event, joins the deltas, refuses a stream that breaks the contract, types a raw
-failure and closes the adapter's iterator, so an adapter needs no helper and no
-ordering rule. Callers typed against AbstractChatModel use it unchanged.
+failure, closes the adapter's iterator, and holds the call's deadline, breaker and
+resends, so an adapter needs no helper and no ordering rule. Callers typed against
+AbstractChatModel use it unchanged.
 """
 
+import asyncio
 import contextvars
 import dataclasses
 import json
@@ -44,6 +46,7 @@ from fairlib.core._model_gates import (
     options_under_neutral_names,
     refuse_images_without_vision,
 )
+from fairlib.core._resilience import GuardedCall, Resilience
 from fairlib.core._sync_worker import Worker, abandon, run_sync, wait_for
 from fairlib.core.errors import (
     AdapterError,
@@ -51,7 +54,7 @@ from fairlib.core.errors import (
     DegradedResponse,
     FairlibError,
 )
-from fairlib.core.events import FairlibEvent
+from fairlib.core.events import FairlibEvent, ModelRetryEvent
 from fairlib.core.generation_options import canonical_option_names
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
@@ -126,10 +129,14 @@ class _Joined:
     reply: Message
 
     def __init__(self) -> None:
+        self.start_over()
+
+    def start_over(self) -> None:
+        """Forget every delta: the attempt that gave them failed and goes out again."""
         self._text: List[str] = []
         self._thinking: List[str] = []
         self._calls: Dict[str, Tuple[List[str], List[str]]] = {}
-        self._usage: Optional[Usage] = None
+        self.usage: Optional[Usage] = None
 
     def add(self, delta: _Delta) -> None:
         """Keep one delta."""
@@ -143,7 +150,7 @@ class _Joined:
                 names.append(delta.name)
             fragments.append(delta.arguments_json_fragment)
         elif exact_isinstance(delta, UsageDelta):
-            self._usage = delta.usage
+            self.usage = delta.usage
 
     def finish(
         self, finished: ModelFinished, refusal: Callable[..., AdapterError]
@@ -164,8 +171,8 @@ class _Joined:
             reply = dataclasses.replace(reply, content=content)
         if finished.usage is not None:
             reply = dataclasses.replace(reply, usage=finished.usage)
-        elif reply.usage is None and self._usage is not None:
-            reply = dataclasses.replace(reply, usage=self._usage)
+        elif reply.usage is None and self.usage is not None:
+            reply = dataclasses.replace(reply, usage=self.usage)
         self.reply = reply
 
     def _joined_calls(
@@ -214,6 +221,17 @@ class _Joined:
 
 def _holds(message: Message, kind: type) -> bool:
     return any(exact_isinstance(block, kind) for block in message.content)
+
+
+def _chunk(delta: _Delta) -> Optional[Message]:
+    """The Message a stream's caller gets for delta, None when it gets none."""
+    if exact_isinstance(delta, TextDelta) and delta.text:
+        return Message.assistant(delta.text)
+    if exact_isinstance(delta, ThinkingDelta) and delta.text:
+        return Message(role="assistant", content=(ThinkingBlock(delta.text),))
+    if exact_isinstance(delta, UsageDelta):
+        return Message.assistant("", usage=delta.usage)
+    return None
 
 
 class ChatModel(AbstractChatModel):
@@ -266,13 +284,39 @@ class ChatModel(AbstractChatModel):
     event is refused with AdapterError. The adapter's iterator is closed on every
     path. The event and accounting duties are those of AbstractChatModel.
 
+    timeout is the deadline in seconds, off by default. On ainvoke it bounds the whole
+    call, the read of settle, every attempt and every wait included. On astream it
+    bounds the wait for each chunk and each attempt. Its expiry is a provider-tagged
+    DegradedResponse of kind TIMEOUT, and it is final.
+
+    max_retries is how many times one call is resent, off by default. A DegradedResponse
+    is resent when it is retryable, no delta has reached a stream's caller, neither it
+    nor a UsageDelta before it states usage, since a provider that counted may have
+    billed, resends remain, and the wait fits the time left: its retry_after when it
+    states one, else settings.llm.retry_backoff_seconds doubling per resend. A wait that
+    does not fit ends the call with that failure. A failed settle is resent under the
+    same rule, and from the same count. A DegradedResponse that ends ainvoke with no usage
+    of its own carries the last UsageDelta, so the call is charged it. A retry_after is
+    waited no longer than limits.mal.max_retry_after_seconds when that is set. One call
+    publishes one ModelRequestEvent, runs prepare once and, on ainvoke, publishes one
+    ModelInvocationEvent and is charged once, whatever the attempts; each resend publishes
+    ModelRetryEvent before its wait.
+
+    The breaker reads settings.breaker when the model is built, counts each attempt, and
+    publishes BreakerStateChangeEvent on every bound bus. An open one refuses a call
+    with CIRCUIT_OPEN, which is not resent. Until settle has once succeeded it runs
+    under the breaker too, so a read that succeeds may close a half-open breaker; after
+    that it proves nothing of the provider, so the transport call is the probe.
+
     A call is charged to the CostBudget in force where it is made (cost_budget_scope,
     which an agent's run opens). The model holds no budget, so agents sharing it hold
     budgets of their own. network_egress states the adapter's transport targets.
 
     Raises:
         ConfigurationError: When adapter is not an AbstractModelAdapter,
-            capture_rendered_prompt is not a bool, or options breaks the option rule.
+            capture_rendered_prompt is not a bool, options breaks the option rule,
+            timeout is not a positive number of seconds or None, or max_retries is not
+            a non-negative int.
     """
 
     def __init__(
@@ -281,6 +325,8 @@ class ChatModel(AbstractChatModel):
         *,
         options: Optional[Mapping[str, Any]] = None,
         capture_rendered_prompt: bool = False,
+        timeout: Optional[float] = None,
+        max_retries: int = 0,
     ) -> None:
         if not exact_isinstance(adapter, AbstractModelAdapter):
             raise ConfigurationError(
@@ -299,6 +345,13 @@ class ChatModel(AbstractChatModel):
                 )
             )
         )
+        self._settle_read = False
+        self._guard = Resilience(
+            self._provider() or type_name(adapter),
+            timeout,
+            emit=self._emit_event,
+            max_retries=max_retries,
+        )
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return self._adapter.get_model_capabilities()
@@ -308,6 +361,10 @@ class ChatModel(AbstractChatModel):
         held = self._capture_rendered_prompt_kwargs()
         if self._options:
             held["options"] = plain_data(self._options)
+        if self._guard.timeout is not None:
+            held["timeout"] = self._guard.timeout
+        if self._guard.max_retries:
+            held["max_retries"] = self._guard.max_retries
         if not held:
             return described
         return dataclasses.replace(
@@ -346,26 +403,31 @@ class ChatModel(AbstractChatModel):
         A tools keyword holds the ToolSpec entries of ModelRequest.tools, and is
         refused on a model that does not declare tool_calling.
         """
+        call = self._guard.call(per_wait=False)
         try:
-            await self._adapter_settled()
+            await self._adapter_settled(call)
         except FairlibError as failure:
             # No request was built and messages has passed no gate, so the block
             # is given none of them to read. Nothing was sent, so no budget is held
-            # and the failure comes out whatever the budget says.
+            # and the failure comes out whatever the budget says. The block opens
+            # after the read, so it is told when the read began.
             async with ModelInvocation(
                 self._emit_event if self._observed() else None,
                 identity=self._invocation_identity,
                 messages=[],
                 llm=self,
                 measured=(DIGEST_UNAVAILABLE, 0),
+                started=call.started,
             ):
                 raise failure
         request = self._request(messages, kwargs)
         measured = (request.request_digest, len(request.messages))
         async with self._invocation(messages, measured) as invocation:
             joined = _Joined()
-            async with aclosing(self._deltas(request, joined, stream=False)) as deltas:
-                async for _ in deltas:
+            async with aclosing(
+                self._chunks(request, joined, call, stream=False)
+            ) as chunks:
+                async for _ in chunks:
                     pass
             return invocation.completed(joined.reply)
 
@@ -373,19 +435,13 @@ class ChatModel(AbstractChatModel):
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         """Yield the reply as Message chunks; see AbstractChatModel.astream."""
-        await self._adapter_settled()
+        call = self._guard.call(per_wait=True)
+        await self._adapter_settled(call)
         request = self._request(messages, kwargs)
         joined = _Joined()
-        async with aclosing(self._deltas(request, joined, stream=True)) as deltas:
-            async for delta in deltas:
-                if exact_isinstance(delta, TextDelta) and delta.text:
-                    yield Message.assistant(delta.text)
-                elif exact_isinstance(delta, ThinkingDelta) and delta.text:
-                    yield Message(
-                        role="assistant", content=(ThinkingBlock(delta.text),)
-                    )
-                elif exact_isinstance(delta, UsageDelta):
-                    yield Message.assistant("", usage=delta.usage)
+        async with aclosing(self._chunks(request, joined, call, stream=True)) as chunks:
+            async for chunk in chunks:
+                yield chunk
         closing = joined.closing_chunk()
         if closing is not None:
             yield closing
@@ -418,14 +474,59 @@ class ChatModel(AbstractChatModel):
             raise
         wait_for(worker)
 
-    async def _adapter_settled(self) -> None:
-        """Await the adapter's settle; a raw failure is I/O, so it is classified."""
+    async def _adapter_settled(self, call: GuardedCall) -> None:
+        """Await the adapter's settle under the guard, resending by the retry rule."""
+        while True:
+            try:
+                await self._guard.invoke_async(
+                    self._adapter_settle,
+                    operation="settle",
+                    call=call,
+                    counted=not self._settle_read,
+                )
+            except DegradedResponse as failure:
+                if not await self._waited_to_resend(failure, call):
+                    raise
+            else:
+                self._settle_read = True
+                return
+
+    async def _adapter_settle(self) -> None:
+        """One read of settle; a raw failure is I/O, so it is classified."""
         try:
             await self._adapter.settle()
         except Exception as exc:  # noqa: BLE001 - adapter code is not trusted to be typed
             if exact_isinstance(exc, FairlibError):
                 raise
             raise DegradedResponse.classify(exc, provider=self._provider()) from exc
+
+    async def _waited_to_resend(
+        self, failure: DegradedResponse, call: GuardedCall
+    ) -> bool:
+        """Whether failure's call goes out again, having published and waited if so.
+
+        A breaker this failure opened refuses the next attempt at once, so that attempt
+        goes with no wait and no event: nothing is resent.
+        """
+        wait = self._guard.resend_wait(failure, call)
+        if wait is None:
+            return False
+        if self._guard.circuit_open():
+            return True
+        identity = self._invocation_identity
+        if identity is not None:
+            self._emit_event(
+                ModelRetryEvent(
+                    provider=identity[1],
+                    model=identity[0],
+                    retry_attempt=call.resends,
+                    max_retries=self._guard.max_retries,
+                    kind=failure.kind.value,
+                    delay_seconds=wait,
+                )
+            )
+        await asyncio.sleep(wait)
+        return True
 
     def _gated(self, read: Callable[[], _Read], doing: str = "be gated") -> _Read:
         """Run read; a raw failure of the adapter's declarations is refused typed."""
@@ -486,7 +587,7 @@ class ChatModel(AbstractChatModel):
         if identity is not None:
             return identity[1]
         try:
-            return resolve_model_identity(self.describe_config)[1]
+            return resolve_model_identity(self._adapter.describe_config)[1]
         except Exception as exc:  # noqa: BLE001 - adapter code, on a failure's path
             logger.warning(
                 "the adapter could not state its provider: %s", exception_text(exc)
@@ -528,22 +629,21 @@ class ChatModel(AbstractChatModel):
             provider=self._provider(),
         )
 
-    async def _deltas(
+    async def _chunks(
         self,
         request: ModelRequest,
         joined: _Joined,
+        call: GuardedCall,
         *,
         stream: bool,
-    ) -> AsyncGenerator[_Delta, None]:
-        """Drive one call: yield its deltas and leave the reply on joined.
+    ) -> AsyncGenerator[Message, None]:
+        """Drive one call: yield a stream's chunks and leave the reply on joined.
 
-        It publishes the request event once and closes the adapter's iterator on
-        every path. With capture off no RenderedPrompt may come, so the event goes
-        out before generate runs. Under capture it goes at the first event or when
-        generate ends without one. The event carries request_digest, the call's one
-        digest, as the invocation does. A FairlibEvent the adapter yields goes to the
-        bound buses as it comes, and it is no first event, so a RenderedPrompt may
-        still follow it.
+        Whatever the attempts, it runs prepare once and publishes the request event
+        once. With capture off no RenderedPrompt may come, so the event goes out before
+        generate runs. Under capture it goes at the first event of any attempt or when
+        the call ends without one. The event carries request_digest, the call's one
+        digest, as the invocation does. This loop is the one place generate is resent.
         """
         prepared = self._prepared(request, stream=stream)
         published = False
@@ -564,11 +664,51 @@ class ChatModel(AbstractChatModel):
 
         if not request.capture:
             publish()
+        final = False
+        try:
+            while True:
+                attempt = self._guard.stream_async(
+                    lambda: self._attempt(prepared.payload, request, joined, publish),
+                    operation="astream" if stream else "ainvoke",
+                    call=call,
+                )
+                try:
+                    async with aclosing(attempt):
+                        async for delta in attempt:
+                            if exact_isinstance(delta, UsageDelta):
+                                final = True
+                            chunk = _chunk(delta) if stream else None
+                            if chunk is not None:
+                                final = True
+                                yield chunk
+                    return
+                except DegradedResponse as failure:
+                    if final or not await self._waited_to_resend(failure, call):
+                        # consume_model_stream charges a stream the last usage itself.
+                        if not stream and failure.usage is None:
+                            failure.usage = joined.usage
+                        raise
+                    joined.start_over()
+        finally:
+            publish()
+
+    async def _attempt(
+        self,
+        payload: object,
+        request: ModelRequest,
+        joined: _Joined,
+        publish: Callable[..., None],
+    ) -> AsyncGenerator[_Delta, None]:
+        """One transport call: yield its deltas, and close the adapter's iterator.
+
+        A FairlibEvent the adapter yields goes to the bound buses as it comes, and it
+        is no first event, so a RenderedPrompt may still follow it.
+        """
         finished: Optional[ModelFinished] = None
         iterator: Optional[AsyncIterator[Any]] = None
         first = True
         try:
-            iterator = self._adapter.generate(prepared.payload)
+            iterator = self._adapter.generate(payload)
             async for event in iterator:
                 if finished is not None:
                     raise self._refusal(
@@ -607,7 +747,6 @@ class ChatModel(AbstractChatModel):
                 raise
             raise DegradedResponse.classify(exc, provider=self._provider()) from exc
         finally:
-            publish()
             if iterator is not None:
                 await _closed(iterator)
 

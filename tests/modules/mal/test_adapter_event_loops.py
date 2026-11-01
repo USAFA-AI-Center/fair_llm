@@ -32,7 +32,7 @@ def _openai(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
     monkeypatch.setenv("OPENAI_BASE_URL", stub.url)
-    return OpenAIAdapter(api_key="stub-key", model_name="stub", timeout=CALL_SECONDS)
+    return OpenAIAdapter(api_key="stub-key", model_name="stub")
 
 
 def _anthropic(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -40,7 +40,7 @@ def _anthropic(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
     monkeypatch.setenv("ANTHROPIC_BASE_URL", stub.url)
-    return AnthropicAdapter(api_key="stub-key", model_name="stub", timeout=CALL_SECONDS)
+    return AnthropicAdapter(api_key="stub-key", model_name="stub")
 
 
 def _gemini(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -48,33 +48,24 @@ def _gemini(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
     from fairlib.modules.mal.gemini_adapter import GeminiAdapter
 
     monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", stub.url)
-    return GeminiAdapter(api_key="stub-key", model_name="stub", timeout=CALL_SECONDS)
-
-
-def _gemini_on_httpx(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Gemini as the gemini extra installs it: aiohttp is not among its requirements."""
-    adapter = _gemini(stub, monkeypatch)
-    monkeypatch.setattr("google.genai._api_client.has_aiohttp", False)
-    return adapter
+    return GeminiAdapter(api_key="stub-key", model_name="stub")
 
 
 def _ollama(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-    return OllamaAdapter(model_name="stub", host=stub.url, timeout=CALL_SECONDS)
+    return OllamaAdapter(model_name="stub", host=stub.url)
 
 
 def _load_balancer(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-    return LoadBalancerAdapter(
-        "127.0.0.1", "stub", port=stub.server_address[1], timeout=CALL_SECONDS
-    )
+    return LoadBalancerAdapter("127.0.0.1", "stub", port=stub.server_address[1])
 
 
 @pytest.fixture(
-    params=[_openai, _anthropic, _gemini, _gemini_on_httpx, _ollama, _load_balancer],
-    ids=["openai", "anthropic", "gemini", "gemini-httpx", "ollama", "load-balancer"],
+    params=[_openai, _anthropic, _gemini, _ollama, _load_balancer],
+    ids=["openai", "anthropic", "gemini", "ollama", "load-balancer"],
 )
 def served(
     request: pytest.FixtureRequest,

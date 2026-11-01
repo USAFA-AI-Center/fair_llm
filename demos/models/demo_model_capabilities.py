@@ -145,7 +145,7 @@ def build_models() -> List[Tuple[str, AbstractChatModel]]:
         ),
         (
             "hosted model via Gemini",
-            ChatModel(GeminiAdapter(model_name=GEMINI_MODEL, timeout=60)),
+            ChatModel(GeminiAdapter(model_name=GEMINI_MODEL), timeout=60),
         ),
     ]
 

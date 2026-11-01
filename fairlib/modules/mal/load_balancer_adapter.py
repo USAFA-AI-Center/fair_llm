@@ -3,12 +3,10 @@
 
 Each request carries the full chat history in OpenAI-compatible format. The adapter
 confirms the model against the manager's supported list on the first call, turns a
-ModelRequest into the JSON body of one chat call, and makes that call, sending it once
-more only when the manager did not process it. ChatModel, which drives it, does the
-rest.
+ModelRequest into the JSON body of one chat call, and makes that call. ChatModel, which
+drives it, does the rest.
 """
 
-import asyncio
 import ipaddress
 import math
 import re
@@ -39,11 +37,9 @@ from fairlib.core.events import FairlibEvent
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.limits import (
     bounded,
-    clamp_retry_after_seconds,
     exact_isinstance,
     exact_str,
     exception_text,
-    limit_float,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
@@ -55,13 +51,11 @@ from fairlib.core.model_events import (
     TextDelta,
 )
 from fairlib.core.types import ModelCapabilities, ModelDescription
-from fairlib.modules.mal._sync_bridge import back_off
 from fairlib.modules.mal.client_per_loop import (
     ClientPerLoop,
     built_client,
     new_http_client,
 )
-from fairlib.modules.mal.resilience import Resilience, log_breaker_change
 from fairlib.modules.mal.schema_dialects import (
     OPENAI_STRICT,
     RAW_OUTPUT_CHARS,
@@ -162,8 +156,8 @@ _HOSTNAME_RE = re.compile(
 )
 
 
-def _parse_retry_after(response: Any) -> Optional[float]:
-    """Finite Retry-After seconds from response headers.
+def _retry_after(response: Any) -> Optional[float]:
+    """The Retry-After seconds the response headers state, finite and non-negative.
 
     Returns None when absent or non-numeric/non-finite; a negative header
     clamps to 0.0.
@@ -181,26 +175,6 @@ def _parse_retry_after(response: Any) -> Optional[float]:
     if not math.isfinite(value):
         return None
     return max(value, 0.0)
-
-
-def _capped_retry_after(response: Any, timeout: Optional[float]) -> Optional[float]:
-    """Finite Retry-After seconds, bounded by MAL cap or the request timeout."""
-    value = _parse_retry_after(response)
-    if value is None:
-        return None
-    cap = limit_float("limits", "mal", "max_retry_after_seconds")
-    # Cap>0 shortens back-off; otherwise the adapter's own timeout is the
-    # wall-clock bound so a hostile header cannot sleep forever or OverflowError.
-    if cap > 0:
-        return clamp_retry_after_seconds(value, cap)
-    bound = timeout if timeout is not None and timeout > 0 else 60.0
-    return min(value, bound)
-
-
-def _retry_delay(response: Any, default: float, timeout: Optional[float]) -> float:
-    """Sleep delay from Retry-After: capped header value, or default when absent."""
-    value = _capped_retry_after(response, timeout)
-    return default if value is None else value
 
 
 def _validated_manager_host(manager_ip: str) -> str:
@@ -273,7 +247,7 @@ def _validate_port(port: object) -> None:
         )
 
 
-def _transport_failure(exc: Any, after_retry: bool = False) -> DegradedResponse:
+def _transport_failure(exc: Any) -> DegradedResponse:
     """The typed failure for an httpx error raised before any reply arrived.
 
     Timeouts are TIMEOUT and a connection that failed, or closed before the
@@ -288,26 +262,19 @@ def _transport_failure(exc: Any, after_retry: bool = False) -> DegradedResponse:
         kind = DegradedResponse.Kind.CONNECTION
     else:
         return DegradedResponse.classify(exc, provider="load_balancer")
-    suffix = " after retry" if after_retry else ""
     return DegradedResponse.for_kind(
         kind,
-        f"Request failed{suffix}: {text}",
+        f"Request failed: {text}",
         provider="load_balancer",
         raw_output=text,
     )
 
 
 def _status_failure(
-    status: int,
-    error_msg: str,
-    after_retry: bool,
-    retry_after: Optional[float] = None,
+    status: int, error_msg: str, retry_after: Optional[float] = None
 ) -> DegradedResponse:
     """The typed failure for an HTTP error status the manager answered with."""
-    suffix = " after retry" if after_retry else ""
-    cause = RuntimeError(
-        bounded(f"Request failed{suffix}: {error_msg}", RAW_OUTPUT_CHARS)
-    )
+    cause = RuntimeError(bounded(f"Request failed: {error_msg}", RAW_OUTPUT_CHARS))
     failure = DegradedResponse.classify(
         cause, provider="load_balancer", status_code=status
     )
@@ -344,13 +311,6 @@ def _busy_text(response: Any) -> str:
     return bounded(error_body, RAW_OUTPUT_CHARS)
 
 
-def _fits(
-    delay: float, deadline: Optional[float], loop: asyncio.AbstractEventLoop
-) -> bool:
-    """Whether a back-off of delay seconds ends before the call's deadline."""
-    return deadline is None or loop.time() + delay < deadline
-
-
 # The per-request bound of the manager reads made outside a call.
 _MANAGER_READ_SECONDS = 30.0
 
@@ -363,16 +323,15 @@ class LoadBalancerAdapter(AbstractModelAdapter):
 
     Pass it to ChatModel: ChatModel(LoadBalancerAdapter("10.0.0.5", "my-model"),
     options={"max_tokens": 512}). Constructing it touches no network: the first call
-    confirms the manager serves the model. A call goes out in OpenAI-compatible format,
-    and a request the manager did not process (never sent, or answered 503 or 429) is
-    sent once more. Replies come back whole, so streaming is not declared. When the
+    confirms the manager serves the model. A call goes out in OpenAI-compatible format.
+    Replies come back whole, so streaming is not declared. When the
     deployer declares response_schema among the generation_options, a call's schema is
     sent as a strict json_schema response_format in the openai_strict dialect
     (fairlib.modules.mal.schema_dialects), and the nulls strict mode makes the model
     write for unset optional fields are removed from the reply.
 
     get_health_status and get_supported_models read the manager directly, with no
-    breaker in the way, so health can be read while the breaker is open.
+    breaker in the way, so health can be read while a ChatModel's breaker is open.
     """
 
     def __init__(
@@ -380,7 +339,6 @@ class LoadBalancerAdapter(AbstractModelAdapter):
         manager_ip: str,
         model_name: str,
         port: int = 8123,
-        timeout: Optional[float] = None,
         generation_options: Optional[Iterable[str]] = None,
     ):
         """
@@ -388,9 +346,6 @@ class LoadBalancerAdapter(AbstractModelAdapter):
             manager_ip: IP address or hostname of the vLLM load manager.
             model_name: Model identifier, such as mistralai/Mistral-7B-Instruct-v0.3.
             port: Port of the load manager, an int from 1 to 65535.
-            timeout: The whole call's budget in seconds - every attempt, back-off and
-                wait; None means no client deadline. The manager reads keep a 30 s
-                per-request bound.
             generation_options: The provider-neutral generation options the fronted
                 server carries. The adapter fronts an arbitrary OpenAI-compatible
                 server, so the wirer declares what their backend takes; the default is
@@ -398,21 +353,17 @@ class LoadBalancerAdapter(AbstractModelAdapter):
                 only for a backend that takes a strict json_schema response_format.
 
         Raises:
-            ConfigurationError: If timeout is zero, negative, NaN, or non-numeric, if
-                manager_ip is not a bare hostname or IP address, if port is not an int
-                from 1 to 65535, if generation_options names an option outside the
-                provider-neutral vocabulary, or if the adapter cannot build its HTTP
-                client (the shared TLS context failing to build from a bad
-                SSL_CERT_FILE, say), the cause chained.
+            ConfigurationError: If manager_ip is not a bare hostname or IP address, if
+                port is not an int from 1 to 65535, if generation_options names an
+                option outside the provider-neutral vocabulary, or if the adapter
+                cannot build its HTTP client (the shared TLS context failing to build
+                from a bad SSL_CERT_FILE, say), the cause chained.
         """
         self._egress_host = _validated_manager_host(manager_ip)
         _validate_port(port)
         self.manager_ip = manager_ip
         self.port = port
         self.model_name = model_name
-        self._resilience = Resilience(
-            provider="load_balancer", timeout=timeout, emit=log_breaker_change
-        )
         # Set once the manager has named this model; nothing else is kept of the read.
         self._model_confirmed = False
 
@@ -446,22 +397,10 @@ class LoadBalancerAdapter(AbstractModelAdapter):
             # The manager admits and queues; no client-side bound is declared.
             guaranteed_concurrent_calls=None,
         )
-        self._clients = ClientPerLoop(partial(new_http_client, timeout=self.timeout))
+        # ChatModel bounds a call, so the client sets it no deadline of its own.
+        self._clients = ClientPerLoop(partial(new_http_client, timeout=None))
         logger.info("Initializing load balancer adapter for model: %s", model_name)
         logger.info("Manager: %s", self.base_url)
-
-    @property
-    def timeout(self) -> Optional[float]:
-        """The whole call's budget in seconds, or None for no client deadline.
-
-        It is the resilience guard's deadline, so a value set after
-        construction is the deadline of every later call.
-        """
-        return self._resilience.timeout
-
-    @timeout.setter
-    def timeout(self, value: Optional[float]) -> None:
-        self._resilience.timeout = Resilience.normalize_timeout(value)
 
     def describe_config(self) -> ModelDescription:
         """The model, the manager's endpoint and any declared options, for audit."""
@@ -507,9 +446,8 @@ class LoadBalancerAdapter(AbstractModelAdapter):
     async def settle(self) -> None:
         """Confirm the manager serves this model, once.
 
-        The read runs under the adapter's deadline and circuit breaker. A failed read
-        and an unsupported model are not kept, so the next call reads again; two first
-        calls at once may both read, which costs only time.
+        A failed read and an unsupported model are not kept, so the next call reads
+        again; two first calls at once may both read, which costs only time.
 
         Raises:
             AdapterError: If the manager does not name the model.
@@ -518,9 +456,7 @@ class LoadBalancerAdapter(AbstractModelAdapter):
         """
         if self._model_confirmed:
             return
-        supported_models = await self._resilience.invoke_async(
-            self.get_supported_models, operation="supported_models"
-        )
+        supported_models = await self.get_supported_models()
         if self.model_name not in supported_models:
             raise AdapterError(
                 f"Model '{self.model_name}' is not in the supported models list. "
@@ -530,126 +466,38 @@ class LoadBalancerAdapter(AbstractModelAdapter):
         self._model_confirmed = True
         logger.info("Model '%s' is supported", self.model_name)
 
-    def _log_retry(self, error_msg: Optional[str], delay: float) -> None:
-        """Log one retry."""
-        logger.info("Request failed: %s", error_msg)
-        logger.info("Retrying in %s seconds...", delay)
-
     async def _post_chat(self, client: Any, body: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Post a chat request to the load manager, retrying it once when it was not processed.
-
-        A request is sent again only when it never reached the manager (a
-        refused connection after a fixed 2 s, a connect timeout at once) or
-        the manager answered that it did not take it (503 after its
-        Retry-After or 5 s, 429 after its Retry-After or 2 s). Every other
-        failure is final, because the work may have run: a read timeout, a
-        write failure, a connection dropped after the request was sent, and
-        any other error status. The whole exchange - every attempt and back-off - stays within the
-        adapter's timeout: each attempt's transport timeout is what remains
-        of it, and a back-off that would end past it is not waited; the
-        call ends with the failure it would have retried, carrying
-        retry_after. A 503 or 429 that ends the call carries its
-        Retry-After as retry_after, on either attempt.
-
-        Args:
-            client: The async httpx client.
-            body: The request's JSON body.
-
-        Returns:
-            The parsed JSON response.
+        """Post one chat request to the load manager and return its JSON object.
 
         Raises:
-            DegradedResponse: If the request fails after any retry.
+            DegradedResponse: If the request fails or the manager answers an error
+                status, a 503 or 429 carrying its Retry-After as retry_after.
         """
-        url = f"{self.base_url}/chat"
-        loop = asyncio.get_running_loop()
-        timeout = self.timeout
-        deadline = None if timeout is None else loop.time() + timeout
-        attempts = 2
-
-        for attempt in range(attempts):
-            final = attempt == attempts - 1
-            remaining = None if deadline is None else deadline - loop.time()
-            if remaining is not None and remaining <= 0:
-                raise DegradedResponse.for_kind(
-                    DegradedResponse.Kind.TIMEOUT,
-                    f"Request timed out after {timeout}s",
-                    provider="load_balancer",
-                )
-            try:
-                response = await client.post(url, json=body, timeout=remaining)
-            except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-                # The request never reached the manager, so sending it again
-                # cannot run the work twice. A refused connection carries no
-                # Retry-After, so it waits a fixed delay.
-                failure = _transport_failure(e, after_retry=attempt > 0)
-                delay = 2.0 if exact_isinstance(e, httpx.ConnectError) else 0.0
-                if not final and _fits(delay, deadline, loop):
-                    self._log_retry(failure.raw_output, delay)
-                    await back_off(delay)
-                    continue
-                raise failure from e
-            except httpx.HTTPError as e:
-                # Sent, or failed in a way that may have been: the manager may
-                # have run the work, so the failure is final.
-                raise _transport_failure(e, after_retry=attempt > 0) from e
-            except FairlibError:
-                raise
-            except Exception as e:
-                # A client that cannot send at all (a URL httpx refuses, a
-                # client closed or bound to another event loop) fails typed
-                # and final, like any other transport failure.
-                raise _transport_failure(e, after_retry=attempt > 0) from e
-
-            status = response.status_code
-            # 503 means the queue is full or no node is online: the manager
-            # did not take the request, so it is sent once more.
-            if status == 503:
-                error_msg = _busy_text(response)
-                # One capped parse feeds both the back-off and
-                # DegradedResponse.retry_after.
-                reported = _capped_retry_after(response, timeout)
-                delay = 5.0 if reported is None else reported
-                if not final:
-                    if _fits(delay, deadline, loop):
-                        self._log_retry(error_msg, delay)
-                        await back_off(delay)
-                        continue
-                    reported = delay
-                suffix = " after retry" if attempt else ""
-                raise DegradedResponse.for_kind(
-                    DegradedResponse.Kind.SERVER_ERROR,
-                    f"Service unavailable{suffix}: {error_msg}",
-                    provider="load_balancer",
-                    raw_output=error_msg,
-                    retry_after=reported,
-                    status_code=503,
-                )
-
-            if status >= 400:
-                error_msg = _error_text(response, status)
-                # 429 is the manager refusing the request; every other error
-                # status (500, 502, 504 included) may follow work that ran.
-                if status == 429 and not final:
-                    delay = _retry_delay(response, 2.0, timeout)
-                    if _fits(delay, deadline, loop):
-                        self._log_retry(error_msg, delay)
-                        await back_off(delay)
-                        continue
-                    raise _status_failure(status, error_msg, False, delay)
-                retry_after = (
-                    _capped_retry_after(response, timeout) if status == 429 else None
-                )
-                raise _status_failure(status, error_msg, attempt > 0, retry_after)
-
-            return _json_dict(response, "chat")
-
-        raise DegradedResponse.for_kind(
-            DegradedResponse.Kind.UNKNOWN,
-            "Unexpected error in load balancer request loop",
-            provider="load_balancer",
-        )
+        try:
+            response = await client.post(f"{self.base_url}/chat", json=body)
+        except FairlibError:
+            raise
+        except Exception as e:
+            # A client that cannot send at all (a URL httpx refuses, a client closed
+            # or bound to another event loop) fails typed like any other transport
+            # failure.
+            raise _transport_failure(e) from e
+        status = response.status_code
+        # 503 means the queue is full or no node is online.
+        if status == 503:
+            error_msg = _busy_text(response)
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.SERVER_ERROR,
+                f"Service unavailable: {error_msg}",
+                provider="load_balancer",
+                raw_output=error_msg,
+                retry_after=_retry_after(response),
+                status_code=503,
+            )
+        if status >= 400:
+            retry_after = _retry_after(response) if status == 429 else None
+            raise _status_failure(status, _error_text(response, status), retry_after)
+        return _json_dict(response, "chat")
 
     def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
         """Why the fronted server cannot constrain a reply to schema.
@@ -692,15 +540,13 @@ class LoadBalancerAdapter(AbstractModelAdapter):
         """Make the one chat call the payload states: its text whole, then the finish.
 
         Raises:
-            DegradedResponse: On a transport failure, retry exhaustion, or the timeout,
-                any transport exception chained. MALFORMED_RESPONSE, carrying the
+            DegradedResponse: On a transport failure or an error status, any transport
+                exception chained. MALFORMED_RESPONSE, carrying the
                 reply's usage, when the reply is the model's refusal, has no choices,
                 or carries a choice or message that is not an object.
         """
         prepared = cast(Dict[str, Any], payload)
-        reply, published = await self._resilience.invoke_async(
-            lambda: self._reply(prepared)
-        )
+        reply, published = await self._reply(prepared)
         if reply.text:
             yield TextDelta(reply.text)
         for event in published:

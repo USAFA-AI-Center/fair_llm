@@ -14,7 +14,7 @@ import asyncio
 import socket
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import httpx
 import pytest
@@ -160,14 +160,14 @@ def _post_together(url: str, count: int) -> List[httpx.Response]:
     return asyncio.run(main())
 
 
-def _adapter(rig: _Rig, timeout: Optional[float] = 10.0) -> LoadBalancerAdapter:
-    return LoadBalancerAdapter("127.0.0.1", MODEL, port=rig.port, timeout=timeout)
+def _adapter(rig: _Rig) -> LoadBalancerAdapter:
+    return LoadBalancerAdapter("127.0.0.1", MODEL, port=rig.port)
 
 
 def test_the_manager_speaks_the_load_balancers_wire_and_reports_health(rigs):
     rig = rigs()
     adapter = _adapter(rig)
-    reply = ChatModel(adapter).invoke([Message.user("call 1")])
+    reply = ChatModel(adapter, timeout=10.0).invoke([Message.user("call 1")])
     assert reply.text.startswith("42 backend-")
     assert reply.usage is not None and reply.usage.prompt_tokens == 5
     (body,) = [b for backend in rig.backends for b in backend.bodies]
@@ -240,7 +240,7 @@ def test_a_down_backend_answers_500_with_the_lab_managers_error_body(rigs):
     assert rig.stats()["per_backend"]["backend-1"]["failed"] == 1
     adapter = _adapter(rig)
     with pytest.raises(DegradedResponse) as caught:
-        asyncio.run(ChatModel(adapter).ainvoke([Message.user("call 2")]))
+        asyncio.run(ChatModel(adapter, timeout=10.0).ainvoke([Message.user("call 2")]))
     rig.release()
     sender.join(10.0)
     assert [r.status_code for r in done[0]] == [200]
@@ -274,7 +274,7 @@ def test_chat_down_serves_the_reads_and_closes_every_chat(rigs):
     with pytest.raises(httpx.RemoteProtocolError):
         httpx.post(f"{rig.url}/chat", json=_chat(0), timeout=5.0)
     with pytest.raises(DegradedResponse) as caught:
-        asyncio.run(ChatModel(adapter).ainvoke([Message.user("call 1")]))
+        asyncio.run(ChatModel(adapter, timeout=10.0).ainvoke([Message.user("call 1")]))
     assert caught.value.kind is DegradedResponse.Kind.CONNECTION
     assert rig.stats()["dropped"] == 2
     assert [b.bodies for b in rig.backends] == [[], []]

@@ -304,6 +304,24 @@ class DegradedResponse(AdapterError):
             usage=usage,
         )
 
+    def retyped(self, kind: "DegradedResponse.Kind") -> "DegradedResponse":
+        """This failure under the kind a provider's own wording states.
+
+        A provider may send a bad key or an overlong prompt as a plain 400, whose status
+        says less than its text; the provider's adapter knows that wording. The message
+        is the classified one, followed by the kind the wording states. It keeps the
+        provider, raw output, retry_after and status, and takes retryable and
+        should_compress from the new kind.
+        """
+        return DegradedResponse.for_kind(
+            kind,
+            f"{self} (read as {kind.value})",
+            provider=self.provider,
+            raw_output=self.raw_output,
+            retry_after=self.retry_after,
+            status_code=self.status_code,
+        )
+
     @classmethod
     def classify(
         cls,

@@ -127,7 +127,7 @@ def test_a_model_setting_cannot_carry_the_schema(kwargs):
             },
             default_model="local",
             api_keys=APIKeys(),
-            llm=SimpleNamespace(timeout=30),
+            llm=SimpleNamespace(timeout=30, max_retries=0),
         )
     )
     with pytest.raises(ConfigurationError, match="response_schema"):

@@ -142,11 +142,9 @@ class _Wide(AbstractModelAdapter):
         scenario: ModelScenario = ModelScenario.REPLY,
         *,
         model_name: str = "wide",
-        timeout: float = 1.0,
     ) -> None:
         self.scenario = scenario
         self.model_name = model_name
-        self.timeout = timeout
         self.transport = self.wired(scenario)
         self._credential = _CREDENTIAL
         self.has_read = False
@@ -443,6 +441,32 @@ class _CountsItsCalls(_Wide):
     def body(self, request: ModelRequest, *, stream: bool) -> Dict[str, Any]:
         self.count += 1
         return {**super().body(request, stream=stream), "call": self.count}
+
+
+class _ChangesItsPayload(_Wide):
+    """Writes into the payload, so a resend of it asks for something else."""
+
+    async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+        payload["sent"] = True
+        async for event in super().generate(payload):
+            yield event
+
+
+class _RepliesOnceToAPayload(_Wide):
+    """Leaves the payload's repr alone and refuses to send the same one twice."""
+
+    def __init__(self, scenario: ModelScenario = ModelScenario.REPLY) -> None:
+        super().__init__(scenario)
+        self.sent: List[Any] = []
+
+    async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+        if any(payload is earlier for earlier in self.sent):
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.UNKNOWN, "already sent", provider="wide"
+            )
+        self.sent.append(payload)
+        async for event in super().generate(payload):
+            yield event
 
 
 class _SharesOneBody(_Wide):
@@ -981,6 +1005,93 @@ class _FailingReadReadsAsDone(_Wide):
             self.has_read = True
 
 
+class _HangsAs(_Wide):
+    """Under HANGS the call hangs, and what follows its cancellation is the subclass's."""
+
+    async def on_cancel(self) -> AsyncIterator[ModelEvent]:
+        raise NotImplementedError
+        yield
+
+    async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+        if self.scenario is not ModelScenario.HANGS or getattr(self, "hung", False):
+            async for event in super().generate(payload):
+                yield event
+            return
+        self.hung = True
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            async for event in self.on_cancel():
+                yield event
+
+
+class _SwallowsTheCancellation(_HangsAs):
+    async def on_cancel(self) -> AsyncIterator[ModelEvent]:
+        yield ModelFinished(Message.assistant("answered anyway"), _STREAM_USAGE)
+
+
+class _RaisesOnCancellation(_HangsAs):
+    async def on_cancel(self) -> AsyncIterator[ModelEvent]:
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.CONNECTION, "the wire was cut", provider="wide"
+        )
+        yield
+
+
+class _BlocksOnCancellation(_HangsAs):
+    async def on_cancel(self) -> AsyncIterator[ModelEvent]:
+        time.sleep(0.6)
+        raise asyncio.CancelledError()
+        yield
+
+
+class _KeepsHangingAfterOneCancellation(_HangsAs):
+    async def on_cancel(self) -> AsyncIterator[ModelEvent]:
+        await asyncio.Event().wait()
+        yield
+
+
+class _BlocksBeforeItHangs(_HangsAs):
+    async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+        if self.scenario is ModelScenario.HANGS and not getattr(self, "hung", False):
+            time.sleep(0.6)
+        async for event in super().generate(payload):
+            yield event
+
+
+class _BrokenAfterTheCancellation(_HangsAs):
+    async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+        if self.scenario is ModelScenario.HANGS and getattr(self, "hung", False):
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.CONNECTION,
+                "the client is closed",
+                provider="wide",
+            )
+        async for event in super().generate(payload):
+            yield event
+
+    async def on_cancel(self) -> AsyncIterator[ModelEvent]:
+        raise asyncio.CancelledError()
+        yield
+
+
+class _AnswersUnderHangs(_Wide):
+    def wired(self, scenario: ModelScenario) -> ScriptedAdapter:
+        return ScriptedAdapter(ModelScenario.REPLY)
+
+
+class _HangsOnEveryCall(_HangsAs):
+    async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+        if self.scenario is ModelScenario.HANGS:
+            self.hung = False
+        async for event in super().generate(payload):
+            yield event
+
+    async def on_cancel(self) -> AsyncIterator[ModelEvent]:
+        raise asyncio.CancelledError()
+        yield
+
+
 # The row each broken adapter fails, and the case that holds it to that.
 _BROKEN: Dict[str, Tuple[Callable[..., Any], Dict[str, Any]]] = {
     "declared_surface": (_PlainGenerate, {}),
@@ -1013,6 +1124,7 @@ _BROKEN: Dict[str, Tuple[Callable[..., Any], Dict[str, Any]]] = {
     "no_credential_in_payload": (_CredentialInThePayload, {}),
     "reply_is_an_assistant_message": (_EmptyReply, {}),
     "usage_on_the_reply": (_NoUsageOnTheReply, {}),
+    "generate_leaves_its_payload": (_ChangesItsPayload, {}),
     "cut_off_maps_to_length": (_CutOffReadsAsStop, {}),
     "stream_joins_to_the_reply": (_StreamFinishDiffers, {}),
     "usage_on_the_last_chunk": (_StreamEndsWithNoUsage, {}),
@@ -1022,6 +1134,7 @@ _BROKEN: Dict[str, Tuple[Callable[..., Any], Dict[str, Any]]] = {
     "failure_classified": (_AuthReadsAsRetryable, {}),
     "billed_refusal_carries_usage": (_BilledRefusalWithNoUsage, {}),
     "billed_stream_failure_carries_usage": (_BilledStreamWithNoUsage, {}),
+    "cancelled_generate_stops": (_SwallowsTheCancellation, {}),
     "cooperates_with_the_loop": (_HoldsTheLoop, {}),
     "serves_concurrent_calls": (_CrossesItsCalls, {}),
     "concurrency_floor_honest": (_HoldsOneLockAcrossItsStream, {}),
@@ -1065,6 +1178,7 @@ def test_a_broken_adapter_fails_the_row_it_names_and_no_other(row: str) -> None:
     ("row", "make"),
     [
         ("prepare_is_pure", _SharesOneBody),
+        ("generate_leaves_its_payload", _RepliesOnceToAPayload),
         ("stream_joins_to_the_reply", _StreamWithoutDeltas),
         ("partial_usage_cumulative", _StreamUsageRepeats),
         ("partial_usage_cumulative", _FinishBelowItsLastDelta),
@@ -1077,6 +1191,9 @@ def test_a_broken_adapter_fails_the_row_it_names_and_no_other(row: str) -> None:
         ("failure_classified", _PlainAdapterError),
         ("billed_refusal_carries_usage", _BilledReplyIsAnswered),
         ("billed_stream_failure_carries_usage", _BilledStreamEnds),
+        ("cancelled_generate_stops", _RaisesOnCancellation),
+        ("cancelled_generate_stops", _BrokenAfterTheCancellation),
+        ("cancelled_generate_stops", _AnswersUnderHangs),
         ("serves_concurrent_calls", _OneCallAtATimeTyped),
         ("no_credential_in_payload", _CredentialInTheDescription),
         ("settle_answers_at_once_after_it_reads", _SettleIsNoCoroutine),
@@ -1263,6 +1380,7 @@ _SCENARIO_ROWS: Dict[ModelScenario, Tuple[str, ...]] = {
     ModelScenario.CUT_OFF: ("cut_off_maps_to_length",),
     ModelScenario.GATED: ("concurrency_floor_honest",),
     ModelScenario.SETTLE_FAILURE: ("settle_failure_reads_again",),
+    ModelScenario.HANGS: ("cancelled_generate_stops",),
 }
 
 
@@ -1293,6 +1411,7 @@ def test_none_from_make_reads_as_not_observed_and_stops_ok(
         ModelScenario.CUT_OFF,
         ModelScenario.GATED,
         ModelScenario.SETTLE_FAILURE,
+        ModelScenario.HANGS,
     ],
     ids=lambda s: s.name,
 )
@@ -1313,6 +1432,64 @@ def test_a_failure_the_provider_has_not_is_named_on_the_rows_that_still_run() ->
     for row in ("failure_is_an_adapter_error", "failure_classified"):
         assert _status(report, row) is CheckStatus.PASSED
         assert "AUTH_FAILURE" in _detail(report, row)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_BlocksOnCancellation, _KeepsHangingAfterOneCancellation, _BlocksBeforeItHangs],
+    ids=lambda make: make.__name__,
+)
+def test_an_adapter_that_blocks_fails_the_cancelled_row_within_its_bound(
+    make: Any,
+) -> None:
+    report = _check(ModelAdapterCase(make=make, timeout_seconds=0.3))
+    assert _status(report, "cancelled_generate_stops") is CheckStatus.FAILED
+    assert "did not stop" in _detail(report, "cancelled_generate_stops")
+
+
+def test_the_cancelled_row_says_what_ended_the_call() -> None:
+    answered = _check(_wide_case(_SwallowsTheCancellation))
+    assert "answered" in _detail(answered, "cancelled_generate_stops")
+    raised = _check(_wide_case(_RaisesOnCancellation))
+    assert "raised DegradedResponse" in _detail(raised, "cancelled_generate_stops")
+    broken = _check(_wide_case(_BrokenAfterTheCancellation))
+    assert "the next call raised" in _detail(broken, "cancelled_generate_stops")
+    wired_wrong = _check(_wide_case(_AnswersUnderHangs))
+    assert "with no cancellation" in _detail(wired_wrong, "cancelled_generate_stops")
+
+
+def test_a_pass_of_the_cancelled_row_names_the_time_and_the_next_call() -> None:
+    report = _check(_wide_case())
+    detail = _detail(report, "cancelled_generate_stops")
+    assert "stopped in" in detail
+    assert "the next call answered" in detail
+
+
+def test_a_next_call_that_does_not_answer_fails_the_cancelled_row() -> None:
+    """HANGS answers a later call, so an adapter that leaks its lock cannot go green."""
+    report = _check(_wide_case(_HangsOnEveryCall, timeout_seconds=0.5))
+    assert _status(report, "cancelled_generate_stops") is CheckStatus.FAILED, (
+        report.render()
+    )
+    assert "the next call did not answer" in _detail(report, "cancelled_generate_stops")
+
+
+def test_the_scripted_partner_hangs_its_first_call_and_answers_the_next() -> None:
+    adapter = ScriptedAdapter(ModelScenario.HANGS)
+
+    async def run() -> List[object]:
+        request = ModelRequest((Message.user("hello"),))
+        payload = adapter.prepare(request, stream=False).payload
+
+        async def drain() -> List[object]:
+            return [event async for event in adapter.generate(payload)]
+
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(drain(), 0.05)
+        return await asyncio.wait_for(drain(), 5)
+
+    events = asyncio.run(asyncio.wait_for(run(), 10))
+    assert isinstance(events[-1], ModelFinished)
 
 
 def test_an_adapter_that_leaves_the_default_settle_has_nothing_to_read() -> None:
@@ -2018,7 +2195,11 @@ def test_a_list_script_runs_out() -> None:
     assert type(_run_generate(adapter)[1]) is ConfigurationError
 
 
-@pytest.mark.parametrize("scenario", list(ModelScenario), ids=lambda s: s.name)
+@pytest.mark.parametrize(
+    "scenario",
+    [s for s in ModelScenario if s is not ModelScenario.HANGS],
+    ids=lambda s: s.name,
+)
 def test_the_partner_answers_a_scenario_on_every_call(scenario: ModelScenario) -> None:
     adapter = ScriptedAdapter(scenario)
     first = _run_generate(adapter)

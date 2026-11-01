@@ -1,29 +1,77 @@
 # <NOT_REVIEWED>
 # test_adapter_timeouts.py
 
-"""
-Adapter-level wall-clock timeout tests.
+"""What each adapter leaves to the ChatModel that drives it.
 
-Timeouts are off by default (None). When opted in, each adapter must
-(a) forward the configured timeout to its native transport/SDK
-mechanism - the layer that can actually cancel a hung call - and
-(b) surface a stall as the typed DegradedResponse(TIMEOUT) near the
-configured deadline, asserted on elapsed time.
+An adapter's client sets a call no deadline and never resends it, since a client
+default of its own would bound or resend a call unseen. ChatModel(adapter, timeout=x)
+holds the deadline, so a stalled transport surfaces as the typed
+DegradedResponse(TIMEOUT) near it, asserted on elapsed time.
 """
 
 import asyncio
-import contextlib
 import time
+from typing import Any, Iterator, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.errors import DegradedResponse
 from fairlib.core.message import Message
 from tests.modules.mal.adapter_access import adapter_of, use_client
+from tests.modules.mal.http_stub import Stub, running_stub
 from tests.modules.mal.lb_transport import json_response, patched_transport
+from tests.modules.mal.test_adapter_event_loops import (
+    _anthropic,
+    _gemini,
+    _load_balancer,
+    _ollama,
+    _openai,
+    _streamed,
+    _whole,
+)
 from tests.modules.mal.test_ollama_adapter import _ShowAnswered
+
+
+@pytest.fixture(
+    params=[_openai, _anthropic, _gemini, _ollama, _load_balancer],
+    ids=["openai", "anthropic", "gemini", "ollama", "load-balancer"],
+)
+def on_a_real_client(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Tuple[ChatModel, Stub]]:
+    """A ChatModel over a real client aimed at a local server, and that server."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with running_stub() as stub:
+        yield ChatModel(request.param(stub, monkeypatch)), stub
+
+
+@pytest.mark.parametrize("read", [_whole, _streamed], ids=["whole", "streamed"])
+def test_a_refused_call_is_one_request(
+    on_a_real_client: Tuple[ChatModel, Stub], read: Any
+) -> None:
+    """A client's own resend would go unseen, so its 429 comes straight back."""
+    model, stub = on_a_real_client
+    stub.refuse_with = 429
+    with pytest.raises(DegradedResponse) as caught:
+        asyncio.run(read(model))
+    assert caught.value.kind is DegradedResponse.Kind.RATE_LIMIT
+    assert len(stub.bodies()) == 1
+
+
+@pytest.mark.parametrize("read", [_whole, _streamed], ids=["whole", "streamed"])
+def test_a_dropped_call_is_one_request(
+    on_a_real_client: Tuple[ChatModel, Stub], read: Any
+) -> None:
+    """The same for a connection closed with nothing answered, which a client resends too."""
+    model, stub = on_a_real_client
+    stub.drop_calls = True
+    with pytest.raises(DegradedResponse):
+        asyncio.run(read(model))
+    assert len(stub.bodies()) == 1
+
 
 # ---------------------------------------------------------------------------
 # OpenAI
@@ -41,29 +89,14 @@ def _openai_adapter(**init_kwargs):
         return adapter, mock_async_cls
 
 
-class TestOpenAITimeout:
-    def test_timeout_forwarded_to_the_sdk_client(self):
-        adapter, async_cls = _openai_adapter(timeout=7)
-        assert async_cls.call_args.kwargs["timeout"] == 7.0
-        assert adapter.timeout == 7.0
-
-    def test_timeout_off_by_default(self):
-        adapter, async_cls = _openai_adapter()
-        assert adapter.timeout is None
+class TestOpenAIClient:
+    def test_the_client_sets_no_deadline_and_does_not_resend(self):
+        _, async_cls = _openai_adapter()
         assert async_cls.call_args.kwargs["timeout"] is None
-
-    def test_explicit_timeout_is_forwarded(self):
-        adapter, async_cls = _openai_adapter(timeout=120.0)
-        assert adapter.timeout == 120.0
-        assert async_cls.call_args.kwargs["timeout"] == 120.0
-
-    @pytest.mark.parametrize("bad", [0, -5, float("nan")])
-    def test_invalid_timeout_rejected_at_construction(self, bad):
-        with pytest.raises(ConfigurationError):
-            _openai_adapter(timeout=bad)
+        assert async_cls.call_args.kwargs["max_retries"] == 0
 
     def test_hung_ainvoke_unblocks_at_deadline(self):
-        adapter, async_cls = _openai_adapter(timeout=0.2)
+        adapter, async_cls = _openai_adapter()
 
         async def hang(**kwargs):
             await asyncio.sleep(5)
@@ -73,7 +106,9 @@ class TestOpenAITimeout:
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as ei:
             asyncio.run(
-                asyncio.wait_for(ChatModel(adapter).ainvoke([Message.user("hi")]), 5)
+                asyncio.wait_for(
+                    ChatModel(adapter, timeout=0.2).ainvoke([Message.user("hi")]), 5
+                )
             )
         elapsed = time.monotonic() - start
 
@@ -86,7 +121,7 @@ class TestOpenAITimeout:
 # ---------------------------------------------------------------------------
 
 
-class TestAnthropicTimeout:
+class TestAnthropicClient:
     @pytest.fixture(autouse=True)
     def _require_sdk(self):
         pytest.importorskip("anthropic", reason="anthropic SDK not installed")
@@ -103,20 +138,10 @@ class TestAnthropicTimeout:
             adapter = AnthropicAdapter(api_key="test-key", **init_kwargs)
             return adapter, mock_async_cls
 
-    def test_timeout_forwarded_to_the_sdk_client(self):
-        adapter, async_cls = self._adapter(timeout=7)
-        assert async_cls.call_args.kwargs["timeout"] == 7.0
-        assert adapter.timeout == 7.0
-
-    def test_timeout_off_by_default(self):
-        adapter, async_cls = self._adapter()
-        assert adapter.timeout is None
+    def test_the_client_sets_no_deadline_and_does_not_resend(self):
+        _, async_cls = self._adapter()
         assert async_cls.call_args.kwargs["timeout"] is None
-
-    @pytest.mark.parametrize("bad", [0, -5])
-    def test_invalid_timeout_rejected_at_construction(self, bad):
-        with pytest.raises(ConfigurationError):
-            self._adapter(timeout=bad)
+        assert async_cls.call_args.kwargs["max_retries"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -124,7 +149,7 @@ class TestAnthropicTimeout:
 # ---------------------------------------------------------------------------
 
 
-class TestGeminiTimeout:
+class TestGeminiClient:
     @pytest.fixture(autouse=True)
     def _require_sdk(self):
         pytest.importorskip("google.genai", reason="google-genai SDK not installed")
@@ -137,24 +162,17 @@ class TestGeminiTimeout:
             adapter = GeminiAdapter(api_key="test-key", **init_kwargs)
             return adapter, mock_genai
 
-    def test_timeout_forwarded_to_the_sdk_client_in_milliseconds(self):
-        adapter, mock_genai = self._adapter(timeout=7)
-        assert adapter.timeout == 7.0
+    def test_the_client_sets_no_deadline_and_does_not_resend(self):
+        _, mock_genai = self._adapter()
         options = mock_genai.Client.call_args.kwargs["http_options"]
-        assert options.timeout == 7000
-
-    def test_timeout_off_by_default(self):
-        adapter, mock_genai = self._adapter()
-        assert adapter.timeout is None
-        assert mock_genai.Client.call_args.kwargs["http_options"].timeout is None
-
-    @pytest.mark.parametrize("bad", [0, -5])
-    def test_invalid_timeout_rejected_at_construction(self, bad):
-        with pytest.raises(ConfigurationError):
-            self._adapter(timeout=bad)
+        assert options.timeout is None
+        assert options.retry_options is None
+        # An httpx client of its own keeps the SDK off its aiohttp path, which resends
+        # once after a connection failure whatever the options say.
+        assert options.httpx_async_client is not None
 
     def test_stalled_async_call_surfaces_typed_timeout_near_deadline(self):
-        adapter, genai_mock = self._adapter(timeout=0.2)
+        adapter, genai_mock = self._adapter()
 
         async def _hang(**kwargs):
             await asyncio.sleep(5)
@@ -163,7 +181,9 @@ class TestGeminiTimeout:
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as info:
             asyncio.run(
-                asyncio.wait_for(ChatModel(adapter).ainvoke([Message.user("hi")]), 5)
+                asyncio.wait_for(
+                    ChatModel(adapter, timeout=0.2).ainvoke([Message.user("hi")]), 5
+                )
             )
         elapsed = time.monotonic() - start
         assert info.value.kind is DegradedResponse.Kind.TIMEOUT
@@ -175,15 +195,15 @@ class TestGeminiTimeout:
 # ---------------------------------------------------------------------------
 
 
-def _ollama_adapter(**init_kwargs):
+def _ollama_adapter(*, timeout=None):
     """A ChatModel over Ollama whose chat calls reach a double, after a /api/show."""
     with patch("fairlib.modules.mal.client_per_loop.httpx") as mock_httpx:
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-        adapter = OllamaAdapter(**init_kwargs)
+        adapter = OllamaAdapter()
     mock_client = MagicMock()
     use_client(adapter, _ShowAnswered(mock_client))
-    return ChatModel(adapter), mock_httpx, mock_client
+    return ChatModel(adapter, timeout=timeout), mock_httpx, mock_client
 
 
 class _HungTransport:
@@ -219,25 +239,13 @@ class _TimeoutStreamCM:
         return False
 
 
-class TestOllamaTimeout:
-    def test_timeout_forwarded_to_httpx_client(self):
-        adapter, mock_httpx, _ = _ollama_adapter(timeout=9)
-        assert mock_httpx.AsyncClient.call_args.kwargs["timeout"] == 9.0
-        assert adapter_of(adapter).timeout == 9.0
-
-    def test_timeout_off_by_default(self):
-        adapter, mock_httpx, _ = _ollama_adapter()
-        assert adapter_of(adapter).timeout is None
+class TestOllamaClient:
+    def test_the_client_sets_no_deadline(self):
+        _, mock_httpx, _ = _ollama_adapter()
         assert mock_httpx.AsyncClient.call_args.kwargs["timeout"] is None
 
-    @pytest.mark.parametrize("bad", [0, -1])
-    def test_invalid_timeout_rejected_at_construction(self, bad):
-        with pytest.raises(ConfigurationError):
-            _ollama_adapter(timeout=bad)
-
     def test_transport_read_timeout_maps_to_typed_timeout(self):
-        # Regression for the two-timer race: when httpx's own timer wins,
-        # the raw ReadTimeout must not escape the MAL typed contract.
+        # A raw ReadTimeout does not escape the MAL's typed contract.
         import httpx
 
         adapter, _, mock_client = _ollama_adapter()
@@ -302,163 +310,17 @@ class TestOllamaTimeout:
 # Load balancer
 # ---------------------------------------------------------------------------
 
-LB_MODULE = "fairlib.modules.mal.load_balancer_adapter"
 
-
-@contextlib.contextmanager
-def _lb_adapter(**init_kwargs):
-    with patched_transport() as transport:
-        transport.get.return_value = json_response({"supported_models": ["m"]})
-
+class TestLoadBalancerClient:
+    def test_the_client_and_its_request_set_no_deadline(self):
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-        yield ChatModel(LoadBalancerAdapter("10.0.0.1", "m", **init_kwargs)), transport
-
-
-class TestLoadBalancerTimeout:
-    def test_timeout_reaches_the_transport_as_the_remaining_budget(self):
-        with _lb_adapter(timeout=11) as (adapter, transport):
+        with patched_transport() as transport:
+            transport.get.return_value = json_response({"supported_models": ["m"]})
             resp = MagicMock()
             resp.status_code = 200
             resp.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
             transport.post.return_value = resp
 
-            adapter.invoke([Message.user("hi")])
-            # The attempt gets what remains of the whole call's budget, and
-            # the call itself runs under the same 11 s deadline.
-            assert 0 < transport.post.call_args.kwargs["timeout"] <= 11.0
-            assert adapter_of(adapter).timeout == 11.0
-
-    def test_timeout_off_by_default(self):
-        with _lb_adapter() as (adapter, _):
-            assert adapter_of(adapter).timeout is None
-
-    def test_invalid_timeout_rejected_at_construction(self):
-        with pytest.raises(ConfigurationError):
-            with _lb_adapter(timeout=0):
-                pass
-
-
-# ---------------------------------------------------------------------------
-# HuggingFace
-# ---------------------------------------------------------------------------
-
-
-def _bounded(coroutine):
-    """Run coroutine to its end, or fail the test when it does not end in time."""
-    return asyncio.run(asyncio.wait_for(coroutine, 30))
-
-
-def _hf_adapter(**init_kwargs):
-    with (
-        patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls,
-        patch(
-            "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
-        ) as mock_model_cls,
-        patch("fairlib.modules.mal.huggingface_adapter.pipeline") as mock_pipeline,
-        patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
-        patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
-        patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True),
-        patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
-    ):
-        mock_torch.float16 = "float16"
-
-        mock_tokenizer = MagicMock()
-        mock_tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
-        mock_tok_cls.from_pretrained.return_value = mock_tokenizer
-
-        mock_model = MagicMock()
-        mock_model.device = "cpu"
-        mock_model_cls.from_pretrained.return_value = mock_model
-
-        mock_gen = MagicMock()
-        mock_gen.return_value = [{"generated_text": "Hello from the model"}]
-        mock_pipeline.return_value = mock_gen
-
-        defaults = {"verbose": False}
-        defaults.update(init_kwargs)
-
-        from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-
-        adapter = HuggingFaceAdapter(**defaults)
-
-        return adapter, {
-            "generator": mock_gen,
-            "tokenizer": mock_tokenizer,
-            "model": mock_model,
-        }
-
-
-class TestHuggingFaceTimeout:
-    def test_ainvoke_generation_config_includes_max_time(self):
-        adapter, mocks = _hf_adapter(timeout=3)
-        _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
-        gen_config = mocks["generator"].call_args.kwargs["generation_config"]
-        assert gen_config.max_time == 3.0
-
-    def test_astream_stall_raises_typed_timeout(self):
-        adapter, _ = _hf_adapter(timeout=0.2)
-
-        class _StallingAsyncStreamer:
-            def __aiter__(self):
-                return self
-
-            async def __anext__(self):
-                raise asyncio.TimeoutError()
-
-        async def run():
-            async for chunk in ChatModel(adapter).astream([Message.user("hi")]):
-                return chunk
-
-        with (
-            patch(
-                "transformers.AsyncTextIteratorStreamer",
-                return_value=_StallingAsyncStreamer(),
-            ),
-            patch("fairlib.modules.mal.huggingface_adapter.Thread"),
-        ):
-            with pytest.raises(DegradedResponse) as ei:
-                _bounded(run())
-
-        assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
-        assert ei.value.provider == "huggingface"
-
-    def test_astream_streamer_and_generate_get_deadlines(self):
-        adapter, _ = _hf_adapter(timeout=3)
-        captured = {}
-
-        class _FakeAsyncStreamer:
-            def __init__(self, tokenizer, skip_prompt=False, timeout=None, **kwargs):
-                captured["timeout"] = timeout
-
-            def __aiter__(self):
-                return self
-
-            async def __anext__(self):
-                raise StopAsyncIteration
-
-        async def run():
-            return [c async for c in ChatModel(adapter).astream([Message.user("hi")])]
-
-        with (
-            patch("transformers.AsyncTextIteratorStreamer", _FakeAsyncStreamer),
-            patch("fairlib.modules.mal.huggingface_adapter.Thread") as mock_thread,
-        ):
-            chunks = _bounded(run())
-
-        # No text arrived; the one chunk is the closing usage record.
-        assert [c.text for c in chunks] == [""]
-        assert chunks[0].usage is not None
-        assert captured["timeout"] == 3.0
-        assert mock_thread.call_args.kwargs["kwargs"]["max_time"] == 3.0
-
-    def test_timeout_off_by_default_and_no_max_time_injected(self):
-        adapter, mocks = _hf_adapter()
-        assert adapter.timeout is None
-        _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
-        gen_config = mocks["generator"].call_args.kwargs["generation_config"]
-        assert "max_time" not in gen_config.to_diff_dict()
-
-    def test_invalid_timeout_rejected_at_construction(self):
-        with pytest.raises(ConfigurationError):
-            _hf_adapter(timeout=-1)
+            ChatModel(LoadBalancerAdapter("10.0.0.1", "m")).invoke([Message.user("hi")])
+            assert "timeout" not in transport.post.call_args.kwargs

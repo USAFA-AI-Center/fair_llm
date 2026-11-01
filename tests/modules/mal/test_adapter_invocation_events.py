@@ -300,7 +300,7 @@ def _lb_adapter():
         )
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-        yield ChatModel(LoadBalancerAdapter("10.0.0.1", "lb-model", timeout=5))
+        yield ChatModel(LoadBalancerAdapter("10.0.0.1", "lb-model"), timeout=5)
 
 
 class TestLoadBalancer:

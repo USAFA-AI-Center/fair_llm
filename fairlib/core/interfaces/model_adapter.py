@@ -12,15 +12,18 @@ from fairlib.core.types import ModelCapabilities, ModelDescription
 class AbstractModelAdapter(abc.ABC):
     """Turns a request into a provider's payload, and that payload into events.
 
-    Adopters implement this and pass it to ChatModel, which owns the rest. An
-    adapter holds no state of one call, so one instance serves concurrent calls
-    from several tasks and threads. It keeps its credential to itself, out of
-    the payload and out of what it declares.
+    Adopters implement this and pass it to ChatModel, which owns the rest. An adapter
+    holds no state of one call, so one instance serves concurrent calls from several
+    tasks and threads, and keeps its credential out of the payload and its declarations.
 
     A transport failure raises a provider-tagged DegradedResponse, whose kind gives
     the right retryable and should_compress, with retry_after when the provider gives
     one. A billed refusal's failure carries its usage. A stream that fails after a
     UsageDelta is charged the last.
+
+    A cancelled generate stops at once, raising nothing but the cancellation and
+    leaving the adapter able to serve its next call, since a deadline rests on it.
+    generate may be given the same payload again, so it leaves the payload unchanged.
     """
 
     @abc.abstractmethod

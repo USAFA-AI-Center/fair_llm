@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""LoadBalancerAdapter's transport: one async path, bounded by the timeout, on every call entry.
+"""LoadBalancerAdapter's transport: one request, under its ChatModel's guard, on every entry.
 
 The rows run against the loopback manager stub of the concurrency tests,
 with a few outcomes of their own: a reply that trickles in, a request held
@@ -8,25 +8,23 @@ until the caller closes it, and a busy answer with a long Retry-After.
 
 import asyncio
 import json
-import logging
 import select
 import socket
 import ssl
 import threading
 import time
 from typing import Any, List, Optional
-from unittest.mock import AsyncMock
+from unittest.mock import patch
 
 import httpx
 import pytest
 
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.chat_model import ChatModel
+from fairlib.core.config import settings
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
-from fairlib.modules.mal import load_balancer_adapter as lb_module
 from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-from fairlib.modules.mal.resilience import Resilience, log_breaker_change
 from tests.modules.mal.adapter_access import adapter_of, use_client
 from tests.modules.mal.lb_transport import json_response, patched_transport
 from tests.modules.mal.test_load_balancer_concurrency import (
@@ -40,8 +38,8 @@ from tests.modules.mal.test_load_balancer_concurrency import (
 from tests.wall_clock import within
 
 MODES = ["sync", "async", "stream"]
-# Room for scheduling on a loaded host; a call that retried or waited a
-# second attempt takes at least twice its timeout.
+# Room for scheduling on a loaded host; a call that waited a second attempt takes at
+# least twice its timeout.
 _SLACK = 0.35
 
 
@@ -138,9 +136,13 @@ def managers():
         manager.stop()
 
 
-def _adapter(manager: _Stub, timeout: Optional[float] = 10.0) -> ChatModel:
+def _adapter(
+    manager: _Stub, timeout: Optional[float] = 10.0, max_retries: int = 0
+) -> ChatModel:
     return ChatModel(
-        LoadBalancerAdapter("127.0.0.1", MODEL, port=manager.port, timeout=timeout)
+        LoadBalancerAdapter("127.0.0.1", MODEL, port=manager.port),
+        timeout=timeout,
+        max_retries=max_retries,
     )
 
 
@@ -231,17 +233,11 @@ def test_a_cancelled_call_closes_its_request_and_is_not_charged(entry, managers)
         assert budget.reserved_usd == 0.0
 
 
-def test_the_breaker_refuses_every_call_entry_once_open(
-    managers, monkeypatch, breaker_settings
-):
-    monkeypatch.setattr(lb_module, "back_off", AsyncMock())
+def test_the_breaker_refuses_every_call_entry_once_open(managers, breaker_settings):
+    breaker_settings(enabled=True, failure_threshold=1)
     manager = managers()
     adapter = _adapter(manager)
     manager.stop()
-    breaker_settings(enabled=True, failure_threshold=1)
-    adapter_of(adapter)._resilience = Resilience(
-        provider="load_balancer", timeout=10.0, emit=log_breaker_change
-    )
     first = within(10, lambda: _one(adapter, "sync", 0))
     assert _kind(first) == "connection"
 
@@ -278,7 +274,7 @@ def test_a_back_off_holds_no_worker(managers):
 
     manager = managers(script=script, together=64)
     holder["manager"] = manager
-    adapter = _adapter(manager)
+    adapter = _adapter(manager, max_retries=1)
     call_ids = list(range(64))
 
     async def main() -> tuple:
@@ -308,16 +304,16 @@ def test_a_back_off_holds_no_worker(managers):
 
 def test_a_back_off_that_would_end_past_the_deadline_is_not_slept(managers):
     manager = managers(script=lambda call_id: "busy_long")
-    adapter = _adapter(manager, timeout=0.5)
+    adapter = _adapter(manager, timeout=0.5, max_retries=1)
     began = time.monotonic()
     outcome = within(10, lambda: _one(adapter, "async", 0))
     elapsed = time.monotonic() - began
     assert type(outcome) is DegradedResponse
     assert outcome.kind is DegradedResponse.Kind.SERVER_ERROR
     assert outcome.status_code == 503
-    # The header's 5 s is bounded by the timeout, and that back-off would
-    # end past the deadline, so the call ends with the busy answer at once.
-    assert outcome.retry_after == 0.5
+    # The header's 5 s would end past the deadline, so the call ends with the busy
+    # answer at once.
+    assert outcome.retry_after == 5.0
     # One request reached the manager, so no back-off was waited; the call
     # ended inside its own timeout.
     assert manager.hits[0] == 1
@@ -339,12 +335,12 @@ def test_a_manager_read_builds_a_client_of_its_own_with_no_connection_cap():
 
 def test_the_client_for_calls_is_built_with_no_connection_cap():
     with patched_transport() as transport:
-        LoadBalancerAdapter("10.0.0.1", MODEL, timeout=12.0)
+        LoadBalancerAdapter("10.0.0.1", MODEL)
     assert len(transport.async_clients) == 1
     built = transport.async_clients[0]
     assert built["limits"].max_connections is None
     assert built["limits"].max_keepalive_connections is None
-    assert built["timeout"] == 12.0
+    assert built["timeout"] is None
 
 
 @pytest.mark.parametrize("entry", ["invoke", "stream"])
@@ -374,152 +370,91 @@ def test_a_sync_entry_works_from_a_running_event_loop(entry, managers):
     assert elapsed < 0.5 + _SLACK
 
 
-# The retry policy: a request is retried once only when it was never sent,
-# or when the manager answered that it did not process it (503, 429).
+# One generate is one request, whatever it gets. ChatModel's retry rule reads what it
+# raises.
 
 
-def _scripted_adapter(transport: Any) -> ChatModel:
+def _scripted_adapter(transport: Any, max_retries: int = 0) -> ChatModel:
     transport.get.return_value = json_response({"supported_models": [MODEL]})
-    return ChatModel(LoadBalancerAdapter("10.0.0.1", MODEL, timeout=10.0))
+    return ChatModel(
+        LoadBalancerAdapter("10.0.0.1", MODEL), timeout=10.0, max_retries=max_retries
+    )
 
 
 def _reply() -> Any:
-    return json_response({"choices": [{"message": {"content": "retried"}}]})
+    return json_response({"choices": [{"message": {"content": "resent"}}]})
 
 
-def test_a_read_timeout_on_the_async_entry_is_final(monkeypatch):
-    back_off = AsyncMock()
-    monkeypatch.setattr(lb_module, "back_off", back_off)
-    with patched_transport() as transport:
-        adapter = _scripted_adapter(transport)
-        transport.post.side_effect = [httpx.ReadTimeout("read timed out"), _reply()]
-        with pytest.raises(DegradedResponse) as caught:
-            asyncio.run(adapter.ainvoke(_request(0)))
-    assert caught.value.kind is DegradedResponse.Kind.TIMEOUT
-    assert transport.post.call_count == 1
-    back_off.assert_not_called()
-
-
-def test_a_connect_timeout_is_retried_once(monkeypatch):
-    monkeypatch.setattr(lb_module, "back_off", AsyncMock())
-    with patched_transport() as transport:
-        adapter = _scripted_adapter(transport)
-        transport.post.side_effect = [
-            httpx.ConnectTimeout("connect timed out"),
-            _reply(),
-        ]
-        reply = adapter.invoke(_request(0))
-    assert reply.text == "retried"
-    assert transport.post.call_count == 2
-
-
-def test_a_connection_failure_is_retried_once_after_two_seconds(monkeypatch):
-    back_off = AsyncMock()
-    monkeypatch.setattr(lb_module, "back_off", back_off)
-    with patched_transport() as transport:
-        adapter = _scripted_adapter(transport)
-        transport.post.side_effect = [httpx.ConnectError("refused"), _reply()]
-        reply = adapter.invoke(_request(0))
-    assert reply.text == "retried"
-    assert transport.post.call_count == 2
-    back_off.assert_called_once_with(2.0)
-
-
-@pytest.mark.parametrize(
-    ("raised", "kind"),
-    [
-        (httpx.ReadError("connection reset"), "connection"),
-        (httpx.RemoteProtocolError("server disconnected"), "connection"),
-        (httpx.WriteError("broken pipe"), "connection"),
-        (httpx.WriteTimeout("write timed out"), "timeout"),
-    ],
-    ids=["read-error", "remote-protocol-error", "write-error", "write-timeout"],
-)
-def test_a_failure_after_the_request_was_sent_is_final(raised, kind, monkeypatch):
-    back_off = AsyncMock()
-    monkeypatch.setattr(lb_module, "back_off", back_off)
-    with patched_transport() as transport:
-        adapter = _scripted_adapter(transport)
-        transport.post.side_effect = [raised, _reply()]
-        outcome = _caught(lambda: adapter.invoke(_request(0)))
-    assert _kind(outcome) == kind
-    assert transport.post.call_count == 1
-    back_off.assert_not_called()
-
-
-@pytest.mark.parametrize("status", [500, 502, 504])
-def test_a_server_error_the_work_may_have_run_behind_is_final(status, monkeypatch):
-    back_off = AsyncMock()
-    monkeypatch.setattr(lb_module, "back_off", back_off)
-    with patched_transport() as transport:
-        adapter = _scripted_adapter(transport)
-        transport.post.side_effect = [
-            json_response({"error": "forward failed"}, status_code=status),
-            _reply(),
-        ]
-        outcome = _caught(lambda: adapter.invoke(_request(0)))
-    assert _kind(outcome) == "server_error"
-    assert outcome.status_code == status  # type: ignore[union-attr]
-    assert transport.post.call_count == 1
-    back_off.assert_not_called()
-
-
-def _rate_limited(retry_after: Optional[str] = None) -> Any:
-    response = json_response({"error": "throttled"}, status_code=429)
-    if retry_after is not None:
-        response.headers = {"Retry-After": retry_after}
+def _answered(status: int) -> Any:
+    response = json_response({"error": "refused"}, status_code=status)
+    response.headers = {"Retry-After": "0"}
     return response
 
 
 @pytest.mark.parametrize(
-    ("header", "cap", "delay"),
-    [(None, 0.0, 2.0), ("3", 0.0, 3.0), ("1e308", 4.0, 4.0)],
-    ids=["no-header-two-seconds", "retry-after-honoured", "retry-after-capped"],
+    ("answer", "kind"),
+    [
+        (httpx.ReadTimeout("read timed out"), "timeout"),
+        (httpx.ConnectTimeout("connect timed out"), "timeout"),
+        (httpx.WriteTimeout("write timed out"), "timeout"),
+        (httpx.ConnectError("refused"), "connection"),
+        (httpx.ReadError("connection reset"), "connection"),
+        (httpx.RemoteProtocolError("server disconnected"), "connection"),
+        (httpx.WriteError("broken pipe"), "connection"),
+        (_answered(429), "rate_limit"),
+        (_answered(500), "server_error"),
+        (_answered(502), "server_error"),
+        (_answered(503), "server_error"),
+        (_answered(504), "server_error"),
+    ],
+    ids=[
+        "read-timeout",
+        "connect-timeout",
+        "write-timeout",
+        "connect-error",
+        "read-error",
+        "remote-protocol-error",
+        "write-error",
+        "429",
+        "500",
+        "502",
+        "503",
+        "504",
+    ],
 )
-def test_a_429_is_retried_once_after_its_back_off(header, cap, delay, monkeypatch):
-    back_off = AsyncMock()
-    monkeypatch.setattr(lb_module, "back_off", back_off)
-    monkeypatch.setattr(lb_module, "limit_float", lambda *path: cap)
+def test_a_failure_is_one_request_and_a_chat_model_with_resends_sends_another(
+    answer, kind
+):
     with patched_transport() as transport:
         adapter = _scripted_adapter(transport)
-        transport.post.side_effect = [_rate_limited(header), _reply()]
+        transport.post.side_effect = [answer, _reply()]
+        outcome = _caught(lambda: adapter.invoke(_request(0)))
+    assert _kind(outcome) == kind
+    assert transport.post.call_count == 1
+
+    with (
+        patched_transport() as transport,
+        patch.object(settings.llm, "retry_backoff_seconds", 0.001),
+    ):
+        adapter = _scripted_adapter(transport, max_retries=1)
+        transport.post.side_effect = [answer, _reply()]
         reply = adapter.invoke(_request(0))
-    assert reply.text == "retried"
+    assert reply.text == "resent"
     assert transport.post.call_count == 2
-    back_off.assert_called_once_with(delay)
 
 
-def test_a_final_429_carries_its_retry_after(monkeypatch):
-    back_off = AsyncMock()
-    monkeypatch.setattr(lb_module, "back_off", back_off)
+def test_a_429_carries_its_retry_after_as_the_wait_a_chat_model_reads():
+    response = json_response({"error": "throttled"}, status_code=429)
+    response.headers = {"Retry-After": "3"}
     with patched_transport() as transport:
         adapter = _scripted_adapter(transport)
-        transport.post.side_effect = [_rate_limited("3"), _rate_limited("3")]
+        transport.post.side_effect = [response, _reply()]
         outcome = _caught(lambda: adapter.invoke(_request(0)))
     assert type(outcome) is DegradedResponse
     assert outcome.kind is DegradedResponse.Kind.RATE_LIMIT
     assert outcome.status_code == 429
     assert outcome.retry_after == 3.0
-    assert transport.post.call_count == 2
-    back_off.assert_called_once_with(3.0)
-
-
-def test_a_429_whose_back_off_would_end_past_the_deadline_is_not_slept(monkeypatch):
-    back_off = AsyncMock()
-    monkeypatch.setattr(lb_module, "back_off", back_off)
-    monkeypatch.setattr(lb_module, "limit_float", lambda *path: 0.0)
-    with patched_transport() as transport:
-        adapter = _scripted_adapter(transport)
-        adapter_of(adapter).timeout = 0.5
-        transport.post.side_effect = [_rate_limited("5"), _reply()]
-        outcome = _caught(lambda: adapter.invoke(_request(0)))
-    assert type(outcome) is DegradedResponse
-    assert outcome.kind is DegradedResponse.Kind.RATE_LIMIT
-    # The header's 5 s is bounded by the 0.5 s timeout, which would still
-    # end past the deadline, so the refusal ends the call at once.
-    assert outcome.retry_after == 0.5
     assert transport.post.call_count == 1
-    back_off.assert_not_called()
 
 
 @pytest.mark.parametrize("entry", ["ainvoke", "health"])
@@ -616,18 +551,6 @@ def test_a_pooled_connection_the_manager_closed_is_not_reused(managers):
     outcomes = within(10, lambda: asyncio.run(main()))
     assert [_kind(o) for o in outcomes] == ["reply 0", "reply 1"]
     assert manager.hits == {0: 1, 1: 1}
-
-
-def test_retry_lines_are_logged_at_info(monkeypatch, caplog):
-    monkeypatch.setattr(lb_module, "back_off", AsyncMock())
-    busy = json_response({"error": "queue full"}, status_code=503)
-    caplog.set_level(logging.DEBUG, logger=lb_module.__name__)
-    with patched_transport() as transport:
-        adapter = _scripted_adapter(transport)
-        transport.post.side_effect = [busy, _reply()]
-        adapter.invoke(_request(0))
-    levels = {r.levelno for r in caplog.records if "Retrying" in r.getMessage()}
-    assert levels == {logging.INFO}
 
 
 def test_every_client_the_adapter_builds_shares_one_tls_context(monkeypatch, managers):

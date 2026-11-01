@@ -12,7 +12,6 @@ breaks the role contract is refused before any request is published.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import contextlib
 import threading
 from typing import Any, Iterator, List, Tuple
@@ -22,11 +21,15 @@ import pytest
 
 from fairlib.conformance.model_adapters import ModelScenario
 from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelRequestEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
-from tests.modules.mal.adapter_access import adapter_of, use_client
+from tests.modules.mal.adapter_access import (
+    breaker_registry_of,
+    use_client,
+)
 
 CONVERSATION = [
     Message.system("You are a test agent."),
@@ -88,7 +91,7 @@ def _gemini():
     return ChatModel(_make(ModelScenario.REPLY))
 
 
-def _ollama(capture_rendered_prompt=False, options=None, **kwargs):
+def _ollama(capture_rendered_prompt=False, options=None, timeout=None, **kwargs):
     pytest.importorskip("httpx")
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
     from tests.modules.mal.test_ollama_adapter import _PLAIN_SHOW
@@ -121,7 +124,10 @@ def _ollama(capture_rendered_prompt=False, options=None, **kwargs):
     client.post = AsyncMock(side_effect=post)
     use_client(adapter, client)
     model = ChatModel(
-        adapter, options=options, capture_rendered_prompt=capture_rendered_prompt
+        adapter,
+        options=options,
+        capture_rendered_prompt=capture_rendered_prompt,
+        timeout=timeout,
     )
     return model, client
 
@@ -341,7 +347,7 @@ class TestRenderedPrompt:
         assert first.kwargs["json"]["options"] == {"seed": 7, "num_predict": 1}
         assert second.kwargs["json"]["options"] == {"seed": 7}
 
-    def test_ollama_render_request_is_under_the_call_deadline(self, caplog):
+    def test_ollama_render_request_is_under_the_call_deadline(self):
         adapter, client = _ollama(capture_rendered_prompt=True, timeout=0.5)
         requests, _ = _bound(adapter)
         answer = client.post.side_effect
@@ -352,10 +358,10 @@ class TestRenderedPrompt:
             return await answer(url, json)
 
         client.post.side_effect = slow_render
-        reply = asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert reply.text == "5"
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(asyncio.wait_for(adapter.ainvoke(CONVERSATION), 5))
+        assert caught.value.kind is DegradedResponse.Kind.TIMEOUT
         assert _WHAT_IS_ASKED in requests[0].rendered
-        assert "did not render the prompt" in caplog.text
 
     def test_ollama_without_render_support_is_asked_once(self, caplog):
         adapter, client = _ollama(capture_rendered_prompt=True)
@@ -532,15 +538,6 @@ class TestCaptureOnTheInterface:
 
 @contextlib.contextmanager
 def _huggingface_streaming():
-    module = "fairlib.modules.mal.huggingface_adapter"
-    thread = MagicMock()
-    thread.is_alive.return_value = False
-
-    def start(model, inputs, generation_args, streamer):
-        import threading
-
-        return thread, threading.Event(), concurrent.futures.Future()
-
     class _AsyncStreamer:
         def __init__(self, *args, **kwargs):
             pass
@@ -553,7 +550,6 @@ def _huggingface_streaming():
 
     with contextlib.ExitStack() as stack:
         model, _ = stack.enter_context(_huggingface())
-        stack.enter_context(patch(f"{module}._start_stream_worker", start))
         stack.enter_context(
             patch("transformers.AsyncTextIteratorStreamer", _AsyncStreamer)
         )
@@ -573,18 +569,14 @@ def test_every_huggingface_call_path_publishes_exactly_one_request_event(path):
 
 
 def _ollama_with_open_breaker(breaker_settings, settled=True):
-    from fairlib.modules.mal.resilience import Resilience, log_breaker_change
-
-    model, client = _ollama(capture_rendered_prompt=True)
-    adapter = adapter_of(model)
     breaker_settings(enabled=True, failure_threshold=1, cooldown_seconds=30.0)
-    adapter._resilience = Resilience(provider="ollama", emit=log_breaker_change)
+    model, client = _ollama(capture_rendered_prompt=True)
     if settled:
-        # The /api/show read has run, so the render is the only request the open
-        # breaker could have skipped.
-        _bounded(adapter.settle())
+        # A call has made the /api/show read, so the render is the only request the
+        # open breaker could have skipped.
+        _bounded(model.ainvoke(CONVERSATION))
         client.post.reset_mock()
-    adapter._resilience._breaker_registry.get("ollama").record_failure("ollama")
+    breaker_registry_of(model).get("ollama").record_failure("ollama")
     return model, client
 
 
@@ -616,13 +608,8 @@ class TestOllamaRenderUnderTheBreaker:
         assert model.get_model_capabilities().tool_results is None
 
     def test_a_closed_breaker_still_renders(self, breaker_settings):
-        from fairlib.modules.mal.resilience import Resilience, log_breaker_change
-
-        model, client = _ollama(capture_rendered_prompt=True)
         breaker_settings(enabled=True)
-        adapter_of(model)._resilience = Resilience(
-            provider="ollama", emit=log_breaker_change
-        )
+        model, client = _ollama(capture_rendered_prompt=True)
         requests, _ = _bound(model)
         asyncio.run(model.ainvoke(CONVERSATION))
         assert len(_chat_posts(client)) == 2

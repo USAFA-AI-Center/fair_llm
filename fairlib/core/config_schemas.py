@@ -226,6 +226,12 @@ class LLMSettings(BaseModel):
     timeout: int = Field(default=120, ge=10, le=_COUNT_CEILING)
     """Timeout in seconds for LLM calls"""
 
+    max_retries: int = Field(default=0, ge=0, le=_COUNT_CEILING)
+    """How many times one model call is resent after a retryable failure; 0 disables."""
+
+    retry_backoff_seconds: float = Field(default=0.5, gt=0)
+    """The first wait before a resend, doubling each time; a failure's retry_after beats it."""
+
 
 # MCP configuration
 

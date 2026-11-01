@@ -70,8 +70,13 @@ def _reply_text(arguments: dict) -> str:
 
 
 def _create(scenario: ModelScenario) -> Callable[..., Any]:
+    hung: List[bool] = []
+
     async def create(**arguments: Any) -> Any:
         await asyncio.sleep(0)
+        if scenario is ModelScenario.HANGS and not hung:
+            hung.append(True)
+            await asyncio.Event().wait()
         if scenario is ModelScenario.TRANSIENT_FAILURE:
             raise openai.APIConnectionError(request=_REQUEST)
         if scenario is ModelScenario.AUTH_FAILURE:

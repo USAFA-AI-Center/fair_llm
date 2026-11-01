@@ -15,3 +15,8 @@ def use_client(adapter: Any, client: Any) -> None:
 def adapter_of(model: ChatModel) -> Any:
     """The adapter model drives, for a test that did not build it."""
     return model._adapter
+
+
+def breaker_registry_of(model: ChatModel) -> Any:
+    """The registry of model's breakers, for a test that trips one."""
+    return model._guard._breaker_registry

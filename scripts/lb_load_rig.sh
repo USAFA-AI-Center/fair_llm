@@ -361,7 +361,7 @@ models:
   lb:
     provider: load_balancer
     model_name: $MODEL
-    kwargs: {manager_ip: 127.0.0.1, port: $MANAGER_PORT, timeout: 120}
+    kwargs: {manager_ip: 127.0.0.1, port: $MANAGER_PORT, timeout: 120, max_retries: 1}
 EOF
 }
 

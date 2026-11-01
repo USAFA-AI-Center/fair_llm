@@ -4,20 +4,29 @@ import time
 
 import pytest
 
-from fairlib.core.errors import ConfigurationError, DegradedResponse
-from fairlib.core.message import Message
-from fairlib.modules.mal.circuit_breaker import (
+from fairlib.core._circuit_breaker import (
     BreakerState,
     CircuitBreaker,
     CircuitBreakerRegistry,
     counts_against_breaker,
-    maybe_record_breaker_failure,
 )
-from fairlib.modules.mal.resilience import Resilience
+from fairlib.core._resilience import Resilience
+from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.message import Message
 
 
 def _ignore(event):
     """An emit target for a Resilience whose breaker changes the test does not read."""
+
+
+def _whole(guard, fn):
+    """Await fn under guard, on a whole call's deadline."""
+    return guard.invoke_async(fn, call=guard.call(per_wait=False))
+
+
+def _per_chunk(guard, fn):
+    """Read fn's generator under guard, on a stream's deadline."""
+    return guard.stream_async(fn, call=guard.call(per_wait=True))
 
 
 def test_counts_against_breaker_health_kinds_only():
@@ -307,7 +316,7 @@ async def test_invoke_async_wait_for_timeout_records_failure(breaker_settings):
         return Message.assistant("hi")
 
     with pytest.raises(DegradedResponse) as tripped:
-        await resilience.invoke_async(slow)
+        await _whole(resilience, slow)
     assert tripped.value.kind == DegradedResponse.Kind.TIMEOUT
     assert len(registry.get("test")._failure_times) == 1
 
@@ -326,7 +335,7 @@ async def test_invoke_async_transport_timeout_records_once_via_acall(breaker_set
         )
 
     with pytest.raises(DegradedResponse):
-        await resilience.invoke_async(transport_timeout)
+        await _whole(resilience, transport_timeout)
 
     breaker = registry.get("test")
     assert len(breaker._failure_times) == 1
@@ -341,7 +350,7 @@ async def test_disabled_registry_skips_breaker(breaker_settings):
     async def ok():
         return Message.assistant("hi")
 
-    msg = await resilience.invoke_async(ok)
+    msg = await _whole(resilience, ok)
     assert msg.text == "hi"
     assert registry.get("test").state == BreakerState.CLOSED
     assert len(registry.get("test")._failure_times) == 0
@@ -528,23 +537,6 @@ def test_simple_agent_wires_event_bus_to_llm():
     assert agent.llm is llm
 
 
-def test_concurrent_interleaving_does_not_double_count():
-    """Deterministic interleaving from auswein7 round-2 NEW-2 PoC."""
-    breaker = CircuitBreakerRegistry(
-        enabled=True, failure_threshold=10, window_seconds=60
-    ).get("test")
-    exc = DegradedResponse.for_kind(
-        DegradedResponse.Kind.SERVER_ERROR, "fail", provider="test"
-    )
-
-    breaker.before_call("test")
-    maybe_record_breaker_failure(breaker, "test", exc)
-    breaker.before_call("test")
-    maybe_record_breaker_failure(breaker, "test", exc)
-
-    assert len(breaker._failure_times) == 1
-
-
 def test_half_open_recovery_clears_failure_window():
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=3, cooldown_seconds=0.01
@@ -584,7 +576,7 @@ async def test_stream_async_chunk_timeout_counts_once(breaker_settings):
         yield Message.assistant("chunk2")
 
     with pytest.raises(DegradedResponse):
-        async for _ in resilience.stream_async(stalling_stream):
+        async for _ in _per_chunk(resilience, stalling_stream):
             pass
 
     assert len(registry.get("test")._failure_times) == 1
@@ -604,7 +596,7 @@ async def test_stream_async_midstream_failure_counts_once(breaker_settings):
         raise fail
 
     with pytest.raises(DegradedResponse):
-        async for _ in resilience.stream_async(failing_stream):
+        async for _ in _per_chunk(resilience, failing_stream):
             pass
 
     assert len(registry.get("test")._failure_times) == 1
@@ -620,7 +612,7 @@ async def test_stream_async_success_on_stop_iteration(breaker_settings):
         yield Message.assistant("only")
 
     chunks = []
-    async for chunk in resilience.stream_async(ok_stream):
+    async for chunk in _per_chunk(resilience, ok_stream):
         chunks.append(chunk)
 
     assert len(chunks) == 1
@@ -634,52 +626,49 @@ def test_resilience_requires_an_emit_target():
         Resilience(provider="p", emit=None)  # type: ignore[arg-type]
 
 
-# An adapter holds no bus, so its breaker's changes go to the log.
-_BUS_LESS_ADAPTERS = [
+# Each adapter's failure counts at the ChatModel around it, which holds the breaker.
+_ADAPTERS = [
     pytest.param("openai", id="openai"),
     pytest.param("anthropic", id="anthropic"),
     pytest.param("gemini", id="gemini"),
     pytest.param("ollama", id="ollama"),
     pytest.param("load_balancer", id="load_balancer"),
+    pytest.param("huggingface", id="huggingface"),
 ]
 
 
-@pytest.mark.parametrize("provider", _BUS_LESS_ADAPTERS)
-def test_a_model_adapter_trips_its_breaker_and_states_it_in_the_log(
-    provider, breaker_settings, caplog
-):
-    """generate runs under the guard, so the failure counts and the change is logged."""
-    import asyncio
+@pytest.mark.parametrize("provider", _ADAPTERS)
+def test_a_model_trips_its_breaker_and_states_it_on_the_bus(provider, breaker_settings):
+    """A failed transport call counts, and the change reaches the bound bus."""
     import contextlib
     import importlib
-    import logging
-    from unittest.mock import AsyncMock, patch
+    from unittest.mock import patch
 
     from fairlib.conformance.model_adapters import ModelScenario
     from fairlib.core.chat_model import ChatModel
-    from fairlib.core.errors import DegradedResponse
-    from fairlib.core.message import Message
-    from fairlib.modules.mal.resilience import log_breaker_change
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import BreakerStateChangeEvent
 
     module = importlib.import_module(
         f"tests.modules.mal.conformance.test_{provider}_conformance"
     )
     breaker_settings(enabled=True, failure_threshold=1)
-    caplog.set_level(logging.INFO, logger=log_breaker_change.__module__)
-    # The load balancer's fake is its client factory, and its back-off is not waited.
+    changes = []
+    bus = AgentEventBus()
+    bus.subscribe(BreakerStateChangeEvent, changes.append)
+    # The load balancer's fake is its client factory.
     served = (
-        patch.multiple(
-            module.lb_module, new_http_client=module._fake_client, back_off=AsyncMock()
-        )
+        patch.object(module.lb_module, "new_http_client", module._fake_client)
         if provider == "load_balancer"
         else contextlib.nullcontext()
     )
     with served:
         model = ChatModel(module._make(ModelScenario.TRANSIENT_FAILURE))
+        model.bind_event_bus(bus)
         with pytest.raises(DegradedResponse) as first:
             asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")]), 5))
         assert first.value.kind is not DegradedResponse.Kind.CIRCUIT_OPEN
-        assert any("BreakerStateChangeEvent" in r.getMessage() for r in caplog.records)
+        assert [(c.old_state, c.new_state) for c in changes] == [("closed", "open")]
         with pytest.raises(DegradedResponse) as second:
             asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")]), 5))
         assert second.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN

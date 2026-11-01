@@ -66,8 +66,7 @@ from fairlib.core.model_events import (
     UsageDelta,
 )
 from fairlib.core.types import ModelCapabilities, ModelDescription
-from fairlib.modules.mal.client_per_loop import ClientPerLoop
-from fairlib.modules.mal.resilience import Resilience, log_breaker_change, retyped
+from fairlib.modules.mal.client_per_loop import ClientPerLoop, new_http_client
 from fairlib.modules.mal.schema_dialects import (
     GEMINI,
     RAW_OUTPUT_CHARS,
@@ -193,12 +192,26 @@ def _text_of(response: object) -> Optional[str]:
     return text if exact_isinstance(text, str) else None
 
 
+def _new_client(api_key: str) -> Any:
+    """A client that sends a request once and sets it no deadline, for ChatModel to do both.
+
+    The SDK resends by retry_options, which default to none, and also, with aiohttp
+    installed, whatever the options say, once after a connection failure. Given an httpx
+    client of its own it calls through that and never reaches the aiohttp path.
+    """
+    return genai.Client(
+        api_key=api_key,
+        http_options=genai_types.HttpOptions(
+            httpx_async_client=new_http_client(timeout=None)
+        ),
+    )
+
+
 class GeminiAdapter(AbstractModelAdapter):
     """Adapter for Google Gemini models via the google-genai SDK.
 
-    Pass it to ChatModel: ChatModel(GeminiAdapter()). The SDK's own request timeout
-    bounds a hung call and the shared Resilience deadline and breaker sit on top of
-    it. A call's response_schema (or its synonym response_json_schema) is sent as
+    Pass it to ChatModel: ChatModel(GeminiAdapter()). A call's response_schema (or its
+    synonym response_json_schema) is sent as
     response_json_schema in the gemini dialect
     (fairlib.modules.mal.schema_dialects), with response_mime_type
     application/json.
@@ -225,22 +238,17 @@ class GeminiAdapter(AbstractModelAdapter):
         self,
         api_key: Optional[str] = None,
         model_name: str = "gemini-3.6-flash",
-        timeout: Optional[float] = None,
     ):
         """
         Args:
             api_key: Gemini API key; read from GEMINI_API_KEY, then
                 GOOGLE_API_KEY, when omitted.
             model_name: Gemini model to call.
-            timeout: Wall-clock deadline in seconds per call; None means
-                no deadline.
 
         Raises:
             MissingExtraError: If google-genai is not installed (the gemini
                 extra).
             AdapterError: If no API key is available.
-            ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric.
         """
         if not GENAI_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
@@ -261,22 +269,8 @@ class GeminiAdapter(AbstractModelAdapter):
                 provider="gemini",
             )
 
-        self._resilience = Resilience(
-            provider="gemini", timeout=timeout, emit=log_breaker_change
-        )
-        self.timeout = self._resilience.timeout
         self.model_name = model_name
-        http_options: Dict[str, Any] = {}
-        if self.timeout is not None:
-            # The SDK measures its request timeout in milliseconds.
-            http_options["timeout"] = int(self.timeout * 1000)
-        self._clients = ClientPerLoop(
-            partial(
-                genai.Client,
-                api_key=resolved_api_key,
-                http_options=genai_types.HttpOptions(**http_options),
-            )
-        )
+        self._clients = ClientPerLoop(partial(_new_client, resolved_api_key))
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
@@ -447,7 +441,7 @@ class GeminiAdapter(AbstractModelAdapter):
         text = (failure.raw_output or "").lower()
         for words, kind in _WORDED_KINDS:
             if words in text:
-                return retyped(failure, kind)
+                return failure.retyped(kind)
         return failure
 
     async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
@@ -464,13 +458,11 @@ class GeminiAdapter(AbstractModelAdapter):
         prepared = cast(Dict[str, Any], payload)
         arguments: Dict[str, Any] = prepared["request"]
         if prepared["stream"]:
-            async with aclosing(
-                self._resilience.stream_async(lambda: self._stream(arguments))
-            ) as events:
+            async with aclosing(self._stream(arguments)) as events:
                 async for event in events:
                     yield event
             return
-        reply = await self._resilience.invoke_async(lambda: self._whole(arguments))
+        reply = await self._whole(arguments)
         if reply.text:
             yield TextDelta(reply.text)
         yield ModelFinished(reply)
@@ -525,9 +517,8 @@ class GeminiAdapter(AbstractModelAdapter):
 
         Gemini models are natively multimodal, so vision is declared and the
         payload path carries each image format the API accepts.
-        guaranteed_concurrent_calls is 100, what google-genai's asynchronous client
-        carries at once on httpx's default pool; with aiohttp installed it runs there
-        with no connection limit.
+        guaranteed_concurrent_calls is None: the adapter builds its httpx clients with
+        no connection cap.
         """
         return ModelCapabilities(
             streaming=True,
@@ -552,6 +543,6 @@ class GeminiAdapter(AbstractModelAdapter):
             tool_results=False,
             # The Gemini API refuses more than 5 stop sequences.
             max_stop_sequences=5,
-            # The size of httpx's default pool, the client's transport without aiohttp.
-            guaranteed_concurrent_calls=100,
+            # The adapter builds its httpx clients with no connection cap.
+            guaranteed_concurrent_calls=None,
         )

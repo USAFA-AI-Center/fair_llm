@@ -7,14 +7,15 @@ Overview:
     Ollama's /api/chat endpoint with httpx. prepare turns a request into the
     JSON body, generate makes the one HTTP call and yields what comes back,
     and the other members declare what the model can do. ChatModel(adapter)
-    owns everything else: the refusals, the events and the accounting. The
-    demo runs check_conformance over the adapter on the live model, then gives
+    owns everything else: the refusals, the events, the accounting and the
+    deadline, so the adapter's HTTP call has no timeout of its own. The demo
+    runs check_conformance over the adapter on the live model, then gives
     the same adapter to a SimpleAgent and asks it one question.
 
 Teaches:
     - AbstractModelAdapter: what an implementation writes
-    - ChatModel(adapter): the one class that drives any adapter, and the
-        model an agent takes
+    - ChatModel(adapter, timeout=...): the one class that drives any adapter,
+        and the model an agent takes
     - Usage and DoneReason: Ollama's terminal frame mapped to fairlib's usage
         record and stop reason
     - ModelAdapterCase: make wires a fresh adapter for each ModelScenario,
@@ -143,11 +144,16 @@ class OllamaHTTPAdapter(AbstractModelAdapter):
     """A model served by Ollama, reached over its HTTP API."""
 
     def __init__(
-        self, model_name: str, control_texts: frozenset[str], port: int = OLLAMA_PORT
+        self,
+        model_name: str,
+        control_texts: frozenset[str],
+        port: int = OLLAMA_PORT,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.model_name = model_name
         self.control_texts = control_texts
         self.port = port
+        self.transport = transport
 
     def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
         options = dict(request.options)
@@ -165,7 +171,10 @@ class OllamaHTTPAdapter(AbstractModelAdapter):
         # A whole reply reads as a stream does: it is one line, and its last.
         url = f"http://localhost:{self.port}/api/chat"
         try:
-            async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+            # No client timeout: ChatModel holds the deadline.
+            async with httpx.AsyncClient(
+                timeout=None, transport=self.transport
+            ) as client:
                 async with client.stream("POST", url, json=payload) as reply:
                     reply.raise_for_status()
                     async for line in reply.aiter_lines():
@@ -213,6 +222,20 @@ class OllamaHTTPAdapter(AbstractModelAdapter):
         return self.control_texts
 
 
+class FirstRequestHangs(httpx.AsyncHTTPTransport):
+    """Takes the first request and never answers it; a later one reaches the server."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hung = False
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if not self.hung:
+            self.hung = True
+            await asyncio.Event().wait()
+        return await super().handle_async_request(request)
+
+
 async def read_control_tokens(model_name: str) -> frozenset[str]:
     """The served model's control-token texts, as Ollama's verbose /api/show names them.
 
@@ -251,9 +274,13 @@ async def main() -> None:
     print("  ...")
 
     def make(scenario: ModelScenario) -> OllamaHTTPAdapter:
-        """A fresh adapter on the live model, or on a closed port for a failure."""
+        """A fresh adapter on the live model, with a failure or a hang wired in."""
         if scenario is ModelScenario.TRANSIENT_FAILURE:
             return OllamaHTTPAdapter(MODEL_NAME, control_texts, port=CLOSED_PORT)
+        if scenario is ModelScenario.HANGS:
+            return OllamaHTTPAdapter(
+                MODEL_NAME, control_texts, transport=FirstRequestHangs()
+            )
         return OllamaHTTPAdapter(MODEL_NAME, control_texts)
 
     case = ModelAdapterCase(
@@ -269,14 +296,16 @@ async def main() -> None:
             }
         ),
         expected_control_texts=EXPECTED_CONTROL_TEXTS,
-        # Longer than a request's own timeout, so a stuck call fails typed.
+        # Long enough for a live model to load and answer.
         timeout_seconds=300.0,
     )
     print("\nRunning the conformance suite against the live model...")
     print((await check_conformance(case)).render())
 
     adapter = OllamaHTTPAdapter(MODEL_NAME, control_texts)
-    model = ChatModel(adapter, options={"max_tokens": 256})
+    model = ChatModel(
+        adapter, options={"max_tokens": 256}, timeout=REQUEST_TIMEOUT_SECONDS
+    )
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     agent = SimpleAgent(

@@ -42,7 +42,11 @@ def _thinking_block() -> MagicMock:
 
 
 def _make_adapter(
-    api_key="test-key", model_name="claude-3-opus-20240229", options=None, **kwargs
+    api_key="test-key",
+    model_name="claude-3-opus-20240229",
+    options=None,
+    timeout=None,
+    **kwargs,
 ):
     """A ChatModel over an AnthropicAdapter whose async client is mocked."""
     with (
@@ -56,7 +60,7 @@ def _make_adapter(
 
         adapter = AnthropicAdapter(api_key=api_key, model_name=model_name, **kwargs)
 
-        return ChatModel(adapter, options=options), {
+        return ChatModel(adapter, options=options, timeout=timeout), {
             "adapter": adapter,
             "async_client": mock_async_client,
         }

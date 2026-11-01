@@ -47,6 +47,7 @@ __all__ = [
     "ModelInvocationEvent",
     "ModelInvocationOutcome",
     "ModelRequestEvent",
+    "ModelRetryEvent",
     "ModelStreamChunkEvent",
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
@@ -949,6 +950,27 @@ class ToolCallRetryEvent(FairlibEvent):
     retry_attempt: int
     max_tool_retries: int
     retry_after: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class ModelRetryEvent(FairlibEvent):
+    """Fired when ChatModel is about to resend a model call that failed, before its wait.
+
+    Attributes:
+        provider: The model's provider.
+        model: The model's name.
+        retry_attempt: 1-based number of this resend within the call.
+        max_retries: The model's configured number of resends.
+        kind: The DegradedResponse kind value of the failure being resent.
+        delay_seconds: How long the call waits before it goes out again.
+    """
+
+    provider: str
+    model: str
+    retry_attempt: int
+    max_retries: int
+    kind: str
+    delay_seconds: float
 
 
 @dataclass(frozen=True)

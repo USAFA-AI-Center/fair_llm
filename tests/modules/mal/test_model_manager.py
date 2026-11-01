@@ -11,6 +11,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.config_schemas import APIKeys, ModelSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -29,7 +31,7 @@ def _settings(models, llm_timeout=120, default_model=None, **api_keys):
         models=models,
         default_model=default_model,
         api_keys=APIKeys(**api_keys),
-        llm=SimpleNamespace(timeout=llm_timeout),
+        llm=SimpleNamespace(timeout=llm_timeout, max_retries=0),
     )
 
 
@@ -176,8 +178,9 @@ def test_derived_kwargs_bind_to_production_adapter_signatures(provider):
 
     assert {"model_name", "timeout", "options"} <= set(kwargs)
     if issubclass(factory, AbstractModelAdapter):
-        # A row's options reach the ChatModel around an adapter, never the adapter.
-        del kwargs["options"]
+        # A row's options and timeout reach the ChatModel around an adapter, never the
+        # adapter.
+        del kwargs["options"], kwargs["timeout"]
     signature(factory).bind(**kwargs)
 
 
@@ -825,6 +828,143 @@ def test_every_evaluation_route_builds_with_its_options(monkeypatch):
         "ollama-llama31-8b": "ChatModel",
         "gemini-flash": "ChatModel",
     }
+
+
+def _guard_of(model):
+    """The timeout and max_retries a built ChatModel states."""
+    held = model.describe_config().adapter_kwargs
+    return held.get("timeout"), held.get("max_retries", 0)
+
+
+class TestTheGuardOfARow:
+    """A row's timeout and max_retries reach the ChatModel around a built adapter."""
+
+    def _manager(self, monkeypatch, factory, llm_timeout=17, llm_retries=3, **row):
+        monkeypatch.setitem(manager_module._PROVIDERS, "scripted", factory)
+        settings = _settings(
+            {"row": ModelSettings(provider="scripted", model_name="m", kwargs=row)},
+            llm_timeout=llm_timeout,
+        )
+        settings.llm.max_retries = llm_retries
+        return ModelManager(settings)
+
+    class _Built(ScriptedAdapter):
+        def __init__(self, model_name):
+            super().__init__(["built"])
+
+    def test_the_settings_are_the_default(self, monkeypatch):
+        model = self._manager(monkeypatch, self._Built).get_model("row")
+        assert _guard_of(model) == (17.0, 3)
+
+    def test_a_row_wins(self, monkeypatch):
+        manager = self._manager(monkeypatch, self._Built, timeout=5, max_retries=1)
+        assert _guard_of(manager.get_model("row")) == (5.0, 1)
+
+    def test_a_row_can_turn_each_off(self, monkeypatch):
+        manager = self._manager(monkeypatch, self._Built, timeout=None, max_retries=0)
+        assert _guard_of(manager.get_model("row")) == (None, 0)
+
+    def test_a_shipped_adapter_is_built_without_them(self):
+        """The load rig's row: the adapter takes the address, and ChatModel the guard."""
+        row = ModelSettings(
+            provider="load_balancer",
+            model_name="m",
+            kwargs={
+                "manager_ip": "127.0.0.1",
+                "port": 8000,
+                "timeout": 120,
+                "max_retries": 1,
+            },
+        )
+        model = ModelManager(_settings({"lb": row})).get_model("lb")
+        assert type(model) is ChatModel
+        assert _guard_of(model) == (120.0, 1)
+
+    def test_a_function_that_takes_a_timeout_and_builds_an_adapter_is_refused(
+        self, monkeypatch
+    ):
+        """The ChatModel holds the deadline, so handing it over would apply it twice."""
+
+        def factory(model_name, timeout):
+            return ScriptedAdapter(["built"])
+
+        manager = self._manager(monkeypatch, factory)
+        with pytest.raises(ConfigurationError, match="timeout.*ChatModel holds"):
+            manager.get_model("row")
+
+    def test_a_function_handed_a_stated_max_retries_that_builds_an_adapter_is_refused(
+        self, monkeypatch
+    ):
+        def factory(model_name, max_retries):
+            return ScriptedAdapter(["built"])
+
+        manager = self._manager(monkeypatch, factory, max_retries=2)
+        with pytest.raises(ConfigurationError, match="max_retries.*ChatModel holds"):
+            manager.get_model("row")
+
+    def test_a_refusal_names_all_a_function_was_handed(self, monkeypatch):
+        def factory(model_name, options, timeout, max_retries):
+            return ScriptedAdapter(["built"])
+
+        manager = self._manager(monkeypatch, factory, max_retries=2)
+        with pytest.raises(
+            ConfigurationError, match="options, timeout, max_retries.*ChatModel holds"
+        ):
+            manager.get_model("row")
+
+    def test_a_refused_function_leaves_nothing_cached(self, monkeypatch):
+        def factory(model_name, timeout):
+            return ScriptedAdapter(["built"])
+
+        manager = self._manager(monkeypatch, factory)
+        with pytest.raises(ConfigurationError):
+            manager.get_model("row")
+        assert manager._models == {}
+
+    def test_a_function_taking_max_retries_a_row_does_not_state_builds_an_adapter(
+        self, monkeypatch
+    ):
+        """It was handed nothing, and the model takes settings.llm.max_retries."""
+
+        def factory(model_name, max_retries=9):
+            return ScriptedAdapter(["built"])
+
+        model = self._manager(monkeypatch, factory).get_model("row")
+        assert _guard_of(model) == (17.0, 3)
+
+    def test_a_function_that_takes_neither_builds_an_adapter_under_them(
+        self, monkeypatch
+    ):
+        def factory(model_name):
+            return ScriptedAdapter(["built"])
+
+        model = self._manager(monkeypatch, factory).get_model("row")
+        assert _guard_of(model) == (17.0, 3)
+
+    def test_a_function_that_does_not_take_a_stated_max_retries_is_refused(
+        self, monkeypatch
+    ):
+        def factory(model_name):
+            return ScriptedAdapter(["built"])
+
+        manager = self._manager(monkeypatch, factory, max_retries=2)
+        with pytest.raises(ConfigurationError, match="max_retries"):
+            manager.get_model("row")
+
+    def test_a_function_that_builds_a_chat_model_sees_retries_a_row_states(
+        self, monkeypatch
+    ):
+        calls = []
+        manager = self._manager(monkeypatch, _recording_factory(calls), max_retries=2)
+        manager.get_model("row")
+        assert (calls[0]["timeout"], calls[0]["max_retries"]) == (17, 2)
+
+    def test_a_function_that_builds_a_chat_model_takes_a_timeout(self, monkeypatch):
+        def factory(model_name, options):
+            return MagicMock(spec=AbstractChatModel)
+
+        with pytest.raises(ConfigurationError, match="no timeout"):
+            self._manager(monkeypatch, factory).get_model("row")
 
 
 def test_the_adapter_kwargs_always_carry_the_timeout_slot():

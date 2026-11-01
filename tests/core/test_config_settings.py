@@ -719,7 +719,7 @@ def test_an_enabled_mcp_section_in_a_settings_file_is_refused_naming_the_key(
             "rag_system:\n  vector_store:\n    index_type: FLAT\n",
             "rag_system.vector_store",
         ),
-        ("llm:\n  max_retries: 3\n", "llm.max_retries"),
+        ("llm:\n  max_attempts: 3\n", "llm.max_attempts"),
     ],
     ids=[
         "enable_input_validation",
@@ -734,7 +734,7 @@ def test_an_enabled_mcp_section_in_a_settings_file_is_refused_naming_the_key(
         "backend",
         "use_gpu",
         "index_type",
-        "max_retries",
+        "max_attempts",
     ],
 )
 def test_an_undeclared_security_rag_system_or_llm_key_is_refused_naming_it(

@@ -28,7 +28,6 @@ from fairlib.core.events import ModelInvocationEvent, ModelStreamEndEvent, Strea
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import request_digest
 from fairlib.core.streaming import consume_model_stream
-from fairlib.modules.mal import load_balancer_adapter as lb_module
 from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 from tests.wall_clock import within
 
@@ -173,18 +172,6 @@ class _Stub:
             )
 
 
-@pytest.fixture(autouse=True)
-def no_backoff(monkeypatch):
-    """The adapter's retry back-off returns at once; the delays are recorded."""
-    slept: List[float] = []
-
-    async def back_off(seconds: float) -> None:
-        slept.append(seconds)
-
-    monkeypatch.setattr(lb_module, "back_off", back_off)
-    return slept
-
-
 @pytest.fixture
 def stubs():
     """Builds stubs for a test and stops every one of them after it."""
@@ -202,7 +189,7 @@ def stubs():
 
 def _adapter(stub: _Stub, timeout: float = 10.0) -> ChatModel:
     return ChatModel(
-        LoadBalancerAdapter("127.0.0.1", MODEL, port=stub.port, timeout=timeout)
+        LoadBalancerAdapter("127.0.0.1", MODEL, port=stub.port), timeout=timeout
     )
 
 

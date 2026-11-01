@@ -1,14 +1,12 @@
 # <NOT_REVIEWED>
-"""What the MAL's httpx-based adapters share to build a client and wait out a retry.
+"""What the MAL's httpx-based adapters share to build a client.
 
 tls_context is the one TLS context those clients verify with, so building a client
-costs no context build. uncapped_limits is the pool they are built with. back_off is
-the one awaited retry delay, so a waiting call holds no thread.
+costs no context build. uncapped_limits is the pool they are built with.
 
 Everything here is private to the MAL.
 """
 
-import asyncio
 import ssl
 import threading
 from typing import Optional
@@ -47,8 +45,3 @@ def uncapped_limits() -> httpx.Limits:
     (guaranteed_concurrent_calls None), so those clients carry none.
     """
     return httpx.Limits(max_connections=None, max_keepalive_connections=None)
-
-
-async def back_off(seconds: float) -> None:
-    """Wait seconds before a retry, holding no thread."""
-    await asyncio.sleep(seconds)

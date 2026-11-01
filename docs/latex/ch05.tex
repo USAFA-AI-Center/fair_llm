@@ -246,11 +246,17 @@ converting the framework's internal, standardized \texttt{Message} objects
 into the specific API format required by each LLM provider, and then
 translating the provider's response back into a \texttt{Message} object. The
 benefit is immense: your agent's logic remains completely decoupled from
-the specific LLM it is using. \texttt{OpenAIAdapter}, \texttt{AnthropicAdapter},
-\texttt{GeminiAdapter} and \texttt{HuggingFaceAdapter} implement
+the specific LLM it is using. Every adapter implements
 \texttt{AbstractModelAdapter}, and \texttt{ChatModel} drives one, as in
-\texttt{llm = ChatModel(OpenAIAdapter(model\_name="gpt-4o"))}. The others
-implement \texttt{AbstractChatModel} directly.
+\texttt{llm = ChatModel(OpenAIAdapter(model\_name="gpt-4o"))}.
+
+An adapter holds no deadline, breaker or resend, because \texttt{ChatModel} owns all
+three. \texttt{ChatModel(adapter, timeout=30, max\_retries=2)} sets a call's deadline and
+how many times a retryable failure is resent, and the \texttt{breaker} settings turn on
+its circuit breaker. \texttt{ModelManager} hands a row's \texttt{timeout} and
+\texttt{max\_retries}, or else \texttt{llm.timeout} and \texttt{llm.max\_retries}, to the
+\texttt{ChatModel} it builds. A resend publishes \texttt{ModelRetryEvent} and a breaker's
+change of state publishes \texttt{BreakerStateChangeEvent}.
 
 The current adapters are:
 
@@ -268,7 +274,7 @@ The current adapters are:
   that distributes inference requests across one or more GPU nodes. This adapter is designed
   for shared lab or classroom infrastructure where multiple agents or users need to share a
   centralized inference backend. It validates the model against the manager's supported-models
-  endpoint on the first call and retries once on transient failures. Generation defaults are
+  endpoint on the first call and makes one request per attempt. Generation defaults are
   \texttt{ChatModel}'s \texttt{options}.
 \end{itemize}
 

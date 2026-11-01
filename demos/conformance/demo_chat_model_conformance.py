@@ -44,6 +44,7 @@ import asyncio
 import copy
 import dataclasses
 import os
+import time
 from typing import Any, Callable, List
 
 from fairlib import (
@@ -100,6 +101,7 @@ class StandInPipeline:
     def __init__(self, scenario: ModelScenario, tokenizer: Any) -> None:
         self._scenario = scenario
         self._tokenizer = tokenizer
+        self._hung = False
 
     def __call__(self, prompt: str, **keywords: Any) -> List[dict]:
         if self._scenario is ModelScenario.CONTEXT_OVERFLOW:
@@ -109,11 +111,11 @@ class StandInPipeline:
 
             raise torch.cuda.OutOfMemoryError("CUDA out of memory (stand-in)")
         if self._scenario is ModelScenario.TRANSIENT_FAILURE:
-            # What may pass when sent again on a local model: the wait for the
-            # model ran out, which the adapter raises as this same failure.
+            # What may pass when sent again on a local model: its device is held
+            # elsewhere for the moment, which the adapter raises as this same failure.
             raise DegradedResponse.for_kind(
-                DegradedResponse.Kind.TIMEOUT,
-                "the wait for the model ran out (stand-in)",
+                DegradedResponse.Kind.SERVER_ERROR,
+                "the device is busy (stand-in)",
                 provider="huggingface",
             )
         input_ids = self._tokenizer(
@@ -122,6 +124,13 @@ class StandInPipeline:
             add_special_tokens=keywords["add_special_tokens"],
         )["input_ids"]
         criteria = keywords["stopping_criteria"]
+        if self._scenario is ModelScenario.HANGS and not self._hung:
+            # The first call hangs until the cancelled call's stop criterion ends
+            # it, and a later call answers.
+            self._hung = True
+            while not any(criterion(None, None) for criterion in criteria):
+                time.sleep(0.001)
+            return [{"generated_text": STAND_IN_REPLY}]
         end_id = self._tokenizer.eos_token_id
         if self._scenario is ModelScenario.CUT_OFF:
             budget = keywords["generation_config"].max_new_tokens

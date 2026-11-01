@@ -1,10 +1,8 @@
 # <NOT_REVIEWED>
-"""Per-provider three-state circuit breaker for async MAL calls.
+"""Per-provider three-state circuit breaker for async model calls.
 
-Guards ainvoke/astream paths only (via Resilience). HuggingFace local
-inference and the load balancer retry loop do not use this module.
-Each Resilience instance owns its own registry so adapters do not share
-breaker state unless they share a Resilience instance.
+Each Resilience instance owns its own registry, so models do not share breaker
+state, and every attempt of a call counts.
 """
 
 from __future__ import annotations
@@ -41,25 +39,14 @@ def counts_against_breaker(exc: BaseException) -> bool:
     return exc.kind in _HEALTH_KINDS
 
 
-def breaker_already_counted(exc: BaseException) -> bool:
-    """Return True when this exception instance was already counted."""
-    return getattr(exc, "_breaker_counted", False)
-
-
-def mark_breaker_counted(exc: BaseException) -> None:
-    """Stamp an exception so outer layers do not double-count it."""
-    setattr(exc, "_breaker_counted", True)
-
-
 def maybe_record_breaker_failure(
     breaker: "CircuitBreaker",
     provider: str,
     exc: BaseException,
 ) -> None:
-    """Record a provider-health failure once per exception instance."""
-    if counts_against_breaker(exc) and not breaker_already_counted(exc):
+    """Record exc when it is a provider-health failure."""
+    if counts_against_breaker(exc):
         breaker.record_failure(provider)
-        mark_breaker_counted(exc)
 
 
 class BreakerState(Enum):
