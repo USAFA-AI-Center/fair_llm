@@ -54,6 +54,32 @@ project follows Semantic Versioning 2.0.0 as
   model call outside a run.
 
 ### Changed
+- **Breaking:** `OpenAIAdapter`, `AnthropicAdapter` and `GeminiAdapter` implement `AbstractModelAdapter`, and `ChatModel` drives them. They have
+  no `invoke`, `ainvoke`, `stream`, `astream`, `options`, `bind_event_bus` or synchronous SDK client, and their constructors take `api_key`,
+  `model_name` and `timeout`. Migration: `llm = ChatModel(OpenAIAdapter(model_name="gpt-4o"), options={"temperature": 0})`;
+  `ModelManager().get_model("alias")` already returns the `ChatModel`. Their `invoke` and `stream` are `ChatModel`'s, run on the async client.
+- **Breaking:** the reply of these three adapters always states a done reason: a provider that names none reads as `DoneReason.OTHER` with
+  `raw_done_reason` None, so `reply.usage` is never None on a reply. A failure still carries the usage as the provider reported it.
+- `OpenAIAdapter`, `AnthropicAdapter` and `GeminiAdapter` hold one SDK client for each running event loop, so a connection pooled on one loop never takes a call
+  on another: two `asyncio.run` calls, two `ChatModel.invoke` calls, or threads on loops of their own each send the provider one request per call. They have no
+  `async_client` or `client` attribute. A closed loop's client is dropped at the next call, and a fresh loop's first call builds one.
+- `ModelEvent` holds `FairlibEvent`: an adapter has no bus, so its `generate` yields any event to publish, before its `ModelFinished`, and
+  `ChatModel` publishes it on every bound bus. It is no first event, so a `RenderedPrompt` may follow it, and it reaches no caller. `ScriptedAdapter` plays one in a stream step.
+- `OpenAIAdapter`, `AnthropicAdapter` and `GeminiAdapter` publish `AddedNullsRemovedEvent` through `ChatModel`, and a breaker state change of these
+  three reaches the log through `log_breaker_change` in `fairlib.modules.mal.resilience`, and no bus.
+- `AnthropicAdapter` and `GeminiAdapter` read a provider's plain 400 by its wording: `prompt is too long` and `exceeds the maximum number of tokens` are
+  `DegradedResponse.Kind.CONTEXT_LENGTH`, so the agent compresses, and Gemini's `API key not valid` is `DegradedResponse.Kind.AUTH`. The failure's message is
+  the classified one followed by `(read as <kind>)`.
+- `AnthropicAdapter` types every raw failure of a call as a provider-tagged `DegradedResponse`, as the other two do.
+- `OpenAIAdapter` yields a `UsageDelta` for a chunk that reports token counts before the finish reason, so a stream that fails after it is charged them.
+- `OpenAIAdapter`, `AnthropicAdapter` and `GeminiAdapter` declare `input_media`: none for OpenAI and Anthropic, and for Gemini `image/gif`, `image/heic`,
+  `image/heif`, `image/jpeg`, `image/png` and `image/webp`. A message carrying other media is refused by the media gate naming `input_media`.
+- `tools=[]` on a call to `GeminiAdapter` is `ChatModel`'s keyword for no tools, and is accepted.
+- The prepared payload of these three adapters is a plain dict: `request`, the SDK call's arguments, and `stream`, plus `strict_schema` on OpenAI. Gemini's
+  `contents` and `config` are dicts the SDK accepts, so `capture_rendered_prompt=True` publishes them as JSON on `ModelRequestEvent.rendered`. Equal requests
+  give equal payloads, also when a strict schema adds nulls.
+- `Resilience.stream_async` closes the generator it was given on every path, so a caller that stops reading ends the provider's stream, and it takes a
+  function returning an async generator. `declared_egress_for_llm` answers these three adapters through `ChatModel.network_egress()`.
 - `ConcurrencyGate` moved to `fairlib.conformance.model_adapters`, and `fairlib` and `fairlib.conformance` still export it.
 - **Breaking:** `consume_model_stream` makes no second call when a model's `astream` raises `NotImplementedError`: that is an ordinary
   failure, which propagates, and `ChatModel` types it as it types any raw failure. A model with no native stream yields one chunk.

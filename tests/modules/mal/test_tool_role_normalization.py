@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -21,7 +22,9 @@ from fairlib.core.message import (
     ToolCallBlock,
     ToolResultBlock,
 )
+from fairlib.core.model_events import ModelRequest
 from fairlib.core.types import ModelCapabilities
+from tests.modules.mal.adapter_access import adapter_of
 
 
 class _GuardOnlySelf:
@@ -71,24 +74,22 @@ def _history_with_tool(keyed: bool):
 def _openai_adapter():
     with (
         patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True),
-        patch("fairlib.modules.mal.openai_adapter.OpenAI") as sync_cls,
         patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI") as async_cls,
     ):
-        sync_cls.return_value = MagicMock()
         async_cls.return_value = MagicMock()
         from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
-        return OpenAIAdapter(api_key="test-key", model_name="gpt-4o")
+        return ChatModel(OpenAIAdapter(api_key="test-key", model_name="gpt-4o"))
 
 
 def test_openai_keyed_tool_message_is_refused():
     with pytest.raises(ConfigurationError, match="OpenAIAdapter refused message 3"):
-        _openai_adapter()._prepare_messages(_history_with_tool(keyed=True))
+        _openai_adapter().invoke(_history_with_tool(keyed=True))
 
 
 def test_openai_unkeyed_tool_message_is_refused_not_sent_as_system():
     with pytest.raises(ConfigurationError, match="tool_results"):
-        _openai_adapter()._prepare_messages(_history_with_tool(keyed=False))
+        _openai_adapter().invoke(_history_with_tool(keyed=False))
 
 
 # --- Anthropic -----------------------------------------------------------------
@@ -96,30 +97,30 @@ def test_openai_unkeyed_tool_message_is_refused_not_sent_as_system():
 
 def _anthropic_adapter():
     # The adapter guards its SDK import with try/except ImportError, so the
-    # Anthropic name (the patch target below) does not exist as a module
+    # AsyncAnthropic name (the patch target below) does not exist as a module
     # attribute when the optional SDK is absent - as on CI. Skip these cases
     # there, matching test_anthropic_adapter.py's module-level guard.
     pytest.importorskip("anthropic", reason="anthropic SDK not installed")
     with (
         patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
-        patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as sync_cls,
         patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic") as async_cls,
     ):
-        sync_cls.return_value = MagicMock()
         async_cls.return_value = MagicMock()
         from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
-        return AnthropicAdapter(api_key="test-key", model_name="claude-3-opus-20240229")
+        return ChatModel(
+            AnthropicAdapter(api_key="test-key", model_name="claude-3-opus-20240229")
+        )
 
 
 def test_anthropic_keyed_tool_message_is_refused():
     with pytest.raises(ConfigurationError, match="AnthropicAdapter refused message 3"):
-        _anthropic_adapter()._prepare_messages(_history_with_tool(keyed=True))
+        _anthropic_adapter().invoke(_history_with_tool(keyed=True))
 
 
 def test_anthropic_unkeyed_tool_message_is_refused_never_hoisted():
     with pytest.raises(ConfigurationError, match="tool_results"):
-        _anthropic_adapter()._prepare_messages(_history_with_tool(keyed=False))
+        _anthropic_adapter().invoke(_history_with_tool(keyed=False))
 
 
 # --- Gemini ----------------------------------------------------------------------
@@ -131,13 +132,13 @@ def _gemini_adapter():
         mock_genai.Client.return_value = MagicMock()
         from fairlib.modules.mal.gemini_adapter import GeminiAdapter
 
-        return GeminiAdapter(api_key="test-key", model_name="gemini-test")
+        return ChatModel(GeminiAdapter(api_key="test-key", model_name="gemini-test"))
 
 
 @pytest.mark.parametrize("keyed", [True, False])
 def test_gemini_tool_message_is_refused_not_sent_as_user_text(keyed):
     with pytest.raises(ConfigurationError, match="GeminiAdapter refused message 3"):
-        _gemini_adapter()._prepare_messages(_history_with_tool(keyed=keyed))
+        _gemini_adapter().invoke(_history_with_tool(keyed=keyed))
 
 
 # --- Ollama ----------------------------------------------------------------------
@@ -209,7 +210,7 @@ def _multi_tool_history():
 
 def test_anthropic_refuses_a_multi_tool_batch():
     with pytest.raises(ConfigurationError, match="tool_results"):
-        _anthropic_adapter()._prepare_messages(_multi_tool_history())
+        _anthropic_adapter().invoke(_multi_tool_history())
 
 
 def test_openai_does_not_emit_tool_call_id_on_non_tool_roles():
@@ -219,8 +220,9 @@ def test_openai_does_not_emit_tool_call_id_on_non_tool_roles():
         Message(role="system", content=(ToolResultBlock("call_x", None, "S"),)),
         Message.user("q"),
     ]
-    prepared = _openai_adapter()._prepare_messages(history)
-    assert all("tool_call_id" not in m for m in prepared)
+    adapter = adapter_of(_openai_adapter())
+    prepared = adapter.prepare(ModelRequest(tuple(history)), stream=False)
+    assert all("tool_call_id" not in m for m in prepared.payload["request"]["messages"])
 
 
 @pytest.mark.parametrize("keyed", [True, False])

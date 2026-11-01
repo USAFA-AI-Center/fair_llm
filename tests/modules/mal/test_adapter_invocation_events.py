@@ -1,9 +1,7 @@
 # <NOT_REVIEWED>
 """Every adapter emits exactly one ModelInvocationEvent per one-shot call and surfaces usage.
 
-The delegating entry points (a sync wrapper around ainvoke, an async wrapper
-around invoke, a stream that replays invoke) still count as one provider
-call, so they emit one event, not two.
+An AbstractModelAdapter is read through the ChatModel that drives it.
 """
 
 import asyncio
@@ -15,10 +13,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from fairlib.core.budget import cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.message import DoneReason, Message
+from tests.modules.mal.adapter_access import use_client
 
 _MESSAGES = [Message.user("hello")]
 
@@ -33,13 +33,10 @@ def _bus():
 # OpenAI
 
 
-def _openai_adapter():
+def _openai_adapter(failure=None):
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
-    with (
-        patch("fairlib.modules.mal.openai_adapter.OpenAI"),
-        patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI"),
-    ):
+    with patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI"):
         adapter = OpenAIAdapter(api_key="k", model_name="gpt-test")
     message = MagicMock()
     message.content = "ready."
@@ -50,11 +47,12 @@ def _openai_adapter():
     response.choices = [choice]
     response.usage = MagicMock(prompt_tokens=5, completion_tokens=2)
     response.model = "gpt-test"
-    adapter.sync_client = MagicMock()
-    adapter.sync_client.chat.completions.create = MagicMock(return_value=response)
-    adapter.async_client = MagicMock()
-    adapter.async_client.chat.completions.create = AsyncMock(return_value=response)
-    return adapter
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(
+        return_value=response, side_effect=failure
+    )
+    use_client(adapter, client)
+    return ChatModel(adapter)
 
 
 class TestOpenAI:
@@ -80,10 +78,7 @@ class TestOpenAI:
         assert seen[0].outcome is ModelInvocationOutcome.COMPLETED
 
     def test_a_transport_failure_emits_one_failed_event(self):
-        adapter = _openai_adapter()
-        adapter.sync_client.chat.completions.create = MagicMock(
-            side_effect=ConnectionError("down")
-        )
+        adapter = _openai_adapter(failure=ConnectionError("down"))
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
         with pytest.raises(DegradedResponse):
@@ -106,11 +101,10 @@ def _anthropic_adapter():
     response.usage = MagicMock(input_tokens=7, output_tokens=3)
     response.stop_reason = "max_tokens"
     response.model = "claude-test"
-    adapter.async_client = MagicMock()
-    adapter.async_client.messages.create = AsyncMock(return_value=response)
-    adapter.sync_client = MagicMock()
-    adapter.sync_client.messages.create = MagicMock(return_value=response)
-    return adapter
+    client = MagicMock()
+    client.messages.create = AsyncMock(return_value=response)
+    use_client(adapter, client)
+    return ChatModel(adapter)
 
 
 class TestAnthropic:
@@ -125,7 +119,7 @@ class TestAnthropic:
         assert len(seen) == 1
         assert seen[0].provider == "anthropic"
 
-    def test_invoke_on_the_sync_client_emits_one_event(self):
+    def test_invoke_run_to_its_end_emits_one_event(self):
         adapter = _anthropic_adapter()
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
@@ -137,7 +131,7 @@ class TestAnthropic:
 # Gemini
 
 
-def _gemini_adapter():
+def _gemini_adapter(failure=None):
     pytest.importorskip("google.genai", reason="google-genai SDK not installed")
     from google.genai import types as genai_types
 
@@ -160,9 +154,12 @@ def _gemini_adapter():
         ),
         model_version="gemini-test",
     )
-    adapter.client.models.generate_content = MagicMock(return_value=response)
-    adapter.client.aio.models.generate_content = AsyncMock(return_value=response)
-    return adapter
+    client = MagicMock()
+    client.aio.models.generate_content = AsyncMock(
+        return_value=response, side_effect=failure
+    )
+    use_client(adapter, client)
+    return ChatModel(adapter)
 
 
 class TestGemini:
@@ -178,7 +175,7 @@ class TestGemini:
         assert seen[0].provider == "gemini"
         assert seen[0].usage == reply.usage
 
-    def test_invoke_is_its_own_provider_call_and_emits_one_event(self):
+    def test_invoke_run_to_its_end_emits_one_event(self):
         adapter = _gemini_adapter()
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
@@ -190,9 +187,8 @@ class TestGemini:
     def test_a_failed_call_emits_one_failed_event(self):
         from google.genai import errors as genai_errors
 
-        adapter = _gemini_adapter()
-        adapter.client.models.generate_content = MagicMock(
-            side_effect=genai_errors.APIError(
+        adapter = _gemini_adapter(
+            failure=genai_errors.APIError(
                 503, {"error": {"message": "down", "status": "UNAVAILABLE"}}
             )
         )

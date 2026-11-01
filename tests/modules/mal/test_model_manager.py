@@ -13,6 +13,7 @@ import pytest
 from fairlib.core.config_schemas import APIKeys, ModelSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.modules.mal import model_manager as manager_module
 from fairlib.modules.mal.model_manager import ModelManager
 
@@ -170,6 +171,9 @@ def test_derived_kwargs_bind_to_production_adapter_signatures(provider):
     kwargs = manager._adapter_kwargs(config)
 
     assert {"model_name", "timeout", "options"} <= set(kwargs)
+    if issubclass(factory, AbstractModelAdapter):
+        # A row's options reach the ChatModel around an adapter, never the adapter.
+        del kwargs["options"]
     signature(factory).bind(**kwargs)
 
 
@@ -814,7 +818,7 @@ def test_every_evaluation_route_builds_with_its_options(monkeypatch):
         "hf-gemma3-12b": "HuggingFaceAdapter",
         "ollama-qwen25-14b": "OllamaAdapter",
         "ollama-llama31-8b": "OllamaAdapter",
-        "gemini-flash": "GeminiAdapter",
+        "gemini-flash": "ChatModel",
     }
 
 

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fairlib import BasicSecurityManager, CapabilityBag, ReadFileTool, ToolRegistry
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import CapabilityDeniedError, GrantKind, ToolInvocationError
 from fairlib.core.events import CapabilityDeniedEvent, ToolCallPostEvent
 from fairlib.core.interfaces.tools import AbstractTool
@@ -136,12 +137,13 @@ def offline_model(monkeypatch: pytest.MonkeyPatch):
     transport = AsyncMock()
     async_client = MagicMock()
     async_client.chat.completions.create = transport
-    monkeypatch.setattr("fairlib.modules.mal.openai_adapter.OpenAI", MagicMock())
     monkeypatch.setattr(
         "fairlib.modules.mal.openai_adapter.AsyncOpenAI",
         MagicMock(return_value=async_client),
     )
-    llm = OpenAIAdapter(api_key="unused-test-placeholder", model_name="approved-model")
+    llm = ChatModel(
+        OpenAIAdapter(api_key="unused-test-placeholder", model_name="approved-model")
+    )
     return llm, transport
 
 

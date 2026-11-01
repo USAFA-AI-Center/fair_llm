@@ -21,6 +21,7 @@ from fairlib import (
     AbstractChatModel,
     AbstractModelAdapter,
     AdapterError,
+    AddedNullsRemovedEvent,
     AgentEventBus,
     ChatModel,
     ConfigurationError,
@@ -163,10 +164,10 @@ class _Bound:
         self.model = ChatModel(adapter, capture_rendered_prompt=capture)
         self.requests: List[ModelRequestEvent] = []
         self.invocations: List[ModelInvocationEvent] = []
-        bus = AgentEventBus()
-        bus.subscribe(ModelRequestEvent, self.requests.append)
-        bus.subscribe(ModelInvocationEvent, self.invocations.append)
-        self.model.bind_event_bus(bus)
+        self.bus = AgentEventBus()
+        self.bus.subscribe(ModelRequestEvent, self.requests.append)
+        self.bus.subscribe(ModelInvocationEvent, self.invocations.append)
+        self.model.bind_event_bus(self.bus)
 
     async def stream(self) -> List[Message]:
         return [chunk async for chunk in self.model.astream(CONVERSATION)]
@@ -847,6 +848,13 @@ class TestTypedFailure:
             ),
             (
                 (ModelFinished(Message.assistant("a")), TextDelta("late")),
+                "after",
+            ),
+            (
+                (
+                    ModelFinished(Message.assistant("a")),
+                    AddedNullsRemovedEvent(provider="inline", paths=("/a",)),
+                ),
                 "after",
             ),
             ((TextDelta("a"), RenderedPrompt("late")), "RenderedPrompt"),
@@ -1663,6 +1671,111 @@ class TestValueTypes:
         schema["properties"] = schema
         with pytest.raises(ConfigurationError, match="input_schema"):
             ToolSpec("add", "Adds.", schema)
+
+
+class TestAnAdaptersOwnEvent:
+    """An adapter has no bus, so what it has to publish it yields."""
+
+    EVENT = AddedNullsRemovedEvent(provider="inline", paths=("/note",))
+
+    def _published(self, adapter: AbstractModelAdapter, *, capture: bool = False):
+        bound = _Bound(adapter, capture=capture)
+        seen: List[AddedNullsRemovedEvent] = []
+        bound.bus.subscribe(AddedNullsRemovedEvent, seen.append)
+        return bound, seen
+
+    def test_ainvoke_publishes_it_and_keeps_it_from_the_reply(self) -> None:
+        bound, seen = self._published(
+            _Yields(
+                TextDelta("x"), self.EVENT, ModelFinished(Message.assistant("x"), USAGE)
+            )
+        )
+        reply = asyncio.run(asyncio.wait_for(bound.model.ainvoke(CONVERSATION), 5))
+        assert seen == [self.EVENT]
+        assert reply.text == "x"
+        assert reply.usage == USAGE
+
+    def test_astream_publishes_it_and_gives_no_chunk_for_it(self) -> None:
+        bound, seen = self._published(
+            _Yields(
+                TextDelta("x"), self.EVENT, ModelFinished(Message.assistant("x"), USAGE)
+            )
+        )
+        chunks = asyncio.run(asyncio.wait_for(bound.stream(), 5))
+        assert seen == [self.EVENT]
+        assert [chunk.text for chunk in chunks] == ["x", ""]
+
+    def test_every_bound_bus_receives_it(self) -> None:
+        bound, seen = self._published(
+            _Yields(self.EVENT, ModelFinished(Message.assistant("x"), USAGE))
+        )
+        second: List[AddedNullsRemovedEvent] = []
+        other = AgentEventBus()
+        other.subscribe(AddedNullsRemovedEvent, second.append)
+        bound.model.bind_event_bus(other)
+        asyncio.run(asyncio.wait_for(bound.model.ainvoke(CONVERSATION), 5))
+        assert seen == [self.EVENT]
+        assert second == [self.EVENT]
+
+    def test_with_no_bus_the_call_runs_all_the_same(self) -> None:
+        model = ChatModel(
+            _Yields(self.EVENT, ModelFinished(Message.assistant("x"), USAGE))
+        )
+        assert asyncio.run(asyncio.wait_for(model.ainvoke(CONVERSATION), 5)).text == "x"
+
+    def test_it_does_not_count_as_the_first_event_for_a_rendered_prompt(self) -> None:
+        bound, seen = self._published(
+            _Yields(
+                self.EVENT,
+                RenderedPrompt("<|turn|>Hello"),
+                TextDelta("x"),
+                ModelFinished(Message.assistant("x"), USAGE),
+            ),
+            capture=True,
+        )
+        asyncio.run(asyncio.wait_for(bound.model.ainvoke(CONVERSATION), 5))
+        assert seen == [self.EVENT]
+        assert [event.rendered for event in bound.requests] == ["<|turn|>Hello"]
+
+    def test_it_does_not_publish_the_request_event_early(self) -> None:
+        order: List[str] = []
+        bound, _ = self._published(
+            _Yields(
+                self.EVENT,
+                TextDelta("x"),
+                ModelFinished(Message.assistant("x"), USAGE),
+            ),
+            capture=True,
+        )
+        bus = AgentEventBus()
+        bus.subscribe(AddedNullsRemovedEvent, lambda _: order.append("own"))
+        bus.subscribe(ModelRequestEvent, lambda _: order.append("request"))
+        bound.model.bind_event_bus(bus)
+        asyncio.run(asyncio.wait_for(bound.model.ainvoke(CONVERSATION), 5))
+        assert order == ["own", "request"]
+        assert len(bound.requests) == 1
+
+    def test_a_scripted_stream_may_hold_one(self) -> None:
+        bound, seen = self._published(
+            ScriptedAdapter(
+                [(self.EVENT, TextDelta("x"), ModelFinished(Message.assistant("x")))]
+            )
+        )
+        assert (
+            asyncio.run(asyncio.wait_for(bound.model.ainvoke(CONVERSATION), 5)).text
+            == "x"
+        )
+        assert seen == [self.EVENT]
+
+    def test_one_after_the_finish_is_refused_and_not_published(self) -> None:
+        bound, seen = self._published(
+            ScriptedAdapter(
+                [(TextDelta("x"), ModelFinished(Message.assistant("x")), self.EVENT)]
+            )
+        )
+        with pytest.raises(AdapterError, match="came after the ModelFinished"):
+            asyncio.run(asyncio.wait_for(bound.model.ainvoke(CONVERSATION), 5))
+        assert seen == []
 
 
 class TestScriptedAdapter:

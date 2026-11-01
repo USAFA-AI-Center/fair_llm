@@ -14,6 +14,7 @@ string rides along.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Dict, Mapping, Optional
 
 from fairlib.core.limits import (
@@ -32,6 +33,7 @@ __all__ = [
     "OLLAMA_DONE_REASONS",
     "OPENAI_FINISH_REASONS",
     "build_usage",
+    "finished_usage",
     "stream_partial_usage",
     "usage_from_anthropic_response",
     "usage_from_gemini_response",
@@ -124,6 +126,20 @@ def build_usage(
         done_reason=done_reason,
         raw_done_reason=raw_done,
     )
+
+
+def finished_usage(usage: Optional[Usage]) -> Usage:
+    """The Usage a finished reply states: a reason the provider left absent reads as OTHER.
+
+    A mapper keeps an absent reason absent, since a mid-stream usage has none. A
+    reply that has finished ended somehow, so its Usage always names a reason, and
+    its raw reason stays None.
+    """
+    if usage is None:
+        return Usage(done_reason=DoneReason.OTHER)
+    if usage.done_reason is not None:
+        return usage
+    return replace(usage, done_reason=DoneReason.OTHER)
 
 
 def _attr(obj: object, name: str) -> object:

@@ -18,6 +18,7 @@ import pytest
 pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 
 from fairlib.core.budget import cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.message import (
     DoneReason,
@@ -25,6 +26,7 @@ from fairlib.core.message import (
     Message,
     TextBlock,
 )
+from fairlib.core.model_events import ModelRequest
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
@@ -39,26 +41,34 @@ def _thinking_block() -> MagicMock:
     return MagicMock(type="thinking", thinking="")
 
 
-def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229", **kwargs):
-    """Construct an AnthropicAdapter with mocked clients."""
+def _make_adapter(
+    api_key="test-key", model_name="claude-3-opus-20240229", options=None, **kwargs
+):
+    """A ChatModel over an AnthropicAdapter whose async client is mocked."""
     with (
         patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
-        patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as mock_sync_cls,
         patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic") as mock_async_cls,
     ):
-        mock_sync_client = MagicMock()
         mock_async_client = MagicMock()
-        mock_sync_cls.return_value = mock_sync_client
         mock_async_cls.return_value = mock_async_client
 
         from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
         adapter = AnthropicAdapter(api_key=api_key, model_name=model_name, **kwargs)
 
-        return adapter, {
-            "sync_client": mock_sync_client,
+        return ChatModel(adapter, options=options), {
+            "adapter": adapter,
             "async_client": mock_async_client,
         }
+
+
+def _prepared(mocks, messages, **request):
+    """The system prompt and message list prepare gives for messages."""
+    prepared = mocks["adapter"].prepare(
+        ModelRequest(tuple(messages), **request), stream=False
+    )
+    arguments = prepared.payload["request"]
+    return arguments["system"], arguments["messages"]
 
 
 # TestConstructor
@@ -75,7 +85,6 @@ class TestConstructor:
     def test_missing_api_key_raises(self):
         with (
             patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
-            patch("fairlib.modules.mal.anthropic_adapter.Anthropic"),
             patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"),
             patch.dict("os.environ", {}, clear=True),
         ):
@@ -88,22 +97,20 @@ class TestConstructor:
         with (
             patch.dict("os.environ", {"ANTHROPIC_API_KEY": "env-key"}, clear=False),
             patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
-            patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as mock_sync,
-            patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"),
+            patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic") as mock_async,
         ):
             from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
             AnthropicAdapter()
-            assert mock_sync.call_args.kwargs["api_key"] == "env-key"
+            assert mock_async.call_args.kwargs["api_key"] == "env-key"
 
     def test_model_name_stored(self):
-        adapter, _ = _make_adapter(model_name="claude-3-haiku-20240307")
-        assert adapter.model_name == "claude-3-haiku-20240307"
+        _, mocks = _make_adapter(model_name="claude-3-haiku-20240307")
+        assert mocks["adapter"].model_name == "claude-3-haiku-20240307"
 
     def test_default_model_is_current_opus(self):
         with (
             patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
-            patch("fairlib.modules.mal.anthropic_adapter.Anthropic"),
             patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"),
         ):
             from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
@@ -116,50 +123,51 @@ class TestConstructor:
 
 class TestPrepareMessages:
     def test_extracts_system_prompt(self):
-        adapter, _ = _make_adapter()
+        _, mocks = _make_adapter()
         msgs = [
             Message.system("Be concise."),
             Message.user("Hello"),
         ]
-        system_prompt, anthropic_msgs = adapter._prepare_messages(msgs)
+        system_prompt, anthropic_msgs = _prepared(mocks, msgs)
         assert system_prompt == "Be concise."
         assert len(anthropic_msgs) == 1
         assert anthropic_msgs[0] == {"role": "user", "content": "Hello"}
 
     def test_no_system_prompt(self):
-        adapter, _ = _make_adapter()
+        _, mocks = _make_adapter()
         msgs = [Message.user("Hello")]
-        system_prompt, anthropic_msgs = adapter._prepare_messages(msgs)
+        system_prompt, anthropic_msgs = _prepared(mocks, msgs)
         assert system_prompt == ""
         assert len(anthropic_msgs) == 1
 
     def test_multiple_messages(self):
-        adapter, _ = _make_adapter()
+        _, mocks = _make_adapter()
         msgs = [
             Message.system("System"),
             Message.user("Q1"),
             Message.assistant("A1"),
             Message.user("Q2"),
         ]
-        system_prompt, anthropic_msgs = adapter._prepare_messages(msgs)
+        system_prompt, anthropic_msgs = _prepared(mocks, msgs)
         assert system_prompt == "System"
         assert len(anthropic_msgs) == 3
         assert [m["role"] for m in anthropic_msgs] == ["user", "assistant", "user"]
 
     def test_empty_messages(self):
-        adapter, _ = _make_adapter()
-        system_prompt, anthropic_msgs = adapter._prepare_messages([])
+        _, mocks = _make_adapter()
+        system_prompt, anthropic_msgs = _prepared(mocks, [])
         assert system_prompt == ""
         assert anthropic_msgs == []
 
     def test_anthropic_carries_a_leading_system_run(self):
-        adapter, _ = _make_adapter()
-        system_prompt, anthropic_msgs = adapter._prepare_messages(
+        _, mocks = _make_adapter()
+        system_prompt, anthropic_msgs = _prepared(
+            mocks,
             [
                 Message.system("Sys-A"),
                 Message.system("Sys-B"),
                 Message.user("U"),
-            ]
+            ],
         )
         assert system_prompt == "Sys-A\n\nSys-B"
         assert anthropic_msgs == [{"role": "user", "content": "U"}]
@@ -186,7 +194,7 @@ class TestPrepareMessages:
 
         adapter, _ = _make_adapter()
         with pytest.raises(ConfigurationError, match="tool_results"):
-            adapter._prepare_messages(
+            adapter.invoke(
                 [
                     Message.user("q"),
                     Message.tool_result(tool_call_id, "r"),
@@ -296,48 +304,47 @@ class TestAInvoke:
 
     def test_ainvoke_on_api_error(self):
         adapter, mocks = _make_adapter()
-        # Simulate a generic exception (anthropic.APIError requires complex setup)
         mocks["async_client"].messages.create = AsyncMock(
             side_effect=Exception("API error")
         )
 
-        # The adapter catches anthropic.APIError specifically, but generic Exception
-        # will propagate - test that the adapter doesn't crash silently
-        with pytest.raises(Exception):
+        with pytest.raises(DegradedResponse) as caught:
             asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert caught.value.provider == "anthropic"
 
 
 # TestInvoke
 
 
 class TestInvoke:
-    def test_invoke_calls_the_sync_client(self):
-        """invoke() calls the provider through the sync client, never an event loop."""
+    def test_invoke_runs_the_async_client_to_its_end(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
         mock_response.content = [_text_block("sync reply")]
         mock_response.usage = MagicMock(input_tokens=4, output_tokens=2)
         mock_response.stop_reason = "end_turn"
-        mocks["sync_client"].messages.create = MagicMock(return_value=mock_response)
-        mocks["async_client"].messages.create = AsyncMock()
+        mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
         result = adapter.invoke([Message.user("hi")])
         assert result.text == "sync reply"
-        assert mocks["sync_client"].messages.create.call_count == 1
-        assert not mocks["async_client"].messages.create.called
+        assert mocks["async_client"].messages.create.call_count == 1
 
-    def test_stream_calls_the_sync_client_and_ends_with_the_usage(self):
+    def test_stream_runs_the_async_client_and_ends_with_the_usage(self):
         adapter, mocks = _make_adapter()
+
+        async def text_stream():
+            yield "sync "
+            yield "stream"
+
         stream_cm = MagicMock()
         stream_obj = MagicMock()
-        stream_obj.text_stream = iter(["sync ", "stream"])
-        stream_obj.get_final_message = MagicMock(return_value=_final_message())
-        stream_cm.__enter__ = MagicMock(return_value=stream_obj)
-        stream_cm.__exit__ = MagicMock(return_value=False)
-        mocks["sync_client"].messages.stream = MagicMock(return_value=stream_cm)
+        stream_obj.text_stream = text_stream()
+        stream_obj.get_final_message = AsyncMock(return_value=_final_message())
+        stream_cm.__aenter__ = AsyncMock(return_value=stream_obj)
+        stream_cm.__aexit__ = AsyncMock(return_value=False)
+        mocks["async_client"].messages.stream = MagicMock(return_value=stream_cm)
         chunks = list(adapter.stream([Message.user("hi")]))
         assert [c.text for c in chunks] == ["sync ", "stream", ""]
         assert chunks[-1].usage.completion_tokens == 3
-        assert not mocks["async_client"].messages.stream.called
 
 
 # TestAStream
@@ -355,7 +362,7 @@ class TestAStream:
         mock_stream_obj = MagicMock()
         mock_stream_obj.text_stream = mock_text_stream()
 
-        # The astream method uses: async with self.async_client.messages.stream(...) as stream
+        # The stream path uses: async with client.messages.stream(...) as stream
         mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_obj)
         mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
         mock_stream_obj.get_final_message = AsyncMock(return_value=_final_message())
@@ -442,11 +449,14 @@ class TestGetModelCapabilities:
         assert caps.max_context_window == 200000
 
 
-def test_sdk_request_kwargs_routes_temperature_to_extra_body():
+def test_prepare_routes_temperature_to_extra_body():
     """anthropic SDK 1.x rejects temperature= as a typed kwarg."""
-    from fairlib.modules.mal.anthropic_adapter import _sdk_request_kwargs
-
-    out = _sdk_request_kwargs({"temperature": 0.3, "top_p": 0.9})
+    _, mocks = _make_adapter()
+    prepared = mocks["adapter"].prepare(
+        ModelRequest((Message.user("hi"),), options={"temperature": 0.3, "top_p": 0.9}),
+        stream=False,
+    )
+    out = prepared.payload["request"]
     assert "temperature" not in out
     assert "top_p" not in out
     assert out["extra_body"] == {"temperature": 0.3, "top_p": 0.9}
@@ -457,7 +467,7 @@ def test_invoke_temperature_reaches_api_via_extra_body():
     import json
 
     import httpx2
-    from anthropic import Anthropic, AsyncAnthropic
+    from anthropic import AsyncAnthropic
 
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
@@ -479,9 +489,6 @@ def test_invoke_temperature_reaches_api_via_extra_body():
         )
 
     transport = httpx2.MockTransport(handler)
-    sync_client = Anthropic(
-        api_key="sk-test", http_client=httpx2.Client(transport=transport)
-    )
     async_client = AsyncAnthropic(
         api_key="sk-test", http_client=httpx2.AsyncClient(transport=transport)
     )
@@ -489,22 +496,16 @@ def test_invoke_temperature_reaches_api_via_extra_body():
     with (
         patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
         patch(
-            "fairlib.modules.mal.anthropic_adapter.Anthropic", return_value=sync_client
-        ),
-        patch(
             "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic",
             return_value=async_client,
         ),
     ):
         adapter = AnthropicAdapter(api_key="sk-test")
-        # Replace clients with MockTransport-backed ones (ctors already ran).
-        adapter.sync_client = sync_client
-        adapter.async_client = async_client
-        reply = adapter.invoke([Message.user("hi")], temperature=0.3)
-        assert reply.text == "ok"
-        assert seen.pop("body")["temperature"] == 0.3
-
-        reply = asyncio.run(adapter.ainvoke([Message.user("hi")], temperature=0.3))
+        reply = asyncio.run(
+            asyncio.wait_for(
+                ChatModel(adapter).ainvoke([Message.user("hi")], temperature=0.3), 5
+            )
+        )
 
     assert reply.text == "ok"
     assert seen["body"]["temperature"] == 0.3
@@ -535,8 +536,8 @@ def test_images_are_refused_on_the_typed_channel():
     from fairlib.core.errors import ConfigurationError
 
     adapter, _ = _make_adapter()
-    with pytest.raises(ConfigurationError, match="vision"):
-        adapter._prepare_messages(
+    with pytest.raises(ConfigurationError, match="input_media"):
+        adapter.invoke(
             [
                 Message(
                     role="user",
@@ -551,7 +552,7 @@ def test_stop_reaches_the_api_as_stop_sequences():
     import json
 
     import httpx2
-    from anthropic import Anthropic, AsyncAnthropic
+    from anthropic import AsyncAnthropic
 
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
@@ -573,9 +574,6 @@ def test_stop_reaches_the_api_as_stop_sequences():
         )
 
     transport = httpx2.MockTransport(handler)
-    sync_client = Anthropic(
-        api_key="sk-test", http_client=httpx2.Client(transport=transport)
-    )
     async_client = AsyncAnthropic(
         api_key="sk-test", http_client=httpx2.AsyncClient(transport=transport)
     )
@@ -583,17 +581,16 @@ def test_stop_reaches_the_api_as_stop_sequences():
     with (
         patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
         patch(
-            "fairlib.modules.mal.anthropic_adapter.Anthropic", return_value=sync_client
-        ),
-        patch(
             "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic",
             return_value=async_client,
         ),
     ):
         adapter = AnthropicAdapter(api_key="sk-test")
-        adapter.sync_client = sync_client
-        adapter.async_client = async_client
-        asyncio.run(adapter.ainvoke([Message.user("hi")], stop=["STOP"]))
+        asyncio.run(
+            asyncio.wait_for(
+                ChatModel(adapter).ainvoke([Message.user("hi")], stop=["STOP"]), 5
+            )
+        )
 
     assert seen["body"]["stop_sequences"] == ["STOP"]
     assert "stop" not in seen["body"]
@@ -616,7 +613,7 @@ def _anthropic_request_body(**kwargs):
     import json
 
     import httpx2
-    from anthropic import Anthropic, AsyncAnthropic
+    from anthropic import AsyncAnthropic
 
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
@@ -638,26 +635,22 @@ def _anthropic_request_body(**kwargs):
         )
 
     transport = httpx2.MockTransport(handler)
-    sync_client = Anthropic(
-        api_key="sk-test", http_client=httpx2.Client(transport=transport)
-    )
     async_client = AsyncAnthropic(
         api_key="sk-test", http_client=httpx2.AsyncClient(transport=transport)
     )
     with (
         patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
         patch(
-            "fairlib.modules.mal.anthropic_adapter.Anthropic", return_value=sync_client
-        ),
-        patch(
             "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic",
             return_value=async_client,
         ),
     ):
         adapter = AnthropicAdapter(api_key="sk-test")
-        adapter.sync_client = sync_client
-        adapter.async_client = async_client
-        asyncio.run(adapter.ainvoke([Message.user("hi")], **kwargs))
+        asyncio.run(
+            asyncio.wait_for(
+                ChatModel(adapter).ainvoke([Message.user("hi")], **kwargs), 5
+            )
+        )
     return seen["body"]
 
 
@@ -729,21 +722,10 @@ def _snapshot():
     return snapshot
 
 
-def _failing_stream(sync: bool, stall: bool = False):
+def _failing_stream(stall: bool = False):
     """A stream object whose text stream gives one delta and then fails or stalls."""
     stream_obj = MagicMock()
     stream_obj.current_message_snapshot = _snapshot()
-    if sync:
-
-        def text_stream():
-            yield "Hel"
-            raise _connection_error()
-
-        stream_obj.text_stream = text_stream()
-        stream_cm = MagicMock()
-        stream_cm.__enter__ = MagicMock(return_value=stream_obj)
-        stream_cm.__exit__ = MagicMock(return_value=False)
-        return stream_cm
 
     async def atext_stream():
         yield "Hel"
@@ -786,9 +768,7 @@ def _consumed_stream(adapter):
 
 def test_a_sync_stream_yields_the_snapshot_usage_before_failing():
     adapter, mocks = _make_adapter()
-    mocks["sync_client"].messages.stream = MagicMock(
-        return_value=_failing_stream(sync=True)
-    )
+    mocks["async_client"].messages.stream = MagicMock(return_value=_failing_stream())
     chunks = []
     with pytest.raises(DegradedResponse):
         for chunk in adapter.stream([Message.user("hi")]):
@@ -801,7 +781,7 @@ def test_a_sync_stream_yields_the_snapshot_usage_before_failing():
 
 def test_an_async_stream_that_fails_after_its_usage_is_charged_it_once():
     adapter, mocks = _make_adapter()
-    mocks["async_client"].messages.stream.return_value = _failing_stream(sync=False)
+    mocks["async_client"].messages.stream.return_value = _failing_stream()
     budget, ends, _ = _consumed_stream(adapter)
     assert budget.session_spent_usd == pytest.approx(0.009)
     assert budget.reserved_usd == 0.0
@@ -843,9 +823,7 @@ def test_a_stream_that_fails_before_its_first_delta_yields_no_usage():
 
 def test_an_async_stream_stalled_past_the_chunk_deadline_is_charged_its_usage():
     adapter, mocks = _make_adapter(timeout=0.2)
-    mocks["async_client"].messages.stream.return_value = _failing_stream(
-        sync=False, stall=True
-    )
+    mocks["async_client"].messages.stream.return_value = _failing_stream(stall=True)
     budget, ends, failure = _consumed_stream(adapter)
     assert failure.kind is DegradedResponse.Kind.TIMEOUT
     assert budget.session_spent_usd == pytest.approx(0.009)

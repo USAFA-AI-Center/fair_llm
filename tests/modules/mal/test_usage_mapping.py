@@ -10,6 +10,8 @@ from fairlib.core.message import DoneReason, Usage
 from fairlib.modules.mal.usage_mapping import (
     GEMINI_FINISH_REASONS,
     build_usage,
+    finished_usage,
+    stream_partial_usage,
     usage_from_anthropic_response,
     usage_from_gemini_response,
     usage_from_local_counts,
@@ -269,6 +271,25 @@ class TestHostileShapes:
 
         body = {"choices": [{"finish_reason": LyingStr("length")}]}
         assert usage_from_openai_json(body).done_reason is DoneReason.LENGTH
+
+
+class TestFinishedUsage:
+    def test_absent_usage_states_other(self):
+        assert finished_usage(None) == Usage(done_reason=DoneReason.OTHER)
+
+    def test_a_usage_with_no_reason_keeps_its_counts_and_states_other(self):
+        usage = finished_usage(Usage(prompt_tokens=3, model="m"))
+        assert usage == Usage(prompt_tokens=3, model="m", done_reason=DoneReason.OTHER)
+        assert usage.raw_done_reason is None
+
+    def test_a_stated_reason_is_kept(self):
+        stated = Usage(done_reason=DoneReason.LENGTH, raw_done_reason="length")
+        assert finished_usage(stated) is stated
+
+    def test_a_finished_usage_is_no_partial(self):
+        assert (
+            stream_partial_usage(finished_usage(Usage(prompt_tokens=3)), None) is None
+        )
 
 
 class TestBuildUsage:

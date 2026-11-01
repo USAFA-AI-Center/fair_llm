@@ -187,6 +187,7 @@ The following code assembles and runs a simple agent that can use a calculator. 
 import asyncio
 from fairlib import (
     settings,
+    ChatModel,
     OpenAIAdapter,
     ToolRegistry,
     SafeCalculatorTool,
@@ -201,9 +202,11 @@ async def main():
     print("Initializing a single agent...")
 
     # 1. The "Brain": Initialize the LLM adapter from the settings file
-    llm = OpenAIAdapter(
-        api_key=settings.api_keys.openai_api_key,
-        model_name=settings.models["openai_gpt4"].model_name,
+    llm = ChatModel(
+        OpenAIAdapter(
+            api_key=settings.api_keys.openai_api_key,
+            model_name=settings.models["openai_gpt4"].model_name,
+        )
     )
 
     # 2. The "Toolbelt": Create a registry and add tools

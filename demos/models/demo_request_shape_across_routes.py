@@ -61,6 +61,7 @@ from typing import Dict, List, Tuple
 from fairlib import (
     AbstractChatModel,
     AgentEventBus,
+    ChatModel,
     ChatTemplateFallbackEvent,
     ChatTemplateFallbackReason,
     FairlibError,
@@ -114,8 +115,9 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
         ("ollama", ollama),
     ]
     if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
-        gemini = GeminiAdapter(
-            model_name=GEMINI_MODEL, timeout=60, options={"temperature": 0.0}
+        gemini = ChatModel(
+            GeminiAdapter(model_name=GEMINI_MODEL, timeout=60),
+            options={"temperature": 0.0},
         )
         routes.append(("gemini", gemini))
     else:
@@ -156,7 +158,7 @@ async def run_route(name: str, llm: AbstractChatModel) -> List[ModelRequestEvent
     batches: List[ToolBatchScheduledEvent] = []
     agent.events.subscribe(ModelRequestEvent, requests.append)
     agent.events.subscribe(ToolBatchScheduledEvent, batches.append)
-    print(f"\n=== {name} ({type(llm).__name__}) ===")
+    print(f"\n=== {name} ({llm.describe_config().adapter}) ===")
     started = time.perf_counter()
     try:
         answer = await agent.arun(QUESTION)

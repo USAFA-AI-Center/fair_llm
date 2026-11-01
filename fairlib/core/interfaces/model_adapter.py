@@ -41,13 +41,13 @@ class AbstractModelAdapter(abc.ABC):
     def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
         """Make the one transport call for payload, and yield what it gives.
 
-        Written as an async generator. It yields an optional RenderedPrompt first, only
-        when the prepared request asked for capture, then any deltas, then one
-        ModelFinished, whose text, if any, equals the joined TextDelta pieces, and whose
-        Usage states its done reason, DoneReason.LENGTH when the reply was cut at the
-        output limit. With no native stream it yields one TextDelta and the finish. A
-        UsageDelta holds the running total, never decreases and comes only on a change.
-        It does not retry. A failure raises as the class states.
+        Written as an async generator. It yields an optional RenderedPrompt first, under
+        capture only, then any deltas, then one ModelFinished, whose text, if any, equals
+        the joined TextDelta pieces and whose Usage states its done reason,
+        DoneReason.LENGTH when cut at the output limit. With no native stream: one TextDelta
+        and the finish. A UsageDelta holds the running total, never decreases and comes
+        only on a change. Having no bus, it yields any FairlibEvent to publish, before the
+        finish. It does not retry. A failure raises as the class states.
         """
         ...
 

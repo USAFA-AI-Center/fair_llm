@@ -20,6 +20,7 @@ import pytest
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
+from fairlib.core.model_events import ModelRequest
 from tests.modules.mal.test_stop_option_per_adapter import _ADAPTERS
 
 _MESSAGES = [Message.user("hi")]
@@ -58,41 +59,53 @@ def _openai_reply():
     )
 
 
-def _openai():
-    adapter, sent = _ADAPTERS["openai"]()
-    create = adapter.async_client.chat.completions.create
-    create.side_effect = AsyncMock(return_value=_openai_reply())
-    return adapter, sent, lambda: create.call_args.kwargs["response_format"]
+def _openai(reply=None):
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+
+    adapter, mocks = _make_adapter()
+    create = mocks["async_client"].chat.completions.create
+    create.side_effect = AsyncMock(return_value=reply or _openai_reply())
+    return (
+        adapter,
+        lambda: bool(create.called),
+        lambda: create.call_args.kwargs["response_format"],
+    )
 
 
 def _anthropic():
-    adapter, sent = _ADAPTERS["anthropic"]()
+    from tests.modules.mal.test_anthropic_adapter import _make_adapter
+
+    adapter, mocks = _make_adapter()
     response = SimpleNamespace(
         content=[SimpleNamespace(type="text", text="{}")],
         stop_reason="end_turn",
         usage=SimpleNamespace(input_tokens=1, output_tokens=1),
         model="m",
     )
-    create = adapter.async_client.messages.create
+    create = mocks["async_client"].messages.create
     create.side_effect = AsyncMock(return_value=response)
-    return adapter, sent, lambda: create.call_args.kwargs["output_config"]
+    return (
+        adapter,
+        lambda: bool(create.called),
+        lambda: create.call_args.kwargs["output_config"],
+    )
 
 
 def _gemini():
-    from tests.modules.mal.test_gemini_adapter import _response
+    from tests.modules.mal.test_gemini_adapter import _make_adapter, _response
 
-    adapter, sent = _ADAPTERS["gemini"]()
-    generate = adapter.client.aio.models.generate_content
+    adapter, client, _ = _make_adapter()
+    generate = client.aio.models.generate_content
     generate.side_effect = AsyncMock(return_value=_response())
 
     def wire():
         config = generate.call_args.kwargs["config"]
         return {
-            "response_json_schema": config.response_json_schema,
-            "response_mime_type": config.response_mime_type,
+            "response_json_schema": config["response_json_schema"],
+            "response_mime_type": config["response_mime_type"],
         }
 
-    return adapter, sent, wire
+    return adapter, lambda: bool(generate.called), wire
 
 
 def _ollama():
@@ -297,12 +310,9 @@ def test_a_load_balancer_that_does_not_declare_it_refuses_the_call():
 
 
 def test_openai_removes_the_null_it_added_from_the_reply():
-    adapter, _, _ = _openai()
     reply = _openai_reply()
     reply.choices[0].message.content = '{"answer": "a", "count": null}'
-    adapter.async_client.chat.completions.create.side_effect = AsyncMock(
-        return_value=reply
-    )
+    adapter, _, _ = _openai(reply)
     schema = {**_SCHEMA, "required": ["answer"]}
     message = asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=schema))
     assert json.loads(message.text) == {"answer": "a"}
@@ -398,3 +408,16 @@ def test_the_huggingface_grammar_takes_only_replies_the_schema_takes():
     assert accepts('{"answer": "a", "count": 3}')
     assert not accepts('{"answer": "a", "count": 3, "extra": 1}')
     assert not accepts('{"answer": "a"}')
+
+
+def test_two_prepares_of_a_schema_that_adds_nulls_give_equal_payloads():
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+
+    _, mocks = _make_adapter()
+    request = ModelRequest(
+        tuple(_MESSAGES), response_schema={**_SCHEMA, "required": ["answer"]}
+    )
+    first = mocks["adapter"].prepare(request, stream=False).payload
+    second = mocks["adapter"].prepare(request, stream=False).payload
+    assert first["strict_schema"].adds_nulls
+    assert first == second

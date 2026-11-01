@@ -2,6 +2,7 @@
 """Tests for the MAL resilience layer (wall-clock timeout helpers)."""
 
 import asyncio
+import logging
 import math
 import time
 
@@ -9,7 +10,7 @@ import pytest
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
-from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.resilience import Resilience, log_breaker_change, retyped
 
 
 def _ignore(event):
@@ -264,3 +265,77 @@ class _Nameless(metaclass=_NamelessMeta):
 def test_an_uncallable_emit_whose_type_name_raises_is_refused_typed():
     with pytest.raises(ConfigurationError, match="requires emit"):
         Resilience(provider="p", emit=_Nameless())
+
+
+@pytest.mark.parametrize("timeout", [None, 1.0])
+def test_a_caller_that_stops_reading_ends_the_guarded_generator(timeout):
+    """The provider's stream ends with its reader, not when it is collected."""
+    closed = []
+
+    async def provider_stream():
+        try:
+            yield "first"
+            yield "second"
+        finally:
+            closed.append(True)
+
+    async def run():
+        guard = Resilience(provider="p", timeout=timeout, emit=_ignore)
+        reader = guard.stream_async(provider_stream)
+        assert await asyncio.wait_for(reader.__anext__(), 5) == "first"
+        await asyncio.wait_for(reader.aclose(), 5)
+        # Read before the loop runs anything else, since the loop itself closes a
+        # dropped generator soon after and again as it shuts down.
+        assert closed == [True]
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
+def test_a_guard_with_no_bus_states_a_breaker_change_in_the_log(
+    breaker_settings, caplog
+):
+    breaker_settings(enabled=True, failure_threshold=1)
+    guard = Resilience(provider="p", emit=log_breaker_change)
+    caplog.set_level(logging.INFO, logger=log_breaker_change.__module__)
+    guard._breaker_registry.get("p").record_failure("p")
+    assert any(
+        "BreakerStateChangeEvent" in record.getMessage()
+        and "'p'" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_a_retyped_failure_keeps_all_but_its_kind():
+    failure = DegradedResponse.for_kind(
+        DegradedResponse.Kind.BAD_REQUEST,
+        "p call degraded (bad_request): worded",
+        provider="p",
+        raw_output="worded",
+        retry_after=3.0,
+        status_code=400,
+    )
+    again = retyped(failure, DegradedResponse.Kind.AUTH)
+    assert again.kind is DegradedResponse.Kind.AUTH
+    assert again.retryable is False
+    assert (again.provider, again.raw_output, again.retry_after, again.status_code) == (
+        "p",
+        "worded",
+        3.0,
+        400,
+    )
+    assert "worded" in str(again)
+
+
+@pytest.mark.parametrize("provider", ["p", None])
+@pytest.mark.parametrize("raw_output", ["", None])
+def test_a_retyped_failure_with_no_text_never_writes_none(provider, raw_output):
+    failure = DegradedResponse.for_kind(
+        DegradedResponse.Kind.BAD_REQUEST,
+        "the classified message",
+        provider=provider,
+        raw_output=raw_output,
+    )
+    again = retyped(failure, DegradedResponse.Kind.AUTH)
+    assert "None" not in str(again)
+    assert "the classified message" in str(again)
+    assert "auth" in str(again)

@@ -523,23 +523,11 @@ def test_huggingface_bind_event_bus_stores_the_bus_without_a_breaker():
 
 def test_no_adapter_overrides_bind_or_unbind():
     from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
-    from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
-    classes = [
-        OpenAIAdapter,
-        AnthropicAdapter,
-        OllamaAdapter,
-        HuggingFaceAdapter,
-        LoadBalancerAdapter,
-    ]
-    if pytest.importorskip("google.genai", reason="google-genai SDK not installed"):
-        from fairlib.modules.mal.gemini_adapter import GeminiAdapter
-
-        classes.append(GeminiAdapter)
+    classes = [OllamaAdapter, HuggingFaceAdapter, LoadBalancerAdapter]
     for cls in classes:
         assert cls.bind_event_bus is AbstractChatModel.bind_event_bus
         assert cls.unbind_event_bus is AbstractChatModel.unbind_event_bus
@@ -697,3 +685,40 @@ def test_resilience_requires_an_emit_target():
         Resilience(provider="p")  # type: ignore[call-arg]
     with pytest.raises(ConfigurationError, match="requires emit"):
         Resilience(provider="p", emit=None)  # type: ignore[arg-type]
+
+
+_BUS_LESS_ADAPTERS = [
+    pytest.param("openai", id="openai"),
+    pytest.param("anthropic", id="anthropic"),
+    pytest.param("gemini", id="gemini"),
+]
+
+
+@pytest.mark.parametrize("provider", _BUS_LESS_ADAPTERS)
+def test_a_model_adapter_trips_its_breaker_and_states_it_in_the_log(
+    provider, breaker_settings, caplog
+):
+    """generate runs under the guard, so the failure counts and the change is logged."""
+    import asyncio
+    import importlib
+    import logging
+
+    from fairlib.conformance.model_adapters import ModelScenario
+    from fairlib.core.chat_model import ChatModel
+    from fairlib.core.errors import DegradedResponse
+    from fairlib.core.message import Message
+    from fairlib.modules.mal.resilience import log_breaker_change
+
+    module = importlib.import_module(
+        f"tests.modules.mal.conformance.test_{provider}_conformance"
+    )
+    breaker_settings(enabled=True, failure_threshold=1)
+    caplog.set_level(logging.INFO, logger=log_breaker_change.__module__)
+    model = ChatModel(module._make(ModelScenario.TRANSIENT_FAILURE))
+    with pytest.raises(DegradedResponse) as first:
+        asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")]), 5))
+    assert first.value.kind is not DegradedResponse.Kind.CIRCUIT_OPEN
+    assert any("BreakerStateChangeEvent" in r.getMessage() for r in caplog.records)
+    with pytest.raises(DegradedResponse) as second:
+        asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")]), 5))
+    assert second.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN

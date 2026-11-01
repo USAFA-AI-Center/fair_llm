@@ -83,6 +83,7 @@ from fairlib.core.errors import (
     DegradedResponse,
     FairlibError,
 )
+from fairlib.core.events import FairlibEvent
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.limits import (
     bounded,
@@ -1381,7 +1382,10 @@ def _went_down(
 async def _rendered_prompt_only_under_capture(
     case: ModelAdapterCase, adapter: AbstractModelAdapter
 ) -> ConformanceFinding:
-    """No RenderedPrompt with capture off, and with capture on none, or one, first."""
+    """No RenderedPrompt with capture off, and with capture on none, or one, first.
+
+    A FairlibEvent is for ChatModel to publish and is no first event.
+    """
     check = "rendered_prompt_only_under_capture"
     off: List[object] = []
     failure = await _generate(case, adapter, ModelRequest(_ASK), off, stream=False)
@@ -1397,7 +1401,9 @@ async def _rendered_prompt_only_under_capture(
         return failed(check, f"the call raised {await failure_text(case, failure)}")
     places = [
         place
-        for place, event in enumerate(events)
+        for place, event in enumerate(
+            event for event in events if not exact_isinstance(event, FairlibEvent)
+        )
         if exact_isinstance(event, RenderedPrompt)
     ]
     if places not in ([], [0]):

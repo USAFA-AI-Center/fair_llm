@@ -226,12 +226,15 @@ class PreparedSchema:
     schema is the JSON Schema the provider receives. A key of a nullable
     field OpenAI strict mode added is removed from the reply when the model
     wrote null for it (without_added_nulls); the dialects that send the
-    schema as given hold none.
+    schema as given hold none. The nulls are keyed by node identity and follow
+    from schema and dialect, so two equal schemas in one dialect compare equal.
     """
 
     schema: Dict[str, Any]
     dialect: str
-    _added_nulls: Mapping[int, frozenset[str]] = field(default_factory=dict, repr=False)
+    _added_nulls: Mapping[int, frozenset[str]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     @property
     def adds_nulls(self) -> bool:

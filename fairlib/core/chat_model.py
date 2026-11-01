@@ -51,6 +51,7 @@ from fairlib.core.errors import (
     DegradedResponse,
     FairlibError,
 )
+from fairlib.core.events import FairlibEvent
 from fairlib.core.generation_options import canonical_option_names
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
@@ -240,6 +241,9 @@ class ChatModel(AbstractChatModel):
     capture_rendered_prompt, off by default, makes ModelRequestEvent.rendered carry
     the text the adapter renders, or else its prepared payload as JSON text, so
     capture works on every adapter, remote included.
+
+    An adapter has no bus: a FairlibEvent its generate yields is published on every
+    bound bus and reaches no caller.
 
     A raw exception out of generate becomes a provider-tagged DegradedResponse and
     one out of prepare a provider-tagged AdapterError; a FairlibError passes as
@@ -501,6 +505,8 @@ class ChatModel(AbstractChatModel):
         It publishes the request event once, at the first event or when generate
         ends without one, and closes the adapter's iterator on every path. The
         event's digest is of messages, the caller's, so it equals the invocation's.
+        A FairlibEvent the adapter yields goes to the bound buses as it comes, and it
+        is no first event, so a RenderedPrompt may still follow it.
         """
         prepared = self._prepared(request, stream=stream)
         published = False
@@ -526,6 +532,9 @@ class ChatModel(AbstractChatModel):
                     raise self._refusal(
                         f"a {type_name(event)} came after the ModelFinished."
                     )
+                if exact_isinstance(event, FairlibEvent):
+                    self._emit_event(cast(FairlibEvent, event))
+                    continue
                 if exact_isinstance(event, RenderedPrompt):
                     if not first:
                         raise self._refusal(

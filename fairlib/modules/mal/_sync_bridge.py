@@ -8,8 +8,7 @@ the calling thread. LoopBoundClient keeps an adapter's shared httpx.AsyncClient
 usable when a call arrives on another event loop, closing the client it replaces, and
 call_client gives a synchronous entry a client of its own for the length
 of one call. tls_context is the one TLS context those clients verify
-with, so a per-call client costs no context build, and built_client is
-the one place a failure to build a client is typed. uncapped_limits is the
+with, so a per-call client costs no context build. uncapped_limits is the
 pool those clients are built with. back_off is the one awaited retry
 delay, so a waiting call holds no thread.
 
@@ -32,9 +31,9 @@ from typing import (
 
 import httpx
 
-from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
+from fairlib.modules.mal.client_per_loop import built_client
 
 logger = get_logger(__name__)
 
@@ -107,32 +106,6 @@ async def _close_client(client: Any) -> None:
             exception_type_name(exc),
             exception_text(exc),
         )
-
-
-def built_client(factory: Callable[[], Any]) -> Any:
-    """A new client from factory, a failure to build it typed.
-
-    Every client the HTTP adapters build is built through here, directly
-    (a constructor's client, a manager read's client, a synchronous
-    stream's client) or through call_client and LoopBoundClient.
-
-    A factory that raises a raw Exception (the shared TLS context failing
-    to build from a bad SSL_CERT_FILE, an ssl.SSLError or OSError, say)
-    raises ConfigurationError naming that error's type and bounded text,
-    the error chained: the adapter cannot make a client, a setup problem
-    the caller fixes. A FairlibError passes through unchanged, and so does
-    a BaseException that is not an Exception (a cancellation, an
-    interrupt).
-    """
-    try:
-        return factory()
-    except FairlibError:
-        raise
-    except Exception as exc:
-        raise ConfigurationError(
-            "the adapter could not build its HTTP client: "
-            f"{exception_type_name(exc)}: {exception_text(exc)}"
-        ) from exc
 
 
 class LoopBoundClient:

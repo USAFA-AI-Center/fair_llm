@@ -15,7 +15,10 @@ import pytest
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import exception_text
 from fairlib.modules.mal import _sync_bridge
-from fairlib.modules.mal._sync_bridge import LoopBoundClient, call_client
+from fairlib.modules.mal._sync_bridge import (
+    LoopBoundClient,
+    call_client,
+)
 
 
 def test_the_tls_context_is_built_once_and_shared_by_every_caller(monkeypatch):

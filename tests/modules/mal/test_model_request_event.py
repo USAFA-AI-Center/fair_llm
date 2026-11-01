@@ -19,6 +19,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from fairlib.conformance.model_adapters import ModelScenario
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelRequestEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -60,29 +62,23 @@ def _assert_one_joined(requests, invocations, roles) -> ModelRequestEvent:
 
 def _openai():
     pytest.importorskip("openai")
-    from tests.modules.mal.conformance.test_openai_conformance import (
-        _conforming_case,
-    )
+    from tests.modules.mal.conformance.test_openai_conformance import _make
 
-    return _conforming_case().model
+    return ChatModel(_make(ModelScenario.REPLY))
 
 
 def _anthropic():
     pytest.importorskip("anthropic")
-    from tests.modules.mal.conformance.test_anthropic_conformance import (
-        _conforming_case,
-    )
+    from tests.modules.mal.conformance.test_anthropic_conformance import _make
 
-    return _conforming_case().model
+    return ChatModel(_make(ModelScenario.REPLY))
 
 
 def _gemini():
     pytest.importorskip("google.genai")
-    from tests.modules.mal.conformance.test_gemini_conformance import (
-        _conforming_case,
-    )
+    from tests.modules.mal.conformance.test_gemini_conformance import _make
 
-    return _conforming_case().model
+    return ChatModel(_make(ModelScenario.REPLY))
 
 
 def _ollama(**kwargs):

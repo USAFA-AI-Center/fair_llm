@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
 
@@ -22,30 +23,21 @@ def _openai():
     from tests.modules.mal.test_openai_adapter import _make_adapter
 
     adapter, mocks = _make_adapter()
-    return adapter, lambda: bool(
-        mocks["async_client"].chat.completions.create.called
-        or mocks["sync_client"].chat.completions.create.called
-    )
+    return adapter, lambda: bool(mocks["async_client"].chat.completions.create.called)
 
 
 def _anthropic():
     from tests.modules.mal.test_anthropic_adapter import _make_adapter
 
     adapter, mocks = _make_adapter()
-    return adapter, lambda: bool(
-        mocks["async_client"].messages.create.called
-        or mocks["sync_client"].messages.create.called
-    )
+    return adapter, lambda: bool(mocks["async_client"].messages.create.called)
 
 
 def _gemini():
     from tests.modules.mal.test_gemini_adapter import _make_adapter
 
     adapter, client, _ = _make_adapter()
-    return adapter, lambda: bool(
-        client.models.generate_content.called
-        or client.aio.models.generate_content.called
-    )
+    return adapter, lambda: bool(client.aio.models.generate_content.called)
 
 
 def _huggingface():
@@ -151,7 +143,7 @@ def test_a_single_stop_string_reaches_anthropic_as_a_one_entry_list():
     import json
 
     import httpx2
-    from anthropic import Anthropic, AsyncAnthropic
+    from anthropic import AsyncAnthropic
 
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
@@ -173,35 +165,33 @@ def test_a_single_stop_string_reaches_anthropic_as_a_one_entry_list():
         )
 
     transport = httpx2.MockTransport(handler)
-    sync_client = Anthropic(
-        api_key="sk-test", http_client=httpx2.Client(transport=transport)
-    )
     async_client = AsyncAnthropic(
         api_key="sk-test", http_client=httpx2.AsyncClient(transport=transport)
     )
     with (
         patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
         patch(
-            "fairlib.modules.mal.anthropic_adapter.Anthropic", return_value=sync_client
-        ),
-        patch(
             "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic",
             return_value=async_client,
         ),
     ):
         adapter = AnthropicAdapter(api_key="sk-test")
-        adapter.sync_client = sync_client
-        adapter.async_client = async_client
-        asyncio.run(adapter.ainvoke([Message.user("hi")], stop="END"))
+        asyncio.run(
+            asyncio.wait_for(
+                ChatModel(adapter).ainvoke([Message.user("hi")], stop="END"), 5
+            )
+        )
     assert seen["body"]["stop_sequences"] == ["END"]
 
 
 def test_a_single_stop_string_reaches_gemini_as_a_one_entry_list():
-    from tests.modules.mal.test_gemini_adapter import _make_adapter
+    from tests.modules.mal.test_gemini_adapter import _make_adapter, _response
 
-    adapter, _, _ = _make_adapter()
-    request = adapter._request([Message.user("u")], {"stop": "END"})
-    assert request["config"].stop_sequences == ["END"]
+    adapter, client, _ = _make_adapter()
+    client.aio.models.generate_content.return_value = _response()
+    adapter.invoke([Message.user("u")], stop="END")
+    config = client.aio.models.generate_content.call_args.kwargs["config"]
+    assert config["stop_sequences"] == ["END"]
 
 
 # A call's stop sequences add to the model's configured ones: the layers
@@ -213,14 +203,12 @@ _BOUNDARY = "\n<observation"
 
 
 def _sent_openai(construction, call):
-    from fairlib.core.errors import DegradedResponse
     from tests.modules.mal.test_openai_adapter import _make_adapter
 
     adapter, mocks = _make_adapter(options={"stop": construction})
-    create = mocks["sync_client"].chat.completions.create
-    create.side_effect = RuntimeError("recorded")
-    with pytest.raises(DegradedResponse):
-        adapter.invoke([Message.user("hi")], **call)
+    create = mocks["async_client"].chat.completions.create
+    create.return_value = _openai_reply("ok")
+    adapter.invoke([Message.user("hi")], **call)
     return create.call_args.kwargs.get("stop")
 
 
@@ -233,14 +221,13 @@ def _sent_anthropic(construction, call):
 
 
 def _sent_gemini(construction, call):
-    from fairlib.core.errors import DegradedResponse
-    from tests.modules.mal.test_gemini_adapter import _make_adapter
+    from tests.modules.mal.test_gemini_adapter import _make_adapter, _response
 
     adapter, client, _ = _make_adapter(options={"stop": construction})
-    client.models.generate_content.side_effect = RuntimeError("recorded")
-    with pytest.raises(DegradedResponse):
-        adapter.invoke([Message.user("hi")], **call)
-    return client.models.generate_content.call_args.kwargs["config"].stop_sequences
+    client.aio.models.generate_content.return_value = _response()
+    adapter.invoke([Message.user("hi")], **call)
+    config = client.aio.models.generate_content.call_args.kwargs["config"]
+    return config["stop_sequences"]
 
 
 def _sent_huggingface(construction, call):
@@ -344,7 +331,7 @@ def test_construction_stops_count_against_the_limit_with_the_calls(name, entry):
         from tests.modules.mal.test_openai_adapter import _make_adapter
 
         adapter, mocks = _make_adapter(options={"stop": construction})
-        create = mocks["sync_client"].chat.completions.create
+        create = mocks["async_client"].chat.completions.create
         acreate = mocks["async_client"].chat.completions.create
         sent = lambda: create.called or acreate.called  # noqa: E731
     else:
@@ -379,7 +366,6 @@ def test_a_planner_run_on_openai_with_four_construction_stops_is_refused_typed()
     with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
         asyncio.run(planner.aplan(HISTORY, "q"))
     assert not mocks["async_client"].chat.completions.create.called
-    assert not mocks["sync_client"].chat.completions.create.called
 
 
 def test_a_planner_run_on_a_model_with_a_construction_stop_keeps_it():
@@ -485,7 +471,7 @@ def test_a_long_run_stop_list_and_a_call_stop_are_refused_quickly_on_openai():
         with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
             adapter.invoke([Message.user("hi")], stop=["z"])
     assert time.monotonic() - started < 1.0
-    assert not mocks["sync_client"].chat.completions.create.called
+    assert not mocks["async_client"].chat.completions.create.called
 
 
 def test_a_long_run_stop_list_is_refused_quickly_through_the_planner():

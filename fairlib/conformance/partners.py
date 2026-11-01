@@ -38,7 +38,7 @@ from fairlib.core.errors import (
     DocumentProcessingError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import Verdict
+from fairlib.core.events import FairlibEvent, Verdict
 from fairlib.core.grounding import (
     GroundedContext,
     GroundedSource,
@@ -213,7 +213,8 @@ class ScriptedAdapter(AbstractModelAdapter):
     Message: generate splits its text into word deltas whether or not a caller
     streams, and puts a Usage on the finish unless the reply carries its own. A
     failure is an exception, which generate raises. A stream is a tuple of events,
-    played in order, in which an exception is raised where it stands. In place of
+    played in order, in which an exception is raised where it stands and a
+    FairlibEvent goes to ChatModel to publish. In place of
     the list, a ModelScenario is the step that behaves as it says, built afresh for
     every call with no count, so ScriptedAdapter is the make of a ModelAdapterCase.
     prepare returns the request as the payload, so it reads nothing and carries no
@@ -246,6 +247,7 @@ class ScriptedAdapter(AbstractModelAdapter):
                         UsageDelta,
                         RenderedPrompt,
                         ModelFinished,
+                        FairlibEvent,
                         Exception,
                     ),
                 )

@@ -14,8 +14,15 @@ from unittest.mock import patch
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
+from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+from fairlib.modules.mal.gemini_adapter import GeminiAdapter
+from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 from tests.modules.mal.test_stop_option_per_adapter import _ADAPTERS
 
 _EXPECTED_ALIASES = {
@@ -29,6 +36,15 @@ _EXPECTED_ALIASES = {
     "huggingface": {"max_new_tokens": "max_tokens"},
     "ollama": {"num_predict": "max_tokens"},
     "load_balancer": {},
+}
+
+_ADAPTER_CLASSES = {
+    "anthropic": AnthropicAdapter,
+    "gemini": GeminiAdapter,
+    "huggingface": HuggingFaceAdapter,
+    "load_balancer": LoadBalancerAdapter,
+    "ollama": OllamaAdapter,
+    "openai": OpenAIAdapter,
 }
 
 _VALUES = {
@@ -51,10 +67,10 @@ _PAIRS = [
 
 @pytest.mark.parametrize("name", sorted(_ADAPTERS))
 def test_each_adapter_declares_its_provider_synonyms(name):
-    adapter, _ = _ADAPTERS[name]()
-    assert dict(type(adapter).provider_option_aliases) == _EXPECTED_ALIASES[name]
-    for synonym in type(adapter).provider_option_aliases:
-        assert synonym in type(adapter).provider_option_names
+    aliases = _ADAPTER_CLASSES[name].provider_option_aliases
+    assert dict(aliases) == _EXPECTED_ALIASES[name]
+    for synonym in aliases:
+        assert synonym in _ADAPTER_CLASSES[name].provider_option_names
 
 
 @pytest.mark.parametrize("order", ["neutral-first", "synonym-first"])
@@ -83,8 +99,6 @@ def test_a_neutral_option_and_its_synonym_together_are_refused(
 def test_gemini_stop_sequences_past_the_limit_is_refused():
     adapter, sent = _ADAPTERS["gemini"]()
     with pytest.raises(ConfigurationError, match="at most 5 stop sequences"):
-        adapter._checked_option_names({"stop_sequences": list("abcdef")})
-    with pytest.raises(ConfigurationError, match="at most 5 stop sequences"):
         asyncio.run(
             adapter.ainvoke([Message.user("hi")], stop_sequences=list("abcdef"))
         )
@@ -101,15 +115,14 @@ def test_a_malformed_stop_sequences_is_refused_like_stop(name, value):
 
 
 def test_gemini_carries_a_synonym_alone_under_the_sdk_name():
-    from tests.modules.mal.test_gemini_adapter import _make_adapter
+    from tests.modules.mal.test_gemini_adapter import _make_adapter, _response
 
-    adapter, _, _ = _make_adapter()
-    request = adapter._request(
-        [Message.user("u")],
-        {"stop_sequences": "END", "max_output_tokens": 9},
-    )
-    assert request["config"].stop_sequences == ["END"]
-    assert request["config"].max_output_tokens == 9
+    adapter, client, _ = _make_adapter()
+    client.aio.models.generate_content.return_value = _response()
+    adapter.invoke([Message.user("u")], stop_sequences="END", max_output_tokens=9)
+    config = client.aio.models.generate_content.call_args.kwargs["config"]
+    assert config["stop_sequences"] == ["END"]
+    assert config["max_output_tokens"] == 9
 
 
 def test_huggingface_carries_max_new_tokens_alone():
@@ -121,7 +134,7 @@ def test_huggingface_carries_max_new_tokens_alone():
 
 def _anthropic_body(options, **kwargs):
     import httpx2
-    from anthropic import Anthropic, AsyncAnthropic
+    from anthropic import AsyncAnthropic
 
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
@@ -143,26 +156,19 @@ def _anthropic_body(options, **kwargs):
         )
 
     transport = httpx2.MockTransport(handler)
-    sync_client = Anthropic(
-        api_key="sk-test", http_client=httpx2.Client(transport=transport)
-    )
     async_client = AsyncAnthropic(
         api_key="sk-test", http_client=httpx2.AsyncClient(transport=transport)
     )
     with (
         patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
         patch(
-            "fairlib.modules.mal.anthropic_adapter.Anthropic", return_value=sync_client
-        ),
-        patch(
             "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic",
             return_value=async_client,
         ),
     ):
-        adapter = AnthropicAdapter(api_key="sk-test", options=options)
-        adapter.sync_client = sync_client
-        adapter.async_client = async_client
-        asyncio.run(adapter.ainvoke([Message.user("hi")], **kwargs))
+        adapter = AnthropicAdapter(api_key="sk-test")
+        model = ChatModel(adapter, options=options)
+        asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")], **kwargs), 5))
     return seen["body"]
 
 

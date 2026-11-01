@@ -12,7 +12,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Tuple
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -49,8 +49,7 @@ def _openai() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]], Any
 
     adapter, mocks = _make_adapter()
     seen: List[Dict[str, Any]] = []
-    for client in ("sync_client", "async_client"):
-        mocks[client].chat.completions.create.side_effect = _recording(seen)
+    mocks["async_client"].chat.completions.create.side_effect = _recording(seen)
     return adapter, seen, lambda kwargs: kwargs["response_format"]
 
 
@@ -59,9 +58,8 @@ def _anthropic() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]], 
 
     adapter, mocks = _make_adapter()
     seen: List[Dict[str, Any]] = []
-    for client in ("sync_client", "async_client"):
-        mocks[client].messages.create.side_effect = _recording(seen)
-        mocks[client].messages.stream.side_effect = _recording(seen)
+    mocks["async_client"].messages.create.side_effect = _recording(seen)
+    mocks["async_client"].messages.stream.side_effect = _recording(seen)
     return adapter, seen, lambda kwargs: kwargs["output_config"]
 
 
@@ -70,15 +68,14 @@ def _gemini() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]], Any
 
     adapter, client, _ = _make_adapter()
     seen: List[Dict[str, Any]] = []
-    for models in (client.models, client.aio.models):
-        models.generate_content.side_effect = _recording(seen)
-        models.generate_content_stream.side_effect = _recording(seen)
+    client.aio.models.generate_content.side_effect = _recording(seen)
+    client.aio.models.generate_content_stream.side_effect = _recording(seen)
 
     def wire(kwargs: Dict[str, Any]) -> Any:
         config = kwargs["config"]
         return {
-            "response_json_schema": config.response_json_schema,
-            "response_mime_type": config.response_mime_type,
+            "response_json_schema": config["response_json_schema"],
+            "response_mime_type": config["response_mime_type"],
         }
 
     return adapter, seen, wire
@@ -269,7 +266,6 @@ def _openai_streaming(chunks: List[Any]) -> Any:
     from tests.modules.mal.test_openai_adapter import _make_adapter
 
     adapter, mocks = _make_adapter()
-    mocks["sync_client"].chat.completions.create.return_value = iter(chunks)
 
     async def create(**kwargs: Any) -> Any:
         return _AsyncChunks(chunks)
@@ -334,13 +330,11 @@ def _openai_refusing(entry: str, usage: Any = None) -> Any:
         choices=[SimpleNamespace(delta=delta, finish_reason="stop")],
     )
     if entry in ("invoke", "ainvoke"):
-        mocks["sync_client"].chat.completions.create.return_value = reply
 
         async def create(**kwargs: Any) -> Any:
             return reply
 
     else:
-        mocks["sync_client"].chat.completions.create.return_value = iter([chunk])
 
         async def create(**kwargs: Any) -> Any:
             return _AsyncChunks([chunk])
@@ -396,12 +390,11 @@ def test_an_openai_reply_with_no_text_reads_as_the_empty_text():
     from tests.modules.mal.test_openai_adapter import _make_adapter
 
     adapter, mocks = _make_adapter()
-    mocks["sync_client"].chat.completions.create.return_value = SimpleNamespace(
+    mocks["async_client"].chat.completions.create.return_value = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content=None, refusal=None))],
         usage=None,
     )
-    with patch.object(adapter, "_check_context_window_usage"):
-        assert adapter.invoke(_MESSAGES).text == ""
+    assert adapter.invoke(_MESSAGES).text == ""
 
 
 @pytest.mark.parametrize("entry", ["stream", "astream"])
@@ -415,6 +408,39 @@ def test_the_null_removal_is_stated_by_an_event_naming_its_paths(entry):
     bus.subscribe(AddedNullsRemovedEvent, removed.append)
     adapter.bind_event_bus(bus)
     _streamed(adapter, entry, {**_SCHEMA, "required": ["answer"]})
+    assert [(event.provider, event.paths) for event in removed] == [
+        ("openai", ("#/count",))
+    ]
+
+
+@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
+def test_the_null_removal_of_a_whole_reply_is_stated_by_the_same_event(entry):
+    from fairlib.core.events import AddedNullsRemovedEvent
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+
+    adapter, mocks = _make_adapter()
+    mocks["async_client"].chat.completions.create.return_value = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content='{"answer": "a", "count": null}', refusal=None
+                )
+            )
+        ],
+        usage=None,
+    )
+    bus = AgentEventBus()
+    removed: List[AddedNullsRemovedEvent] = []
+    bus.subscribe(AddedNullsRemovedEvent, removed.append)
+    adapter.bind_event_bus(bus)
+    schema = {**_SCHEMA, "required": ["answer"]}
+    if entry == "invoke":
+        reply = adapter.invoke(_MESSAGES, response_schema=schema)
+    else:
+        reply = asyncio.run(
+            asyncio.wait_for(adapter.ainvoke(_MESSAGES, response_schema=schema), 5)
+        )
+    assert reply.text == '{"answer": "a"}'
     assert [(event.provider, event.paths) for event in removed] == [
         ("openai", ("#/count",))
     ]
@@ -609,7 +635,6 @@ def test_an_anthropic_reply_with_no_text_is_charged_to_the_cost_budget(entry):
         model="claude",
         usage=SimpleNamespace(input_tokens=1000, output_tokens=50),
     )
-    mocks["sync_client"].messages.create.return_value = response
 
     async def create(**kwargs: Any) -> Any:
         return response
@@ -632,7 +657,7 @@ def test_an_openai_failure_with_no_billed_reply_releases_uncharged():
     from tests.modules.mal.test_openai_adapter import _make_adapter
 
     adapter, mocks = _make_adapter()
-    mocks["sync_client"].chat.completions.create.side_effect = _Recorded("down")
+    mocks["async_client"].chat.completions.create.side_effect = _Recorded("down")
     budget = _billing_budget()
     with cost_budget_scope(budget):
         with pytest.raises(DegradedResponse) as caught:
@@ -772,7 +797,6 @@ def test_an_openai_reply_with_no_choice_is_charged_to_the_cost_budget(entry):
 
     adapter, mocks = _make_adapter()
     reply = SimpleNamespace(choices=[], usage=_openai_billed_usage(), model="gpt-4o")
-    mocks["sync_client"].chat.completions.create.return_value = reply
 
     async def create(**kwargs: Any) -> Any:
         return reply
@@ -872,7 +896,6 @@ def _openai_answering(choices: Any) -> Any:
     reply = SimpleNamespace(
         choices=choices, usage=_openai_billed_usage(), model="gpt-4o"
     )
-    mocks["sync_client"].chat.completions.create.return_value = reply
 
     async def create(**kwargs: Any) -> Any:
         return reply
@@ -907,7 +930,8 @@ def test_an_anthropic_failure_carries_the_reply_cut_to_the_raw_output_bound():
     from tests.modules.mal.test_anthropic_adapter import _make_adapter
 
     adapter, mocks = _make_adapter()
-    mocks["sync_client"].messages.create.return_value = SimpleNamespace(
+    mocks["async_client"].messages.create = AsyncMock()
+    mocks["async_client"].messages.create.return_value = SimpleNamespace(
         content=[SimpleNamespace(type="thinking", thinking="x" * 5_000_000)],
         stop_reason="end_turn",
         model="claude",

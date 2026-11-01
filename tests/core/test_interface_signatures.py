@@ -10,6 +10,7 @@ import pytest
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_executor import ToolExecutor
 
@@ -59,7 +60,9 @@ def test_shipped_adapters_stream_with_async_generators(
         module = importlib.import_module(module_name)
     except ImportError as exc:
         pytest.skip(f"{class_name} needs an optional extra: {exc}")
-    assert inspect.isasyncgenfunction(getattr(module, class_name).astream)
+    adapter = getattr(module, class_name)
+    member = "generate" if issubclass(adapter, AbstractModelAdapter) else "astream"
+    assert inspect.isasyncgenfunction(getattr(adapter, member))
 
 
 def test_the_shipped_embedder_subclasses_the_interface_the_stores_name() -> None:

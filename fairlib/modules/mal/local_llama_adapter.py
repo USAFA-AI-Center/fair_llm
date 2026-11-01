@@ -13,6 +13,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     AsyncContextManager,
+    AsyncGenerator,
     AsyncIterator,
     Dict,
     Iterator,
@@ -35,11 +36,11 @@ from fairlib.core.message import Message, Role, Usage
 from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.mal._sync_bridge import (
     LoopBoundClient,
-    built_client,
     call_client,
     tls_context,
     uncapped_limits,
 )
+from fairlib.modules.mal.client_per_loop import built_client
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     GRAMMAR,
@@ -760,7 +761,7 @@ class OllamaAdapter(AbstractChatModel):
         payload = self._payload_body(messages, True, options, schema)
         await self._publish_request(messages, payload, client, schema)
 
-        async def _call() -> AsyncIterator[Message]:
+        async def _call() -> AsyncGenerator[Message, None]:
             try:
                 async with client.stream(
                     "POST", self.api_url, json=payload

@@ -42,6 +42,7 @@ from fairlib.conformance.model_adapters import SUITE
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.events import AddedNullsRemovedEvent
 from fairlib.core.message import (
     DoneReason,
     MediaBlock,
@@ -1071,6 +1072,35 @@ def test_the_concurrent_row_says_how_many_replies_named_their_own_label() -> Non
     assert "8 named their own label" in echoed
     silent = _detail(_check(_wide_case()), "serves_concurrent_calls")
     assert "0 named their own label" in silent
+
+
+class _PublishesBeforeItsPrompt(_Wide):
+    """An event for ChatModel to publish comes before the prompt, and before the finish."""
+
+    async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+        yield AddedNullsRemovedEvent(provider="scripted", paths=("/note",))
+        if payload["capture"]:
+            yield RenderedPrompt("the prompt")
+        async for event in self.transport.generate(payload):
+            yield event
+
+
+class _PublishesAfterItsFinish(_Wide):
+    async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+        async for event in self.transport.generate(payload):
+            yield event
+        yield AddedNullsRemovedEvent(provider="scripted", paths=("/note",))
+
+
+def test_an_event_to_publish_is_no_first_event() -> None:
+    report = _check(_wide_case(_PublishesBeforeItsPrompt))
+    assert "rendered_prompt_only_under_capture" not in _failing(report), report.render()
+    assert report.ok, report.render()
+
+
+def test_an_event_to_publish_after_the_finish_fails_the_stream_row() -> None:
+    report = _check(_wide_case(_PublishesAfterItsFinish))
+    assert "stream_joins_to_the_reply" in _failing(report), report.render()
 
 
 def test_a_prompt_rendered_with_capture_off_fails_the_capture_row() -> None:

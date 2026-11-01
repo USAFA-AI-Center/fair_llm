@@ -45,6 +45,7 @@ from fairlib.core.model_invocation import request_digest, response_schema_digest
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.mal import model_manager as manager_module
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.modules.mal.adapter_access import adapter_of
 
 ENTRIES = ["ainvoke", "astream", "invoke", "stream"]
 HELLO = [Message.user("hi")]
@@ -918,7 +919,7 @@ class TestModelManager:
         model = manager.get_model("row")
         assert isinstance(model, ChatModel)
         _call("ainvoke", model, HELLO)
-        assert dict(model._adapter.requests[0].options) == {"temperature": 0.2}
+        assert dict(adapter_of(model).requests[0].options) == {"temperature": 0.2}
 
     def test_a_rows_temperature_slot_reaches_the_chat_model(
         self, monkeypatch: Any
@@ -966,8 +967,8 @@ class TestModelManager:
         )
         model = manager.get_model("row")
         _call("ainvoke", model, HELLO)
-        assert model._adapter.held == {}
-        assert model._adapter.sent == ["END"]
+        assert adapter_of(model).held == {}
+        assert adapter_of(model).sent == ["END"]
 
     def test_an_adapter_class_that_requires_options_is_refused_unbuilt(
         self, monkeypatch: Any

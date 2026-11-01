@@ -1,38 +1,42 @@
 # <NOT_REVIEWED>
-"""Anthropic Claude adapter implementing AbstractChatModel."""
+"""The model adapter for Anthropic's Claude models.
+
+It turns a ModelRequest into the arguments of one Messages API call and makes that
+call on the async client. ChatModel, which drives it, does the rest.
+"""
 
 import os
+from contextlib import aclosing
+from functools import partial
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
+    AsyncGenerator,
     AsyncIterator,
     Dict,
-    Iterator,
     List,
     Mapping,
     Optional,
+    Sequence,
     Tuple,
     cast,
 )
 
 if TYPE_CHECKING:
-    import anthropic
-    from anthropic import Anthropic, AsyncAnthropic
-    from anthropic.types import MessageParam
+    from anthropic import AsyncAnthropic
 
     ANTHROPIC_INSTALLED = True
 else:
     try:
-        import anthropic
-        from anthropic import Anthropic, AsyncAnthropic
+        from anthropic import AsyncAnthropic
 
         ANTHROPIC_INSTALLED = True
     except ImportError:
         ANTHROPIC_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, DegradedResponse
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -40,8 +44,17 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
+from fairlib.core.model_events import (
+    ModelEvent,
+    ModelFinished,
+    ModelRequest,
+    PreparedRequest,
+    TextDelta,
+    UsageDelta,
+)
 from fairlib.core.types import ModelCapabilities, ModelDescription
-from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.client_per_loop import ClientPerLoop
+from fairlib.modules.mal.resilience import Resilience, log_breaker_change, retyped
 from fairlib.modules.mal.schema_dialects import (
     ANTHROPIC,
     RAW_OUTPUT_CHARS,
@@ -49,6 +62,7 @@ from fairlib.modules.mal.schema_dialects import (
     schema_refusal,
 )
 from fairlib.modules.mal.usage_mapping import (
+    finished_usage,
     stream_partial_usage,
     usage_from_anthropic_response,
 )
@@ -77,37 +91,15 @@ def _snapshot_usage(stream: Any) -> Optional[Usage]:
 # anthropic SDK >=1.x dropped temperature/top_p/top_k as typed kwargs on
 # messages.create/stream; the Messages API still accepts them in the JSON
 # body. Route through extra_body so chat()/grading callers keep working.
-_SAMPLING_KWARGS = frozenset({"temperature", "top_p", "top_k"})
+_SAMPLING_KWARGS = ("temperature", "top_k", "top_p")
 
 
-def _stop_carried(options: Dict[str, Any]) -> Dict[str, Any]:
-    """Carry the neutral stop name under the API's own spelling, stop_sequences.
-
-    The option rule refuses a mapping that names both, so at most one is
-    present; each layer (construction options, call options) is carried
-    before the merge, so a call's stop under either spelling adds to a
-    construction stop under either spelling.
-    """
-    out = dict(options)
-    if "stop" in out:
-        out["stop_sequences"] = out.pop("stop")
-    stop = out.get("stop_sequences")
-    if type(stop) is str:
-        # The API takes a list; a single stop string is its one entry.
-        out["stop_sequences"] = [stop]
-    return out
-
-
-def _sdk_request_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
-    """Move sampling params into extra_body for anthropic SDK 1.x+."""
-    out = dict(kwargs)
-    extra = dict(out.pop("extra_body", None) or {})
-    for key in _SAMPLING_KWARGS:
-        if key in out:
-            extra[key] = out.pop(key)
-    if extra:
-        out["extra_body"] = extra
-    return out
+def _degraded(exc: Exception) -> DegradedResponse:
+    """The typed failure of a raw one; the API words an overflow on a plain 400."""
+    failure = DegradedResponse.classify(exc, provider="anthropic")
+    if "prompt is too long" in (failure.raw_output or "").lower():
+        return retyped(failure, DegradedResponse.Kind.CONTEXT_LENGTH)
+    return failure
 
 
 def _text_of_content(content: object) -> Optional[str]:
@@ -150,36 +142,18 @@ def _reply_of(response: Any) -> Message:
             ),
             usage=usage,
         )
-    return Message.assistant(text, usage=usage)
+    return Message.assistant(text, usage=finished_usage(usage))
 
 
-def _payload_roles(
-    system_prompt: str, anthropic_messages: List["MessageParam"]
-) -> List[Role]:
-    """The roles the API receives, in fairlib's vocabulary.
-
-    The system prompt travels outside the message list and counts as one
-    leading system turn.
-    """
-    roles: List[Role] = ["system"] if system_prompt else []
-    for entry in anthropic_messages:
-        # The API's own name, read as sent; _emit_request refuses one
-        # outside the Role vocabulary at run time.
-        roles.append(cast(Role, str(entry.get("role"))))
-    return roles
-
-
-class AnthropicAdapter(AbstractChatModel):
+class AnthropicAdapter(AbstractModelAdapter):
     """Adapter for Anthropic Claude models via the official anthropic library.
 
-    The leading run of system messages is the top-level system parameter
-    the Messages API requires, joined by a blank line; every other message
-    is sent in order. A system message after a non-system message, a role
-    "tool" message and an assistant message carrying tool_calls are refused
-    (AbstractChatModel._checked_messages): the adapter declares no
-    tool_results. A call's response_schema is sent as output_config.format,
-    a json_schema in the anthropic dialect
-    (fairlib.modules.mal.schema_dialects).
+    Pass it to ChatModel: ChatModel(AnthropicAdapter()). The leading run of system
+    messages is the top-level system parameter the Messages API requires, joined by
+    a blank line; every other message is sent in order. It declares no tool_results,
+    so ChatModel refuses a role "tool" message and an assistant message carrying
+    tool_calls. A call's response_schema is sent as output_config.format, a
+    json_schema in the anthropic dialect (fairlib.modules.mal.schema_dialects).
     """
 
     # The API's own stop name, which spells the neutral stop.
@@ -191,7 +165,6 @@ class AnthropicAdapter(AbstractChatModel):
         api_key: Optional[str] = None,
         model_name: str = "claude-opus-4-8",
         timeout: Optional[float] = None,
-        options: Optional[Dict[str, Any]] = None,
     ):
         """
         Args:
@@ -200,8 +173,6 @@ class AnthropicAdapter(AbstractChatModel):
             model_name: Anthropic model to call.
             timeout: Wall-clock deadline in seconds per call; None means
                 no deadline.
-            options: Generation options applied to every call; call options
-                override these defaults.
 
         Raises:
             MissingExtraError: If anthropic is not installed (the anthropic
@@ -225,253 +196,130 @@ class AnthropicAdapter(AbstractChatModel):
             )
 
         self._resilience = Resilience(
-            provider="anthropic", timeout=timeout, emit=self._emit_event
+            provider="anthropic", timeout=timeout, emit=log_breaker_change
         )
         self.timeout = self._resilience.timeout
         # The SDK-native timeout is what cancels a hung request (the SDK
-        # default is 600s); the async Resilience deadline sits on top of it.
-        self.sync_client = Anthropic(api_key=resolved_api_key, timeout=self.timeout)
-        self.async_client = AsyncAnthropic(
-            api_key=resolved_api_key, timeout=self.timeout
+        # default is 600s); the Resilience deadline sits on top of it.
+        self._clients = ClientPerLoop(
+            partial(AsyncAnthropic, api_key=resolved_api_key, timeout=self.timeout)
         )
         self.model_name = model_name
-        self.options = self._checked_persisted_options(options or {})
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="anthropic",
-            adapter_kwargs={"options": dict(self.options)},
+            adapter_kwargs={},
         )
+
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        return (("api.anthropic.com", 443),)
+
+    def estimate_token_count(self, text: str) -> int:
+        return len(text) // 4
 
     def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
         """Why structured outputs cannot constrain a reply to schema (the anthropic dialect)."""
         return schema_refusal(schema, ANTHROPIC)
 
-    def _request_options(
-        self, kwargs: Dict[str, Any]
-    ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
-        """The construction options under the call's checked options, and the call's schema.
+    def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
+        """The Messages API call's arguments, and whether generate streams it.
 
-        Each layer carries stop under the API's name before the merge, so a
-        call option outranks a construction option under either spelling,
-        and a call's stop sequences add to the construction ones
-        (_merged_option_layers). A call's response_schema is returned beside
-        the options, as passed; _sdk_kwargs sends it.
+        The system messages are the leading run, so they are the system parameter
+        and nothing is moved. Stop goes under the API's own name, and max_tokens,
+        which the API requires, defaults to 2048.
         """
-        call = self._checked_call_options(kwargs)
-        schema = self._call_response_schema(call)
-        options = self._merged_option_layers(
-            _stop_carried(self.options),
-            _stop_carried(call),
-            stop_name="stop_sequences",
-        )
-        return options, schema
-
-    @staticmethod
-    def _sdk_kwargs(
-        kwargs: Dict[str, Any], schema: Optional[Dict[str, Any]]
-    ) -> Dict[str, Any]:
-        """The SDK's keyword arguments, with the schema as output_config.format."""
-        sdk_kwargs = _sdk_request_kwargs(kwargs)
-        if schema is not None:
-            sdk_kwargs["output_config"] = {
+        system_parts: List[str] = []
+        messages: List[Dict[str, Any]] = []
+        for message in request.messages:
+            if message.role == "system":
+                system_parts.append(message.text)
+            else:
+                messages.append({"role": message.role, "content": message.text})
+        system = "\n\n".join(system_parts)
+        options = dict(request.options)
+        arguments: Dict[str, Any] = {
+            "model": self.model_name,
+            "system": system,
+            "messages": messages,
+            "max_tokens": options.pop("max_tokens", 2048),
+        }
+        if "stop" in options:
+            options["stop_sequences"] = options.pop("stop")
+        sampling = {key: options.pop(key) for key in _SAMPLING_KWARGS if key in options}
+        if sampling:
+            arguments["extra_body"] = sampling
+        arguments.update(options)
+        if request.response_schema is not None:
+            arguments["output_config"] = {
                 "format": {
                     "type": "json_schema",
-                    "schema": prepared_schema(schema, ANTHROPIC).schema,
+                    "schema": prepared_schema(
+                        request.response_schema, ANTHROPIC
+                    ).schema,
                 }
             }
-        return sdk_kwargs
+        roles: List[Role] = ["system"] if system else []
+        roles.extend(cast(Role, entry["role"]) for entry in messages)
+        return PreparedRequest({"request": arguments, "stream": stream}, tuple(roles))
 
-    def _prepare_messages(
-        self, messages: List[Message]
-    ) -> Tuple[str, List["MessageParam"]]:
-        """
-        Split messages into the system prompt and the Anthropic messages list.
+    async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        """Make the one call the payload states.
 
-        Returns:
-            A tuple of the system prompt string and the message dicts.
-        """
-        self._checked_messages(messages)
-        self._refuse_images_without_vision(messages)
-        system_parts: List[str] = []
-        anthropic_messages: List["MessageParam"] = []
-        for msg in messages:
-            # The role check guarantees the system messages are the leading
-            # run, so they are the system parameter and nothing is moved.
-            if msg.role == "system":
-                system_parts.append(msg.text)
-            else:
-                # The role check leaves only user and assistant turns here.
-                role = "assistant" if msg.role == "assistant" else "user"
-                anthropic_messages.append({"role": role, "content": msg.text or ""})
-        return "\n\n".join(system_parts), anthropic_messages
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """
-        Invoke the model with the async client.
+        A call that does not stream yields no UsageDelta: its one response holds
+        the usage, on its finish or on its failure.
 
         Raises:
-            DegradedResponse: when the Anthropic client raises an APIError
-                or returns no text block; the original exception is chained.
+            DegradedResponse: When the Anthropic client raises, the original
+                exception chained, or MALFORMED_RESPONSE, carrying the response's
+                usage, when a whole reply holds no text block.
         """
-        self._check_context_window_usage(messages)
-        self._enforce_model_capability()
-        kwargs, schema = self._request_options(kwargs)
-        system_prompt, anthropic_messages = self._prepare_messages(messages)
-        # pop so a caller-supplied max_tokens is not passed twice.
-        max_tokens = kwargs.pop("max_tokens", 2048)
-        sdk_kwargs = self._sdk_kwargs(kwargs, schema)
+        prepared = cast(Dict[str, Any], payload)
+        arguments: Dict[str, Any] = prepared["request"]
+        if prepared["stream"]:
+            async with aclosing(
+                self._resilience.stream_async(lambda: self._stream(arguments))
+            ) as events:
+                async for event in events:
+                    yield event
+            return
+        reply = await self._resilience.invoke_async(lambda: self._reply(arguments))
+        if reply.text:
+            yield TextDelta(reply.text)
+        yield ModelFinished(reply)
 
-        async def _call() -> Message:
-            try:
-                response = await self.async_client.messages.create(
-                    model=self.model_name,
-                    system=system_prompt,
-                    messages=anthropic_messages,
-                    max_tokens=max_tokens,
-                    **sdk_kwargs,
-                )
-            except anthropic.APIError as e:
-                raise DegradedResponse.classify(e, provider="anthropic") from e
-            return _reply_of(response)
-
-        async with self._invocation(messages) as call:
-            self._emit_request(
-                messages,
-                _payload_roles(system_prompt, anthropic_messages),
-                response_schema=schema,
-            )
-            return call.completed(await self._resilience.invoke_async(_call))
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """Invoke the model with the sync client; the SDK-native timeout bounds the call.
-
-        Raises:
-            DegradedResponse: when the Anthropic client raises an APIError
-                or returns no text block; the original exception is chained.
-        """
-        self._check_context_window_usage(messages)
-        self._enforce_model_capability()
-        kwargs, schema = self._request_options(kwargs)
-        system_prompt, anthropic_messages = self._prepare_messages(messages)
-        max_tokens = kwargs.pop("max_tokens", 2048)
-        sdk_kwargs = self._sdk_kwargs(kwargs, schema)
-        with self._invocation(messages) as call:
-            self._emit_request(
-                messages,
-                _payload_roles(system_prompt, anthropic_messages),
-                response_schema=schema,
-            )
-            try:
-                response = self.sync_client.messages.create(
-                    model=self.model_name,
-                    system=system_prompt,
-                    messages=anthropic_messages,
-                    max_tokens=max_tokens,
-                    **sdk_kwargs,
-                )
-            except anthropic.APIError as e:
-                raise DegradedResponse.classify(e, provider="anthropic") from e
-            return call.completed(_reply_of(response))
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        """
-        Stream the response asynchronously. The last chunk carries the
-        usage record and stop reason of the stream's final message; after
-        a text delta, the usage counted so far rides on a content-less
-        chunk when it changed, so a stream that fails before its end is
-        charged what the provider counted.
-
-        Raises:
-            DegradedResponse: when the Anthropic client raises an APIError,
-                rather than yielding an error chunk.
-        """
-        self._enforce_model_capability()
-        kwargs, schema = self._request_options(kwargs)
-        system_prompt, anthropic_messages = self._prepare_messages(messages)
-        # pop so a caller-supplied max_tokens is not passed twice.
-        max_tokens = kwargs.pop("max_tokens", 2048)
-        sdk_kwargs = self._sdk_kwargs(kwargs, schema)
-        self._emit_request(
-            messages,
-            _payload_roles(system_prompt, anthropic_messages),
-            response_schema=schema,
-        )
-
-        async def _call() -> AsyncIterator[Message]:
-            try:
-                async with self.async_client.messages.stream(
-                    model=self.model_name,
-                    system=system_prompt,
-                    messages=anthropic_messages,
-                    max_tokens=max_tokens,
-                    **sdk_kwargs,
-                ) as stream:
-                    partial: Optional[Usage] = None
-                    async for text in stream.text_stream:
-                        yield Message.assistant(text)
-                        counted = stream_partial_usage(_snapshot_usage(stream), partial)
-                        if counted is not None:
-                            partial = counted
-                            yield Message.assistant("", usage=counted)
-                    final = await stream.get_final_message()
-            except anthropic.APIError as e:
-                raise DegradedResponse.classify(e, provider="anthropic") from e
-            # The final message carries the usage record and stop reason; the
-            # stream's last chunk carries them.
-            usage = usage_from_anthropic_response(final)
-            if usage is not None:
-                yield Message.assistant("", usage=usage)
-
-        async for msg in self._resilience.stream_async(_call):
-            yield msg
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        """Stream the response with the sync client.
-
-        The SDK-native timeout bounds each read. As in astream, the last
-        chunk carries the usage record and stop reason of the final message,
-        and the usage counted so far rides on content-less chunks before it.
-
-        Raises:
-            DegradedResponse: when the Anthropic client raises an APIError,
-                rather than yielding an error chunk.
-        """
-        self._enforce_model_capability()
-        kwargs, schema = self._request_options(kwargs)
-        system_prompt, anthropic_messages = self._prepare_messages(messages)
-        max_tokens = kwargs.pop("max_tokens", 2048)
-        sdk_kwargs = self._sdk_kwargs(kwargs, schema)
-        self._emit_request(
-            messages,
-            _payload_roles(system_prompt, anthropic_messages),
-            response_schema=schema,
-        )
+    async def _reply(self, arguments: Dict[str, Any]) -> Message:
+        client = self._clients.current()
         try:
-            with self.sync_client.messages.stream(
-                model=self.model_name,
-                system=system_prompt,
-                messages=anthropic_messages,
-                max_tokens=max_tokens,
-                **sdk_kwargs,
-            ) as stream:
-                partial: Optional[Usage] = None
-                for text in stream.text_stream:
-                    yield Message.assistant(text)
-                    counted = stream_partial_usage(_snapshot_usage(stream), partial)
+            response = await client.messages.create(**arguments)
+        except Exception as e:
+            raise _degraded(e) from e
+        return _reply_of(response)
+
+    async def _stream(
+        self, arguments: Dict[str, Any]
+    ) -> AsyncGenerator[ModelEvent, None]:
+        """The events of one stream; the usage counted so far follows a text delta."""
+        client = self._clients.current()
+        try:
+            async with client.messages.stream(**arguments) as stream:
+                counted_so_far: Optional[Usage] = None
+                async for text in stream.text_stream:
+                    yield TextDelta(text)
+                    counted = stream_partial_usage(
+                        _snapshot_usage(stream), counted_so_far
+                    )
                     if counted is not None:
-                        partial = counted
-                        yield Message.assistant("", usage=counted)
-                final = stream.get_final_message()
-        except anthropic.APIError as e:
-            raise DegradedResponse.classify(e, provider="anthropic") from e
-        usage = usage_from_anthropic_response(final)
-        if usage is not None:
-            yield Message.assistant("", usage=usage)
+                        counted_so_far = counted
+                        yield UsageDelta(counted)
+                final = await stream.get_final_message()
+        except Exception as e:
+            raise _degraded(e) from e
+        yield ModelFinished(
+            Message.assistant(""), finished_usage(usage_from_anthropic_response(final))
+        )
 
     def control_token_texts(self) -> frozenset[str]:
         """An empty set: the wire carries each role as structure, never as text.
@@ -484,13 +332,14 @@ class AnthropicAdapter(AbstractChatModel):
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities.
 
-        guaranteed_concurrent_calls is 1000, the connection pool of the
+        guaranteed_concurrent_calls is 1000, the connection pool of each
         anthropic SDK client the adapter builds.
         """
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
             vision=False,
+            input_media=frozenset(),
             max_context_window=200000,
             # The Messages API has no seed or penalty fields; stop is
             # carried under the API's own name, stop_sequences.

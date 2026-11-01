@@ -2,9 +2,9 @@
 """The values that cross between ChatModel and an AbstractModelAdapter.
 
 ChatModel hands an adapter a ModelRequest, the adapter's prepare returns a
-PreparedRequest, and its generate yields ModelEvent values. Each is frozen and
-checks its own shape when it is built, so a malformed value is refused typed
-where the adapter made it.
+PreparedRequest, and its generate yields ModelEvent values. Each one defined here
+is frozen and checks its own shape when it is built, so a malformed value is
+refused typed where the adapter made it.
 """
 
 from dataclasses import dataclass, field
@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import Any, Mapping, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.events import FairlibEvent
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
 from fairlib.core.message import ROLE_VOCABULARY, Message, Role, Usage
@@ -261,6 +262,12 @@ class ModelFinished:
 
 
 ModelEvent = Union[
-    TextDelta, ThinkingDelta, ToolCallDelta, UsageDelta, RenderedPrompt, ModelFinished
+    TextDelta,
+    ThinkingDelta,
+    ToolCallDelta,
+    UsageDelta,
+    RenderedPrompt,
+    ModelFinished,
+    FairlibEvent,
 ]
-"""What an adapter's generate yields."""
+"""What an adapter's generate yields; a FairlibEvent is for ChatModel to publish."""

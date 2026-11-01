@@ -209,11 +209,12 @@ from fairlib import (
     WorkingMemory,
     SimpleAgent,
     ReActPlanner,
+    ChatModel,
     OpenAIAdapter,
 )
 from my_project.file_writer_tool import FileWriterTool
 
-llm = OpenAIAdapter("gpt-4")
+llm = ChatModel(OpenAIAdapter(model_name="gpt-4"))
 registry = ToolRegistry()
 registry.register_tool(FileWriterTool())
 

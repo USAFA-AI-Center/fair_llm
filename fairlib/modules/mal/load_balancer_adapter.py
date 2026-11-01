@@ -52,11 +52,11 @@ from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.mal._sync_bridge import (
     LoopBoundClient,
     back_off,
-    built_client,
     call_client,
     tls_context,
     uncapped_limits,
 )
+from fairlib.modules.mal.client_per_loop import built_client
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     OPENAI_STRICT,

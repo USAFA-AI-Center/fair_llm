@@ -241,13 +241,16 @@ environment.
 \section{The Gateway to the World: The Model Abstraction Layer (modules/mal/)}\label{the-gateway-to-the-world-the-model-abstraction-layer-modulesmal}
 
 The MAL is the key to the framework's ``Agnostic''
-principle. Each adapter is a concrete implementation of the
-\texttt{AbstractChatModel} interface. Its job is to act as a translator,
+principle. Each adapter's job is to act as a translator,
 converting the framework's internal, standardized \texttt{Message} objects
 into the specific API format required by each LLM provider, and then
 translating the provider's response back into a \texttt{Message} object. The
 benefit is immense: your agent's logic remains completely decoupled from
-the specific LLM it is using.
+the specific LLM it is using. \texttt{OpenAIAdapter}, \texttt{AnthropicAdapter}
+and \texttt{GeminiAdapter} implement \texttt{AbstractModelAdapter}, and
+\texttt{ChatModel} drives one, as in
+\texttt{llm = ChatModel(OpenAIAdapter(model\_name="gpt-4o"))}. The others
+implement \texttt{AbstractChatModel} directly.
 
 The current adapters are:
 
@@ -265,7 +268,7 @@ The current adapters are:
   endpoint at initialization and retries once on transient failures.
 \end{itemize}
 
-All adapters expose the same \texttt{invoke} / \texttt{ainvoke} / \texttt{stream} /
+Every model exposes the same \texttt{invoke} / \texttt{ainvoke} / \texttt{stream} /
 \texttt{astream} interface, so swapping one for another requires no changes to the planner,
 agent, or tool code above it.
 

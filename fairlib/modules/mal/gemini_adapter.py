@@ -1,24 +1,26 @@
 # <NOT_REVIEWED>
-"""Google Gemini adapter implementing AbstractChatModel.
+"""The model adapter for Google's Gemini models.
 
-Reaches the public Gemini API through the google-genai SDK. The leading run
-of system messages becomes the request's system_instruction (a system
-message after the conversation begins is refused by the role contract),
-assistant turns take the model role the API uses, and images ride as inline
-data parts typed by their own bytes.
+Reaches the public Gemini API through the google-genai SDK. The leading run of
+system messages becomes the request's system_instruction, assistant turns take the
+model role the API uses, and images ride as inline data parts typed by their own
+bytes. ChatModel, which drives it, does the rest.
 """
 
 import os
+from contextlib import aclosing
+from functools import partial
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
+    AsyncGenerator,
     AsyncIterator,
     Dict,
-    Iterator,
     List,
     Mapping,
     Optional,
+    Sequence,
     Tuple,
     Union,
     cast,
@@ -44,9 +46,8 @@ from fairlib.core.errors import AdapterError, ConfigurationError, DegradedRespon
 from fairlib.core.generation_options import (
     CALL_ONLY_OPTION_NAMES,
     GENERATION_OPTION_NAMES,
-    canonical_option_names,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.limits import (
     bounded,
     exact_bytes,
@@ -56,8 +57,17 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
+from fairlib.core.model_events import (
+    ModelEvent,
+    ModelFinished,
+    ModelRequest,
+    PreparedRequest,
+    TextDelta,
+    UsageDelta,
+)
 from fairlib.core.types import ModelCapabilities, ModelDescription
-from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.client_per_loop import ClientPerLoop
+from fairlib.modules.mal.resilience import Resilience, log_breaker_change, retyped
 from fairlib.modules.mal.schema_dialects import (
     GEMINI,
     RAW_OUTPUT_CHARS,
@@ -65,6 +75,7 @@ from fairlib.modules.mal.schema_dialects import (
     schema_refusal,
 )
 from fairlib.modules.mal.usage_mapping import (
+    finished_usage,
     stream_partial_usage,
     usage_from_gemini_response,
 )
@@ -87,6 +98,9 @@ _IMAGE_SIGNATURES: Tuple[Tuple[bytes, str], ...] = (
 )
 _HEIC_BRANDS = frozenset({b"heic", b"heix", b"hevc", b"hevx"})
 _HEIF_BRANDS = frozenset({b"mif1", b"msf1", b"heif"})
+_IMAGE_MEDIA_TYPES = frozenset(
+    {"image/gif", "image/heic", "image/heif", "image/jpeg", "image/png", "image/webp"}
+)
 
 # The generation option names the chat contract shares with the other
 # adapters, mapped onto the SDK's names.
@@ -94,6 +108,13 @@ _OPTION_ALIASES: Dict[str, str] = {
     "max_tokens": "max_output_tokens",
     "stop": "stop_sequences",
 }
+
+# What the API says on a plain 400 of a key it does not know and of a prompt over
+# the window, where the status alone would read as a bad request.
+_WORDED_KINDS: Tuple[Tuple[str, DegradedResponse.Kind], ...] = (
+    ("api key not valid", DegradedResponse.Kind.AUTH),
+    ("exceeds the maximum number of tokens", DegradedResponse.Kind.CONTEXT_LENGTH),
+)
 
 # The request options a call may set: sampling, budget, stop, seed, output
 # shape, thinking, and safety. response_schema is fairlib's neutral JSON
@@ -172,31 +193,12 @@ def _text_of(response: object) -> Optional[str]:
     return text if exact_isinstance(text, str) else None
 
 
-def _payload_roles(request: Dict[str, Any]) -> List[Role]:
-    """The roles the API receives, in fairlib's vocabulary.
-
-    The system instruction travels in the config, outside the contents,
-    and counts as one leading system turn; the API's model role is
-    fairlib's assistant.
-    """
-    config = request.get("config")
-    has_system = getattr(config, "system_instruction", None) is not None
-    roles: List[Role] = ["system"] if has_system else []
-    for content in request.get("contents", ()):
-        role = getattr(content, "role", None)
-        # Any other name is passed as read; _emit_request refuses one
-        # outside the Role vocabulary at run time.
-        roles.append("assistant" if role == "model" else cast(Role, str(role)))
-    return roles
-
-
-class GeminiAdapter(AbstractChatModel):
+class GeminiAdapter(AbstractModelAdapter):
     """Adapter for Google Gemini models via the google-genai SDK.
 
-    One client serves the synchronous and asynchronous paths; the SDK's
-    own request timeout bounds a hung call and the shared Resilience
-    deadline and breaker sit on top of it for the async paths. A call's
-    response_schema (or its synonym response_json_schema) is sent as
+    Pass it to ChatModel: ChatModel(GeminiAdapter()). The SDK's own request timeout
+    bounds a hung call and the shared Resilience deadline and breaker sit on top of
+    it. A call's response_schema (or its synonym response_json_schema) is sent as
     response_json_schema in the gemini dialect
     (fairlib.modules.mal.schema_dialects), with response_mime_type
     application/json.
@@ -224,7 +226,6 @@ class GeminiAdapter(AbstractChatModel):
         api_key: Optional[str] = None,
         model_name: str = "gemini-3.6-flash",
         timeout: Optional[float] = None,
-        options: Optional[Dict[str, Any]] = None,
     ):
         """
         Args:
@@ -233,19 +234,13 @@ class GeminiAdapter(AbstractChatModel):
             model_name: Gemini model to call.
             timeout: Wall-clock deadline in seconds per call; None means
                 no deadline.
-            options: Generation options sent with every call (for example
-                max_tokens or temperature), the same names a call may pass;
-                a call's own options override them key by key. Expressible
-                in settings.yml like every other adapter kwarg, and checked
-                here so a name outside GENERATION_OPTIONS fails at wiring
-                time.
 
         Raises:
             MissingExtraError: If google-genai is not installed (the gemini
                 extra).
             AdapterError: If no API key is available.
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric, or an option is not a generation option.
+                non-numeric.
         """
         if not GENAI_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
@@ -267,20 +262,20 @@ class GeminiAdapter(AbstractChatModel):
             )
 
         self._resilience = Resilience(
-            provider="gemini", timeout=timeout, emit=self._emit_event
+            provider="gemini", timeout=timeout, emit=log_breaker_change
         )
         self.timeout = self._resilience.timeout
         self.model_name = model_name
-        self.options: Dict[str, Any] = self._generation_names(
-            self._checked_persisted_options(options or {})
-        )
         http_options: Dict[str, Any] = {}
         if self.timeout is not None:
             # The SDK measures its request timeout in milliseconds.
             http_options["timeout"] = int(self.timeout * 1000)
-        self.client = genai.Client(
-            api_key=resolved_api_key,
-            http_options=genai_types.HttpOptions(**http_options),
+        self._clients = ClientPerLoop(
+            partial(
+                genai.Client,
+                api_key=resolved_api_key,
+                http_options=genai_types.HttpOptions(**http_options),
+            )
         )
 
     def describe_config(self) -> ModelDescription:
@@ -288,35 +283,21 @@ class GeminiAdapter(AbstractChatModel):
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="gemini",
-            adapter_kwargs={"options": dict(self.options)},
+            adapter_kwargs={},
         )
 
-    def _generation_names(self, options: Dict[str, Any]) -> Dict[str, Any]:
-        """Alias the shared option names onto the SDK's.
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        return (DEFAULT_GEMINI_HOST,)
 
-        The names were already held to the option rule
-        (AbstractChatModel._checked_option_names), which refuses every name
-        this adapter does not carry and a mapping that names a neutral
-        option beside its SDK synonym, so each SDK field has one source.
-        """
-        aliased: Dict[str, Any] = {}
-        # Names are read through the base str, so a subclass cannot pass the
-        # check under one name and reach the SDK under another.
-        names = canonical_option_names(options, f"{type(self).__name__} options")
-        for name, value in names.items():
-            field = _OPTION_ALIASES.get(name, name)
-            if field == "stop_sequences" and type(value) is str:
-                # The SDK takes a list; a single stop string is its one entry.
-                value = [value]
-            aliased[field] = value
-        return aliased
+    def estimate_token_count(self, text: str) -> int:
+        return len(text) // 4
 
     def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
         """Why the API cannot constrain a reply to schema (the gemini dialect)."""
         return schema_refusal(schema, GEMINI)
 
-    def _image_part(self, image: bytes) -> Any:
-        """Build the inline image part, refusing bytes of an unknown format.
+    def _image_part(self, image: bytes) -> Dict[str, Any]:
+        """The inline image part, refusing bytes of an unknown format.
 
         Raises:
             ConfigurationError: When the bytes are not a format the API
@@ -330,120 +311,104 @@ class GeminiAdapter(AbstractChatModel):
                 "not be identified from its bytes; send JPEG, PNG, WebP, GIF, "
                 "or HEIC/HEIF image data."
             )
-        return genai_types.Part.from_bytes(data=image, mime_type=mime)
+        return {"inline_data": {"mime_type": mime, "data": exact_bytes(image)}}
 
-    def _prepare_messages(
-        self, messages: List[Message]
-    ) -> Tuple[Optional[str], List[Any]]:
+    def _contents(
+        self, messages: Sequence[Message]
+    ) -> Tuple[Optional[str], List[Dict[str, Any]]]:
         """Split messages into the system instruction and the contents list.
 
         The leading run of system messages is the top-level system
         instruction, joined in order; the API takes it as text only, so a
         system message carrying images is refused rather than sent without
         them. Every other message is sent in order, assistant turns in the
-        model role. A system message after a non-system message, a role
-        "tool" message and an assistant message carrying tool_calls are
-        refused (AbstractChatModel._checked_messages): the adapter declares
-        no tool_results, since the API pairs a function response only with
-        a function call it issued itself.
-
-        Returns:
-            The system instruction (None when no system message) and the
-            list of Content objects in conversation order.
+        model role.
 
         Raises:
-            ConfigurationError: When the role contract is broken, a system
-                message carries images, or an image's format cannot be
-                identified.
+            ConfigurationError: When a system message carries images, or an
+                image's format cannot be identified.
         """
-        self._checked_messages(messages)
-        self._refuse_images_without_vision(messages)
         system_parts: List[str] = []
-        contents: List[Any] = []
-        for msg in messages:
-            if msg.role == "system":
-                if msg.images:
+        contents: List[Dict[str, Any]] = []
+        for message in messages:
+            if message.role == "system":
+                if message.images:
                     raise ConfigurationError(
                         f"{type(self).__name__} cannot carry images on a system "
                         "message: the API's system instruction is text only. "
                         "Send the images on a user message."
                     )
-                system_parts.append(msg.text or "")
+                system_parts.append(message.text)
                 continue
-            # The role check leaves only user and assistant turns here.
-            role = "model" if msg.role == "assistant" else "user"
-            parts: List[Any] = []
-            text = msg.text or ""
-            if text or not msg.images:
-                parts.append(genai_types.Part.from_text(text=text))
-            for image in msg.images:
-                parts.append(self._image_part(image))
-            contents.append(genai_types.Content(role=role, parts=parts))
+            parts: List[Dict[str, Any]] = []
+            if message.text or not message.images:
+                parts.append({"text": message.text})
+            parts.extend(self._image_part(image) for image in message.images)
+            contents.append(
+                {
+                    "role": "model" if message.role == "assistant" else "user",
+                    "parts": parts,
+                }
+            )
         system_instruction = "\n\n".join(system_parts) if system_parts else None
         return system_instruction, contents
 
-    def _generation_config(
-        self, system_instruction: Optional[str], kwargs: Dict[str, Any]
-    ) -> Any:
-        """Build the request config from the call's generation options.
+    def _config(self, request: ModelRequest, system: Optional[str]) -> Dict[str, Any]:
+        """The request config: the options under the SDK's names, as plain data.
 
-        Raises:
-            ConfigurationError: When an option is outside GENERATION_OPTIONS
-                (a name the class does not let a call set, such as the
-                SDK's transport options) or its value is one the API
-                rejects.
-        """
-        # The call's options override the construction-time defaults key by
-        # key, after both have been aliased and checked; a call's stop
-        # sequences add to the construction ones.
-        options = self._merged_option_layers(
-            self.options,
-            self._generation_names(dict(kwargs)),
-            stop_name="stop_sequences",
-        )
-        if system_instruction is not None:
-            options["system_instruction"] = system_instruction
-        try:
-            return genai_types.GenerateContentConfig(**options)
-        except Exception as exc:  # noqa: BLE001 - the SDK validates the options
-            raise ConfigurationError(
-                f"{type(self).__name__} cannot send a generation option: "
-                f"{exception_text(exc)}"
-            ) from exc
-
-    def _request(
-        self,
-        messages: List[Message],
-        kwargs: Dict[str, Any],
-        schema: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """The keyword arguments of one generate_content call.
-
-        kwargs are the call's checked options with its response_schema
-        popped (_call_response_schema); a schema is sent as
-        response_json_schema with response_mime_type application/json.
+        The SDK's config type reads it here, so a value the API rejects is refused
+        before the call and not reported as a provider failure.
 
         Raises:
             ConfigurationError: When a call names a response_schema beside a
-                response_mime_type other than application/json.
+                response_mime_type other than application/json, or the SDK's
+                config type refuses a value.
         """
-        options = dict(kwargs)
-        if schema is not None:
-            mime = options.get("response_mime_type", "application/json")
+        config = {
+            _OPTION_ALIASES.get(name, name): value
+            for name, value in request.options.items()
+        }
+        if request.response_schema is not None:
+            mime = config.get("response_mime_type", "application/json")
             if mime != "application/json":
                 raise ConfigurationError(
                     f"{type(self).__name__} sends a response_schema as JSON; a "
                     "call naming one sets no response_mime_type but "
                     "application/json."
                 )
-            options["response_json_schema"] = prepared_schema(schema, GEMINI).schema
-            options["response_mime_type"] = "application/json"
-        system_instruction, contents = self._prepare_messages(messages)
-        return {
+            config["response_json_schema"] = prepared_schema(
+                request.response_schema, GEMINI
+            ).schema
+            config["response_mime_type"] = "application/json"
+        if system is not None:
+            config["system_instruction"] = system
+        try:
+            genai_types.GenerateContentConfig(**config)
+        except Exception as exc:  # noqa: BLE001 - the SDK validates the options
+            raise ConfigurationError(
+                f"{type(self).__name__} cannot send a generation option: "
+                f"{exception_text(exc)}"
+            ) from exc
+        return config
+
+    def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
+        """The arguments of one generate_content call, and whether generate streams it.
+
+        Raises:
+            ConfigurationError: When a system message carries images, an image's
+                format cannot be identified, or the options cannot be sent.
+        """
+        system, contents = self._contents(request.messages)
+        arguments = {
             "model": self.model_name,
             "contents": contents,
-            "config": self._generation_config(system_instruction, options),
+            "config": self._config(request, system),
         }
+        roles: List[Role] = ["system"] if system is not None else []
+        roles.extend(
+            "assistant" if entry["role"] == "model" else "user" for entry in contents
+        )
+        return PreparedRequest({"request": arguments, "stream": stream}, tuple(roles))
 
     def _reply(self, response: Any) -> Message:
         """Turn the SDK response into the assistant Message.
@@ -472,145 +437,80 @@ class GeminiAdapter(AbstractChatModel):
                     usage=usage,
                 )
             text = ""
-        return Message.assistant(text, usage=usage)
+        return Message.assistant(text, usage=finished_usage(usage))
 
     def _degraded(self, exc: Exception) -> DegradedResponse:
-        return DegradedResponse.classify(
+        """The typed failure of a raw one; the API words some on a plain 400."""
+        failure = DegradedResponse.classify(
             exc, provider="gemini", status_code=_status_code_of(exc)
         )
+        text = (failure.raw_output or "").lower()
+        for words, kind in _WORDED_KINDS:
+            if words in text:
+                return retyped(failure, kind)
+        return failure
 
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """
-        Invoke the model synchronously; the SDK-native timeout bounds the call.
+    async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        """Make the one call the payload states.
 
-        Raises:
-            DegradedResponse: when the Gemini client raises, the original
-                exception chained; MALFORMED_RESPONSE, carrying the usage
-                the response reports, when it carries no candidate.
-        """
-        self._check_context_window_usage(messages)
-        self._enforce_model_capability()
-        kwargs = self._checked_call_options(kwargs)
-        schema = self._call_response_schema(kwargs)
-        request = self._request(messages, kwargs, schema)
-        with self._invocation(messages) as call:
-            self._emit_request(
-                messages, _payload_roles(request), response_schema=schema
-            )
-            try:
-                response = self.client.models.generate_content(**request)
-            except Exception as e:
-                raise self._degraded(e) from e
-            return call.completed(self._reply(response))
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """
-        Invoke the model with the async client.
+        A call that does not stream yields no UsageDelta: its one response holds
+        the usage, on its finish or on its failure.
 
         Raises:
-            DegradedResponse: when the Gemini client raises, the original
-                exception chained; MALFORMED_RESPONSE, carrying the usage
-                the response reports, when it carries no candidate.
+            DegradedResponse: When the Gemini client raises, the original exception
+                chained; MALFORMED_RESPONSE, carrying the usage the response
+                reports, when it carries no candidate.
         """
-        self._check_context_window_usage(messages)
-        self._enforce_model_capability()
-        kwargs = self._checked_call_options(kwargs)
-        schema = self._call_response_schema(kwargs)
-        request = self._request(messages, kwargs, schema)
+        prepared = cast(Dict[str, Any], payload)
+        arguments: Dict[str, Any] = prepared["request"]
+        if prepared["stream"]:
+            async with aclosing(
+                self._resilience.stream_async(lambda: self._stream(arguments))
+            ) as events:
+                async for event in events:
+                    yield event
+            return
+        reply = await self._resilience.invoke_async(lambda: self._whole(arguments))
+        if reply.text:
+            yield TextDelta(reply.text)
+        yield ModelFinished(reply)
 
-        async def _call() -> Message:
-            try:
-                response = await self.client.aio.models.generate_content(**request)
-            except Exception as e:
-                raise self._degraded(e) from e
-            return self._reply(response)
-
-        async with self._invocation(messages) as call:
-            self._emit_request(
-                messages, _payload_roles(request), response_schema=schema
-            )
-            return call.completed(await self._resilience.invoke_async(_call))
-
-    def _chunk(self, response: Any) -> Tuple[str, Optional[Usage]]:
-        """One stream chunk's text and the usage record it reports.
-
-        The counts on a chunk are cumulative and the terminal chunk carries
-        the finish reason, so the last usage record read is the stream's;
-        the stream yields it on its last chunk. A mid-stream chunk whose
-        counts changed is also yielded as a partial on a content-less
-        chunk (stream_partial_usage), so a stream that fails before its end
-        is charged what the provider counted.
-        """
-        return _text_of(response) or "", usage_from_gemini_response(response)
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        """
-        Stream the response synchronously; the SDK-native timeout bounds
-        each read, so a stalled stream raises a typed TIMEOUT.
-
-        Raises:
-            DegradedResponse: when the Gemini client raises, rather than
-                yielding an error chunk.
-        """
-        self._enforce_model_capability()
-        kwargs = self._checked_call_options(kwargs)
-        schema = self._call_response_schema(kwargs)
-        request = self._request(messages, kwargs, schema)
-        self._emit_request(messages, _payload_roles(request), response_schema=schema)
-        usage: Optional[Usage] = None
-        partial: Optional[Usage] = None
+    async def _whole(self, arguments: Dict[str, Any]) -> Message:
+        client = self._clients.current()
         try:
-            for chunk in self.client.models.generate_content_stream(**request):
-                text, reported = self._chunk(chunk)
-                usage = reported if reported is not None else usage
-                if text:
-                    yield Message.assistant(text)
-                counted = stream_partial_usage(reported, partial)
-                if counted is not None:
-                    partial = counted
-                    yield Message.assistant("", usage=counted)
+            response = await client.aio.models.generate_content(**arguments)
         except Exception as e:
             raise self._degraded(e) from e
-        if usage is not None:
-            yield Message.assistant("", usage=usage)
+        return self._reply(response)
 
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
+    async def _stream(
+        self, arguments: Dict[str, Any]
+    ) -> AsyncGenerator[ModelEvent, None]:
+        """The events of one stream.
+
+        The counts on a chunk are cumulative and the terminal chunk carries the
+        finish reason, so the last usage read is the finish's. A mid-stream chunk
+        whose counts changed gives a UsageDelta (stream_partial_usage), so a stream
+        that fails before its end is charged what the provider counted.
         """
-        Stream the response asynchronously.
-
-        Raises:
-            DegradedResponse: when the Gemini client raises, rather than
-                yielding an error chunk.
-        """
-        self._enforce_model_capability()
-        kwargs = self._checked_call_options(kwargs)
-        schema = self._call_response_schema(kwargs)
-        request = self._request(messages, kwargs, schema)
-        self._emit_request(messages, _payload_roles(request), response_schema=schema)
-
-        async def _call() -> AsyncIterator[Message]:
-            usage: Optional[Usage] = None
-            partial: Optional[Usage] = None
-            try:
-                stream = await self.client.aio.models.generate_content_stream(**request)
-                async for chunk in stream:
-                    text, reported = self._chunk(chunk)
-                    usage = reported if reported is not None else usage
-                    if text:
-                        yield Message.assistant(text)
-                    counted = stream_partial_usage(reported, partial)
-                    if counted is not None:
-                        partial = counted
-                        yield Message.assistant("", usage=counted)
-            except Exception as e:
-                raise self._degraded(e) from e
-            if usage is not None:
-                yield Message.assistant("", usage=usage)
-
-        async for msg in self._resilience.stream_async(_call):
-            yield msg
+        usage: Optional[Usage] = None
+        counted_so_far: Optional[Usage] = None
+        client = self._clients.current()
+        try:
+            stream = await client.aio.models.generate_content_stream(**arguments)
+            async for chunk in stream:
+                text = _text_of(chunk)
+                reported = usage_from_gemini_response(chunk)
+                usage = reported if reported is not None else usage
+                if text:
+                    yield TextDelta(text)
+                counted = stream_partial_usage(reported, counted_so_far)
+                if counted is not None:
+                    counted_so_far = counted
+                    yield UsageDelta(counted)
+        except Exception as e:
+            raise self._degraded(e) from e
+        yield ModelFinished(Message.assistant(""), finished_usage(usage))
 
     def control_token_texts(self) -> frozenset[str]:
         """An empty set: the wire carries each role as structure, never as text.
@@ -623,14 +523,17 @@ class GeminiAdapter(AbstractChatModel):
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities.
 
-        Gemini models are natively multimodal, so vision is declared and
-        the payload path carries images. guaranteed_concurrent_calls is 100,
-        the connection pool google-genai's client gives the synchronous calls.
+        Gemini models are natively multimodal, so vision is declared and the
+        payload path carries each image format the API accepts.
+        guaranteed_concurrent_calls is 100, what google-genai's asynchronous client
+        carries at once on httpx's default pool; with aiohttp installed it runs there
+        with no connection limit.
         """
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
             vision=True,
+            input_media=_IMAGE_MEDIA_TYPES,
             max_context_window=1048576,
             # The API answers 400 "Penalty is not enabled for this model"
             # for the two penalties, so they are refused before the call
@@ -649,7 +552,6 @@ class GeminiAdapter(AbstractChatModel):
             tool_results=False,
             # The Gemini API refuses more than 5 stop sequences.
             max_stop_sequences=5,
-            # The synchronous calls share google-genai's httpx client on httpx's
-            # default pool of 100 connections; the asynchronous calls are uncapped.
+            # The size of httpx's default pool, the client's transport without aiohttp.
             guaranteed_concurrent_calls=100,
         )

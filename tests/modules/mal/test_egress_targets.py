@@ -1,6 +1,7 @@
 # <NOT_REVIEWED>
 """MAL egress target derivation from adapter endpoints."""
 
+import importlib
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -42,7 +43,7 @@ def _gemini_adapter(**kwargs):
 
 
 def test_gemini_declares_the_public_endpoint_by_default() -> None:
-    assert declared_egress_for_llm(_gemini_adapter()) == (
+    assert declared_egress_for_llm(ChatModel(_gemini_adapter())) == (
         ("generativelanguage.googleapis.com", 443),
     )
 
@@ -107,3 +108,22 @@ def test_a_grading_tool_over_a_wrapped_local_adapter_declares_no_egress(
 ) -> None:
     tool = GradeEssayFromRubricTool(ChatModel(_WrappedAdapter(())), tmp_path)
     assert tool.network_egress is VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
+@pytest.mark.parametrize(
+    "sdk, module, name, host",
+    [
+        ("openai", "openai_adapter", "OpenAIAdapter", "api.openai.com"),
+        ("anthropic", "anthropic_adapter", "AnthropicAdapter", "api.anthropic.com"),
+        (
+            "google.genai",
+            "gemini_adapter",
+            "GeminiAdapter",
+            "generativelanguage.googleapis.com",
+        ),
+    ],
+)
+def test_a_provider_adapter_declares_its_one_target(sdk, module, name, host):
+    pytest.importorskip(sdk)
+    adapter = getattr(importlib.import_module(f"fairlib.modules.mal.{module}"), name)
+    assert adapter(api_key="k").network_egress() == ((host, 443),)

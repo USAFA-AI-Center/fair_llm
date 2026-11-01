@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 from tests.modules.mal.lb_transport import patched_transport
@@ -31,31 +32,29 @@ from tests.modules.mal.lb_transport import patched_transport
 def _openai_adapter(**init_kwargs):
     with (
         patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True),
-        patch("fairlib.modules.mal.openai_adapter.OpenAI") as mock_sync_cls,
         patch("fairlib.modules.mal.openai_adapter.AsyncOpenAI") as mock_async_cls,
     ):
         from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
         adapter = OpenAIAdapter(api_key="test-key", **init_kwargs)
-        return adapter, mock_sync_cls, mock_async_cls
+        return adapter, mock_async_cls
 
 
 class TestOpenAITimeout:
-    def test_timeout_forwarded_to_both_sdk_clients(self):
-        adapter, sync_cls, async_cls = _openai_adapter(timeout=7)
-        assert sync_cls.call_args.kwargs["timeout"] == 7.0
+    def test_timeout_forwarded_to_the_sdk_client(self):
+        adapter, async_cls = _openai_adapter(timeout=7)
         assert async_cls.call_args.kwargs["timeout"] == 7.0
         assert adapter.timeout == 7.0
 
     def test_timeout_off_by_default(self):
-        adapter, sync_cls, _ = _openai_adapter()
+        adapter, async_cls = _openai_adapter()
         assert adapter.timeout is None
-        assert sync_cls.call_args.kwargs["timeout"] is None
+        assert async_cls.call_args.kwargs["timeout"] is None
 
     def test_explicit_timeout_is_forwarded(self):
-        adapter, sync_cls, _ = _openai_adapter(timeout=120.0)
+        adapter, async_cls = _openai_adapter(timeout=120.0)
         assert adapter.timeout == 120.0
-        assert sync_cls.call_args.kwargs["timeout"] == 120.0
+        assert async_cls.call_args.kwargs["timeout"] == 120.0
 
     @pytest.mark.parametrize("bad", [0, -5, float("nan")])
     def test_invalid_timeout_rejected_at_construction(self, bad):
@@ -63,16 +62,18 @@ class TestOpenAITimeout:
             _openai_adapter(timeout=bad)
 
     def test_hung_ainvoke_unblocks_at_deadline(self):
-        adapter, _, _ = _openai_adapter(timeout=0.2)
+        adapter, async_cls = _openai_adapter(timeout=0.2)
 
         async def hang(**kwargs):
             await asyncio.sleep(5)
 
-        adapter.async_client.chat.completions.create = hang
+        async_cls.return_value.chat.completions.create = hang
 
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as ei:
-            asyncio.run(adapter.ainvoke([Message.user("hi")]))
+            asyncio.run(
+                asyncio.wait_for(ChatModel(adapter).ainvoke([Message.user("hi")]), 5)
+            )
         elapsed = time.monotonic() - start
 
         assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
@@ -92,7 +93,6 @@ class TestAnthropicTimeout:
     def _adapter(self, **init_kwargs):
         with (
             patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
-            patch("fairlib.modules.mal.anthropic_adapter.Anthropic") as mock_sync_cls,
             patch(
                 "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"
             ) as mock_async_cls,
@@ -100,18 +100,17 @@ class TestAnthropicTimeout:
             from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
             adapter = AnthropicAdapter(api_key="test-key", **init_kwargs)
-            return adapter, mock_sync_cls, mock_async_cls
+            return adapter, mock_async_cls
 
-    def test_timeout_forwarded_to_both_sdk_clients(self):
-        adapter, sync_cls, async_cls = self._adapter(timeout=7)
-        assert sync_cls.call_args.kwargs["timeout"] == 7.0
+    def test_timeout_forwarded_to_the_sdk_client(self):
+        adapter, async_cls = self._adapter(timeout=7)
         assert async_cls.call_args.kwargs["timeout"] == 7.0
         assert adapter.timeout == 7.0
 
     def test_timeout_off_by_default(self):
-        adapter, sync_cls, _ = self._adapter()
+        adapter, async_cls = self._adapter()
         assert adapter.timeout is None
-        assert sync_cls.call_args.kwargs["timeout"] is None
+        assert async_cls.call_args.kwargs["timeout"] is None
 
     @pytest.mark.parametrize("bad", [0, -5])
     def test_invalid_timeout_rejected_at_construction(self, bad):
@@ -154,15 +153,17 @@ class TestGeminiTimeout:
             self._adapter(timeout=bad)
 
     def test_stalled_async_call_surfaces_typed_timeout_near_deadline(self):
-        adapter, _ = self._adapter(timeout=0.2)
+        adapter, genai_mock = self._adapter(timeout=0.2)
 
         async def _hang(**kwargs):
             await asyncio.sleep(5)
 
-        adapter.client.aio.models.generate_content = _hang
+        genai_mock.Client.return_value.aio.models.generate_content = _hang
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as info:
-            asyncio.run(adapter.ainvoke([Message.user("hi")]))
+            asyncio.run(
+                asyncio.wait_for(ChatModel(adapter).ainvoke([Message.user("hi")]), 5)
+            )
         elapsed = time.monotonic() - start
         assert info.value.kind is DegradedResponse.Kind.TIMEOUT
         assert elapsed < 2.0

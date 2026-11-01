@@ -1,199 +1,144 @@
 # <NOT_REVIEWED>
 # test_openai_conformance.py
 
-"""The OpenAIAdapter through the shared chat-model conformance suite."""
+"""The OpenAIAdapter through the model adapter suite, on a fake SDK client."""
 
 import asyncio
-import contextlib
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from typing import Any, AsyncIterator, Callable, List, Optional
 
 import pytest
 
 openai = pytest.importorskip("openai", reason="openai SDK not installed")
 import httpx
 
-from fairlib.conformance import (
-    ChatModelConformanceCase,
-    CheckStatus,
-    acheck_chat_model_conformance,
-)
-from fairlib.core.message import (
-    MediaBlock,
-    Message,
-    TextBlock,
-    Usage,
-)
+from fairlib.conformance import check_conformance
+from fairlib.conformance.model_adapters import ModelAdapterCase, ModelScenario
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.message import DoneReason, Message
 from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+from tests.modules.mal.adapter_access import use_client
 
-_REPLY = "ready."
-_CHUNK_TEXTS = (_REPLY[:3], _REPLY[3:])
-
-
-def _completion_response() -> MagicMock:
-    message = MagicMock()
-    message.content = _REPLY
-    message.tool_calls = None
-    response = MagicMock()
-    choice = MagicMock(message=message)
-    choice.finish_reason = "stop"
-    response.choices = [choice]
-    response.usage = MagicMock(prompt_tokens=9, completion_tokens=1)
-    response.model = "gpt-conformance"
-    return response
+_KEY = "conformance-key"
+_REQUEST = httpx.Request("POST", "https://api.openai.invalid/v1/chat/completions")
 
 
-def _chunks() -> list:
-    """The text chunks, the finish reason, then the usage chunk include_usage asks for."""
-    chunks = []
-    for text in _CHUNK_TEXTS:
-        delta = MagicMock()
-        delta.content = text
-        choice = MagicMock(delta=delta)
-        choice.finish_reason = None
-        chunks.append(MagicMock(choices=[choice], usage=None, model="gpt-conformance"))
-    chunks[-1].choices[0].finish_reason = "stop"
-    chunks.append(
-        MagicMock(
-            choices=[],
-            usage=MagicMock(prompt_tokens=9, completion_tokens=1),
-            model="gpt-conformance",
-        )
+def _status_error(kind: Any, status: int, text: str) -> Exception:
+    return kind(text, response=httpx.Response(status, request=_REQUEST), body=None)
+
+
+def _usage(prompt: int, completion: int) -> SimpleNamespace:
+    return SimpleNamespace(prompt_tokens=prompt, completion_tokens=completion)
+
+
+def _completion(
+    text: Optional[str], finish: Optional[str] = "stop", refusal: Optional[str] = None
+) -> SimpleNamespace:
+    message = SimpleNamespace(content=text, refusal=refusal)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message, finish_reason=finish)],
+        usage=_usage(9, 2),
+        model="gpt-conformance",
     )
-    return chunks
 
 
-class _AsyncChunks:
-    def __aiter__(self):
-        self._iter = iter(_chunks())
-        return self
+def _chunk(
+    text: Optional[str] = None,
+    finish: Optional[str] = None,
+    usage: Optional[SimpleNamespace] = None,
+) -> SimpleNamespace:
+    delta = SimpleNamespace(content=text, refusal=None)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta, finish_reason=finish)],
+        usage=usage,
+        model="gpt-conformance",
+    )
 
-    async def __anext__(self):
-        try:
-            return next(self._iter)
-        except StopIteration:
-            raise StopAsyncIteration
+
+async def _played(chunks: List[Any]) -> AsyncIterator[Any]:
+    """The chunks in order, with an exception raised where it stands."""
+    for chunk in chunks:
+        await asyncio.sleep(0)
+        if isinstance(chunk, Exception):
+            raise chunk
+        yield chunk
 
 
-def _conforming_case() -> ChatModelConformanceCase:
-    """The case over a fresh adapter."""
-    adapter = OpenAIAdapter(api_key="conformance-key", model_name="gpt-4o")
+def _reply_text(arguments: dict) -> str:
+    """A reply that names the last turn, so a reply crossing to another call shows."""
+    return f"ready: {arguments['messages'][-1]['content']}"
 
-    held: dict = {"gate": None}
 
-    @contextlib.contextmanager
-    def install_gate(gate):
-        # Every reply the fake serves waits in the gate while it is installed.
-        held["gate"] = gate
-        try:
-            yield
-        finally:
-            held["gate"] = None
-
-    def sync_reply(**kwargs):
-        if kwargs.get("stream"):
-            return iter(_chunks())
-        return _completion_response()
-
-    def sync_create(**kwargs):
-        gate = held["gate"]
-        if gate is None:
-            return sync_reply(**kwargs)
-        with gate.hold():
-            return sync_reply(**kwargs)
-
-    async def async_reply(**kwargs):
-        adapter.async_client.last_kwargs = kwargs
-        if kwargs.get("stream"):
-            return _AsyncChunks()
-        return _completion_response()
-
-    async def async_create(**kwargs):
-        gate = held["gate"]
-        if gate is None:
-            return await async_reply(**kwargs)
-        async with gate.ahold():
-            return await async_reply(**kwargs)
-
-    adapter.sync_client = MagicMock()
-    adapter.sync_client.chat.completions.create = MagicMock(side_effect=sync_create)
-    adapter.async_client = MagicMock()
-    adapter.async_client.chat.completions.create = MagicMock(side_effect=async_create)
-    adapter.async_client.last_kwargs = None
-
-    def recorded_request() -> object:
-        return adapter.async_client.last_kwargs
-
-    @contextlib.contextmanager
-    def failure_mode():
-        error = openai.APIConnectionError(
-            request=httpx.Request("POST", "http://conformance.invalid")
-        )
-        adapter.async_client.chat.completions.create = MagicMock(side_effect=error)
-        try:
-            yield
-        finally:
-            adapter.async_client.chat.completions.create = MagicMock(
-                side_effect=async_create
+def _create(scenario: ModelScenario) -> Callable[..., Any]:
+    async def create(**arguments: Any) -> Any:
+        await asyncio.sleep(0)
+        if scenario is ModelScenario.TRANSIENT_FAILURE:
+            raise openai.APIConnectionError(request=_REQUEST)
+        if scenario is ModelScenario.AUTH_FAILURE:
+            raise _status_error(openai.AuthenticationError, 401, "invalid api key")
+        if scenario is ModelScenario.CONTEXT_OVERFLOW:
+            raise _status_error(
+                openai.BadRequestError,
+                400,
+                "This model's maximum context length is 128000 tokens.",
             )
-
-    @contextlib.contextmanager
-    def billed_failure_mode():
-        # A strict-mode refusal: the provider counted the call.
-        refusal = SimpleNamespace(
-            choices=[
-                SimpleNamespace(
-                    message=SimpleNamespace(content=None, refusal="No."),
-                    finish_reason="stop",
+        if scenario is ModelScenario.BILLED_REFUSAL:
+            return _completion(None, refusal="I cannot help with that.")
+        if scenario is ModelScenario.CUT_OFF:
+            return _completion("cut", finish="length")
+        if arguments.get("stream"):
+            text = _reply_text(arguments)
+            if scenario is ModelScenario.BILLED_STREAM_FAILURE:
+                return _played(
+                    [
+                        _chunk(text, usage=_usage(9, 1)),
+                        openai.APIConnectionError(request=_REQUEST),
+                    ]
                 )
-            ],
-            usage=SimpleNamespace(
-                prompt_tokens=1000,
-                completion_tokens=50,
-                total_tokens=1050,
-                prompt_tokens_details=None,
-                completion_tokens_details=None,
-            ),
-            model="gpt-conformance",
-        )
-
-        async def refused(**kwargs):
-            return refusal
-
-        adapter.async_client.chat.completions.create = MagicMock(side_effect=refused)
-        try:
-            yield Usage(prompt_tokens=1000, completion_tokens=50)
-        finally:
-            adapter.async_client.chat.completions.create = MagicMock(
-                side_effect=async_create
+            return _played(
+                [
+                    _chunk(text[:3]),
+                    _chunk(text[3:], finish="stop"),
+                    SimpleNamespace(
+                        choices=[], usage=_usage(9, 2), model="gpt-conformance"
+                    ),
+                ]
             )
+        return _completion(_reply_text(arguments))
 
-    return ChatModelConformanceCase(
-        model=adapter,
-        recorded_request=recorded_request,
-        failure_mode=failure_mode,
-        billed_failure_mode=billed_failure_mode,
-        vision_sample=Message(
-            role="user",
-            content=(
-                TextBlock("what is in this image?"),
-                MediaBlock("image/png", b"\xff\xd8\xffconformance-frame"),
-            ),
-        ),
-        timeout_seconds=10,
-        concurrency_gate=install_gate,
+    return create
+
+
+def _adapter(create: Callable[..., Any]) -> OpenAIAdapter:
+    adapter = OpenAIAdapter(api_key=_KEY, model_name="gpt-4o")
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
     )
+    use_client(adapter, client)
+    return adapter
 
 
-def test_openai_adapter_conforms():
+def _make(scenario: ModelScenario) -> OpenAIAdapter:
+    return _adapter(_create(scenario))
+
+
+def test_openai_adapter_conforms() -> None:
     report = asyncio.run(
-        asyncio.wait_for(acheck_chat_model_conformance(_conforming_case()), 60)
+        asyncio.wait_for(
+            check_conformance(ModelAdapterCase(make=_make, credential=_KEY)), 60
+        )
     )
     assert report.ok, report.render()
-    billed = next(
-        f for f in report.findings if f.check == "billed_refusal_carries_usage"
+    assert report.subject == "OpenAIAdapter", report.render()
+
+
+def test_a_finish_with_no_reason_from_the_provider_states_other() -> None:
+    async def create(**arguments: Any) -> Any:
+        return _completion("text", finish=None)
+
+    reply = asyncio.run(
+        asyncio.wait_for(ChatModel(_adapter(create)).ainvoke([Message.user("hi")]), 5)
     )
-    assert billed.status is CheckStatus.PASSED, report.render()
-    concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
-    assert concurrent.status is CheckStatus.PASSED, report.render()
-    assert "64 in flight together" in concurrent.detail, report.render()
+    assert reply.usage is not None
+    assert reply.usage.done_reason is DoneReason.OTHER
+    assert reply.usage.raw_done_reason is None
