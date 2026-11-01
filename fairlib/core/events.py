@@ -388,6 +388,9 @@ class StreamFinishReason(Enum):
 class ModelStreamStartEvent(FairlibEvent):
     """A model call began streaming; exactly one ModelStreamEndEvent with the same stream_id follows.
 
+    A call that raises a DegradedResponse before its first chunk publishes this and
+    its DEGRADED end. One refused before anything was sent publishes neither.
+
     Attributes:
         stream_id: Process-unique id shared by every event of this stream.
             A step can carry several streams, so group by stream_id.
@@ -447,11 +450,10 @@ class ModelStreamEndEvent(FairlibEvent):
         step: The agent loop step when known; None otherwise.
         usage: For a COMPLETED stream, the provider usage record its final
             chunk carried, or None when it reported none. For a DEGRADED
-            stream, what the stream was charged: the billed reply's usage its
-            failure carries (DegradedResponse.usage), else the last usage the
-            stream yielded, or a usage with no token count when the reserve
-            floor was charged; None only when the stream was released uncharged.
-            None for a CANCELLED or ERROR stream.
+            stream, what the stream was charged: its failure's
+            DegradedResponse.usage, a usage with no token count when the reserve
+            floor was charged, and None only when the stream was released
+            uncharged. None for a CANCELLED or ERROR stream.
         model_name: The model the adapter reports in describe_config, when
             a bus observes the stream; None otherwise.
         provider: The adapter's provider label, alike.

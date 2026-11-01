@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,9 @@ def _ledger_user(root: Path) -> tuple[Path, object]:
         rates=CostRates(usd_per_prompt_token=0.001),
         day_ledger_path=ledger,
     )
-    return ledger.with_suffix(".json.lock"), lambda: budget.settle_usd(0.1)
+    return ledger.with_suffix(".json.lock"), lambda: asyncio.run(
+        budget.reserve_before_call(0.1)
+    )
 
 
 def _queue_user(root: Path) -> tuple[Path, object]:

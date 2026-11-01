@@ -179,12 +179,10 @@ def test_a_cancelled_stream_after_partial_usage_is_released_uncharged():
         assert [e.finish_reason for e in ends] == [StreamFinishReason.CANCELLED]
 
 
-def test_the_end_event_carries_the_charge_and_the_failure_carries_no_usage():
+def test_the_end_event_and_the_failure_both_carry_the_charge():
     llm = _scripted([_text("par"), _partial(_PARTIAL)], "raise")
     _, ends, outcome = _consume(llm)
-    # DegradedResponse.usage is the adapter's billed-refusal record; the
-    # charge of a failed stream is recorded on its end event.
-    assert outcome.usage is None  # type: ignore[union-attr]
+    assert outcome.usage == _PARTIAL  # type: ignore[union-attr]
     assert [(e.finish_reason, e.usage) for e in ends] == [
         (StreamFinishReason.DEGRADED, _PARTIAL)
     ]

@@ -148,7 +148,7 @@ class _Heard:
 
 
 class _RecordingBudget(CostBudget):
-    """A budget that notes each step that touches a reservation, and its thread."""
+    """A budget that notes each ledger step on a reservation, and the thread it ran on."""
 
     def __init__(self, ledger: Optional[Path] = None) -> None:
         super().__init__(rates=RATES, day_ledger_path=ledger)
@@ -157,17 +157,17 @@ class _RecordingBudget(CostBudget):
     def _note(self, name: str) -> None:
         self.steps.append((name, threading.get_ident()))
 
-    def reserve_before_call(self, estimated_usd: float) -> float:
+    def _reserve(self, estimated_usd: float) -> float:
         self._note("reserve")
-        return super().reserve_before_call(estimated_usd)
+        return super()._reserve(estimated_usd)
 
-    def consume_reservation(self, reserved_usd: float, usage: Optional[Usage]) -> None:
+    def _consume(self, reserve: float, usage: Optional[Usage]) -> None:
         self._note("settle")
-        super().consume_reservation(reserved_usd, usage)
+        super()._consume(reserve, usage)
 
-    def release_reservation(self, estimated_usd: float) -> None:
+    def _release(self, amount: float) -> None:
         self._note("release")
-        super().release_reservation(estimated_usd)
+        super()._release(amount)
 
     def settled_once(self, usd: float) -> bool:
         return self.session_spent_usd == usd and self.reserved_usd == 0.0
@@ -456,7 +456,7 @@ class TestARefusalReservesNothing:
         assert adapter.generated == 0
 
     @pytest.mark.parametrize("name", list(REFUSED))
-    def test_a_consumed_stream_that_is_refused_releases_what_it_reserved(
+    def test_a_consumed_stream_that_is_refused_reserves_nothing(
         self, name: str
     ) -> None:
         messages, options = REFUSED[name]
@@ -464,6 +464,7 @@ class TestARefusalReservesNothing:
         adapter = _Yields()
         with cost_budget_scope(budget), pytest.raises(ConfigurationError):
             _consume(ChatModel(adapter), messages, **options)
+        assert budget.steps == []
         assert budget.settled_once(0.0)
         assert adapter.generated == 0
 

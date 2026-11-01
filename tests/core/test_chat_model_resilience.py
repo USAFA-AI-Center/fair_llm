@@ -803,11 +803,11 @@ class TestEventsAndBudget:
         assert failure.usage is None
         assert budget.session_spent_usd == 0.0
 
-    def test_a_failed_stream_keeps_the_failure_as_it_stated_it(self) -> None:
+    def test_a_failed_stream_carries_the_last_usage_delta(self) -> None:
         steps = ((UsageDelta(_RUNNING), _transient()),)
         _, failure = _astream(ChatModel(_Transport(steps)))
         assert isinstance(failure, DegradedResponse)
-        assert failure.usage is None
+        assert failure.usage == _RUNNING
 
 
 class TestTheBreaker:

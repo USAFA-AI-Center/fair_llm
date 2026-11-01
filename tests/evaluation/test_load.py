@@ -526,7 +526,7 @@ def test_an_already_bound_budget_is_measured_by_its_delta():
     budget = CostBudget(
         rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=2e-3)
     )
-    budget.settle_usd(0.5)
+    asyncio.run(budget.settle_usd(0.5))
     with cost_budget_scope(budget):
         report = _run(model, concurrency=4, entry="ainvoke")
         owed = 32 * budget.cost_usd(10, 2)

@@ -1,17 +1,22 @@
 # <NOT_REVIEWED>
-"""CostBudget.ledger_fail_soft: the one fail-soft policy for post-call ledger steps."""
+"""A settle or release never fails the call it accounts for; the next reserve refuses."""
 
 import ast
 import asyncio
 import logging
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 import pytest
 
-from fairlib.core.budget import CostBudget, cost_budget_scope, current_cost_budget
+from fairlib.core.budget import (
+    CostBudget,
+    CostRates,
+    cost_budget_scope,
+    current_cost_budget,
+)
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.errors import AdapterError, ConfigurationError, DayLedgerBusyError
+from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.events import StreamSource
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import ModelInvocation
@@ -36,35 +41,34 @@ def _messages() -> List[Message]:
 
 def _refuses_next_reserve(budget: CostBudget) -> bool:
     try:
-        budget.reserve_before_call(0.0)
+        asyncio.run(budget.reserve_before_call(0.0))
     except ConfigurationError:
         return True
     return False
 
 
-class _FailingBudget(CostBudget):
-    """Reserves a fixed amount; consume and release raise the configured errors."""
+class _FourTokens(FakeAdapter):
+    def estimate_token_count(self, text: str) -> int:
+        return 4
 
-    def __init__(
-        self,
-        *,
-        consume_error: Optional[Exception] = None,
-        release_error: Optional[Exception] = None,
-    ) -> None:
-        super().__init__()
-        self.consume_error = consume_error
-        self.release_error = release_error
 
-    def reserve_before_model(self, llm, messages, *, completion_tokens=None) -> float:
-        return 1.0
+def _rates() -> CostRates:
+    return CostRates(usd_per_prompt_token=0.001)
 
-    def consume_reservation(self, reserved_usd: float, usage: Optional[Usage]) -> None:
-        if self.consume_error is not None:
-            raise self.consume_error
 
-    def release_reservation(self, estimated_usd: float) -> None:
-        if self.release_error is not None:
-            raise self.release_error
+def _corrupted_after_reserve(tmp_path: Path, monkeypatch) -> CostBudget:
+    """A ledger budget whose ledger turns unreadable once the reserve has landed."""
+    ledger = tmp_path / "day.json"
+    budget = CostBudget(day_ledger_path=ledger, rates=_rates(), day_usd_ceiling=100.0)
+    real = CostBudget._reserve
+
+    def reserve_then_corrupt(self: CostBudget, estimated_usd: float) -> float:
+        reserved = real(self, estimated_usd)
+        ledger.write_text("{not json", encoding="utf-8")
+        return reserved
+
+    monkeypatch.setattr(CostBudget, "_reserve", reserve_then_corrupt)
+    return budget
 
 
 class _DuckBudget:
@@ -136,11 +140,8 @@ class TestBudgetAdmission:
         assert budget.class_reads == 0
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("budget_type", [CostBudget, _FailingBudget])
-    async def test_cost_budget_and_subclass_are_accepted_at_every_entry(
-        self, budget_type
-    ):
-        budget = budget_type()
+    async def test_a_cost_budget_is_accepted_at_every_entry(self):
+        budget = CostBudget()
         llm = ChatModel(FakeAdapter("ok"))
         async with ModelInvocation(
             None, identity=None, messages=_messages(), budget=budget, llm=llm
@@ -156,150 +157,102 @@ class TestBudgetAdmission:
         assert current_cost_budget() is None
 
 
-class TestPolicy:
-    def test_a_clean_step_passes_through(self):
-        budget = CostBudget()
-        with budget.ledger_fail_soft("settle"):
-            pass
-        assert not _refuses_next_reserve(budget)
+def _invoke(budget: CostBudget, failure: Exception | None = None) -> None:
+    async def _call() -> None:
+        async with ModelInvocation(
+            None,
+            identity=None,
+            messages=_messages(),
+            budget=budget,
+            llm=ChatModel(_FourTokens("ok")),
+        ):
+            if failure is not None:
+                raise failure
 
-    def test_a_busy_ledger_defers_and_the_budget_stays_open(self, caplog):
-        budget = CostBudget()
-        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
-            with budget.ledger_fail_soft("settle"):
-                raise DayLedgerBusyError("flock timed out")
-        assert "CostBudget settle deferred on busy day ledger" in caplog.text
-        assert not _refuses_next_reserve(budget)
+    asyncio.run(_call())
 
-    def test_any_other_failure_marks_the_ledger_unusable(self, caplog):
-        budget = CostBudget()
+
+class TestModelInvocationKeepsItsOutcome:
+    def test_a_settle_failure_keeps_the_reply_and_marks_the_ledger(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        budget = _corrupted_after_reserve(tmp_path, monkeypatch)
         with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
-            with budget.ledger_fail_soft("release"):
-                raise OSError("disk gone")
+            _invoke(budget)
+        assert "CostBudget settle failed; marking ledger unusable" in caplog.text
+        assert _refuses_next_reserve(budget)
+
+    def test_a_release_failure_keeps_the_provider_error(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        budget = _corrupted_after_reserve(tmp_path, monkeypatch)
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            with pytest.raises(ValueError, match="provider"):
+                _invoke(budget, ValueError("provider failed"))
         assert "CostBudget release failed; marking ledger unusable" in caplog.text
         assert _refuses_next_reserve(budget)
 
-    def test_cancellation_is_not_absorbed(self):
-        budget = CostBudget()
-        with pytest.raises(asyncio.CancelledError):
-            with budget.ledger_fail_soft("stream release"):
-                raise asyncio.CancelledError()
-        assert not _refuses_next_reserve(budget)
 
-
-class TestModelInvocationRoutesThroughThePolicy:
-    @pytest.mark.asyncio
-    async def test_a_settle_failure_keeps_the_reply_and_marks_the_ledger(self):
-        budget = _FailingBudget(consume_error=OSError("disk gone"))
-        async with ModelInvocation(
-            None,
-            identity=None,
-            messages=_messages(),
-            budget=budget,
-            llm=ChatModel(FakeAdapter("ok")),
-        ):
-            pass
-        assert _refuses_next_reserve(budget)
-
-    @pytest.mark.asyncio
-    async def test_a_busy_settle_defers(self):
-        budget = _FailingBudget(consume_error=DayLedgerBusyError("busy"))
-        async with ModelInvocation(
-            None,
-            identity=None,
-            messages=_messages(),
-            budget=budget,
-            llm=ChatModel(FakeAdapter("ok")),
-        ):
-            pass
-        assert not _refuses_next_reserve(budget)
-
-    @pytest.mark.asyncio
-    async def test_a_release_failure_keeps_the_provider_error(self):
-        budget = _FailingBudget(release_error=OSError("disk gone"))
-        with pytest.raises(ValueError, match="provider"):
-            async with ModelInvocation(
-                None,
-                identity=None,
-                messages=_messages(),
-                budget=budget,
-                llm=ChatModel(FakeAdapter("ok")),
-            ):
-                raise ValueError("provider failed")
-        assert _refuses_next_reserve(budget)
-
-
-class TestStreamRoutesThroughThePolicy:
-    @pytest.mark.parametrize(
-        "error, refuses_next",
-        [(OSError("disk gone"), True), (DayLedgerBusyError("busy"), False)],
-    )
-    def test_zero_priced_settle_usage_keeps_the_stream(
-        self, error, refuses_next, caplog
-    ):
-        class SettlingBudget(CostBudget):
-            def __init__(self):
-                super().__init__()
-                self.settled = []
-
-            def settle_usage(self, usage, *, floor_usd=0.0):
-                self.settled.append(usage)
-                raise error
-
-        budget = SettlingBudget()
-        llm = ChatModel(
-            FakeAdapter(Message.assistant("paid stream", usage=_PAID_USAGE))
-        )
-        with (
-            caplog.at_level(logging.WARNING, logger="fairlib.core.budget"),
-            cost_budget_scope(budget),
-        ):
-            result = asyncio.run(
-                consume_model_stream(
-                    llm, _messages(), events=None, source=StreamSource.PLANNER
-                )
+def _stream(budget: CostBudget, llm: ChatModel):
+    with cost_budget_scope(budget):
+        return asyncio.run(
+            consume_model_stream(
+                llm, _messages(), events=None, source=StreamSource.PLANNER
             )
+        )
+
+
+class TestStreamKeepsItsOutcome:
+    def test_a_settle_failure_keeps_the_stream(self, tmp_path, monkeypatch):
+        budget = _corrupted_after_reserve(tmp_path, monkeypatch)
+        result = _stream(budget, ChatModel(_FourTokens("ok")))
+        assert result.text == "ok"
+        assert budget._ledger_unusable
+        assert _refuses_next_reserve(budget)
+
+    def test_a_zero_priced_settle_usage_failure_keeps_the_stream(
+        self, tmp_path, caplog
+    ):
+        # An estimate of no tokens reserves nothing, so the stream settles its
+        # usage with no hold to consume.
+        class _NoTokens(FakeAdapter):
+            def estimate_token_count(self, text: str) -> int:
+                return 0
+
+        ledger = tmp_path / "day.json"
+        budget = CostBudget(
+            day_ledger_path=ledger, rates=_rates(), day_usd_ceiling=100.0
+        )
+        real = budget._charge_usd_for_usage
+
+        def corrupt_then_charge(usage, *, floor_usd):
+            ledger.write_text("{not json", encoding="utf-8")
+            return real(usage, floor_usd=floor_usd)
+
+        budget._charge_usd_for_usage = corrupt_then_charge  # type: ignore[method-assign]
+        llm = ChatModel(_NoTokens(Message.assistant("paid stream", usage=_PAID_USAGE)))
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            result = _stream(budget, llm)
         assert result.text == "paid stream"
         assert result.usage == _PAID_USAGE
-        assert budget.settled == [_PAID_USAGE]
-        assert "CostBudget stream settle_usage" in caplog.text
-        assert _refuses_next_reserve(budget) is refuses_next
+        assert "CostBudget settle failed; marking ledger unusable" in caplog.text
+        assert _refuses_next_reserve(budget)
 
-    def test_a_stream_settle_failure_keeps_the_stream(self):
-        budget = _FailingBudget(consume_error=OSError("disk gone"))
-        llm = ChatModel(FakeAdapter("ok"))
-        with cost_budget_scope(budget):
-            result = asyncio.run(
-                consume_model_stream(
-                    llm, _messages(), events=None, source=StreamSource.PLANNER
-                )
-            )
-            assert result.text == "ok"
-            assert _refuses_next_reserve(budget)
+    def test_a_release_failure_keeps_the_provider_error(self, tmp_path, monkeypatch):
+        budget = _corrupted_after_reserve(tmp_path, monkeypatch)
+        llm = ChatModel(_FourTokens(AdapterError("provider failed", provider="fake")))
+        with pytest.raises(AdapterError, match="provider"):
+            _stream(budget, llm)
+        assert budget._ledger_unusable
+        assert _refuses_next_reserve(budget)
 
-    def test_a_busy_stream_settle_defers(self):
-        budget = _FailingBudget(consume_error=DayLedgerBusyError("busy"))
-        llm = ChatModel(FakeAdapter("ok"))
-        with cost_budget_scope(budget):
-            result = asyncio.run(
-                consume_model_stream(
-                    llm, _messages(), events=None, source=StreamSource.PLANNER
-                )
-            )
-            assert result.text == "ok"
-            assert not _refuses_next_reserve(budget)
 
-    def test_a_stream_release_failure_keeps_the_provider_error(self):
-        budget = _FailingBudget(release_error=OSError("disk gone"))
-        llm = ChatModel(FakeAdapter(AdapterError("provider failed", provider="fake")))
-        with cost_budget_scope(budget):
-            with pytest.raises(AdapterError, match="provider"):
-                asyncio.run(
-                    consume_model_stream(
-                        llm, _messages(), events=None, source=StreamSource.PLANNER
-                    )
-                )
-            assert _refuses_next_reserve(budget)
+def test_cancellation_is_not_absorbed_by_a_post_call_step() -> None:
+    budget = CostBudget()
+    with pytest.raises(asyncio.CancelledError):
+        with budget._fail_soft("settle"):
+            raise asyncio.CancelledError()
+    assert not _refuses_next_reserve(budget)
 
 
 @pytest.mark.parametrize("module", ["model_invocation.py", "streaming.py"])
@@ -323,6 +276,8 @@ import sys
 import time
 from pathlib import Path
 
+import asyncio
+
 import fairlib.core.budget as budget_module
 from fairlib.core.budget import CostBudget, CostRates
 
@@ -332,15 +287,13 @@ budget = CostBudget(
     rates=CostRates(usd_per_prompt_token=0.001),
     day_ledger_path=Path(sys.argv[1]),
 )
-budget.settle_usd(0.75)
+asyncio.run(budget.settle_usd(0.75))
 print("deferred", flush=True)
 time.sleep(120)
 """
 
 
 def _ledger_budget(ledger: Path) -> CostBudget:
-    from fairlib.core.budget import CostRates
-
     return CostBudget(
         day_usd_ceiling=100.0,
         rates=CostRates(usd_per_prompt_token=0.001),
@@ -395,7 +348,7 @@ def test_a_settle_past_the_wait_survives_a_process_exit(tmp_path: Path) -> None:
         holder.close()
     assert child.returncode == -signal.SIGKILL
     survivor = _ledger_budget(ledger)
-    assert survivor.day_spent_usd == pytest.approx(0.75)
+    assert asyncio.run(survivor.day_spent_usd()) == pytest.approx(0.75)
     _transact(survivor)
     assert _day_of(ledger) == pytest.approx(0.75)
 
@@ -407,19 +360,19 @@ def test_the_side_file_is_replayed_once(tmp_path: Path) -> None:
     ledger = tmp_path / "day.json"
     first = _ledger_budget(ledger)
     second = _ledger_budget(ledger)
-    first.settle_usd(1.0)
+    asyncio.run(first.settle_usd(1.0))
     budget_module._write_side_file(ledger, {_utc_day_key(): 0.5})
-    assert _ledger_budget(ledger).day_spent_usd == pytest.approx(1.5)
+    assert asyncio.run(_ledger_budget(ledger).day_spent_usd()) == pytest.approx(1.5)
     for budget in (first, second, first, second):
         _transact(budget)
     assert _day_of(ledger) == pytest.approx(1.5)
-    assert _ledger_budget(ledger).day_spent_usd == pytest.approx(1.5)
+    assert asyncio.run(_ledger_budget(ledger).day_spent_usd()) == pytest.approx(1.5)
 
 
 def test_a_torn_side_file_is_typed(tmp_path: Path) -> None:
     ledger = tmp_path / "day.json"
     budget = _ledger_budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
     side = tmp_path / "day.json.deferred"
     side.mkdir()
     (side / ("f" * 32 + ".json")).write_text('{"2026-', encoding="utf-8")

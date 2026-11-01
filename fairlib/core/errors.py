@@ -220,10 +220,11 @@ class DegradedResponse(AdapterError):
         should_compress: True for context-length overflow and local resource exhaustion.
         retry_after: Provider-suggested back-off in seconds, when supplied.
         status_code: The HTTP status behind the failure, when available.
-        usage: The Usage record of a reply the provider billed and the
-            adapter refused (a strict-mode refusal, a reply with no text),
-            so the call's cost budget charges it; None when no reply was
-            billed or the raiser did not pass one.
+        usage: What the call's cost budget charges for this failure: the Usage
+            record of a reply the provider billed and the adapter refused (a
+            strict-mode refusal, a reply with no text), or when the raiser passed
+            none the call's last UsageDelta, which ChatModel fills in. None when
+            neither exists, and the call is released uncharged.
     """
 
     class Kind(Enum):

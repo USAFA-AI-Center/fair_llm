@@ -98,6 +98,14 @@ project follows Semantic Versioning 2.0.0 as
   model call outside a run.
 
 ### Changed
+- **Breaking:** `CostBudget.reserve_before_call`, `reserve_before_model`, `gate_before_call`, `gate_before_model`, `release_reservation`, `settle_usage`, `consume_reservation` and `settle_usd` are coroutines, with no sync twin. With a day ledger each runs on the ledger's own thread, so the event loop never waits on the ledger, and one budget may be shared by several event loops. Migration: `await` them, or call `asyncio.run` from sync code.
+- **Breaking:** `CostBudget.day_spent_usd` is `async def day_spent_usd()`, which reads the ledger on a UTC day roll. `session_spent_usd` and `reserved_usd` stay properties. Migration: `await budget.day_spent_usd()`.
+- **Breaking:** `CostBudget.settle_usage`, `consume_reservation`, `settle_usd` and `release_reservation` do not raise for a ledger failure: it is logged, and the next reserve refuses with `ConfigurationError` until the ledger reads again. A non-finite amount still raises `ConfigurationError`. `consume_reservation` prices its usage before it touches the ledger, so a usage whose charge is not finite raises `ConfigurationError` with the hold handed back and the ledger left usable. `CostBudget.ledger_fail_soft` is gone. Migration: drop the `with budget.ledger_fail_soft(...)` around a settle or release.
+- **Breaking:** `ChatModel.astream` holds the budget, so `with cost_budget_scope(budget): async for chunk in llm.astream(messages): ...` is charged with no helper. It reads the `CostBudget` in force once, after the gates, so a refused stream holds nothing and a request both over budget and refused is refused for the request. A stream that reaches its end is charged its usage; one cancelled or closed before the end, as by a consumer that breaks out after the last chunk, is charged nothing and hands its reservation back. `consume_model_stream` reads no budget. `ChatModel.astream` is annotated `AsyncGenerator[Message, None]`, so a caller may close it with `aclose()`. Migration: a bare `astream` is charged like any other call under a scope; iterate it to its end to have it charged. A cancellation during a stream's close reaches the caller, and a close error never masks what ended the stream.
+- **Breaking:** `consume_model_stream` publishes `ModelStreamStartEvent` and a DEGRADED `ModelStreamEndEvent` with `chunk_count=0` when the first pull raises a `DegradedResponse`, a failed `settle` included. A gate refusal, a `BudgetExceededError` and any other failure before the first chunk publish no stream event. Migration: a subscriber takes a start with no chunks as a call that went out and failed.
+- **Breaking:** `DegradedResponse.usage` is what a failed call is charged on both entries: `ChatModel` fills it from the call's last `UsageDelta` when the raiser stated none, on `astream` as on `ainvoke`, and the DEGRADED `ModelStreamEndEvent` carries it. Migration: read the failure's `usage`; it is no longer only a billed refusal's record.
+- **Breaking:** `StreamBudgetHold`, `HoldOwner` and `stream_budget_scope` are gone from `fairlib.core.model_invocation`. Each `ChatModel` call takes its own reservation and its own charge, so an adapter whose `generate` drives a `ChatModel` of its own is two calls under one budget. Migration: an adapter that delegates wraps an `AbstractModelAdapter`, or opens `cost_budget_scope` on a budget of its own around the inner call.
+- **Breaking:** `fairlib.core.budget.budget_step_off_loop` is gone. Migration: `await` the budget's method, which runs itself off the loop. The warning for a ledger write on an event-loop thread is gone with the sync steps that caused it.
 - **Breaking:** `HuggingFaceAdapter` implements `AbstractModelAdapter`, and `ChatModel` drives it. It has no `invoke`, `ainvoke`, `stream`, `astream`,
   `options`, `default_gen_kwargs` or `bind_event_bus`. Migration: `llm = ChatModel(HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512})`;
   `ModelManager().get_model("alias")` already returns the `ChatModel`.
@@ -1300,7 +1308,7 @@ project follows Semantic Versioning 2.0.0 as
   rebuild and an `AgentCheckpoint` the store writes as it is.
 - The `CostBudget` day ledger is shared without losing a call or a charge. Each reserve, settle and release is one
   read-modify-write of the ledger (a model call writes it twice: reserve and settle). Budgets on one ledger in one
-  process take turns at an in-process gate, and on the async paths their steps run in order on one thread per ledger
+  process run their steps in order on one thread per ledger
   (`fairlib-day-ledger`); the cross-process lock waits up to 30 s for another process, so `DayLedgerBusyError` means a
   peer process held it that long. That wait is paid once per queue of steps waiting behind it: the steps queued on the
   ledger while a wait ran out, on every budget of the ledger, try the lock once each, so a reserve among them is
@@ -1311,20 +1319,16 @@ project follows Semantic Versioning 2.0.0 as
   `gate_before_call` read the ledger without a lock, and `session_spent_usd`, `reserved_usd`, `day_spent_usd` and
   `attach` never wait on a ledger write: they return the figures as of the last completed reserve, settle or release,
   whose reserved, session and day spend change together once its write lands or is deferred (a step whose write
-  raises hands back only its hold, and session and day spend are not advanced); after a UTC day roll
-  while a step holds the budget, `day_spent_usd` reads the new day's figure from the ledger file. One ledger is a
+  raises hands back only its hold, and session and day spend are not advanced); on a UTC day roll
+  `day_spent_usd` takes a step that reads the new day's figure from the ledger file. One ledger is a
   serial resource of about one call per two durable writes (about 8 calls/s across processes measured on a local
   disk).
-- On the async paths a bound `CostBudget`'s ledger work never blocks the event loop: `ChatModel` opens `ModelInvocation`
-  with `async with`, and `consume_model_stream` runs its reserve, settle and release on the ledger's thread. A reservation
-  a cancellation keeps from its caller is handed back. A cancelled caller whose reserve, settle or release is waiting
+- A bound `CostBudget`'s ledger work never blocks the event loop: its reserve, settle and release run on the ledger's
+  thread. A reservation a cancellation keeps from its caller is handed back. A cancelled caller whose reserve, settle or release is waiting
   for the ledger lock is released within the lock's 20 ms retry: the reserve is refused, so nothing is held, and the
   settle or release is kept in process for the next write, with a warning; a step not yet started waits for the one
-  ahead of it, at most one lock wait, and a step waits for a synchronous call on the same budget that holds the budget
-  across its own ledger wait, until that wait ends. `BudgetExceededEvent` is published on the event-loop thread, before
-  the `BudgetExceededError` it accompanies. The `CostBudget` methods stay synchronous; a `CostBudget` method called from
-  async code writes the ledger on the event-loop thread and logs one warning per ledger path while a budget on it is
-  alive, naming it.
+  ahead of it, at most one lock wait. `BudgetExceededEvent` is published on the event-loop thread, before
+  the `BudgetExceededError` it accompanies.
 - The `CostBudget` day ledger is read with `read_json_document`: a ledger that is not valid UTF-8, repeats a day,
   holds a number too long to read or nests too deep is `ConfigurationError`, and the budget fails closed on it as
   on any corrupt ledger; a missing ledger is an empty day.
@@ -2364,20 +2368,18 @@ project follows Semantic Versioning 2.0.0 as
   (they parse with `strict=False`), so a grade a model writes with raw line
   breaks parses.
 
-- **Breaking:** The model-invocation and streaming seams accept only
+- **Breaking:** The model-invocation seam and the budget scope accept only
   `CostBudget` instances (including subclasses) or `None` (issue 226).
-  `bind_cost_budget`, `ModelInvocation`, and `consume_model_stream` refuse
-  other budget types with `ConfigurationError` before any reservation or
-  provider call, using `require_cost_budget` in `fairlib.core.budget` to
-  report the rejected type. `ModelInvocation` and `StreamBudgetHold` type
-  their budget as `Optional[CostBudget]`; `ModelInvocation` types its model as
-  `Optional[ChatModel]`.
-  `CostBudget.ledger_fail_soft(action)` owns the fail-soft policy for settle
-  and release, including streams with a zero-priced reservation that report
-  usage: busy-ledger failures defer with the budget open; other ledger
-  failures mark it unusable while preserving the paid result or provider
-  error. **Migration:** a custom budget subclasses `CostBudget`; use
-  `ledger_fail_soft` for post-call settle and release steps.
+  `ModelInvocation` and `cost_budget_scope` refuse other budget types with
+  `ConfigurationError` before any reservation or provider call, using
+  `require_cost_budget` in `fairlib.core.budget` to report the rejected type.
+  `ModelInvocation` types its budget as `Optional[CostBudget]` and its model
+  as `Optional[ChatModel]`.
+  A settle or release owns the fail-soft policy, including streams with a
+  zero-priced reservation that report usage: a busy ledger defers with the
+  budget open; other ledger failures mark it unusable while preserving the
+  paid result or provider error. **Migration:** a custom budget subclasses
+  `CostBudget`.
 
 - **Breaking:** `DayLedgerBusyError` subclasses `FairlibError` directly,
   not `ConfigurationError` (issue 225). A busy shared day-ledger lock is
@@ -4940,27 +4942,6 @@ project follows Semantic Versioning 2.0.0 as
 - `AnthropicAdapter` reads text blocks from a reply and skips a leading
   thinking block, so a Claude 5 reply is text rather than a
   `MALFORMED_RESPONSE`; a reply with no text block is still one (issue 210).
-
-- A `CostBudget` bound on a model charges a streamed call once when the
-  adapter builds its `astream` on its own one-shot call, as
-  `LoadBalancerAdapter` does and as any adapter that awaits its own
-  `ainvoke` inside `astream` does. `consume_model_stream` publishes its
-  reservation as a `StreamBudgetHold` (`fairlib.core.model_invocation`)
-  keyed by the budget and the request digest; the `ModelInvocation` the
-  one-shot call opens for that request inside the stream adopts the
-  reservation as its own and settles the call, and the stream consumer
-  then neither consumes nor settles. The reservation moves without being
-  released, so a concurrent caller on the same budget never sees the room
-  free up. A `ModelInvocation` for any other request, or on another
-  budget, reserves and settles for itself and leaves the streamed call to
-  the stream; a stream that makes several one-shot calls is charged once
-  per call. The hold has one owner at a time, so a hold the stream takes
-  its reservation back from - the replay path for an adapter with no
-  native stream - is retired, and the replay reserves and is gated for
-  itself; what the reservation priced at, zero included, says nothing
-  about who owns it. The stream takes the hold before it decides whether
-  to settle, so a claim that lands while the stream is finishing cannot
-  leave the call settled twice.
 
 - `BaseAgent.load_state` rewinds to a checkpoint that is not an
   `AgentCheckpoint` by reading it through its `to_dict`, and raises

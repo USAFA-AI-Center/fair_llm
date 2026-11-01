@@ -470,4 +470,4 @@ def test_ainvoke_charges_the_day_ledger_off_the_event_loop(
         assert len(on_loop) >= 2
         assert on_loop == [False] * len(on_loop)
         assert budget.reserved_usd == 0.0
-        assert budget.day_spent_usd > 0.0
+        assert asyncio.run(budget.day_spent_usd()) > 0.0

@@ -12,11 +12,9 @@ A budget is in force for a block of the call path, not held by a model:
 cost_budget_scope opens it, and current_cost_budget reads it, so one model
 serves concurrent runs that each pay their own.
 
-budget_step_off_loop is how fairlib's async paths run one budget step:
-inline for a budget without a day ledger, and on the ledger's own thread
-for one with a ledger, so the ledger's file work never blocks the event
-loop. It is fairlib's plumbing; an adapter reaches it through async with
-on ModelInvocation.
+A step that can touch the day ledger is a coroutine. A budget with a ledger
+runs it on the ledger's own thread, so the event loop never waits on the
+ledger's file work; one without a ledger runs it on the caller's thread.
 """
 
 from __future__ import annotations
@@ -47,6 +45,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    NamedTuple,
     Optional,
     Sequence,
     Set,
@@ -195,19 +194,30 @@ class CostBudget:
 
     Attach to an event bus so BudgetExceededEvent is published on ceiling
     crossings. Pass to SimpleAgent, or open cost_budget_scope around a bare
-    model call, so ModelInvocation and consume_model_stream reserve against the
-    exact transported messages before provider I/O. Agents sharing one model
-    may hold different budgets, and one budget may serve several agents.
-    gate_before_* is check-only (day figures can be stale during ledger I/O
-    trouble); reserve_before_* is the enforced gate and holds headroom until
-    release or settle.
+    model call, so ChatModel reserves against the exact transported messages
+    before provider I/O, on ainvoke and astream alike. Agents sharing one model
+    may hold different budgets, and one budget may serve several agents and
+    several event loops. gate_before_* is check-only (day figures can be stale
+    during ledger I/O trouble); reserve_before_* is the enforced gate and holds
+    headroom until release or settle.
+
+    A step that can touch the ledger is a coroutine. With a ledger it runs on
+    that ledger's own thread, in order, and BudgetExceededEvent is published on
+    the thread of the event loop that awaits the step, before the step's error
+    propagates. A step that has started runs to its end whatever happens to
+    its caller, so a cancellation changes nothing a charge or a release
+    recorded, and a reservation the caller never received is handed back.
+
+    A settle or release accounts for a call that has already ended, so it
+    never fails that call over the ledger: the paid reply or the provider's
+    error survives, the failure is logged, and the next reserve refuses until
+    the ledger can be read again. An amount that is not a finite number is the
+    caller's error and raises ConfigurationError.
 
     The shared day ledger (opt-in via day_ledger_path) is durable: every
     write fsyncs the file, and the directory once the lock is released.
     Each reserve, settle and release is one read-modify-write of it, under
-    the budget's own lock, then an in-process gate for the ledger path
-    (an unbounded wait, so budgets in one process take turns), then a
-    cross-process flock that waits up to 30 s for another process, so
+    a cross-process flock that waits up to 30 s for another process, so
     concurrent charges never lose an update and DayLedgerBusyError means a
     peer process held the lock that long. That wait is paid once per queue
     of steps waiting behind it: the steps queued on the ledger path while a
@@ -232,23 +242,13 @@ class CostBudget:
     ledger holding a negative day value. Durable writes make one ledger a
     serial resource of roughly one write per two fsyncs.
 
-    The figures (session_spent_usd, reserved_usd, day_spent_usd) and attach
-    never wait on a ledger step: they use a short lock that is never held
-    across file work, and return the figures as of the last completed step,
-    since a step publishes reserved, session and day spend together once
-    its write has landed or been deferred. A step whose write raises hands
-    back only its hold: session and day spend are not advanced. The other
-    exception is a UTC day roll while a step holds the budget: day_spent_usd
-    then reads the new day's figure from the ledger file.
-
-    The methods are synchronous. The async paths (ModelInvocation under
-    async with, and consume_model_stream) run them through
-    budget_step_off_loop: on the ledger's own thread, in order, with
-    BudgetExceededEvent published on the event-loop thread, so the loop
-    never waits on the ledger. A ledger write made on an event-loop thread
-    (a sync with in an async adapter body, or a CostBudget method called in
-    async code) blocks the loop for its fsyncs and logs one warning per
-    ledger path while a budget on it is alive.
+    session_spent_usd, reserved_usd and attach never wait on a step: they use
+    a short lock that is never held across file work, and read the figures as
+    of the last completed step, since a step publishes reserved, session and
+    day spend together once its write has landed or been deferred. So does
+    day_spent_usd, except on a UTC day roll, when it takes a step that reads
+    the new day's figure. A step whose write raises hands back only its hold:
+    session and day spend are not advanced.
     """
 
     def __init__(
@@ -296,7 +296,8 @@ class CostBudget:
         self._day_ledger_path = (
             Path(day_ledger_path) if day_ledger_path is not None else None
         )
-        # The transaction lock: held for a whole step, ledger I/O included.
+        # Held for a whole step. A step without a ledger runs on its caller's
+        # thread, and several event loops may share the budget.
         self._lock = threading.Lock()
         # The figures and the attached buses: written under both locks, read
         # under this one alone, which is never held across I/O or while
@@ -361,22 +362,19 @@ class CostBudget:
         with self._state_lock:
             return self._session_spent
 
-    @property
-    def day_spent_usd(self) -> float:
+    async def day_spent_usd(self) -> float:
+        """Today's spend, from memory, or from the ledger on a UTC day roll."""
         today = _utc_day_key()
         with self._state_lock:
             if self._day_key == today:
                 return self._day_spent
-        # The UTC day rolled since the last step: roll now when no step holds
-        # the budget, else read today's figure as the constructor does.
-        if not self._lock.acquire(blocking=False):
-            return self._load_day_spent(today)
-        try:
+        return await self._off_loop(self._roll_day)
+
+    def _roll_day(self) -> float:
+        with self._lock:
             self._roll_day_if_needed()
             with self._state_lock:
                 return self._day_spent
-        finally:
-            self._lock.release()
 
     @property
     def reserved_usd(self) -> float:
@@ -429,24 +427,14 @@ class CostBudget:
             self._ledger_unusable = True
 
     @contextmanager
-    def ledger_fail_soft(self, action: str) -> Iterator[None]:
-        """Run a post-call ledger step without failing the call it accounts for.
+    def _fail_soft(self, action: str) -> Iterator[None]:
+        """Run a settle or release without failing the call it accounts for.
 
-        The one statement of the fail-soft policy for settle and release at
-        the model-invocation and streaming seams. A busy day ledger defers:
-        the spend is kept in-process and the budget stays open. Any other
-        failure is logged and marks the ledger unusable, so the paid reply or
-        the original provider error survives and the next reserve refuses.
+        A busy or failing write never reaches here, since it defers. Any other
+        failure is logged and marks the ledger unusable.
         """
         try:
             yield
-        except DayLedgerBusyError as exc:
-            logger.warning(
-                "CostBudget %s deferred on busy day ledger: %s: %s",
-                action,
-                exception_type_name(exc),
-                exception_text(exc),
-            )
         except Exception as exc:  # noqa: BLE001 - must not discard a paid reply or mask the provider error
             logger.warning(
                 "CostBudget %s failed; marking ledger unusable: %s: %s",
@@ -481,17 +469,31 @@ class CostBudget:
             self._ledger_unusable = False
         return True
 
-    def gate_before_call(self, estimated_usd: float) -> None:
+    async def gate_before_call(self, estimated_usd: float) -> None:
         """Check-only refuse when estimate would cross a ceiling; does not reserve.
 
         Advisory only: the day figure can be stale during ledger I/O trouble.
         reserve_before_call is the enforced gate.
         """
-        with self._step_lock():
-            self._raise_if_ledger_unusable_locked()
-        self._check_estimate(estimated_usd)
+        await self._off_loop(lambda: self._gate(estimated_usd))
 
-    def reserve_before_call(self, estimated_usd: float) -> float:
+    async def gate_before_model(
+        self,
+        llm: "ChatModel",
+        messages: Sequence[Message],
+        *,
+        completion_tokens: Optional[int] = None,
+    ) -> None:
+        """Estimate the next model call and check ceilings without reserving."""
+        await self._off_loop(
+            lambda: self._gate(
+                self.estimate_call_usd(
+                    llm, messages, completion_tokens=completion_tokens
+                )
+            )
+        )
+
+    async def reserve_before_call(self, estimated_usd: float) -> float:
         """Reserve estimate against session/day ceilings; return reserved USD.
 
         With a shared day ledger, the estimate is written to disk under flock so
@@ -499,10 +501,170 @@ class CostBudget:
         provisionals after a crash inflate day spend until the ledger is edited;
         upgrade: lease TTL on provisionals).
         """
+        return await self._off_loop(
+            lambda: self._reserve(estimated_usd), undo=self._release
+        )
+
+    async def reserve_before_model(
+        self,
+        llm: "ChatModel",
+        messages: Sequence[Message],
+        *,
+        completion_tokens: Optional[int] = None,
+    ) -> float:
+        """Estimate transported messages and reserve that USD."""
+        return await self._off_loop(
+            lambda: self._reserve(
+                self.estimate_call_usd(
+                    llm, messages, completion_tokens=completion_tokens
+                )
+            ),
+            undo=self._release,
+        )
+
+    async def release_reservation(self, estimated_usd: float) -> None:
+        """Drop a prior reserve (call failed before settle)."""
+        amount = self._require_finite_usd(estimated_usd, what="release_reservation")
+        if amount > 0.0:
+            await self._off_loop(lambda: self._release(amount))
+
+    async def settle_usage(
+        self, usage: Optional[Usage], *, floor_usd: float = 0.0
+    ) -> None:
+        """Add actual provider usage to session and day spend.
+
+        Missing or unusable usage (None, token-less, or zero tokens) charges
+        floor_usd (the reserved estimate) so a completed billable call never
+        settles as silent $0.
+        """
+        await self.settle_usd(self._charge_usd_for_usage(usage, floor_usd=floor_usd))
+
+    async def consume_reservation(
+        self, reserved_usd: float, usage: Optional[Usage]
+    ) -> None:
+        """Atomically convert a prior reserve into spend (closes the race window).
+
+        Missing or unusable usage charges the reserved estimate (floor). Day-ledger
+        provisionals are undone on the day that received them; actual spend
+        lands on the current UTC day. Post-spend ceiling cross emits and marks
+        crossed without raising so successful replies are not discarded. A usage
+        that cannot be priced, its charge not finite, raises ConfigurationError
+        with the hold handed back and the ledger left usable.
+        """
+        reserve = self._require_finite_usd(reserved_usd, what="consume_reservation")
+        try:
+            amount = self._require_finite_usd(
+                self._charge_usd_for_usage(usage, floor_usd=reserve),
+                what="consume_reservation",
+            )
+        except Exception:
+            await self.release_reservation(reserve)
+            raise
+        await self._off_loop(lambda: self._consume(reserve, amount))
+
+    async def settle_usd(self, usd: float) -> None:
+        """Add a positive USD amount to the ledgers; mark hard-stop if crossed.
+
+        Crossing a ceiling emits BudgetExceededEvent and sets the crossed
+        flag, but does not raise: callers that already hold paid output must
+        keep it. The next gate_before_call / reserve_before_call refuses.
+        Non-finite values raise so inf cannot permanently lock the budget
+        and NaN cannot settle as a silent $0.
+        """
+        amount = self._require_finite_usd(usd, what="settle_usd")
+        if amount > 0.0:
+            await self._off_loop(lambda: self._settle(amount))
+
+    async def _off_loop(
+        self,
+        step: Callable[[], _T],
+        *,
+        undo: Optional[Callable[[_T], None]] = None,
+    ) -> _T:
+        """Run one step that charges this budget without blocking the event loop.
+
+        A budget with no day ledger runs the step inline. One with a ledger
+        runs it on the ledger's own thread, after the steps already queued
+        there for that ledger, with the caller's context variables; a
+        BudgetExceededEvent the step publishes is published on the event-loop
+        thread once the step returns, before its error propagates. The step
+        runs to its end once queued: a cancellation that arrives meanwhile
+        waits for it, then undo (when given) runs on the step's result, on the
+        ledger thread too, and the cancellation propagates. A step waiting for
+        the ledger's flock stops waiting at the next retry once its caller is
+        cancelled, before any write: a reserve is refused, so nothing is held,
+        and a settle or release is deferred, so the caller is released at
+        once. A step not yet started still waits for the step ahead of it, at
+        most one lock wait. An exception the step raises propagates; under a
+        cancellation it is logged and becomes the cause of the CancelledError.
+        """
+        if self._day_ledger_path is None:
+            return step()
+        lane = self._ledger_lane()
+        queued = _LedgerStep(threading.Event(), lane.timeouts, [])
+
+        def on_ledger_thread() -> _T:
+            lane.step = queued
+            return step()
+
+        context = contextvars.copy_context()
+        future = asyncio.get_running_loop().run_in_executor(
+            lane.executor, context.run, on_ledger_thread
+        )
+        cancelled = False
+        try:
+            while not future.done():
+                try:
+                    await asyncio.wait({future})
+                except asyncio.CancelledError:
+                    cancelled = True
+                    queued.cancel.set()
+        finally:
+            for event in queued.exceeded:
+                self._deliver_exceeded(event)
+        if not cancelled:
+            return future.result()
+        if future.cancelled():
+            raise asyncio.CancelledError
+        failure = future.exception()
+        if failure is not None:
+            logger.warning(
+                "A CostBudget step raised while its caller was being cancelled: %s: %s",
+                exception_type_name(failure),
+                exception_text(failure),
+            )
+            raise asyncio.CancelledError from failure
+        if undo is not None:
+            result = future.result()
+            await self._off_loop(lambda: undo(result))
+        raise asyncio.CancelledError
+
+    def _gate(self, estimated_usd: float) -> None:
+        estimate = self._require_finite_usd(estimated_usd, what="gate_before_call")
+        event: Optional[BudgetExceededEvent] = None
+        error: Optional[BudgetExceededError] = None
+        with self._lock:
+            self._raise_if_ledger_unusable_locked()
+            self._roll_day_if_needed()
+            if self._day_ledger_path is not None:
+                day_observed = self._sync_day_spent_locked()
+            else:
+                day_observed = self._day_spent + self._reserved_for_day_locked(
+                    self._day_key
+                )
+            event, error = self._refuse_estimate_locked(
+                estimate, day_observed=day_observed
+            )
+        if event is not None:
+            self._publish_exceeded(event)
+        if error is not None:
+            raise error
+
+    def _reserve(self, estimated_usd: float) -> float:
         estimate = self._require_finite_usd(estimated_usd, what="reserve_before_call")
         event: Optional[BudgetExceededEvent] = None
         error: Optional[BudgetExceededError] = None
-        with self._step_lock():
+        with self._lock:
             self._raise_if_ledger_unusable_locked()
             self._roll_day_if_needed()
             if self._day_ledger_path is not None:
@@ -549,12 +711,8 @@ class CostBudget:
             raise error
         return estimate
 
-    def release_reservation(self, estimated_usd: float) -> None:
-        """Drop a prior reserve (call failed before settle)."""
-        amount = self._require_finite_usd(estimated_usd, what="release_reservation")
-        if amount == 0.0:
-            return
-        with self._step_lock():
+    def _release(self, amount: float) -> None:
+        with self._fail_soft("release"), self._lock:
             removed = self._take_holds_locked(amount)
             day_after: Optional[float] = None
             try:
@@ -570,81 +728,59 @@ class CostBudget:
                     if day_after is not None:
                         self._day_spent = day_after
 
-    def gate_before_model(
-        self,
-        llm: "ChatModel",
-        messages: Sequence[Message],
-        *,
-        completion_tokens: Optional[int] = None,
-    ) -> None:
-        """Estimate the next model call and check ceilings without reserving."""
-        self.gate_before_call(
-            self.estimate_call_usd(llm, messages, completion_tokens=completion_tokens)
-        )
+    def _consume(self, reserve: float, amount: float) -> None:
+        with self._fail_soft("settle"):
+            if reserve == 0.0 and amount == 0.0:
+                return
+            event: Optional[BudgetExceededEvent] = None
+            with self._lock:
+                removed = self._take_holds_locked(reserve)
+                day_after: Optional[float] = None
+                try:
+                    self._roll_day_if_needed()
+                    session_before = self._session_spent
+                    # One ledger write undoes the provisionals and charges today.
+                    day_before, day_after = self._apply_day_deltas_locked(
+                        _undo_deltas(removed), amount
+                    )
+                finally:
+                    # The step's figures publish together, once its write has
+                    # landed or been deferred; the hold is handed back either way.
+                    with self._state_lock:
+                        self._reserved = self._reserved_after_locked(reserve)
+                        if day_after is not None:
+                            self._session_spent += amount
+                            self._day_spent = day_after
+                event, _hard_stop = self._hard_stop_after_spend_locked(
+                    session_before=session_before,
+                    day_before=day_before,
+                    amount=amount,
+                )
+            if event is not None:
+                self._publish_exceeded(event)
+            # Spend already applied and the reply/stream was produced; do not raise
+            # here (that would discard paid output). Next reserve/gate refuses.
 
-    def reserve_before_model(
-        self,
-        llm: "ChatModel",
-        messages: Sequence[Message],
-        *,
-        completion_tokens: Optional[int] = None,
-    ) -> float:
-        """Estimate transported messages and reserve that USD."""
-        return self.reserve_before_call(
-            self.estimate_call_usd(llm, messages, completion_tokens=completion_tokens)
-        )
-
-    def settle_usage(self, usage: Optional[Usage], *, floor_usd: float = 0.0) -> None:
-        """Add actual provider usage to session and day spend.
-
-        Missing or unusable usage (None, token-less, or zero tokens) charges
-        floor_usd (the reserved estimate) so a completed billable call never
-        settles as silent $0.
-        """
-        amount = self._charge_usd_for_usage(usage, floor_usd=floor_usd)
-        if amount > 0.0:
-            self.settle_usd(amount)
-
-    def consume_reservation(self, reserved_usd: float, usage: Optional[Usage]) -> None:
-        """Atomically convert a prior reserve into spend (closes the race window).
-
-        Missing or unusable usage charges the reserved estimate (floor). Day-ledger
-        provisionals are undone on the day that received them; actual spend
-        lands on the current UTC day. Post-spend ceiling cross emits and marks
-        crossed without raising so successful replies are not discarded.
-        """
-        reserve = self._require_finite_usd(reserved_usd, what="consume_reservation")
-        amount = self._charge_usd_for_usage(usage, floor_usd=reserve)
-        if reserve == 0.0 and amount == 0.0:
-            return
-        event: Optional[BudgetExceededEvent] = None
-        with self._step_lock():
-            removed = self._take_holds_locked(reserve)
-            day_after: Optional[float] = None
-            try:
+    def _settle(self, amount: float) -> None:
+        with self._fail_soft("settle"):
+            event: Optional[BudgetExceededEvent] = None
+            with self._lock:
                 self._roll_day_if_needed()
                 session_before = self._session_spent
-                # One ledger write undoes the provisionals and charges today.
-                day_before, day_after = self._apply_day_deltas_locked(
-                    _undo_deltas(removed), amount
-                )
-            finally:
-                # The step's figures publish together, once its write has
-                # landed or been deferred; the hold is handed back either way.
+                # Day first, so a corrupt ledger cannot leave session advanced
+                # while the shared day ledger silently under-counts.
+                day_before, day_after = self._apply_day_deltas_locked({}, amount)
                 with self._state_lock:
-                    self._reserved = self._reserved_after_locked(reserve)
-                    if day_after is not None:
-                        self._session_spent += amount
-                        self._day_spent = day_after
-            event, _hard_stop = self._hard_stop_after_spend_locked(
-                session_before=session_before,
-                day_before=day_before,
-                amount=amount,
-            )
-        if event is not None:
-            self._publish_exceeded(event)
-        # Spend already applied and the reply/stream was produced; do not raise
-        # here (that would discard paid output). Next reserve/gate refuses.
+                    self._session_spent += amount
+                    self._day_spent = day_after
+                event, _hard_stop = self._hard_stop_after_spend_locked(
+                    session_before=session_before,
+                    day_before=day_before,
+                    amount=amount,
+                )
+            if event is not None:
+                self._publish_exceeded(event)
+            # Post-spend hard-stop marks crossed + emits; raise on the next gate.
 
     def _charge_usd_for_usage(
         self, usage: Optional[Usage], *, floor_usd: float
@@ -662,58 +798,6 @@ class CostBudget:
         if prompt_n <= 0 and completion_n <= 0:
             return floor
         return self.cost_usd(max(0, prompt_n), max(0, completion_n))
-
-    def settle_usd(self, usd: float) -> None:
-        """Add a positive USD amount to the ledgers; mark hard-stop if crossed.
-
-        Crossing a ceiling emits BudgetExceededEvent and sets the crossed
-        flag, but does not raise: callers that already hold paid output must
-        keep it. The next gate_before_call / reserve_before_call refuses.
-        Non-finite values raise so inf cannot permanently lock the budget
-        and NaN cannot settle as a silent $0.
-        """
-        amount = self._require_finite_usd(usd, what="settle_usd")
-        if amount == 0.0:
-            return
-        event: Optional[BudgetExceededEvent] = None
-        with self._step_lock():
-            self._roll_day_if_needed()
-            session_before = self._session_spent
-            # Day first, so a corrupt ledger cannot leave session advanced
-            # while the shared day ledger silently under-counts.
-            day_before, day_after = self._apply_day_deltas_locked({}, amount)
-            with self._state_lock:
-                self._session_spent += amount
-                self._day_spent = day_after
-            event, _hard_stop = self._hard_stop_after_spend_locked(
-                session_before=session_before,
-                day_before=day_before,
-                amount=amount,
-            )
-        if event is not None:
-            self._publish_exceeded(event)
-        # Post-spend hard-stop marks crossed + emits; raise on the next gate.
-
-    def _check_estimate(self, estimated_usd: float) -> None:
-        """Refuse when estimate would cross a ceiling; does not change reserved."""
-        estimate = self._require_finite_usd(estimated_usd, what="gate_before_call")
-        event: Optional[BudgetExceededEvent] = None
-        error: Optional[BudgetExceededError] = None
-        with self._lock:
-            self._roll_day_if_needed()
-            if self._day_ledger_path is not None:
-                day_observed = self._sync_day_spent_locked()
-            else:
-                day_observed = self._day_spent + self._reserved_for_day_locked(
-                    self._day_key
-                )
-            event, error = self._refuse_estimate_locked(
-                estimate, day_observed=day_observed
-            )
-        if event is not None:
-            self._publish_exceeded(event)
-        if error is not None:
-            raise error
 
     def _refuse_estimate_locked(
         self, estimate: float, *, day_observed: float
@@ -850,17 +934,16 @@ class CostBudget:
         return event, error
 
     def _publish_exceeded(self, event: BudgetExceededEvent) -> None:
-        sink = _EVENT_SINK.get()
-        if sink is not None:
-            # A step on the ledger thread: budget_step_off_loop publishes
-            # the event on the event-loop thread once the step returns.
-            sink.append((self, event))
-            return
-        self._deliver_exceeded(event)
+        if self._day_ledger_path is None:
+            self._deliver_exceeded(event)
+        else:
+            # On the ledger's thread: _off_loop publishes the event on the
+            # event-loop thread once the step returns.
+            self._ledger_lane().step.exceeded.append(event)
 
     def _deliver_exceeded(self, event: BudgetExceededEvent) -> None:
-        # The short lock only: the event loop calls this while a ledger step
-        # of this budget may hold the transaction lock across its file work.
+        # The short lock only: the event loop calls this while another ledger
+        # step of this budget may hold the budget's lock across its file work.
         with self._state_lock:
             buses = list(self._attachments)
         if not buses:
@@ -918,39 +1001,17 @@ class CostBudget:
         self._lane = lane
         return lane
 
-    @contextmanager
-    def _step_lock(self) -> Iterator[None]:
-        """Hold the transaction lock for one step that may write the ledger.
-
-        A step that budget_step_off_loop did not queue counts as queued for
-        the ledger from here, before it waits for this budget's lock, so a
-        step waiting behind another step of the same budget is one of the
-        steps a wait that runs out fails at once.
-        """
-        token = None
-        if self._day_ledger_path is not None:
-            lane = self._ledger_lane()
-            queued = _STEP_QUEUED.get()
-            if queued is None or queued[0] is not lane:
-                token = _STEP_QUEUED.set((lane, lane.timeouts))
-        try:
-            with self._lock:
-                yield
-        finally:
-            if token is not None:
-                _STEP_QUEUED.reset(token)
-
     def _ledger_transaction(self, change: Callable[[dict], _R]) -> _R:
         """Run one read-modify-write of the day ledger; return what change returns.
 
-        The caller holds self._lock; the lock order is that lock, the
-        ledger's in-process gate, then the cross-process flock (see
-        _ledger_locks for how a wait that runs out or is abandoned ends).
+        The caller holds self._lock, on the ledger's own thread, then takes
+        the cross-process flock (see _ledger_flock for how a wait that runs
+        out or is abandoned ends).
         The side files of every deferral (_fold_side_files) and the deltas
         this budget keeps in process are folded into the document before
         change sees it; the in-process ones are cleared only once the write
         lands. The document is written once, when it changed, with its
-        write count "seq" one higher. After both locks are released the
+        write count "seq" one higher. After the flock is released the
         ledger's directory is fsynced, and only when that sync is confirmed
         are the folded side files removed, then their directory fsynced.
         Nothing is written when change raises.
@@ -958,10 +1019,8 @@ class CostBudget:
         path = self._day_ledger_path
         if path is None:
             raise ConfigurationError("this CostBudget has no day ledger.")
-        lane = self._ledger_lane()
-        _warn_if_on_an_event_loop(lane, path)
         written = False
-        with _ledger_locks(lane, path):
+        with _ledger_flock(self._ledger_lane(), path):
             data = self._read_ledger_object_unlocked(path)
             before = dict(data)
             folded_files = _fold_side_files(data, path)
@@ -1112,7 +1171,7 @@ class CostBudget:
 class _DayLedgerFileLock(PosixFileLock):
     """The cross-process day-ledger flock.
 
-    Budgets in one process take turns at the in-process gate first, so only
+    Budgets in one process take turns on the ledger's own thread, so only
     other processes contend here, each holding the lock for one write. The
     wait is sized for a stuck peer, as the work queue's lock is, so running
     out of it means another process held the lock that long. With wait
@@ -1129,8 +1188,8 @@ class _DayLedgerFileLock(PosixFileLock):
         self,
         ledger_path: Path,
         *,
-        wait: bool = True,
-        cancel: Optional[threading.Event] = None,
+        wait: bool,
+        cancel: threading.Event,
     ) -> None:
         lock_path = _ledger_lock_path(ledger_path)
         if wait:
@@ -1155,7 +1214,7 @@ class _DayLedgerFileLock(PosixFileLock):
         self.abandoned = False
 
     def _stop_waiting(self) -> bool:
-        if self._cancel is not None and self._cancel.is_set():
+        if self._cancel.is_set():
             self.abandoned = True
         return self.abandoned
 
@@ -1164,16 +1223,12 @@ class _DayLedgerFileLock(PosixFileLock):
             super().__enter__()
         except DayLedgerBusyError:
             if self.abandoned:
-                raise DayLedgerBusyError(_abandoned_message(self._lock_path)) from None
+                raise DayLedgerBusyError(
+                    f"stopped waiting for the day ledger lock at {self._lock_path}: "
+                    "the caller was cancelled"
+                ) from None
             raise
         return self
-
-
-def _abandoned_message(lock_path: Path) -> str:
-    return (
-        f"stopped waiting for the day ledger lock at {lock_path}: "
-        "the caller was cancelled"
-    )
 
 
 def _ledger_lock_path(ledger_path: Path) -> Path:
@@ -1482,72 +1537,61 @@ def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
     )
 
 
+class _LedgerStep(NamedTuple):
+    """One step as the ledger's thread runs it.
+
+    cancel is set once the step's caller is cancelled, timeouts_when_queued is
+    the path's timeouts count when the step was queued, and exceeded holds the
+    BudgetExceededEvents the step publishes.
+    """
+
+    cancel: threading.Event
+    timeouts_when_queued: int
+    exceeded: List[BudgetExceededEvent]
+
+
 class _LedgerLane:
-    """One ledger path's in-process gate and the one thread its async steps run on.
+    """The one thread every ledger step of a ledger path runs on, in order.
 
     Every CostBudget on the path holds the same lane, so the lane, and its
-    thread, live until the last of them is collected. timeouts counts the
-    flock waits on the path that ran out; it is written under the gate
-    only, and a step reads it once when it is queued. warned_on_loop
-    records that a write on an event-loop thread was warned about for this
-    path.
+    thread, live until the last of them is collected. Only that thread writes
+    step, the step it is running, and timeouts, the count of flock waits on
+    the path that ran out; a step reads timeouts once when it is queued.
     """
 
     def __init__(self) -> None:
-        self.gate = threading.Lock()
         self.executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="fairlib-day-ledger"
         )
         self.timeouts = 0
-        self.warned_on_loop = False
+        self.step = _LedgerStep(threading.Event(), 0, [])
 
 
 @contextmanager
-def _ledger_locks(lane: _LedgerLane, path: Path) -> Iterator[None]:
-    """Hold the lane's gate, then the ledger's flock.
+def _ledger_flock(lane: _LedgerLane, path: Path) -> Iterator[None]:
+    """Hold the ledger's flock for the step the lane is running.
 
     A step waits the whole flock wait unless a wait on the path ran out
     while it was queued: then it tries the lock once, so the steps queued
     behind a stuck peer, on any budget of the path, fail together with the
     wait that ran out, and a step queued after it waits in full. Only a
-    whole wait that runs out counts. A step run by budget_step_off_loop
-    whose caller is cancelled stops waiting, at the gate or the flock, at
-    the next retry, with DayLedgerBusyError and before any write; that
-    counts as nothing.
+    whole wait that runs out counts. A step whose caller is cancelled stops
+    waiting at the next retry, with DayLedgerBusyError and before any write;
+    that counts as nothing.
     """
-    cancel = _STEP_CANCEL.get()
-    queued = _STEP_QUEUED.get()
-    timeouts_when_queued = (
-        queued[1] if queued is not None and queued[0] is lane else lane.timeouts
-    )
-    _enter_gate(lane.gate, cancel, _ledger_lock_path(path))
+    step = lane.step
+    wait = lane.timeouts == step.timeouts_when_queued
+    file_lock = _DayLedgerFileLock(path, wait=wait, cancel=step.cancel)
     try:
-        wait = lane.timeouts == timeouts_when_queued
-        file_lock = _DayLedgerFileLock(path, wait=wait, cancel=cancel)
-        try:
-            file_lock.__enter__()
-        except DayLedgerBusyError:
-            if wait and not file_lock.abandoned:
-                lane.timeouts += 1
-            raise
-        try:
-            yield
-        finally:
-            file_lock.__exit__(None, None, None)
+        file_lock.__enter__()
+    except DayLedgerBusyError:
+        if wait and not file_lock.abandoned:
+            lane.timeouts += 1
+        raise
+    try:
+        yield
     finally:
-        lane.gate.release()
-
-
-def _enter_gate(
-    gate: threading.Lock, cancel: Optional[threading.Event], lock_path: Path
-) -> None:
-    """Take a lane's gate; a cancelled step stops waiting at the next retry."""
-    if cancel is None:
-        gate.acquire()
-        return
-    while not gate.acquire(timeout=_DayLedgerFileLock._LOCK_RETRY_S):
-        if cancel.is_set():
-            raise DayLedgerBusyError(_abandoned_message(lock_path))
+        file_lock.__exit__(None, None, None)
 
 
 class _LedgerRegistry:
@@ -1576,132 +1620,13 @@ def _ledger_lane(ledger_path: Path) -> _LedgerLane:
 
 
 def _reset_ledger_registry() -> None:
-    """Give a forked child lanes of its own; the parent's gates and threads are not its."""
+    """Give a forked child lanes of its own; the parent's threads are not its."""
     global _LEDGER_REGISTRY
     _LEDGER_REGISTRY = _LedgerRegistry()
 
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_ledger_registry)
-
-
-def _warn_if_on_an_event_loop(lane: _LedgerLane, path: Path) -> None:
-    """Log when a ledger write runs on an event-loop thread.
-
-    Once per ledger path while a budget on it is alive: the mark lives on
-    the path's lane, which goes with the last budget on the path.
-    """
-    if lane.warned_on_loop:
-        return
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    lane.warned_on_loop = True
-    logger.warning(
-        "A CostBudget write to the day ledger at %s is running on an event-loop "
-        "thread and blocks the loop for its fsyncs. Async code charges a budget "
-        "through ModelInvocation or consume_model_stream, which run the ledger on "
-        "its own thread.",
-        log_safe(str(path)),
-    )
-
-
-_EVENT_SINK: ContextVar[Optional[List[Tuple[CostBudget, BudgetExceededEvent]]]] = (
-    ContextVar("fairlib_budget_event_sink", default=None)
-)
-# Set by budget_step_off_loop in a step's context: the step's ledger waits
-# poll it and stop once the step's caller is cancelled.
-_STEP_CANCEL: ContextVar[Optional[threading.Event]] = ContextVar(
-    "fairlib_budget_step_cancel", default=None
-)
-# The lane a step was queued on and its timeouts count at that moment, set
-# by budget_step_off_loop when it queues the step and by a synchronous
-# step before it waits for the budget's lock.
-_STEP_QUEUED: ContextVar[Optional[Tuple[_LedgerLane, int]]] = ContextVar(
-    "fairlib_budget_step_queued", default=None
-)
-
-
-async def budget_step_off_loop(
-    budget: CostBudget,
-    step: Callable[[], _T],
-    *,
-    undo: Optional[Callable[[_T], None]] = None,
-) -> _T:
-    """Run one step that charges budget without blocking the event loop.
-
-    A budget with no day ledger runs the step inline. One with a ledger runs
-    it on the ledger's own thread, after the steps already queued there for
-    that ledger, with the caller's context variables; a BudgetExceededEvent
-    the step publishes is published on the event-loop thread once the step
-    returns, before its error propagates. The step runs to its end once
-    queued: a cancellation that arrives meanwhile waits for it, then undo
-    (when given) runs on the step's result, on the ledger thread too, and
-    the cancellation propagates, so a reservation the caller never received
-    is handed back. A step waiting for the ledger's locks stops waiting at
-    the next retry once its caller is cancelled, before any write: a
-    reserve is refused, so nothing is held, and a settle or release is kept
-    in process for the next write, so the caller is released at once. Two
-    waits are not cut short: a step not yet started waits for the step
-    ahead of it, at most one lock wait, and a step waits for a synchronous
-    call on the same budget that holds the budget across its own ledger
-    wait, until that wait ends. An undo that raises is logged and the
-    cancellation still propagates. An exception the step raises propagates;
-    under a cancellation it is logged and becomes the cause of the
-    CancelledError.
-    """
-    if budget._day_ledger_path is None:
-        return step()
-    lane = budget._ledger_lane()
-    collected: List[Tuple[CostBudget, BudgetExceededEvent]] = []
-    cancel = threading.Event()
-    queued = (lane, lane.timeouts)
-
-    def on_ledger_thread() -> _T:
-        _EVENT_SINK.set(collected)
-        _STEP_CANCEL.set(cancel)
-        _STEP_QUEUED.set(queued)
-        return step()
-
-    context = contextvars.copy_context()
-    future = asyncio.get_running_loop().run_in_executor(
-        lane.executor, context.run, on_ledger_thread
-    )
-    cancelled = False
-    try:
-        while not future.done():
-            try:
-                await asyncio.wait({future})
-            except asyncio.CancelledError:
-                cancelled = True
-                cancel.set()
-    finally:
-        for owner, event in collected:
-            owner._deliver_exceeded(event)
-    if not cancelled:
-        return future.result()
-    if future.cancelled():
-        raise asyncio.CancelledError
-    failure = future.exception()
-    if failure is not None:
-        logger.warning(
-            "A CostBudget step raised while its caller was being cancelled: %s: %s",
-            exception_type_name(failure),
-            exception_text(failure),
-        )
-        raise asyncio.CancelledError from failure
-    if undo is not None:
-        result = future.result()
-        try:
-            await budget_step_off_loop(budget, lambda: undo(result))
-        except Exception as exc:  # noqa: BLE001 - the cancellation must still propagate
-            logger.warning(
-                "Handing back a CostBudget step after a cancellation failed: %s: %s",
-                exception_type_name(exc),
-                exception_text(exc),
-            )
-    raise asyncio.CancelledError
 
 
 def _utc_day_key() -> str:

@@ -13,7 +13,6 @@ from enum import Enum
 from typing import (
     TYPE_CHECKING,
     Any,
-    Callable,
     Dict,
     Final,
     List,
@@ -22,8 +21,7 @@ from typing import (
     Optional,
 )
 
-from fairlib.core.budget import CostBudget, budget_step_off_loop, current_cost_budget
-from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     FairlibEvent,
@@ -35,14 +33,10 @@ from fairlib.core.events import (
 )
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
-    DIGEST_UNAVAILABLE,
-    StreamBudgetHold,
     failure_usage,
     reply_usage,
     request_digest,
-    reserved_usd,
     resolve_model_identity,
-    stream_budget_scope,
 )
 from fairlib.core.types import ReplyFormat
 
@@ -74,52 +68,6 @@ class StreamResult(NamedTuple):
     usage: Optional[Usage]
 
 
-def _stream_budget_release(budget: "CostBudget", amount: float) -> None:
-    if amount <= 0.0:
-        return
-    with budget.ledger_fail_soft("stream release"):
-        budget.release_reservation(amount)
-
-
-def _stream_budget_hand_back(budget: "CostBudget", answer: object) -> None:
-    """Release a reservation whose answer the stream never received."""
-    try:
-        amount = reserved_usd(answer)
-    except ConfigurationError:
-        # A refused answer states no amount, so there is none to hand back.
-        return
-    _stream_budget_release(budget, amount)
-
-
-def _stream_budget_consume(
-    budget: "CostBudget", amount: float, usage: Optional[Usage]
-) -> None:
-    if amount <= 0.0 and usage is None:
-        return
-    with budget.ledger_fail_soft("stream settle"):
-        budget.consume_reservation(amount, usage)
-
-
-def _stream_budget_settle(
-    budget: "CostBudget", hold: StreamBudgetHold, usage: Optional[Usage]
-) -> None:
-    """Charge the streamed call's usage once, against whichever party owns its reservation.
-
-    Taking the hold resolves ownership before the stream decides whether
-    to settle: once taken it is no longer the stream's to claim, so the
-    decision reads a settled owner rather than a snapshot a claim running
-    in another thread can invalidate between the two calls. A
-    ModelInvocation that claimed the hold inside the stream settles the
-    call itself (usage None => estimate floor).
-    """
-    reserved = hold.take()
-    if reserved > 0.0:
-        _stream_budget_consume(budget, reserved, usage)
-    elif not hold.claimed and usage is not None:
-        with budget.ledger_fail_soft("stream settle_usage"):
-            budget.settle_usage(usage)
-
-
 async def consume_model_stream(
     llm: "ChatModel",
     messages: List[Message],
@@ -140,29 +88,20 @@ async def consume_model_stream(
     from the event (None when the caller states none).
 
     When events is None the model is still consumed via astream but nothing
-    is emitted. The start event fires once the first chunk has come; a call
-    that fails before that emits nothing. After a start, exactly one end event
-    follows on every path. Chunk events carry non-empty text deltas only.
+    is emitted. The start event fires once the first chunk has come, or when
+    the first pull raises a DegradedResponse (a failed settle among them),
+    which then has its DEGRADED end with a chunk_count of 0. A gate refusal, a
+    BudgetExceededError, a cancellation and anything else that is not a
+    DegradedResponse before the first chunk publish no stream event, since
+    nothing was sent. After a start, exactly one end event follows on every
+    path. Chunk events carry non-empty text deltas only. The start event can
+    fire on a usage chunk with no content.
 
-    A mid-stream DegradedResponse emits end(DEGRADED), discards the
-    partial text, and propagates. A DegradedResponse carrying the usage of
-    a reply the provider billed (a refusal) is charged to the budget as a
-    completed stream is, before or after the start event, and an end event
-    that follows carries that usage. One that carries none, raised after
-    the stream yielded usage (a content-less partial chunk, the per-chunk
-    deadline passing after one included), is charged the last usage the
-    stream yielded. The DEGRADED end event carries what the stream was charged
-    and is the record of a failed stream's charge: the usage charged, and None
-    only when the stream was released uncharged. DegradedResponse.usage
-    stays the adapter's record of a billed reply it refused. The start event
-    fires on the first chunk, which can be a usage chunk with no content.
-    Cancellation emits end(CANCELLED), charges nothing, and re-raises; any
-    other exception emits end(ERROR) and propagates unwrapped.
-
-    The CostBudget in force (cost_budget_scope) reserves before provider I/O, and
-    the stream settles usage here. An adapter whose astream opens a ModelInvocation
-    of its own for the same request (a stream built on its one-shot call) adopts the
-    reservation through StreamBudgetHold, so that call is charged once.
+    A DegradedResponse emits end(DEGRADED), discards the partial text, and
+    propagates; the end event carries its usage, which is what the stream was
+    charged, and None when the stream was released uncharged. Cancellation
+    emits end(CANCELLED) and re-raises; any other exception emits end(ERROR)
+    and propagates unwrapped. ChatModel.astream does the charging.
 
     When events is not None, the start and end events carry the model's
     model_name and provider, resolved from describe_config through
@@ -171,75 +110,25 @@ async def consume_model_stream(
     identity raises ConfigurationError before the model is called, the same
     refusal bind_event_bus makes. With events None nothing is resolved.
     """
-    budget = current_cost_budget()
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
     identity: Dict[str, Any] = {}
     if events is not None:
         model_name, provider = resolve_model_identity(lambda: llm.describe_config())
-        identity = {"model_name": model_name, "provider": provider}
-    reserved = 0.0
-    if budget is not None:
-        # The reservation runs off the event loop (its day-ledger write
-        # fsyncs); one a cancellation keeps from the caller is handed back.
-        reserved = reserved_usd(
-            await budget_step_off_loop(
-                budget,
-                lambda: budget.reserve_before_model(llm, messages),
-                undo=lambda answer: _stream_budget_hand_back(budget, answer),
-            )
-        )
-    digest = (
-        request_digest(messages)
-        if budget is not None or events is not None
-        else DIGEST_UNAVAILABLE
+        identity = {
+            "model_name": model_name,
+            "provider": provider,
+            "request_digest": request_digest(messages),
+        }
+    start_event = functools.partial(
+        ModelStreamStartEvent, reply_format=reply_format, **identity
     )
-    if events is not None:
-        identity["request_digest"] = digest
-    hold = StreamBudgetHold(budget, reserved, digest)
+    end_event = functools.partial(ModelStreamEndEvent, **identity)
 
     def _emit(event: FairlibEvent) -> None:
         if events is not None:
             events.emit(event)
 
-    try:
-        with stream_budget_scope(hold):
-            return await _consume_model_stream_body(
-                llm,
-                messages,
-                options=options,
-                stream_id=stream_id,
-                source=source,
-                step=step,
-                emit=_emit,
-                budget=budget,
-                hold=hold,
-                start_event=functools.partial(
-                    ModelStreamStartEvent, reply_format=reply_format, **identity
-                ),
-                end_event=functools.partial(ModelStreamEndEvent, **identity),
-            )
-    finally:
-        if budget is not None:
-            await budget_step_off_loop(
-                budget, lambda: _stream_budget_release(budget, hold.take())
-            )
-
-
-async def _consume_model_stream_body(
-    llm: "ChatModel",
-    messages: List[Message],
-    *,
-    options: Dict[str, Any],
-    stream_id: int,
-    source: StreamSource,
-    step: Optional[int],
-    emit: Callable[[FairlibEvent], None],
-    budget: Optional["CostBudget"],
-    hold: StreamBudgetHold,
-    start_event: Callable[..., ModelStreamStartEvent],
-    end_event: Callable[..., ModelStreamEndEvent],
-) -> StreamResult:
     first_chunk: Message | _StreamEnd
     try:
         iterator = llm.astream(messages, **options)
@@ -248,21 +137,26 @@ async def _consume_model_stream_body(
         except StopAsyncIteration:
             first_chunk = _STREAM_EXHAUSTED
     except DegradedResponse as exc:
-        # Before any start event; a billed reply's usage is still charged.
-        billed = failure_usage(exc)
-        if budget is not None and billed is not None:
-            await budget_step_off_loop(
-                budget, lambda: _stream_budget_settle(budget, hold, billed)
+        _emit(start_event(stream_id=stream_id, source=source, step=step))
+        _emit(
+            end_event(
+                stream_id=stream_id,
+                source=source,
+                finish_reason=StreamFinishReason.DEGRADED,
+                chunk_count=0,
+                total_chars=0,
+                step=step,
+                usage=failure_usage(exc),
             )
+        )
         raise
-
-    emit(start_event(stream_id=stream_id, source=source, step=step))
 
     parts: List[str] = []
     chunk_count = 0
     usage = None
     try:
         try:
+            _emit(start_event(stream_id=stream_id, source=source, step=step))
             chunk = first_chunk
             while chunk is not _STREAM_EXHAUSTED:
                 content = chunk.text
@@ -284,7 +178,7 @@ async def _consume_model_stream_body(
                     # Counted before the emit so chunk_count stays accurate if
                     # a subscriber lets a BaseException escape mid-delivery.
                     chunk_count += 1
-                    emit(event)
+                    _emit(event)
                 try:
                     chunk = await iterator.__anext__()
                 except StopAsyncIteration:
@@ -292,15 +186,14 @@ async def _consume_model_stream_body(
         finally:
             # Close the generator so adapter cleanup runs when a consumer-side
             # failure abandons it between yields; a close error never masks
-            # the propagating cause.
-            aclose = getattr(iterator, "aclose", None)
-            if aclose is not None:
-                try:
-                    await aclose()
-                except BaseException:  # noqa: BLE001 - close is best-effort
-                    pass
+            # the propagating cause, and a cancellation during the close reaches
+            # the caller.
+            try:
+                await iterator.aclose()
+            except Exception:  # noqa: BLE001 - close is best-effort
+                pass
     except asyncio.CancelledError:
-        emit(
+        _emit(
             end_event(
                 stream_id=stream_id,
                 source=source,
@@ -312,18 +205,7 @@ async def _consume_model_stream_body(
         )
         raise
     except DegradedResponse as exc:
-        # A failure carrying a billed reply's usage (a refusal the adapter
-        # raised) is charged as a completed stream is. A failure after the
-        # provider reported usage (a partial, or the per-chunk deadline
-        # passing after one) is charged the last usage seen. Any other failure
-        # releases.
-        billed = failure_usage(exc)
-        charge = billed if billed is not None else usage
-        if budget is not None and charge is not None:
-            await budget_step_off_loop(
-                budget, lambda: _stream_budget_settle(budget, hold, charge)
-            )
-        emit(
+        _emit(
             end_event(
                 stream_id=stream_id,
                 source=source,
@@ -331,12 +213,12 @@ async def _consume_model_stream_body(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
-                usage=charge,
+                usage=failure_usage(exc),
             )
         )
         raise
     except Exception:
-        emit(
+        _emit(
             end_event(
                 stream_id=stream_id,
                 source=source,
@@ -349,7 +231,7 @@ async def _consume_model_stream_body(
         raise
 
     text = "".join(parts)
-    emit(
+    _emit(
         end_event(
             stream_id=stream_id,
             source=source,
@@ -360,8 +242,4 @@ async def _consume_model_stream_body(
             usage=usage,
         )
     )
-    if budget is not None:
-        await budget_step_off_loop(
-            budget, lambda: _stream_budget_settle(budget, hold, usage)
-        )
     return StreamResult(text, usage)

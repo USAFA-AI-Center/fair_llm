@@ -471,11 +471,11 @@ def test_a_budget_ledger_write_that_fails_mid_write_leaves_the_previous_file(
         rates=CostRates(usd_per_prompt_token=0.01),
         day_ledger_path=ledger,
     )
-    budget.reserve_before_call(1.0)
+    asyncio.run(budget.reserve_before_call(1.0))
     before = ledger.read_bytes()
 
     with torn_writes(), pytest.raises(OSError):
-        budget.reserve_before_call(2.0)
+        asyncio.run(budget.reserve_before_call(2.0))
 
     assert ledger.read_bytes() == before
     assert json.loads(before)

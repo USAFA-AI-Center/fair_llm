@@ -152,7 +152,7 @@ class LoadProfile:
     carries prompts[i % len(prompts)] as its one user message, with
     max_tokens and temperature when the model declares those generation
     options. usd_per_token prices prompt and completion tokens alike on the
-    budget run_load binds when the model has none bound.
+    budget run_load opens when none is in force.
 
     Raises:
         ConfigurationError: When a field is out of range, the entry is not

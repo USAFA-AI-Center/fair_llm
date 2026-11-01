@@ -173,7 +173,7 @@ async def main() -> None:
                 f"completion={usage.completion_tokens}, priced at {priced:.4f} USD"
             )
         print(f"  session spent: {budget.session_spent_usd:.4f} USD")
-        print(f"  day spent:     {budget.day_spent_usd:.4f} USD")
+        print(f"  day spent:     {await budget.day_spent_usd():.4f} USD")
 
         try:
             answer = await agent.arun(QUESTION)
@@ -196,7 +196,7 @@ async def main() -> None:
             next_budget = CostBudget.from_settings()
         print(f"  session spent: {next_budget.session_spent_usd:.4f} USD")
         print(
-            f"  day spent:     {next_budget.day_spent_usd:.4f} USD, read from the ledger"
+            f"  day spent:     {await next_budget.day_spent_usd():.4f} USD, read from the ledger"
         )
 
     print("\n--- EXTERNAL tool-call budget ---")

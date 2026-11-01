@@ -15,12 +15,9 @@ from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
-    HoldOwner,
     ModelInvocation,
-    StreamBudgetHold,
     request_digest,
     resolve_model_identity,
-    stream_budget_scope,
 )
 from fairlib.core.types import ModelDescription
 from tests.fake_adapter import FakeAdapter
@@ -251,7 +248,6 @@ class TestIdentity:
 
 class TestRequestDigest:
     def test_an_unserializable_request_digests_to_the_sentinel_never_raises(self):
-        from fairlib.core.model_invocation import DIGEST_UNAVAILABLE
 
         class Unrenderable:
             def __repr__(self) -> str:
@@ -267,7 +263,6 @@ class TestRequestDigest:
     async def test_a_failing_call_with_an_unserializable_request_still_emits_its_real_error(
         self,
     ):
-        from fairlib.core.model_invocation import DIGEST_UNAVAILABLE
 
         circular: dict = {}
         circular["self"] = circular
@@ -379,7 +374,6 @@ class TestAccountingIsTotal:
     async def test_a_non_list_request_that_cannot_be_walked_digests_to_the_sentinel(
         self,
     ):
-        from fairlib.core.model_invocation import DIGEST_UNAVAILABLE
 
         class _Unwalkable:
             def __iter__(self):
@@ -495,238 +489,15 @@ class _RecordingBudget(CostBudget):
         self.reserve = reserve
         self.calls = []
 
-    def reserve_before_model(self, llm, messages):
+    async def reserve_before_model(self, llm, messages):
         self.calls.append(("reserve", self.reserve))
         return self.reserve
 
-    def release_reservation(self, amount):
+    async def release_reservation(self, amount):
         self.calls.append(("release", amount))
 
-    def consume_reservation(self, amount, usage):
+    async def consume_reservation(self, amount, usage):
         self.calls.append(("consume", amount))
-
-
-def _held(budget, amount=2.0):
-    return StreamBudgetHold(budget, amount, request_digest(_messages()))
-
-
-class TestStreamBudgetHold:
-    def test_the_first_claim_for_its_request_takes_the_amount(self):
-        budget = object()
-        hold = _held(budget)
-        digest = request_digest(_messages())
-        assert hold.claim(budget, digest) == 2.0
-        assert hold.claimed is True
-        assert hold.claim(budget, digest) is None
-        assert hold.take() == 0.0
-
-    def test_a_claim_on_another_budget_leaves_the_hold_alone(self):
-        hold = _held(object())
-        assert hold.claim(object(), request_digest(_messages())) is None
-        assert hold.claimed is False
-        assert hold.take() == 2.0
-
-    def test_a_claim_for_another_request_leaves_the_hold_alone(self):
-        budget = object()
-        hold = _held(budget)
-        other = request_digest([Message.user("something else")])
-        assert hold.claim(budget, other) is None
-        assert hold.claimed is False
-        assert hold.take() == 2.0
-
-    def test_an_unavailable_digest_never_claims(self):
-        budget = object()
-        hold = StreamBudgetHold(budget, 2.0, DIGEST_UNAVAILABLE)
-        assert hold.claim(budget, DIGEST_UNAVAILABLE) is None
-        assert hold.claimed is False
-
-    def test_a_claim_after_take_finds_a_retired_hold(self):
-        budget = object()
-        hold = _held(budget)
-        assert hold.take() == 2.0
-        assert hold.owner is HoldOwner.RETIRED
-        # The stream took its reservation back, so the call opened after it
-        # reserves and is gated for itself rather than adopting nothing.
-        assert hold.claim(budget, request_digest(_messages())) is None
-        assert hold.claimed is False
-        assert hold.owner is HoldOwner.RETIRED
-
-    def test_a_zero_priced_reservation_is_still_the_streams_to_hand_over(self):
-        budget = object()
-        hold = StreamBudgetHold(budget, 0.0, request_digest(_messages()))
-        assert hold.owner is HoldOwner.STREAM
-        # Zero is an amount, not a refusal: the stream gated this request at
-        # its own reserve and the claimant adopts that decision.
-        assert hold.claim(budget, request_digest(_messages())) == 0.0
-        assert hold.claimed is True
-        assert hold.owner is HoldOwner.INVOCATION
-
-    def test_a_take_after_a_claim_leaves_the_claimant_owning_the_call(self):
-        budget = object()
-        hold = _held(budget)
-        assert hold.claim(budget, request_digest(_messages())) == 2.0
-        assert hold.take() == 0.0
-        assert hold.owner is HoldOwner.INVOCATION
-        assert hold.claimed is True
-
-    def test_a_second_take_yields_nothing(self):
-        hold = _held(object())
-        assert hold.take() == 2.0
-        assert hold.take() == 0.0
-        assert hold.owner is HoldOwner.RETIRED
-
-    def test_a_retired_hold_never_claims_for_another_budget_or_request(self):
-        budget = object()
-        hold = _held(budget)
-        hold.take()
-        other = request_digest([Message.user("something else")])
-        assert hold.claim(object(), request_digest(_messages())) is None
-        assert hold.claim(budget, other) is None
-        assert hold.claim(budget, DIGEST_UNAVAILABLE) is None
-        assert hold.claimed is False
-
-    @pytest.mark.asyncio
-    async def test_an_invocation_for_the_held_request_adopts_the_reservation(self):
-        budget = _RecordingBudget(reserve=1.0)
-        hold = _held(budget)
-        with stream_budget_scope(hold):
-            async with ModelInvocation(
-                None,
-                identity=None,
-                messages=_messages(),
-                budget=budget,
-                llm=ChatModel(ScriptedAdapter([])),
-            ):
-                pass
-        # No release frees the room and no second reservation is taken.
-        assert budget.calls == [("consume", 2.0)]
-        assert hold.claimed is True
-
-    @pytest.mark.asyncio
-    async def test_an_invocation_with_a_bus_adopts_through_its_own_digest(self):
-        budget = _RecordingBudget(reserve=1.0)
-        with stream_budget_scope(_held(budget)):
-            async with ModelInvocation(
-                AgentEventBus().emit,
-                identity=_IDENTITY,
-                messages=_messages(),
-                budget=budget,
-                llm=ChatModel(ScriptedAdapter([])),
-            ):
-                pass
-        assert budget.calls == [("consume", 2.0)]
-
-    @pytest.mark.asyncio
-    async def test_an_invocation_for_another_request_reserves_for_itself(self):
-        budget = _RecordingBudget(reserve=1.0)
-        hold = _held(budget)
-        side = [Message.user("bookkeeping")]
-        with stream_budget_scope(hold):
-            async with ModelInvocation(
-                None,
-                identity=None,
-                messages=side,
-                budget=budget,
-                llm=ChatModel(ScriptedAdapter([])),
-            ):
-                pass
-        assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
-        assert hold.claimed is False
-        assert hold.take() == 2.0
-
-    @pytest.mark.asyncio
-    async def test_an_invocation_adopts_a_zero_priced_stream_reservation(self):
-        budget = _RecordingBudget(reserve=1.0)
-        hold = StreamBudgetHold(budget, 0.0, request_digest(_messages()))
-        with stream_budget_scope(hold):
-            async with ModelInvocation(
-                None,
-                identity=None,
-                messages=_messages(),
-                budget=budget,
-                llm=ChatModel(ScriptedAdapter([])),
-            ):
-                pass
-        # The stream already gated this request; the claimant neither
-        # reserves nor is gated a second time.
-        assert budget.calls == []
-        assert hold.claimed is True
-
-    @pytest.mark.asyncio
-    async def test_an_invocation_after_the_stream_took_its_hold_reserves_and_is_gated(
-        self,
-    ):
-        budget = _RecordingBudget(reserve=1.0)
-        hold = _held(budget)
-        with stream_budget_scope(hold):
-            # The stream has taken its hold back when a late claimant comes.
-            hold.take()
-            async with ModelInvocation(
-                None,
-                identity=None,
-                messages=_messages(),
-                budget=budget,
-                llm=ChatModel(ScriptedAdapter([])),
-            ):
-                pass
-        assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
-        assert hold.claimed is False
-
-    @pytest.mark.asyncio
-    async def test_a_zero_priced_hold_the_stream_took_back_still_gates_the_call(self):
-        budget = _RecordingBudget(reserve=1.0)
-        hold = StreamBudgetHold(budget, 0.0, request_digest(_messages()))
-        with stream_budget_scope(hold):
-            hold.take()
-            async with ModelInvocation(
-                None,
-                identity=None,
-                messages=_messages(),
-                budget=budget,
-                llm=ChatModel(ScriptedAdapter([])),
-            ):
-                pass
-        # Nothing about a zero amount says the room is still held.
-        assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
-        assert hold.claimed is False
-
-    @pytest.mark.asyncio
-    async def test_a_second_invocation_for_the_held_request_reserves_for_itself(self):
-        budget = _RecordingBudget(reserve=1.0)
-        hold = _held(budget)
-        with stream_budget_scope(hold):
-            async with ModelInvocation(
-                None,
-                identity=None,
-                messages=_messages(),
-                budget=budget,
-                llm=ChatModel(ScriptedAdapter([])),
-            ):
-                pass
-            async with ModelInvocation(
-                None,
-                identity=None,
-                messages=_messages(),
-                budget=budget,
-                llm=ChatModel(ScriptedAdapter([])),
-            ):
-                pass
-        assert budget.calls == [("consume", 2.0), ("reserve", 1.0), ("consume", 1.0)]
-
-    @pytest.mark.asyncio
-    async def test_the_scope_ends_with_its_with_block(self):
-        budget = _RecordingBudget(reserve=1.0)
-        with stream_budget_scope(_held(budget)):
-            pass
-        async with ModelInvocation(
-            None,
-            identity=None,
-            messages=_messages(),
-            budget=budget,
-            llm=ChatModel(ScriptedAdapter([])),
-        ):
-            pass
-        assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
 
 
 @pytest.mark.asyncio
@@ -943,7 +714,7 @@ class _Interrupt(BaseException):
 
 
 class _InterruptingBudget(CostBudget):
-    def consume_reservation(self, reserved_usd, usage) -> None:
+    async def consume_reservation(self, reserved_usd, usage) -> None:
         raise _Interrupt("settle interrupted")
 
 

@@ -19,7 +19,7 @@ import pytest
 import fairlib.core.budget as budget_module
 import fairlib.core.persistence as persistence_module
 import fairlib.core.posix_file_lock as lock_module
-from fairlib.core.budget import CostBudget, CostRates, budget_step_off_loop
+from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     BudgetExceededError,
@@ -151,7 +151,7 @@ def test_eight_budgets_on_one_ledger_all_charge_at_the_default_lock_wait(
 
 
 _PROCESS_SCRIPT = """
-import os, sys, time
+import asyncio, os, sys, time
 from pathlib import Path
 
 real_fsync = os.fsync
@@ -174,8 +174,10 @@ budget = CostBudget(
 while not go.exists():
     time.sleep(0.005)
 for _ in range(10):
-    reserved = budget.reserve_before_call(0.01)
-    budget.consume_reservation(reserved, Usage(prompt_tokens=10, completion_tokens=0))
+    reserved = asyncio.run(budget.reserve_before_call(0.01))
+    asyncio.run(
+        budget.consume_reservation(reserved, Usage(prompt_tokens=10, completion_tokens=0))
+    )
 if budget._pending_day_deltas:
     sys.exit(3)
 """
@@ -221,7 +223,7 @@ def test_settle_waits_for_a_peer_holding_the_lock_and_writes_the_charge(
     releaser.start()
     try:
         started = time.monotonic()
-        budget.settle_usd(0.5)
+        asyncio.run(budget.settle_usd(0.5))
         waited = time.monotonic() - started
     finally:
         releaser.join()
@@ -285,8 +287,8 @@ def test_the_directory_fsync_runs_after_the_ledger_lock_is_released(
     monkeypatch.setattr(persistence_module, "_fsync_directory_confirmed", probing_sync)
     monkeypatch.setattr(budget_module, "_fsync_directory_confirmed", probing_sync)
 
-    budget.reserve_before_call(0.2)
-    budget.settle_usd(0.1)
+    asyncio.run(budget.reserve_before_call(0.2))
+    asyncio.run(budget.settle_usd(0.1))
 
     assert lock_free_at_sync == [True, True]
 
@@ -295,14 +297,14 @@ def test_lock_free_reads_return_the_disk_value_while_a_peer_holds_the_lock(
     tmp_path: Path,
 ) -> None:
     ledger = tmp_path / "day.json"
-    _budget(ledger).settle_usd(5.0)
+    asyncio.run(_budget(ledger).settle_usd(5.0))
     peer = _PeerHoldsTheLock(ledger)
     try:
         started = time.monotonic()
         budget = _budget(ledger)
-        budget.gate_before_call(0.1)
+        asyncio.run(budget.gate_before_call(0.1))
         elapsed = time.monotonic() - started
-        spent = budget.day_spent_usd
+        spent = asyncio.run(budget.day_spent_usd())
     finally:
         peer.release()
 
@@ -310,52 +312,21 @@ def test_lock_free_reads_return_the_disk_value_while_a_peer_holds_the_lock(
     assert elapsed < 0.25
 
 
-def test_a_ledger_write_on_an_event_loop_thread_warns_once(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    ledger = tmp_path / "day.json"
-    budget = _budget(ledger)
-
-    def _warnings() -> list[str]:
-        return [
-            r.getMessage()
-            for r in caplog.records
-            if r.levelno == logging.WARNING and "event-loop thread" in r.getMessage()
-        ]
-
-    async def _async_with_then_sync_on_the_loop() -> list[str]:
-        await _one_call(budget)
-        before = _warnings()
-        budget.settle_usd(0.01)
-        budget.settle_usd(0.01)
-        return before
-
-    with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
-        after_async_with = asyncio.run(_async_with_then_sync_on_the_loop())
-
-    assert after_async_with == []
-    warnings = _warnings()
-    assert len(warnings) == 1
-    assert "ModelInvocation or consume_model_stream" in warnings[0]
-
-
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
-def test_a_forked_child_gets_its_own_ledger_gate(tmp_path: Path) -> None:
+def test_a_forked_child_gets_its_own_ledger_thread(tmp_path: Path) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(0.01)
-    gate = budget_module._ledger_lane(ledger).gate
-    # The parent holds the gate across the fork: a child that inherited it
-    # would wait for it forever.
-    with gate:
-        pid = os.fork()
-        if pid == 0:  # pragma: no cover - runs in the child
-            code = 1
-            try:
-                budget.settle_usd(0.01)
-                code = 0
-            finally:
-                os._exit(code)
+    asyncio.run(budget.settle_usd(0.01))
+    # The parent's ledger thread does not exist in the child: a child that
+    # inherited its lane would queue its step for a thread that never runs it.
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - runs in the child
+        code = 1
+        try:
+            asyncio.run(budget.settle_usd(0.01))
+            code = 0
+        finally:
+            os._exit(code)
     deadline = time.monotonic() + 20.0
     status = None
     while time.monotonic() < deadline:
@@ -366,32 +337,10 @@ def test_a_forked_child_gets_its_own_ledger_gate(tmp_path: Path) -> None:
     else:
         os.kill(pid, 9)
         os.waitpid(pid, 0)
-        pytest.fail("the forked child waited on the parent's ledger gate")
+        pytest.fail("the forked child waited on the parent's ledger thread")
     assert status is not None and os.WIFEXITED(status)
     assert os.WEXITSTATUS(status) == 0
     assert _day_total(ledger) == pytest.approx(0.02)
-
-
-def test_the_on_loop_ledger_warning_is_once_per_ledger_path_and_names_it(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    first = _budget(tmp_path / "first.json")
-    second = _budget(tmp_path / "second.json")
-
-    async def _sync_settles_on_the_loop() -> None:
-        for budget in (first, second, first, second):
-            budget.settle_usd(0.01)
-
-    with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
-        asyncio.run(_sync_settles_on_the_loop())
-
-    warnings = [
-        r.getMessage()
-        for r in caplog.records
-        if r.levelno == logging.WARNING and "event-loop thread" in r.getMessage()
-    ]
-    assert len(warnings) == 2
-    assert "first.json" in warnings[0] and "second.json" in warnings[1]
 
 
 def _loop_stalls() -> tuple[list[float], Any]:
@@ -429,42 +378,40 @@ def test_the_event_loop_never_waits_on_a_budget_step_that_holds_the_ledger(
         day_ledger_path=ledger,
         events=bus,
     )
-    budget.settle_usd(0.1)
+    asyncio.run(budget.settle_usd(0.1))
     peers: list[_PeerHoldsTheLock] = []
-    settlers: list[threading.Thread] = []
 
-    def refused_then_a_step_waits_on_a_peer() -> None:
+    def refused_then_a_peer_takes_the_ledger() -> None:
         try:
-            budget.reserve_before_call(1.0)
+            budget._reserve(1.0)
         finally:
-            # A peer takes the ledger lock for 1 s, and a sync settle takes
-            # the budget's lock and waits for the peer, before this step's
-            # refusal reaches the event loop.
+            # A peer takes the ledger lock for 1 s, so the settle queued behind
+            # this step waits for the peer before this step's refusal reaches
+            # the event loop.
             peer = _PeerHoldsTheLock(ledger)
             peers.append(peer)
             threading.Timer(1.0, peer.release).start()
-            settler = threading.Thread(target=budget.settle_usd, args=(0.01,))
-            settlers.append(settler)
-            settler.start()
-            while not budget._lock.locked():
-                time.sleep(0.001)
-            time.sleep(0.05)
 
     async def _main() -> tuple[float, float, tuple[float, float, float], bool, int]:
         stalls, (beat, stop) = _loop_stalls()
         heartbeat = asyncio.create_task(beat())
         await asyncio.sleep(0.02)
+        refused = asyncio.ensure_future(
+            budget._off_loop(refused_then_a_peer_takes_the_ledger)
+        )
+        settling = asyncio.ensure_future(budget.settle_usd(0.01))
         with pytest.raises(BudgetExceededError):
-            await budget_step_off_loop(budget, refused_then_a_step_waits_on_a_peer)
+            await refused
         started = time.monotonic()
         figures = (
             budget.session_spent_usd,
             budget.reserved_usd,
-            budget.day_spent_usd,
+            await budget.day_spent_usd(),
         )
         budget.attach(AgentEventBus())
         reads = time.monotonic() - started
-        step_still_waiting = budget._lock.locked()
+        step_still_waiting = not settling.done()
+        await asyncio.wait({settling}, timeout=10)
         stop()
         await heartbeat
         return max(stalls), reads, figures, step_still_waiting, threading.get_ident()
@@ -472,8 +419,6 @@ def test_the_event_loop_never_waits_on_a_budget_step_that_holds_the_ledger(
     try:
         stall, reads, figures, step_still_waiting, loop_thread = asyncio.run(_main())
     finally:
-        for settler in settlers:
-            settler.join(10)
         for peer in peers:
             peer.release()
 
@@ -498,14 +443,8 @@ def test_steps_queued_behind_a_stuck_peer_cost_one_wait_not_one_each(
     budget = _budget(ledger)
 
     async def _queued() -> list[Any]:
-        reserves = [
-            budget_step_off_loop(budget, lambda: budget.reserve_before_call(0.01))
-            for _ in range(4)
-        ]
-        settles = [
-            budget_step_off_loop(budget, lambda: budget.settle_usd(0.01))
-            for _ in range(2)
-        ]
+        reserves = [budget.reserve_before_call(0.01) for _ in range(4)]
+        settles = [budget.settle_usd(0.01) for _ in range(2)]
         return await asyncio.gather(*reserves, *settles, return_exceptions=True)
 
     peer = _PeerHoldsTheLock(ledger)
@@ -526,7 +465,7 @@ def test_steps_queued_behind_a_stuck_peer_cost_one_wait_not_one_each(
     assert budget._pending_day_deltas == {}
     assert _deferred(ledger, budget._day_key) == pytest.approx(0.02)
     # The peer is gone: the next write acquires the lock and lands the deferred spend.
-    budget.settle_usd(0.01)
+    asyncio.run(budget.settle_usd(0.01))
     assert _day_total(ledger) == pytest.approx(0.03)
     assert budget._pending_day_deltas == {}
 
@@ -542,7 +481,7 @@ def test_a_wait_that_runs_out_fails_the_reserves_queued_behind_it_on_every_budge
     def reserve(name: str, budget: CostBudget) -> None:
         started = time.monotonic()
         try:
-            outcome: Any = budget.reserve_before_call(0.01)
+            outcome: Any = asyncio.run(budget.reserve_before_call(0.01))
         except DayLedgerBusyError as exc:
             outcome = exc
         outcomes[name] = (time.monotonic() - started, outcome)
@@ -562,7 +501,7 @@ def test_a_wait_that_runs_out_fails_the_reserves_queued_behind_it_on_every_budge
         # lets go.
         releaser.start()
         started = time.monotonic()
-        late = first.reserve_before_call(0.01)
+        late = asyncio.run(first.reserve_before_call(0.01))
         late_waited = time.monotonic() - started
     finally:
         releaser.cancel()
@@ -594,7 +533,7 @@ def test_a_cancelled_caller_stops_waiting_for_a_stuck_peer_and_changes_nothing(
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(0.1)
+    asyncio.run(budget.settle_usd(0.1))
 
     async def _timed_out(step: Any) -> float:
         started = time.monotonic()
@@ -605,9 +544,7 @@ def test_a_cancelled_caller_stops_waiting_for_a_stuck_peer_and_changes_nothing(
 
     async def _main() -> tuple[float, float]:
         reserve = await _timed_out(lambda: _one_call(budget))
-        settle = await _timed_out(
-            lambda: budget_step_off_loop(budget, lambda: budget.settle_usd(0.01))
-        )
+        settle = await _timed_out(lambda: budget.settle_usd(0.01))
         return reserve, settle
 
     peer = _PeerHoldsTheLock(ledger)
@@ -631,7 +568,7 @@ def test_a_cancelled_caller_stops_waiting_for_a_stuck_peer_and_changes_nothing(
         and "the caller was cancelled" in r.getMessage()
     ]
     assert len(abandoned) == 2
-    budget.settle_usd(0.01)
+    asyncio.run(budget.settle_usd(0.01))
     assert _day_total(ledger) == pytest.approx(0.12)
     assert budget._pending_day_deltas == {}
 
@@ -657,8 +594,8 @@ def test_budgets_in_one_process_never_meet_at_the_ledger_flock(
     def charge(budget: CostBudget) -> None:
         try:
             for _ in range(3):
-                reserved = budget.reserve_before_call(0.004)
-                budget.consume_reservation(reserved, _USAGE)
+                reserved = asyncio.run(budget.reserve_before_call(0.004))
+                asyncio.run(budget.consume_reservation(reserved, _USAGE))
         except BaseException as exc:  # noqa: BLE001 - reported below
             errors.append(exc)
 
@@ -683,16 +620,14 @@ def test_an_abandoned_wait_leaves_the_next_step_its_whole_wait(
     async def _abandoned() -> None:
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(0.1):
-                await budget_step_off_loop(
-                    budget, lambda: budget.reserve_before_call(0.01)
-                )
+                await budget.reserve_before_call(0.01)
 
     peer = _PeerHoldsTheLock(ledger)
     try:
         asyncio.run(_abandoned())
         started = time.monotonic()
         with pytest.raises(DayLedgerBusyError, match="within"):
-            budget.reserve_before_call(0.01)
+            asyncio.run(budget.reserve_before_call(0.01))
         waited = time.monotonic() - started
     finally:
         peer.release()
@@ -714,7 +649,11 @@ def _sampled_while_waiting(
             time.sleep(0.001)
         for _ in range(20):
             samples.append(
-                (budget.session_spent_usd, budget.reserved_usd, budget.day_spent_usd)
+                (
+                    budget.session_spent_usd,
+                    budget.reserved_usd,
+                    asyncio.run(budget.day_spent_usd()),
+                )
             )
             time.sleep(0.01)
     finally:
@@ -733,20 +672,24 @@ def test_the_figures_read_while_a_step_waits_keep_what_that_step_commits(
     usage = Usage(prompt_tokens=1000, completion_tokens=0)
 
     def _figures() -> tuple[float, float, float]:
-        return (budget.session_spent_usd, budget.reserved_usd, budget.day_spent_usd)
+        return (
+            budget.session_spent_usd,
+            budget.reserved_usd,
+            asyncio.run(budget.day_spent_usd()),
+        )
 
-    reserved = budget.reserve_before_call(1.0)
+    reserved = asyncio.run(budget.reserve_before_call(1.0))
     during_consume = _sampled_while_waiting(
-        budget, ledger, lambda: budget.consume_reservation(reserved, usage)
+        budget, ledger, lambda: asyncio.run(budget.consume_reservation(reserved, usage))
     )
     after_consume = _figures()
-    budget.reserve_before_call(0.5)
+    asyncio.run(budget.reserve_before_call(0.5))
     during_release = _sampled_while_waiting(
-        budget, ledger, lambda: budget.release_reservation(0.5)
+        budget, ledger, lambda: asyncio.run(budget.release_reservation(0.5))
     )
     after_release = _figures()
     during_settle = _sampled_while_waiting(
-        budget, ledger, lambda: budget.settle_usd(0.25)
+        budget, ledger, lambda: asyncio.run(budget.settle_usd(0.25))
     )
     after_settle = _figures()
 
@@ -761,10 +704,9 @@ def test_the_figures_read_while_a_step_waits_keep_what_that_step_commits(
     def _corrupt(*_args: Any, **_kwargs: Any) -> Any:
         raise ConfigurationError("simulated corrupt ledger")
 
-    budget.reserve_before_call(0.5)
+    asyncio.run(budget.reserve_before_call(0.5))
     monkeypatch.setattr(budget, "_apply_day_deltas_locked", _corrupt)
-    with pytest.raises(ConfigurationError):
-        budget.consume_reservation(0.5, usage)
+    asyncio.run(budget.consume_reservation(0.5, usage))
     assert budget.reserved_usd == 0.0
     assert budget.session_spent_usd == pytest.approx(1.25)
 
@@ -774,20 +716,21 @@ def test_a_release_whose_ledger_write_raises_hands_back_only_its_hold(
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(0.25)
-    budget.reserve_before_call(0.5)
-    assert (budget.session_spent_usd, budget.reserved_usd, budget.day_spent_usd) == (
-        pytest.approx((0.25, 0.5, 0.75))
-    )
+    asyncio.run(budget.settle_usd(0.25))
+    asyncio.run(budget.reserve_before_call(0.5))
+    assert (
+        budget.session_spent_usd,
+        budget.reserved_usd,
+        asyncio.run(budget.day_spent_usd()),
+    ) == (pytest.approx((0.25, 0.5, 0.75)))
     ledger.write_text("not a ledger", encoding="utf-8")
 
-    with pytest.raises(ConfigurationError, match="corrupt"):
-        budget.release_reservation(0.5)
+    asyncio.run(budget.release_reservation(0.5))
 
     # The hold is handed back; session and day spend keep their last figures.
     assert budget.reserved_usd == 0.0
     assert budget.session_spent_usd == pytest.approx(0.25)
-    assert budget.day_spent_usd == pytest.approx(0.75)
+    assert asyncio.run(budget.day_spent_usd()) == pytest.approx(0.75)
     assert not budget._holds
 
 
@@ -806,22 +749,24 @@ def test_a_deferred_consume_measures_its_charge_against_the_day_without_its_hold
         day_ledger_path=ledger,
         events=bus,
     )
-    budget.settle_usd(0.2)
-    reserved = budget.reserve_before_call(0.3)
-    assert budget.day_spent_usd == pytest.approx(0.5)
+    asyncio.run(budget.settle_usd(0.2))
+    reserved = asyncio.run(budget.reserve_before_call(0.3))
+    assert asyncio.run(budget.day_spent_usd()) == pytest.approx(0.5)
     peer = _PeerHoldsTheLock(ledger)
     try:
         # 900 prompt tokens: 0.9 USD, on a day that holds 0.2 once the hold
         # of 0.3 is undone, so it crosses the 1.0 ceiling from 0.2.
-        budget.consume_reservation(
-            reserved, Usage(prompt_tokens=900, completion_tokens=0)
+        asyncio.run(
+            budget.consume_reservation(
+                reserved, Usage(prompt_tokens=900, completion_tokens=0)
+            )
         )
     finally:
         peer.release()
 
     assert budget._pending_day_deltas == {}
     assert _deferred(ledger, budget._day_key) == pytest.approx(0.6)
-    assert budget.day_spent_usd == pytest.approx(1.1)
+    assert asyncio.run(budget.day_spent_usd()) == pytest.approx(1.1)
     assert budget.reserved_usd == 0.0
     assert len(crossings) == 1
     assert crossings[0].observed == pytest.approx(0.2)
@@ -871,7 +816,7 @@ def test_reserves_issued_after_a_wait_ran_out_take_the_lock_from_a_busy_live_pee
     monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.6)
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(0.1)
+    asyncio.run(budget.settle_usd(0.1))
     # Holds the lock until the first reserve's wait has run out, 0.2 s past
     # it, then 0.1 s of every 0.2 s: each free window is five lock retries
     # long, so a reserve that waits takes the lock in the first one it meets.
@@ -880,12 +825,12 @@ def test_reserves_issued_after_a_wait_ran_out_take_the_lock_from_a_busy_live_pee
     waits: list[float] = []
     try:
         with pytest.raises(DayLedgerBusyError, match="within 0.60s"):
-            budget.reserve_before_call(0.01)
+            asyncio.run(budget.reserve_before_call(0.01))
         peer.flap_after(0.2)
         for _ in range(8):
             started = time.monotonic()
             try:
-                outcomes.append(budget.reserve_before_call(0.01))
+                outcomes.append(asyncio.run(budget.reserve_before_call(0.01)))
             except DayLedgerBusyError as exc:
                 outcomes.append(exc)
             waits.append(time.monotonic() - started)
@@ -901,19 +846,19 @@ def test_reserves_issued_after_a_wait_ran_out_take_the_lock_from_a_busy_live_pee
     assert _day_total(ledger) == pytest.approx(0.18)
 
 
-def test_sync_calls_on_one_budget_queued_behind_a_stuck_peer_cost_one_wait(
+def test_calls_from_three_loops_on_one_budget_queued_behind_a_stuck_peer_cost_one_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Calls waiting for the budget's own lock during a wait that runs out fail with it."""
+    """Calls queued on the ledger's thread behind a wait that runs out fail with it."""
     monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.4)
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(0.1)
+    asyncio.run(budget.settle_usd(0.1))
     outcomes: list[Any] = []
 
     def reserve() -> None:
         try:
-            outcomes.append(budget.reserve_before_call(0.01))
+            outcomes.append(asyncio.run(budget.reserve_before_call(0.01)))
         except DayLedgerBusyError as exc:
             outcomes.append(exc)
 
@@ -936,84 +881,51 @@ def test_sync_calls_on_one_budget_queued_behind_a_stuck_peer_cost_one_wait(
     assert _day_total(ledger) == pytest.approx(0.1)
 
 
-def test_a_cancelled_caller_stops_waiting_at_the_ledger_gate_another_budget_holds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def test_a_step_cancelled_while_queued_behind_another_budget_leaves_nothing_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 3.0)
     ledger = tmp_path / "day.json"
     holder, waiter = _budget(ledger), _budget(ledger)
-    holder.settle_usd(0.1)
-    gate = budget_module._ledger_lane(ledger).gate
-
-    async def _cancelled_at_the_gate() -> float:
-        started = time.monotonic()
-        with pytest.raises(TimeoutError):
-            async with asyncio.timeout(0.2):
-                await budget_step_off_loop(
-                    waiter, lambda: waiter.reserve_before_call(0.01)
-                )
-        return time.monotonic() - started
-
+    asyncio.run(holder.settle_usd(0.1))
     peer = _PeerHoldsTheLock(ledger)
-    # A sync settle of another budget on the ledger holds the gate while it
-    # waits for the peer.
-    settler = threading.Thread(target=holder.settle_usd, args=(0.01,))
+
+    async def _main() -> asyncio.Task[Any]:
+        settling = asyncio.ensure_future(holder.settle_usd(0.01))
+        queued = asyncio.ensure_future(waiter.reserve_before_call(0.01))
+        await asyncio.sleep(0.1)
+        queued.cancel()
+        await asyncio.sleep(0.1)
+        peer.release()
+        await asyncio.wait({settling, queued}, timeout=10)
+        return queued
+
     try:
-        settler.start()
-        while not gate.locked():
-            time.sleep(0.001)
-        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
-            elapsed = asyncio.run(_cancelled_at_the_gate())
+        queued = asyncio.run(_main())
     finally:
         peer.release()
-        settler.join(10)
 
-    assert elapsed < 1.0
+    assert queued.cancelled()
     assert waiter.reserved_usd == 0.0
-    assert any(
-        "the caller was cancelled" in r.getMessage()
-        and "stopped waiting for the day ledger lock" in r.getMessage()
-        for r in caplog.records
-    )
     assert _day_total(ledger) == pytest.approx(0.11)
 
 
-def test_day_spent_rolls_to_the_new_utc_day_and_never_waits_for_a_step(
+def test_day_spent_rolls_to_the_new_utc_day(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     day = ["2026-01-01"]
     monkeypatch.setattr(budget_module, "_utc_day_key", lambda: day[0])
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(0.3)
+    asyncio.run(budget.settle_usd(0.3))
     ledger.write_text(
-        json.dumps({"2026-01-01": 0.3, "2026-01-02": 0.7, "2026-01-03": 0.2}),
+        json.dumps({"2026-01-01": 0.3, "2026-01-02": 0.7}),
         encoding="utf-8",
     )
 
     day[0] = "2026-01-02"
-    assert budget.day_spent_usd == pytest.approx(0.7)
+    assert asyncio.run(budget.day_spent_usd()) == pytest.approx(0.7)
     assert budget._day_key == "2026-01-02"
-
-    # A step holds the budget across the next roll: the read neither waits
-    # nor rolls, and returns the new day's figure from the ledger.
-    day[0] = "2026-01-03"
-    read: list[float] = []
-    reader = threading.Thread(target=lambda: read.append(budget.day_spent_usd))
-    budget._lock.acquire()
-    try:
-        reader.start()
-        reader.join(2.0)
-        returned_while_held = not reader.is_alive()
-    finally:
-        budget._lock.release()
-        reader.join(10)
-
-    assert returned_while_held
-    assert read == [pytest.approx(0.2)]
-    assert budget._day_key == "2026-01-02"
-    assert budget.day_spent_usd == pytest.approx(0.2)
-    assert budget._day_key == "2026-01-03"
 
 
 def test_an_abandoned_wait_leaves_the_steps_queued_behind_it_their_whole_wait(
@@ -1022,22 +934,18 @@ def test_an_abandoned_wait_leaves_the_steps_queued_behind_it_their_whole_wait(
     monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.5)
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(0.1)
+    asyncio.run(budget.settle_usd(0.1))
 
     async def _abandoned_then_queued() -> tuple[Any, float]:
         async def abandoned() -> None:
             with pytest.raises(TimeoutError):
                 async with asyncio.timeout(0.1):
-                    await budget_step_off_loop(
-                        budget, lambda: budget.reserve_before_call(0.01)
-                    )
+                    await budget.reserve_before_call(0.01)
 
         async def queued() -> tuple[Any, float]:
             started = time.monotonic()
             try:
-                outcome: Any = await budget_step_off_loop(
-                    budget, lambda: budget.reserve_before_call(0.01)
-                )
+                outcome: Any = await budget.reserve_before_call(0.01)
             except DayLedgerBusyError as exc:
                 outcome = exc
             return outcome, time.monotonic() - started
@@ -1064,7 +972,7 @@ def test_a_step_queued_after_a_wait_ran_out_waits_in_full_behind_a_step_that_tri
     monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.5)
     ledger = tmp_path / "day.json"
     first, second, third = _budget(ledger), _budget(ledger), _budget(ledger)
-    first.settle_usd(0.1)
+    asyncio.run(first.settle_usd(0.1))
     real_flock = lock_module.fcntl.flock
 
     def slow_try_for_the_second(fd: int, op: int) -> None:
@@ -1078,7 +986,9 @@ def test_a_step_queued_after_a_wait_ran_out_waits_in_full_behind_a_step_that_tri
 
     def reserve(budget: CostBudget) -> None:
         try:
-            outcomes[threading.current_thread().name] = budget.reserve_before_call(0.01)
+            outcomes[threading.current_thread().name] = asyncio.run(
+                budget.reserve_before_call(0.01)
+            )
         except DayLedgerBusyError as exc:
             outcomes[threading.current_thread().name] = exc
 
@@ -1139,7 +1049,7 @@ def test_a_side_file_that_cannot_be_written_keeps_the_delta_in_process_and_logs(
     monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.05)
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
 
     def no_space(path: Path, deltas: dict[str, float]) -> None:
         raise OSError(28, "No space left on device")
@@ -1148,7 +1058,7 @@ def test_a_side_file_that_cannot_be_written_keeps_the_delta_in_process_and_logs(
     peer = _PeerHoldsTheLock(ledger)
     try:
         with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
-            budget.settle_usd(0.25)
+            asyncio.run(budget.settle_usd(0.25))
     finally:
         peer.release()
     assert budget._pending_day_deltas == {budget._day_key: pytest.approx(0.25)}
@@ -1170,7 +1080,7 @@ def test_a_crash_between_the_folding_write_and_the_removal_never_folds_an_undo_t
     ledger = tmp_path / "day.json"
     first = _budget(ledger)
     recovery = _budget(ledger)
-    first.settle_usd(6.0)
+    asyncio.run(first.settle_usd(6.0))
     budget_module._write_side_file(ledger, {_today(): -4.0})
     with monkeypatch.context() as patch:
         # The process stops after its folding write lands, before any removal.
@@ -1188,7 +1098,7 @@ def test_a_deferral_written_during_a_fold_survives_and_is_folded_once(
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
     budget_module._write_side_file(ledger, {_today(): 2.0})
     real_read = budget_module._read_side_file
     written: list[bool] = []
@@ -1218,10 +1128,10 @@ def test_a_delta_deferred_on_one_day_lands_on_that_day_when_folded_on_the_next(
     monkeypatch.setattr(budget_module, "_utc_day_key", lambda: day[0])
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
     budget_module._write_side_file(ledger, {"2026-03-01": 0.5})
     day[0] = "2026-03-02"
-    budget.settle_usd(2.0)
+    asyncio.run(budget.settle_usd(2.0))
     document = _document(ledger)
     assert document["2026-03-01"] == pytest.approx(1.5)
     assert document["2026-03-02"] == pytest.approx(2.0)
@@ -1233,7 +1143,7 @@ def test_an_unlocked_read_during_a_fold_counts_each_delta_once(
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
     other = _budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
     budget_module._write_side_file(ledger, {_today(): 3.0})
     real_files = budget_module._read_side_files
     folded: list[bool] = []
@@ -1275,16 +1185,20 @@ def test_the_record_is_pruned_only_after_an_in_lock_side_directory_fsync(
     assert True in in_lock
 
 
-def test_a_side_directory_that_is_a_symbolic_link_is_refused(tmp_path: Path) -> None:
+def test_a_side_directory_that_is_a_symbolic_link_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / ("a" * 32 + ".json")).write_text('{"%s": 5.0}' % _today())
     _side(ledger).symlink_to(elsewhere)
-    with pytest.raises(ConfigurationError, match="symbolic link"):
-        budget.settle_usd(0.1)
+    asyncio.run(budget.settle_usd(0.1))
+    assert "symbolic link" in caplog.text
+    with pytest.raises(ConfigurationError, match="repaired"):
+        asyncio.run(budget.reserve_before_call(0.0))
     with pytest.raises(ConfigurationError, match="symbolic link"):
         budget_module._read_day_spent_unlocked(ledger, _today())
     assert _document(ledger)[_today()] == pytest.approx(1.0)
@@ -1357,7 +1271,7 @@ def test_after_release_the_ledger_directory_syncs_then_files_go_then_their_direc
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
     budget_module._write_side_file(ledger, {_today(): 0.5})
     (name,) = _side_names(ledger)
     calls: list[tuple[str, str, bool]] = []
@@ -1387,7 +1301,7 @@ def test_an_unconfirmed_ledger_directory_sync_removes_nothing_and_nothing_folds_
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
     budget_module._write_side_file(ledger, {_today(): 0.5})
     real_sync = budget_module._fsync_directory_confirmed
     with monkeypatch.context() as patch:
@@ -1436,7 +1350,7 @@ def test_a_listed_side_file_removed_before_the_unlocked_reader_opens_it_is_skipp
 ) -> None:
     ledger = tmp_path / "day.json"
     other = _budget(ledger)
-    other.settle_usd(1.0)
+    asyncio.run(other.settle_usd(1.0))
     budget_module._write_side_file(ledger, {_today(): 2.0})
     real_read = budget_module._read_side_file
     folded: list[bool] = []
@@ -1458,7 +1372,7 @@ def test_a_recorded_side_file_another_transaction_removed_is_skipped_at_removal(
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
     budget_module._write_side_file(ledger, {_today(): 0.5})
     with monkeypatch.context() as patch:
         patch.setattr(budget_module, "_remove_folded_side_files", lambda *a: None)
@@ -1486,7 +1400,7 @@ def test_mark_ledger_unusable_never_waits_on_a_step(
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
     peer = _PeerHoldsTheLock(ledger)
-    step = threading.Thread(target=lambda: budget.settle_usd(0.1))
+    step = threading.Thread(target=lambda: asyncio.run(budget.settle_usd(0.1)))
     try:
         step.start()
         deadline = time.monotonic() + 5.0

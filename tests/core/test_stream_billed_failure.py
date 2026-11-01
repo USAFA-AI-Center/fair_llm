@@ -35,13 +35,17 @@ class _CountingBudget(CostBudget):
         )
         self.consumed = 0
 
-    def consume_reservation(self, reserved_usd: float, usage: Optional[Usage]) -> None:
+    async def consume_reservation(
+        self, reserved_usd: float, usage: Optional[Usage]
+    ) -> None:
         self.consumed += 1
-        super().consume_reservation(reserved_usd, usage)
+        await super().consume_reservation(reserved_usd, usage)
 
-    def settle_usage(self, usage: Optional[Usage], *, floor_usd: float = 0.0) -> None:
+    async def settle_usage(
+        self, usage: Optional[Usage], *, floor_usd: float = 0.0
+    ) -> None:
         self.consumed += 1
-        super().settle_usage(usage, floor_usd=floor_usd)
+        await super().settle_usage(usage, floor_usd=floor_usd)
 
 
 def _run(failure: DegradedResponse):

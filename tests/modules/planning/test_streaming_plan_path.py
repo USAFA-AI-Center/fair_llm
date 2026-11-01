@@ -113,6 +113,16 @@ def split(events, event_type):
     return [e for e in events if isinstance(e, event_type)]
 
 
+def assert_degraded_before_a_chunk(events) -> None:
+    """The stream's events for a DegradedResponse out of its first pull."""
+    start, end = events
+    assert isinstance(start, ModelStreamStartEvent)
+    assert isinstance(end, ModelStreamEndEvent)
+    assert end.stream_id == start.stream_id
+    assert end.finish_reason is StreamFinishReason.DEGRADED
+    assert end.chunk_count == 0
+
+
 @pytest.mark.asyncio
 async def test_stream_off_by_default_uses_ainvoke_and_emits_no_stream_events():
     adapter = stream_stub()
@@ -220,7 +230,7 @@ async def test_notimplemented_before_the_first_chunk_is_an_ordinary_failure():
     with pytest.raises(DegradedResponse):
         await planner.aplan([], "hi")
 
-    assert events == []
+    assert_degraded_before_a_chunk(events)
     assert adapter.streamed.count(False) == 0
 
 
@@ -238,14 +248,14 @@ async def test_notimplemented_out_of_an_adapter_is_typed_by_chat_model():
         )
 
     assert type(caught.value.__cause__) is NotImplementedError
-    assert events == []
+    assert_degraded_before_a_chunk(events)
 
 
 @pytest.mark.asyncio
-async def test_pre_first_chunk_failure_emits_nothing_and_propagates():
-    # A DegradedResponse before any chunk (auth failure, connection
-    # refused) means the stream never opened: zero events, typed error
-    # propagates.
+async def test_pre_first_chunk_failure_emits_a_start_and_a_degraded_end_and_propagates():
+    # A DegradedResponse before any chunk (auth failure, connection refused)
+    # was a call that went out and failed, so it has its start and its end, and
+    # the typed error propagates.
     adapter = stream_stub(astream_error=DegradedResponse("auth failed"))
     llm = ChatModel(adapter)
     bus = AgentEventBus()
@@ -255,7 +265,7 @@ async def test_pre_first_chunk_failure_emits_nothing_and_propagates():
     with pytest.raises(DegradedResponse):
         await planner.aplan([], "hi")
 
-    assert events == []
+    assert_degraded_before_a_chunk(events)
     assert adapter.streamed.count(False) == 0
 
 

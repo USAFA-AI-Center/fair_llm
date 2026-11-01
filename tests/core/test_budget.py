@@ -1,6 +1,7 @@
 # <NOT_REVIEWED>
 """Unit tests for CostBudget pre-call gate and settlement."""
 
+import asyncio
 import logging
 from pathlib import Path
 
@@ -28,8 +29,8 @@ def test_unlimited_ceilings_never_refuse():
         day_usd_ceiling=0.0,
         rates=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0),
     )
-    budget.gate_before_call(1_000_000.0)
-    budget.settle_usd(50.0)
+    asyncio.run(budget.gate_before_call(1_000_000.0))
+    asyncio.run(budget.settle_usd(50.0))
     assert budget.session_spent_usd == 50.0
 
 
@@ -48,7 +49,7 @@ def test_session_gate_refuses_before_call_and_emits_once():
     # projected == ceiling is allowed; one more token tips it.
     messages = [Message.user("x" * 404)]
     with pytest.raises(BudgetExceededError) as exc_info:
-        budget.gate_before_model(llm, messages)
+        asyncio.run(budget.gate_before_model(llm, messages))
     err = exc_info.value
     assert err.scope == BudgetScope.SESSION
     assert err.limit == 1.0
@@ -56,7 +57,7 @@ def test_session_gate_refuses_before_call_and_emits_once():
     assert events[0].scope == BudgetScope.SESSION
     # Second refusal does not re-emit.
     with pytest.raises(BudgetExceededError):
-        budget.gate_before_model(llm, messages)
+        asyncio.run(budget.gate_before_model(llm, messages))
     assert len(events) == 1
 
 
@@ -67,15 +68,15 @@ def test_day_ledger_persists(tmp_path: Path):
         rates=CostRates(usd_per_prompt_token=1.0),
         day_ledger_path=ledger,
     )
-    first.settle_usd(1.5)
+    asyncio.run(first.settle_usd(1.5))
     second = CostBudget(
         day_usd_ceiling=5.0,
         rates=CostRates(usd_per_prompt_token=1.0),
         day_ledger_path=ledger,
     )
-    assert second.day_spent_usd == pytest.approx(1.5)
+    assert asyncio.run(second.day_spent_usd()) == pytest.approx(1.5)
     with pytest.raises(BudgetExceededError) as exc_info:
-        second.gate_before_call(4.0)
+        asyncio.run(second.gate_before_call(4.0))
     assert exc_info.value.scope == BudgetScope.DAY
 
 
@@ -129,9 +130,9 @@ async def test_settle_ledger_failure_keeps_reply_and_fails_closed(
     with pytest.raises(
         ConfigurationError, match="previously failed|corrupt|unreadable"
     ):
-        budget.reserve_before_call(0.01)
+        await budget.reserve_before_call(0.01)
     ledger.write_text("{}", encoding="utf-8")
-    budget.reserve_before_call(0.01)
+    await budget.reserve_before_call(0.01)
 
 
 @pytest.mark.asyncio
@@ -166,7 +167,7 @@ async def test_release_ledger_failure_does_not_mask_provider_error(
     with pytest.raises(
         ConfigurationError, match="previously failed|corrupt|unreadable"
     ):
-        budget.reserve_before_call(0.01)
+        await budget.reserve_before_call(0.01)
 
 
 def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
@@ -188,7 +189,7 @@ def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
         return real_flock(fd, op)
 
     monkeypatch.setattr(lock_mod.fcntl, "flock", _spy)
-    budget.settle_usd(0.5)
+    asyncio.run(budget.settle_usd(0.5))
     assert any(op & lock_mod.fcntl.LOCK_NB for op in seen if isinstance(op, int))
 
 
@@ -244,10 +245,10 @@ async def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
 
     real_consume = budget.consume_reservation
 
-    def _consume_with_busy_lock(reserved_usd, usage):
+    async def _consume_with_busy_lock(reserved_usd, usage):
         block_ex["on"] = True
         try:
-            return real_consume(reserved_usd, usage)
+            return await real_consume(reserved_usd, usage)
         finally:
             block_ex["on"] = False
 
@@ -267,7 +268,7 @@ async def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
     spend_kept = budget.session_spent_usd > spent_after_first
     reserve_ok = True
     try:
-        budget.reserve_before_call(0.01)
+        await budget.reserve_before_call(0.01)
     except ConfigurationError:
         reserve_ok = False
     assert spend_kept and reserve_ok, (
@@ -330,7 +331,7 @@ async def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
     assert budget.session_spent_usd == pytest.approx(0.03)
 
     monkeypatch.setattr(Path, "replace", real_replace)
-    budget.settle_usd(0.01)
+    await budget.settle_usd(0.01)
     on_disk = json.loads(ledger.read_text(encoding="utf-8"))
     days = {k: v for k, v in on_disk.items() if k not in ("folded", "seq")}
     assert sum(float(v) for v in days.values()) == pytest.approx(0.04)
@@ -388,9 +389,9 @@ async def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
     fail_after_reserve["on"] = False
     monkeypatch.setattr(Path, "replace", real_replace)
     # Must still accept a tiny reserve (ledger not permanently unusable).
-    budget.reserve_before_call(0.01)
-    budget.release_reservation(0.01)
-    budget.settle_usd(0.01)
+    await budget.reserve_before_call(0.01)
+    await budget.release_reservation(0.01)
+    await budget.settle_usd(0.01)
     on_disk = json.loads(ledger.read_text(encoding="utf-8"))
     days = {k: v for k, v in on_disk.items() if k not in ("folded", "seq")}
     assert sum(float(v) for v in days.values()) == pytest.approx(0.04)
@@ -423,8 +424,8 @@ def test_consume_reservation_none_usage_charges_reserved_floor():
         rates=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
-    budget.reserve_before_call(0.5)
-    budget.consume_reservation(0.5, None)
+    asyncio.run(budget.reserve_before_call(0.5))
+    asyncio.run(budget.consume_reservation(0.5, None))
     assert budget.session_spent_usd == pytest.approx(0.5)
     assert budget.reserved_usd == pytest.approx(0.0)
 
@@ -436,7 +437,7 @@ def test_settle_usage_none_charges_floor_usd():
         rates=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
-    budget.settle_usage(None, floor_usd=0.25)
+    asyncio.run(budget.settle_usage(None, floor_usd=0.25))
     assert budget.session_spent_usd == pytest.approx(0.25)
 
 
@@ -447,12 +448,12 @@ def test_post_spend_hard_stop_settles_then_refuses_next_gate():
         rates=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
-    budget.settle_usd(1.5)  # must not raise on post-spend cross
+    asyncio.run(budget.settle_usd(1.5))  # must not raise on post-spend cross
     assert budget.session_spent_usd == pytest.approx(1.5)
     with pytest.raises(BudgetExceededError):
-        budget.gate_before_call(0.01)
+        asyncio.run(budget.gate_before_call(0.01))
     with pytest.raises(BudgetExceededError):
-        budget.reserve_before_call(0.01)
+        asyncio.run(budget.reserve_before_call(0.01))
 
 
 def test_flush_pending_clears_only_after_successful_replace(
@@ -497,7 +498,7 @@ def test_reserve_before_call_counts_pending_day_deltas(tmp_path: Path):
         budget._day_spent = 9.0
     # Disk alone is 0; with pending 9.0, estimate 5.0 must refuse (9+5 > 10).
     with pytest.raises(BudgetExceededError) as excinfo:
-        budget.reserve_before_call(5.0)
+        asyncio.run(budget.reserve_before_call(5.0))
     assert excinfo.value.scope is BudgetScope.DAY
 
 
@@ -517,7 +518,7 @@ def test_cost_budget_attach_accepts_second_bus_and_publishes_to_both():
     )
     budget.attach(bus_b)  # must not raise ConfigurationError
     with pytest.raises(BudgetExceededError):
-        budget.reserve_before_call(1.0)
+        asyncio.run(budget.reserve_before_call(1.0))
     assert len(seen_a) >= 1
     assert len(seen_b) >= 1
 
@@ -552,7 +553,7 @@ def test_day_ledger_lock_busy_retries_then_raises(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(lock_mod.time, "monotonic", _monotonic)
     monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
     with pytest.raises(DayLedgerBusyError, match="within 30.00s") as exc_info:
-        budget.reserve_before_call(0.1)
+        asyncio.run(budget.reserve_before_call(0.1))
     assert isinstance(exc_info.value, FairlibError)
     assert not isinstance(exc_info.value, ConfigurationError)
     assert sleeps
@@ -583,13 +584,13 @@ def test_unusable_day_ledger_busy_recheck_propagates_and_recovers(
     with ledger.with_suffix(".json.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(DayLedgerBusyError) as exc_info:
-            getattr(budget, operation)(0.1)
+            asyncio.run(getattr(budget, operation)(0.1))
         assert isinstance(exc_info.value, FairlibError)
         assert not isinstance(exc_info.value, ConfigurationError)
         assert budget.reserved_usd == 0.0
         assert budget._ledger_unusable
 
-    assert budget.reserve_before_call(0.1) == pytest.approx(0.1)
+    assert asyncio.run(budget.reserve_before_call(0.1)) == pytest.approx(0.1)
     assert budget.reserved_usd == pytest.approx(0.1)
     assert not budget._ledger_unusable
 
@@ -599,11 +600,13 @@ def test_load_day_spent_counts_deferred_deltas_beside_the_disk_total(
 ):
     """The lock-free load adds deltas kept in process to the on-disk day total."""
     ledger = tmp_path / "day.json"
-    CostBudget(
-        day_usd_ceiling=100.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
-    ).settle_usd(5.0)
+    asyncio.run(
+        CostBudget(
+            day_usd_ceiling=100.0,
+            rates=CostRates(usd_per_prompt_token=1.0),
+            day_ledger_path=ledger,
+        ).settle_usd(5.0)
+    )
     budget = CostBudget(
         day_usd_ceiling=100.0,
         rates=CostRates(usd_per_prompt_token=1.0),
@@ -632,9 +635,9 @@ def test_budget_exceeded_warns_once_without_attached_bus(caplog):
     )
     with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
         with pytest.raises(BudgetExceededError):
-            budget.reserve_before_call(1.0)
+            asyncio.run(budget.reserve_before_call(1.0))
         with pytest.raises(BudgetExceededError):
-            budget.reserve_before_call(1.0)
+            asyncio.run(budget.reserve_before_call(1.0))
     records = [
         r
         for r in caplog.records
@@ -679,16 +682,16 @@ def test_a_day_ledger_the_strict_reader_refuses_fails_closed_typed(
     budget = _ledger_budget(ledger)
     ledger.write_bytes(content)
     with pytest.raises(ConfigurationError, match="day ledger"):
-        budget.reserve_before_call(1.0)
+        asyncio.run(budget.reserve_before_call(1.0))
     with pytest.raises(ConfigurationError, match="day ledger"):
-        budget.gate_before_call(1.0)
+        asyncio.run(budget.gate_before_call(1.0))
 
 
 def test_a_missing_day_ledger_starts_the_day_at_zero(tmp_path: Path) -> None:
     ledger = tmp_path / "sub" / "day.json"
     budget = _ledger_budget(ledger)
-    assert budget.day_spent_usd == 0.0
-    assert budget.reserve_before_call(1.0) == 1.0
+    assert asyncio.run(budget.day_spent_usd()) == 0.0
+    assert asyncio.run(budget.reserve_before_call(1.0)) == 1.0
     assert ledger.is_file()
 
 
@@ -723,9 +726,9 @@ def test_settle_under_a_stuck_peer_defers_and_the_next_write_carries_it(
     monkeypatch.setattr(lock_mod.time, "monotonic", lambda: clock["t"])
     monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
     with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
-        budget.settle_usd(0.5)
+        asyncio.run(budget.settle_usd(0.5))
     assert budget.session_spent_usd == pytest.approx(0.5)
-    assert budget.day_spent_usd == pytest.approx(0.5)
+    assert asyncio.run(budget.day_spent_usd()) == pytest.approx(0.5)
     assert any("deferred" in r.getMessage() for r in caplog.records)
 
     stuck["on"] = False
@@ -737,7 +740,7 @@ def test_settle_under_a_stuck_peer_defers_and_the_next_write_carries_it(
         return real_write(path, text, **kwargs)
 
     monkeypatch.setattr(budget_mod, "write_text_atomic", _counting)
-    budget.reserve_before_call(0.25)
+    asyncio.run(budget.reserve_before_call(0.25))
 
     assert len(writes) == 1
     on_disk = json.loads(ledger.read_text(encoding="utf-8"))
@@ -773,15 +776,15 @@ def test_release_hands_the_hold_back_on_a_budget_without_a_ledger():
         rates=CostRates(usd_per_prompt_token=0.001),
         estimated_completion_tokens=0,
     )
-    budget.reserve_before_call(0.5)
+    asyncio.run(budget.reserve_before_call(0.5))
     assert budget.reserved_usd == pytest.approx(0.5)
 
-    budget.release_reservation(0.5)
+    asyncio.run(budget.release_reservation(0.5))
 
     assert budget.reserved_usd == 0.0
     assert budget.session_spent_usd == 0.0
     # The headroom is free again: a reserve of the whole ceiling is granted.
-    assert budget.reserve_before_call(1.0) == pytest.approx(1.0)
+    assert asyncio.run(budget.reserve_before_call(1.0)) == pytest.approx(1.0)
 
 
 def _ledger_budget(ledger: Path) -> CostBudget:
@@ -807,13 +810,13 @@ def test_a_ledger_path_that_is_a_symbolic_link_is_refused_at_construction(
 def test_a_ledger_link_swapped_in_between_transactions_is_refused(tmp_path: Path):
     ledger = tmp_path / "day.json"
     budget = _ledger_budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
     target = tmp_path / "victim.json"
     target.write_text("{}", encoding="utf-8")
     ledger.unlink()
     ledger.symlink_to(target)
     with pytest.raises(ConfigurationError, match="symbolic link"):
-        budget.reserve_before_call(0.1)
+        asyncio.run(budget.reserve_before_call(0.1))
     assert ledger.is_symlink()
     assert target.read_text(encoding="utf-8") == "{}"
 
@@ -827,7 +830,7 @@ def test_a_negative_day_value_fails_closed(tmp_path: Path):
     budget = _ledger_budget(ledger)
     ledger.write_text(json.dumps({_utc_day_key(): -100.0}), encoding="utf-8")
     with pytest.raises(ConfigurationError, match="negative"):
-        budget.reserve_before_call(0.1)
+        asyncio.run(budget.reserve_before_call(0.1))
     with pytest.raises(ConfigurationError, match="negative"):
         _ledger_budget(ledger)
     assert budget.reserved_usd == 0.0
@@ -837,13 +840,13 @@ def test_reserved_is_exactly_zero_once_every_reservation_is_handed_back():
     """Reservations settled in another order than they were made leave no residue."""
     budget = CostBudget()
     for estimate in (0.1, 0.2, 0.3):
-        budget.reserve_before_call(estimate)
-    budget.release_reservation(0.3)
+        asyncio.run(budget.reserve_before_call(estimate))
+    asyncio.run(budget.release_reservation(0.3))
     # Holds still open are never snapped away: 0.3 of them is left here.
     assert budget.reserved_usd == pytest.approx(0.3)
-    budget.consume_reservation(0.1, None)
+    asyncio.run(budget.consume_reservation(0.1, None))
     assert budget.reserved_usd == pytest.approx(0.2)
-    budget.release_reservation(0.2)
+    asyncio.run(budget.release_reservation(0.2))
     assert budget.reserved_usd == 0.0
 
 
@@ -854,9 +857,9 @@ def test_reserved_is_exactly_zero_once_every_reservation_is_handed_back():
 )
 def test_reserved_snaps_to_zero_only_below_the_hold_tolerance(left_open, reserved):
     budget = CostBudget()
-    budget.reserve_before_call(1e-6)
-    budget.reserve_before_call(left_open)
-    budget.release_reservation(1e-6)
+    asyncio.run(budget.reserve_before_call(1e-6))
+    asyncio.run(budget.reserve_before_call(left_open))
+    asyncio.run(budget.release_reservation(1e-6))
     if reserved == 0.0:
         assert budget.reserved_usd == 0.0
     else:

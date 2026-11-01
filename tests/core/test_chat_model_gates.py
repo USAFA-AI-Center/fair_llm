@@ -1153,7 +1153,7 @@ class TestSettle:
             asyncio.run(asyncio.wait_for(call(), 5))
         assert budget.reserved_usd == 0.0
         assert budget.session_spent_usd == 0.0
-        assert budget.day_spent_usd == 0.0
+        assert asyncio.run(budget.day_spent_usd()) == 0.0
 
     @pytest.mark.parametrize("spent", [1.0, 2.0], ids=["at the ceiling", "past it"])
     def test_a_budget_out_of_room_does_not_hide_a_failed_settle(
@@ -1161,7 +1161,7 @@ class TestSettle:
     ) -> None:
         ledger = tmp_path / "day.json"
         budget = _priced_budget(session_usd_ceiling=1.0, day_ledger_path=ledger)
-        budget.settle_usd(spent)
+        asyncio.run(budget.settle_usd(spent))
         written = ledger.read_bytes()
         watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))
 

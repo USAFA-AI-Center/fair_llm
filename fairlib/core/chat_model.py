@@ -302,7 +302,8 @@ class ChatModel:
     failed settle on ainvoke publishes one failed ModelInvocationEvent with the
     digest DIGEST_UNAVAILABLE and a message count of 0, publishes no
     ModelRequestEvent, and runs no budget accounting, so a budget out of room does
-    not hide the failure.
+    not hide the failure. A failed settle on astream raises at the first chunk, with
+    no budget accounting either.
 
     The gates run on every entry before prepare, in this order: the context-window
     warning, the capability gate, the option rule over the run's and the call's
@@ -312,9 +313,8 @@ class ChatModel:
     control-token neutralizing. A refused request reaches no transport and publishes
     no ModelRequestEvent or ModelInvocationEvent, and one the capability gate refuses
     publishes one CapabilityDeniedEvent on every bound bus. On either entry it
-    reserves no budget; a stream consumed through consume_model_stream reserves
-    first and releases what it reserved, charging nothing.
-    A refusal is a ConfigurationError or CapabilityDeniedError, and a raw failure
+    reserves no budget, so a request both over budget and refused is refused for the
+    request. A refusal is a ConfigurationError or CapabilityDeniedError, and a raw failure
     of an adapter's declaration while the gates read it is a ConfigurationError.
 
     options holds what the model was built with. It is checked once, here, by the
@@ -341,8 +341,6 @@ class ChatModel:
     holding the roles the provider receives, and an ainvoke one ModelInvocationEvent
     with its accounting; the two share request_digest. A reply the provider billed
     and the adapter refused is charged the usage its DegradedResponse carries.
-    consume_model_stream charges a stream, the last usage seen when it ends in a
-    DegradedResponse carrying none, and nothing when it is cancelled.
     One instance serves concurrent calls from several tasks, several threads, or
     both; each sends its own request, ends in its own outcome and takes its own budget
     step, and its budget's reserve and settle run off the event loop.
@@ -358,11 +356,11 @@ class ChatModel:
     billed, resends remain, and the wait fits the time left: its retry_after when it
     states one, else settings.llm.retry_backoff_seconds doubling per resend. A wait that
     does not fit ends the call with that failure. A failed settle is resent under the
-    same rule, and from the same count. A DegradedResponse that ends ainvoke with no usage
+    same rule, and from the same count. A DegradedResponse that ends a call with no usage
     of its own carries the last UsageDelta, so the call is charged it. A retry_after is
     waited no longer than limits.mal.max_retry_after_seconds when that is set. One call
-    publishes one ModelRequestEvent, runs prepare once and, on ainvoke, publishes one
-    ModelInvocationEvent and is charged once, whatever the attempts; each resend publishes
+    publishes one ModelRequestEvent, runs prepare once, is charged once and, on ainvoke,
+    publishes one ModelInvocationEvent, whatever the attempts; each resend publishes
     ModelRetryEvent before its wait.
 
     The breaker reads settings.breaker when the model is built, counts each attempt, and
@@ -372,8 +370,11 @@ class ChatModel:
     that it proves nothing of the provider, so the transport call is the probe.
 
     A call is charged to the CostBudget in force where it is made (cost_budget_scope,
-    which an agent's run opens). The model holds no budget, so agents sharing it hold
-    budgets of their own. network_egress states the adapter's transport targets.
+    which an agent's run opens), read once after the gates. The model holds no budget,
+    so agents sharing it hold budgets of their own. It reserves the call's estimate,
+    charges the reply's usage, and on a failure charges the usage its DegradedResponse
+    carries or else hands the reservation back. network_egress states the adapter's
+    transport targets.
 
     Raises:
         ConfigurationError: When adapter is not an AbstractModelAdapter,
@@ -648,7 +649,7 @@ class ChatModel:
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
+    ) -> AsyncGenerator[Message, None]:
         """Yield the reply as Message chunks, iterated with async for and never awaited.
 
         Chunks hold reply content only, and a failure raises rather than appearing as a
@@ -656,20 +657,35 @@ class ChatModel:
         those of ainvoke. Since this is an async generator, a failure raises at the
         first chunk, not at this call.
 
+        A stream that is cancelled or closed before it ends, as by a consumer that
+        breaks out after the last chunk, is charged nothing and hands its reservation
+        back.
+
         Raises:
             ConfigurationError: When a gate refuses the request.
+            BudgetExceededError: When the CostBudget in force has no room for it.
             DegradedResponse: When the provider call fails, before or during iteration.
         """
         call = self._guard.call(per_wait=True)
         await self._adapter_settled(call)
         request = self._request(messages, kwargs)
-        joined = _Joined()
-        async with aclosing(self._chunks(request, joined, call, stream=True)) as chunks:
-            async for chunk in chunks:
-                yield chunk
-        closing = joined.closing_chunk()
-        if closing is not None:
-            yield closing
+        async with ModelInvocation(
+            None,
+            identity=None,
+            messages=messages,
+            budget=current_cost_budget(),
+            llm=self,
+        ) as invocation:
+            joined = _Joined()
+            async with aclosing(
+                self._chunks(request, joined, call, stream=True)
+            ) as chunks:
+                async for chunk in chunks:
+                    yield chunk
+            closing = joined.closing_chunk()
+            if closing is not None:
+                yield closing
+            invocation.completed(joined.reply)
 
     async def _adapter_settled(self, call: GuardedCall) -> None:
         """Await the adapter's settle under the guard, resending by the retry rule."""
@@ -875,8 +891,7 @@ class ChatModel:
                     return
                 except DegradedResponse as failure:
                     if final or not await self._waited_to_resend(failure, call):
-                        # consume_model_stream charges a stream the last usage itself.
-                        if not stream and failure.usage is None:
+                        if failure.usage is None:
                             failure.usage = joined.usage
                         raise
                     joined.start_over()
