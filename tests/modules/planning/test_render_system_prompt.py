@@ -9,6 +9,8 @@ reassemble the prompt from code and content by hand.
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -43,7 +45,11 @@ def test_render_contains_app_content_mandatory_rules_and_catalog():
     registry.register_tool(_EchoTool())
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition("An app-supplied test role.")
-    planner = ReActPlanner(llm=None, tool_registry=registry, prompt_builder=builder)
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=registry,
+        prompt_builder=builder,
+    )
 
     rendered = planner.render_system_prompt()
 
@@ -61,7 +67,7 @@ def test_render_of_bare_planner_is_contract_and_catalog_only():
     # time line, no examples, no workflow text.
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
-    planner = ReActPlanner(llm=None, tool_registry=registry)
+    planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
 
     rendered = planner.render_system_prompt()
 
@@ -77,7 +83,7 @@ def test_render_of_bare_planner_is_contract_and_catalog_only():
 def test_render_matches_what_plan_sends():
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
-    planner = ReActPlanner(llm=None, tool_registry=registry)
+    planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
 
     rendered = planner.render_system_prompt()
     system_msg = planner._prepare_and_build_messages([], "hi")[0]
@@ -93,7 +99,7 @@ def _rendered(**settings) -> str:
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
     return ReActPlanner(
-        llm=None, tool_registry=registry, **settings
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=registry, **settings
     ).render_system_prompt()
 
 

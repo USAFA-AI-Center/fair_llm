@@ -15,6 +15,8 @@ import json
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import FinalAnswer
 from fairlib.core.tool_registry import ToolRegistry
@@ -132,7 +134,9 @@ def _chunkings(text: str) -> list[list[str]]:
 
 def _key_value_planner() -> ReActPlanner:
     return ReActPlanner(
-        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=ToolRegistry(),
+        reply_format=ReplyFormat.KEY_VALUE,
     )
 
 
@@ -143,7 +147,9 @@ def _key_value_parse(text: str) -> FinalAnswer:
 
 
 def _react_parse(text: str) -> FinalAnswer:
-    step = ReActPlanner(llm=None, tool_registry=ToolRegistry())._parse_response(text)
+    step = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )._parse_response(text)
     assert isinstance(step, FinalAnswer)
     return step
 

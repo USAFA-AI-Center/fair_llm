@@ -408,8 +408,7 @@ async def _check_describe_config(case: ChatModelConformanceCase) -> ConformanceF
 async def _check_construction(case: ChatModelConformanceCase) -> ConformanceFinding:
     """Pin the constructor contract every adapter shares, without a call.
 
-    The class accepts model_name, timeout and options by keyword (the names
-    ModelManager builds an adapter with from settings), and describe_config
+    The class accepts model_name, timeout and options by keyword, and describe_config
     names a non-empty model_name.
     """
     check = "construction"

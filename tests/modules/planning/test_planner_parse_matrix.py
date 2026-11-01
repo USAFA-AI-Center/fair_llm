@@ -14,6 +14,8 @@ import time
 import pytest
 from pydantic import BaseModel, Field
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import ToolCallBatch
@@ -51,7 +53,9 @@ def _probe_registry() -> ToolRegistry:
 
 
 def _react_planner(*, registry: ToolRegistry | None = None) -> ReActPlanner:
-    return ReActPlanner(llm=None, tool_registry=registry or _empty_registry())
+    return ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=registry or _empty_registry()
+    )
 
 
 def test_react_planner_valid_json_tool_call():

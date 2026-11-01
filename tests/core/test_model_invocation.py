@@ -372,13 +372,6 @@ class _HostileList(list):
         return super().__iter__()
 
 
-class _RaisingUsageMessage(Message):
-    def __getattribute__(self, name: str):
-        if name == "usage":
-            raise RuntimeError("hostile usage")
-        return super().__getattribute__(name)
-
-
 class _ShiftingUsageMessage(Message):
     """Answers a Usage on the first read of usage and a str on the next."""
 
@@ -448,13 +441,6 @@ class TestAccountingIsTotal:
         assert seen[0].request_digest == DIGEST_UNAVAILABLE
         assert seen[0].message_count == 0
 
-    def test_a_reply_whose_usage_raises_reports_no_usage(self):
-        bus = AgentEventBus()
-        seen = _collect(bus)
-        _run(bus, _messages(), reply=_RaisingUsageMessage.assistant("x"))
-        assert seen[0].outcome is ModelInvocationOutcome.COMPLETED
-        assert seen[0].usage is None
-
     def test_a_reply_whose_usage_shifts_between_reads_cannot_put_a_non_usage_on_the_event(
         self,
     ):
@@ -506,7 +492,7 @@ class TestAccountingIsTotal:
                 raise AssertionError("must not measure without a bus")
 
         with ModelInvocation(None, identity=None, messages=_Untouchable([])) as call:
-            call.completed(_RaisingUsageMessage.assistant("ok"))
+            call.completed(Message.assistant("ok"))
 
 
 class TestIdentityBoundary:

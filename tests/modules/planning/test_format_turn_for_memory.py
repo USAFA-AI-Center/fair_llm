@@ -11,6 +11,8 @@ import json
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat
@@ -19,16 +21,24 @@ from fairlib.modules.planning.react_planner import ReActPlanner
 
 def _make_key_value_planner() -> ReActPlanner:
     return ReActPlanner(
-        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=ToolRegistry(),
+        reply_format=ReplyFormat.KEY_VALUE,
     )
 
 
 def _make_json_planner() -> ReActPlanner:
-    return ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    return ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
 
 
 def _make_batch_planner() -> ReActPlanner:
-    return ReActPlanner(llm=None, tool_registry=ToolRegistry(), max_actions_per_turn=4)
+    return ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=ToolRegistry(),
+        max_actions_per_turn=4,
+    )
 
 
 class TestAbstractContract:

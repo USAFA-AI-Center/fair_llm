@@ -17,16 +17,17 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Dict, Mapping, Tuple, Union
+from typing import Callable, Dict, Mapping, Optional, Tuple, Union
 
 import fairlib.core.config as config_mod
 from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.config import load_settings
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.evaluation import AgentBuilder
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_executor import ToolExecutor
@@ -74,15 +75,15 @@ logging, ...) comes from the live settings singleton, loaded from
 FAIR_LLM_SETTINGS or the packaged settings.yml.
 """
 
-PlannerFactory = Callable[[AbstractChatModel, ToolRegistry], AbstractPlanner]
+PlannerFactory = Callable[[ChatModel, ToolRegistry], AbstractPlanner]
 
 
-def _key_value(llm: AbstractChatModel, registry: ToolRegistry) -> ReActPlanner:
+def _key_value(llm: ChatModel, registry: ToolRegistry) -> ReActPlanner:
     """Key-value replies, one action per turn."""
     return ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
 
 
-def _json_action_batch(llm: AbstractChatModel, registry: ToolRegistry) -> ReActPlanner:
+def _json_action_batch(llm: ChatModel, registry: ToolRegistry) -> ReActPlanner:
     """JSON replies at the count tool_dispatch.max_actions_per_turn sets.
 
     The live settings singleton is read when the agent is built, so a
@@ -147,14 +148,22 @@ class GridRoutes:
 
     Args:
         routes: The settings document whose models section names the routes.
+        providers: Provider names a route may name beyond the shipped ones, as
+            ModelManager takes them.
 
     Raises:
         ConfigurationError: When a route alias is not a plain name (it
-            starts each of the route's cell labels), or the document sets a
-            section outside ROUTE_SECTIONS, which the grid would never read.
+            starts each of the route's cell labels), the document sets a
+            section outside ROUTE_SECTIONS, which the grid would never read, or
+            ModelManager refuses providers.
     """
 
-    def __init__(self, routes: AppSettings) -> None:
+    def __init__(
+        self,
+        routes: AppSettings,
+        *,
+        providers: Optional[Mapping[str, Callable[..., AbstractModelAdapter]]] = None,
+    ) -> None:
         unread = sorted(set(routes.model_fields_set) - ROUTE_SECTIONS)
         if unread:
             raise ConfigurationError(
@@ -168,14 +177,14 @@ class GridRoutes:
             # A route alias starts each of the route's cell labels.
             cell_directory(Path("."), name)
         self._routes = routes
-        self._manager = ModelManager(routes)
+        self._manager = ModelManager(routes, providers=providers)
 
     @property
     def route_names(self) -> Tuple[str, ...]:
         """Every route alias the document declares, in document order."""
         return tuple(self._manager.list_models())
 
-    def route(self, name: str) -> AbstractChatModel:
+    def route(self, name: str) -> ChatModel:
         """The chat model for route name, built once and reused across planners.
 
         Raises:
@@ -190,7 +199,7 @@ class GridRoutes:
         return self._manager.get_model(name)
 
 
-def grid_builder(llm: AbstractChatModel, planner_name: str) -> AgentBuilder:
+def grid_builder(llm: ChatModel, planner_name: str) -> AgentBuilder:
     """The builder of every run's agent for one route and one planner of the grid.
 
     Each agent has its tools rooted at the run's workspace, and a bag granting
@@ -202,12 +211,13 @@ def grid_builder(llm: AbstractChatModel, planner_name: str) -> AgentBuilder:
         planner_name: A key of PLANNERS.
 
     Raises:
-        ConfigurationError: When planner_name is not a key of PLANNERS. The
-            builder raises it when a task's tool list is empty, names a tool
-            the grid does not build, or repeats one.
+        ConfigurationError: When llm is not a ChatModel, or planner_name is not a
+            key of PLANNERS. The builder raises it when a task's tool list is empty,
+            names a tool the grid does not build, or repeats one.
         MissingExtraError: From the builder, when a tool's package is not
             installed (the calculus tool needs the math extra).
     """
+    llm = checked_chat_model(llm, "grid_builder")
     build_planner = PLANNERS.get(planner_name)
     if build_planner is None:
         raise ConfigurationError(

@@ -11,6 +11,7 @@ import functools
 import itertools
 from enum import Enum
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Dict,
@@ -19,11 +20,10 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
-    Tuple,
 )
 
 from fairlib.core.budget import CostBudget, budget_step_off_loop, current_cost_budget
-from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     FairlibEvent,
@@ -33,7 +33,6 @@ from fairlib.core.events import (
     StreamFinishReason,
     StreamSource,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
@@ -46,6 +45,9 @@ from fairlib.core.model_invocation import (
     stream_budget_scope,
 )
 from fairlib.core.types import ReplyFormat
+
+if TYPE_CHECKING:
+    from fairlib.core.chat_model import ChatModel
 
 # Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)
@@ -118,28 +120,8 @@ def _stream_budget_settle(
             budget.settle_usage(usage)
 
 
-def _failed_stream_charge(
-    billed: Optional[Usage], seen: Optional[Usage]
-) -> Tuple[bool, Optional[Usage]]:
-    """Whether a stream that failed typed is charged, and the usage it is charged.
-
-    billed is the usage the failure carries (a reply the provider billed and
-    the adapter refused); it is charged when present. Otherwise the last
-    usage the stream yielded is the provider's count so far: charged as it
-    is when it holds a token count, and as no usage (the reserve floor) when
-    it holds none. A stream that yielded no usage is released uncharged.
-    """
-    if billed is not None:
-        return True, billed
-    if seen is None:
-        return False, None
-    if seen.prompt_tokens is None and seen.completion_tokens is None:
-        return True, None
-    return True, seen
-
-
 async def consume_model_stream(
-    llm: AbstractChatModel,
+    llm: "ChatModel",
     messages: List[Message],
     *,
     events: Optional[AgentEventBus],
@@ -169,10 +151,8 @@ async def consume_model_stream(
     that follows carries that usage. One that carries none, raised after
     the stream yielded usage (a content-less partial chunk, the per-chunk
     deadline passing after one included), is charged the last usage the
-    stream yielded, or the reserve floor when that usage holds no token
-    count. The DEGRADED end event carries what the stream was charged and
-    is the record of a failed stream's charge: the usage charged, the
-    usage with no token count when the reserve floor was charged, and None
+    stream yielded. The DEGRADED end event carries what the stream was charged
+    and is the record of a failed stream's charge: the usage charged, and None
     only when the stream was released uncharged. DegradedResponse.usage
     stays the adapter's record of a billed reply it refused. The start event
     fires on the first chunk, which can be a usage chunk with no content.
@@ -247,7 +227,7 @@ async def consume_model_stream(
 
 
 async def _consume_model_stream_body(
-    llm: AbstractChatModel,
+    llm: "ChatModel",
     messages: List[Message],
     *,
     options: Dict[str, Any],
@@ -285,25 +265,14 @@ async def _consume_model_stream_body(
         try:
             chunk = first_chunk
             while chunk is not _STREAM_EXHAUSTED:
-                # A chunk without a text attribute is a malformed adapter
-                # chunk and closes the stream with a typed AdapterError rather
-                # than silently truncating the response.
-                try:
-                    content = chunk.text
-                except AttributeError as exc:
-                    raise AdapterError(
-                        "astream yielded a chunk with no text "
-                        "attribute; the stream is closed rather than "
-                        "silently truncating the response.",
-                        raw_output=repr(chunk),
-                    ) from exc
+                content = chunk.text
                 # Usage rides on content-less partial chunks and on the
                 # final chunk; each is cumulative, so the last one seen is
                 # the stream's count so far and the final one its record.
                 chunk_usage = reply_usage(chunk)
                 if chunk_usage is not None:
                     usage = chunk_usage
-                if isinstance(content, str) and content:
+                if content:
                     parts.append(content)
                     event = ModelStreamChunkEvent(
                         stream_id=stream_id,
@@ -346,10 +315,11 @@ async def _consume_model_stream_body(
         # A failure carrying a billed reply's usage (a refusal the adapter
         # raised) is charged as a completed stream is. A failure after the
         # provider reported usage (a partial, or the per-chunk deadline
-        # passing after one) is charged the last usage seen; one with no
-        # token count charges the reserve floor. Any other failure releases.
-        settle, charge = _failed_stream_charge(failure_usage(exc), usage)
-        if budget is not None and settle:
+        # passing after one) is charged the last usage seen. Any other failure
+        # releases.
+        billed = failure_usage(exc)
+        charge = billed if billed is not None else usage
+        if budget is not None and charge is not None:
             await budget_step_off_loop(
                 budget, lambda: _stream_budget_settle(budget, hold, charge)
             )
@@ -361,9 +331,7 @@ async def _consume_model_stream_body(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
-                # A floor charge is recorded as the count-less usage it was
-                # charged on, so None stays the mark of a release.
-                usage=usage if settle and charge is None else charge,
+                usage=charge,
             )
         )
         raise

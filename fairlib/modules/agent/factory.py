@@ -41,11 +41,16 @@ from fairlib.core.agent_config import (
     validate_config_version,
 )
 from fairlib.core.budget import CostBudget
+from fairlib.core.chat_model import ChatModel, checked_chat_model
+from fairlib.core.construction import checked_binding, constructed, named_signature
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import PromptsReloadedEvent
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.limits import exception_text, limit, type_name
+from fairlib.core.limits import (
+    exception_text,
+    limit,
+    type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts import PromptBuilder
@@ -75,6 +80,16 @@ _DEFAULT_PLANNER_TYPE = "ReActPlanner"
 _DEFAULT_MAX_STEPS = 10
 _BUILTIN_PLANNER_CLASSES: Dict[str, type] = {"ReActPlanner": ReActPlanner}
 _MANAGER_PLANNER_TYPE = ReActPlanner.__name__
+
+
+def _built_by_name(what: str, rule: str, cls: Any, *args: Any, **kwargs: Any) -> Any:
+    """Build a class a document names, what names it and rule what it must take.
+
+    A class that cannot take the arguments is refused before it runs, and a failure
+    inside its constructor is read by constructed.
+    """
+    checked_binding(named_signature(cls, what), what, rule, *args, **kwargs)
+    return constructed(lambda: cls(*args, **kwargs), f"Constructing {what}")
 
 
 def _advanced_calculus_tool_class() -> type:
@@ -255,20 +270,28 @@ class AgentFactory:
     the planner's max_actions_per_turn states one, and the reply format when
     its capture reports one, so a class that states either takes it back as
     a keyword of the same name, and a class that states neither is
-    constructed with the llm and the registry alone. A class that states a
-    count its constructor does not take is refused at load with
-    ConfigurationError.
+    constructed with the llm and the registry alone.
+
+    A tool or planner class that cannot take what load passes it is refused at
+    load with ConfigurationError before it runs, a class that states a count its
+    constructor does not take among them. A raw failure inside its constructor is
+    a ConfigurationError too; a FairlibError keeps its type, and an ImportError
+    passes, since a missing extra must say what to install.
     """
 
     def __init__(
         self,
-        llm: AbstractChatModel | None = None,
+        llm: ChatModel | None = None,
         *,
         tool_classes: Dict[str, type] | None = None,
         planner_classes: Dict[str, type] | None = None,
     ) -> None:
-        """Store an optional LLM and injectable tool/planner class maps."""
-        self.llm = llm
+        """Store an optional model and injectable tool/planner class maps.
+
+        Raises:
+            ConfigurationError: When llm is neither a ChatModel nor None.
+        """
+        self.llm = None if llm is None else checked_chat_model(llm, "AgentFactory")
         self._settings_budget: Optional[CostBudget] = None
         self.tool_classes: Mapping[str, type] = (
             _BuiltinToolClasses() if tool_classes is None else tool_classes
@@ -397,7 +420,7 @@ class AgentFactory:
         self._write_document(doc, path, output_format=output_format)
         return doc
 
-    def _require_llm(self) -> AbstractChatModel:
+    def _require_llm(self) -> ChatModel:
         """Return the factory LLM or raise when load operations need one."""
         if self.llm is None:
             raise ConfigurationError(
@@ -760,13 +783,13 @@ class AgentFactory:
                     f"Duplicate tool {tool_name!r} in agent config."
                 )
             seen.add(tool_name)
-            try:
-                registry.register_tool(self.tool_classes[tool_name]())
-            except TypeError as exc:
-                raise ConfigurationError(
-                    f"Cannot construct tool {tool_name!r} from tool_classes: "
-                    f"{exception_text(exc)}"
-                ) from exc
+            registry.register_tool(
+                _built_by_name(
+                    f"tool {tool_name!r} from tool_classes",
+                    "a tool class named in a config file is built as cls()",
+                    self.tool_classes[tool_name],
+                )
+            )
         return registry
 
     def _build_planner(
@@ -783,18 +806,21 @@ class AgentFactory:
                 f"{sorted(self.planner_classes)}."
             )
         llm = self._require_llm()
-        cls = self.planner_classes[planner_type]
         recorded: Dict[str, Any] = {}
         if spec.reply_format is not None:
             recorded["reply_format"] = spec.reply_format
         if spec.max_actions_per_turn is not None:
             recorded["max_actions_per_turn"] = spec.max_actions_per_turn
-        try:
-            return cls(llm, tool_registry, **recorded)
-        except TypeError as exc:
-            raise ConfigurationError(
-                f"Cannot construct planner {planner_type!r}: {exception_text(exc)}"
-            ) from exc
+        return _built_by_name(
+            f"planner {planner_type!r}",
+            "a planner class named in a config file is built as "
+            "cls(llm, tool_registry), with reply_format= and max_actions_per_turn= "
+            "when the file records them",
+            self.planner_classes[planner_type],
+            llm,
+            tool_registry,
+            **recorded,
+        )
 
     def _force_worker_stateless(
         self,
@@ -893,9 +919,9 @@ def save_multi_agent_config(
     AgentFactory().save_multi(manager, path, output_format=output_format)
 
 
-def load_agent(path: str, llm: AbstractChatModel) -> SimpleAgent:
+def load_agent(path: str, llm: ChatModel) -> SimpleAgent:
     """Load an agent configuration and return a fully constructed agent."""
-    return AgentFactory(llm).load(path)
+    return AgentFactory(checked_chat_model(llm, "load_agent")).load(path)
 
 
 def load_prompts_into_agent(path: str, agent: SimpleAgent) -> None:
@@ -903,9 +929,9 @@ def load_prompts_into_agent(path: str, agent: SimpleAgent) -> None:
     AgentFactory().load_prompts_into(agent, path)
 
 
-def load_multi_agent(path: str, llm: AbstractChatModel) -> SimpleAgent:
+def load_multi_agent(path: str, llm: ChatModel) -> SimpleAgent:
     """Load a multi-agent configuration and return a fan-out manager."""
-    return AgentFactory(llm).load_multi(path)
+    return AgentFactory(checked_chat_model(llm, "load_multi_agent")).load_multi(path)
 
 
 __all__ = [

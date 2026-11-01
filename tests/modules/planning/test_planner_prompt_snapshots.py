@@ -21,6 +21,8 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     Message,
@@ -163,7 +165,9 @@ KINDS = list(_SETTINGS)
 
 def _planner(kind: str, **kwargs) -> ReActPlanner:
     return ReActPlanner(
-        llm=None, tool_registry=_registry(), **{**_SETTINGS[kind], **kwargs}
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=_registry(),
+        **{**_SETTINGS[kind], **kwargs},
     )
 
 
@@ -262,7 +266,11 @@ def test_user_builder_merge_snapshot():
     builder.format_instructions.append(
         FormatInstruction("# --- CUSTOM HOUSE RULE ---\nAlways answer in French.")
     )
-    planner = ReActPlanner(llm=None, tool_registry=_registry(), prompt_builder=builder)
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=_registry(),
+        prompt_builder=builder,
+    )
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
     _check("json_action_user_builder", _render(messages))
 

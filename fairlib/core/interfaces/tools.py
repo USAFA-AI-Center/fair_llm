@@ -43,6 +43,7 @@ class AbstractTool(ABC):
     the returned output, so a tool never sees a raw string and never returns
     one. ToolRegistry refuses a tool that does not hold name, description,
     input_schema, output_schema and side_effect (validate_tool_declarations).
+    A class an agent document names is built as cls(), so it requires no argument.
 
     name is the key the planner dispatches on and the text the model writes
     to call the tool, so every reply format must be able to write it: it is

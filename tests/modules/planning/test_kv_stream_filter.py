@@ -9,6 +9,8 @@ is the taught {"text": "..."} object, the only body the parser reads.
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
 FINAL_TURN = (
@@ -297,7 +299,9 @@ def _strict_parse(text: str):
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     planner = ReActPlanner(
-        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=ToolRegistry(),
+        reply_format=ReplyFormat.KEY_VALUE,
     )
     return planner._parse_response(text)
 

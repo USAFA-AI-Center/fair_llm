@@ -12,6 +12,8 @@ import re
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.tool_registry import ToolRegistry
@@ -75,10 +77,16 @@ def _example_lines(planner) -> list:
 def _planners():
     return [
         ReActPlanner(
-            llm=None, tool_registry=_registry(), reply_format=ReplyFormat.KEY_VALUE
+            llm=ChatModel(ScriptedAdapter([])),
+            tool_registry=_registry(),
+            reply_format=ReplyFormat.KEY_VALUE,
         ),
-        ReActPlanner(llm=None, tool_registry=_registry()),
-        ReActPlanner(llm=None, tool_registry=_registry(), max_actions_per_turn=4),
+        ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry()),
+        ReActPlanner(
+            llm=ChatModel(ScriptedAdapter([])),
+            tool_registry=_registry(),
+            max_actions_per_turn=4,
+        ),
     ]
 
 

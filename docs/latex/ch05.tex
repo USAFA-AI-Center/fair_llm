@@ -66,11 +66,11 @@ achieving the framework's core principles:
   WorkingMemory for the more advanced SummarizingMemory because both
   honor the AbstractMemory contract.
 \item
-  \textbf{Agnosticism}: This is most evident with the AbstractChatModel.
+  \textbf{Agnosticism}: This is most evident with the ChatModel.
   The ReActPlanner doesn't know or care if
   it's talking to OpenAI or a local Hugging Face model;
-  it only knows it's talking to something that fulfills
-  the AbstractChatModel contract. This prevents vendor lock-in and
+  it only knows it's talking to a ChatModel, which drives an adapter that fulfills
+  the AbstractModelAdapter contract. This prevents vendor lock-in and
   allows you to choose the best tool for the job.
 \item
   \textbf{Extensibility}: If you want to create a new tool or connect to
@@ -248,14 +248,18 @@ translating the provider's response back into a \texttt{Message} object. The
 benefit is immense: your agent's logic remains completely decoupled from
 the specific LLM it is using. Every adapter implements
 \texttt{AbstractModelAdapter}, and \texttt{ChatModel} drives one, as in
-\texttt{llm = ChatModel(OpenAIAdapter(model\_name="gpt-4o"))}.
+\texttt{llm = ChatModel(OpenAIAdapter(model\_name="gpt-4o"))}. Agents, planners, memory,
+grading tools, worker managers, loaders and load runs take that \texttt{ChatModel}, and
+refuse a bare adapter with a \texttt{ConfigurationError} that says to wrap it, at the line
+that passes it.
 
 An adapter holds no deadline, breaker or resend, because \texttt{ChatModel} owns all
 three. \texttt{ChatModel(adapter, timeout=30, max\_retries=2)} sets a call's deadline and
 how many times a retryable failure is resent, and the \texttt{breaker} settings turn on
 its circuit breaker. \texttt{ModelManager} hands a row's \texttt{timeout} and
 \texttt{max\_retries}, or else \texttt{llm.timeout} and \texttt{llm.max\_retries}, to the
-\texttt{ChatModel} it builds. A resend publishes \texttt{ModelRetryEvent} and a breaker's
+\texttt{ChatModel} it builds. \texttt{ModelManager(providers=\{"mine": MyAdapter\})} lets a
+row name a custom adapter, with \texttt{provider: mine}. A resend publishes \texttt{ModelRetryEvent} and a breaker's
 change of state publishes \texttt{BreakerStateChangeEvent}.
 
 The current adapters are:

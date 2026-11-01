@@ -325,9 +325,10 @@ def _group_calls(records: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     them. A ModelRequestEvent record opens a call; the ModelInvocationEvent
     record with the same request_digest completes it; every other record
     lands on the open call. An AgentStepEvent record, and any record before
-    the first call, waits and opens the next call's events. An adapter that
-    publishes no request event still gets one record per invocation, and
-    records after no call at all form one record of their own.
+    the first call, waits and opens the next call's events. A call that fails
+    before its request event (its adapter failed to settle or to prepare it) still
+    gets one record per invocation, and records after no call at all form one
+    record of their own.
     """
     request_type = ModelRequestEvent.__name__
     invocation_type = ModelInvocationEvent.__name__

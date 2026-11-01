@@ -1,7 +1,7 @@
 # <NOT_REVIEWED>
 """Concurrent load against a chat model: throughput, latency, and the exact invariants.
 
-run_load drives one AbstractChatModel at a fixed concurrency on one call
+run_load drives one ChatModel at a fixed concurrency on one call
 entry, closed loop: each client sends its next call when its last one has
 ended, until the profile's calls are spent. invoke runs on as many threads
 of their own as there are clients, ainvoke and astream on as many tasks.
@@ -9,7 +9,7 @@ The LoadReport it returns holds the throughput, the latency percentiles,
 the time to the first content of a stream, the outcomes by DegradedResponse
 kind, the peak count of calls in flight, the model's declared
 guaranteed_concurrent_calls, and the invariants every run holds exactly:
-each call ends in a reply or a typed AdapterError, each publishes one event
+each call ends in a reply or a typed error, each publishes one event
 (a ModelInvocationEvent on invoke and ainvoke, a ModelStreamEndEvent on a
 stream) carrying its own request's digest, the budget spends what those
 events owe and holds no reservation after, and no call fails at a level of
@@ -45,17 +45,18 @@ from typing import (
     cast,
 )
 
-from fairlib.core._model_gates import concurrency_floor
 from fairlib.core.budget import (
     CostBudget,
     CostRates,
     cost_budget_scope,
     current_cost_budget,
 )
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import (
     AdapterError,
     ConfigurationError,
     DegradedResponse,
+    FairlibError,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -66,8 +67,7 @@ from fairlib.core.events import (
     StreamFinishReason,
     StreamSource,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.limits import exact_isinstance, exception_type_name
+from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import request_digest
 from fairlib.core.streaming import consume_model_stream
@@ -217,13 +217,12 @@ class LoadReport:
 
     outcomes counts every call by how it ended: "reply", the value of the
     DegradedResponse kind it raised, "adapter_error" for any other
-    AdapterError, or "untyped:<type>" for an error that is not an
-    AdapterError. Latencies are over replies, in seconds; throughput is
-    replies per second of the run's wall time. ttft is the time to the
-    first chunk with content on astream (None on the other entries), and
-    ttft_simulated marks a model that does not stream, whose first content
-    is its whole reply. peak_in_flight is the most calls the run had in
-    flight at once; declared_floor is the model's
+    AdapterError, or the type's name for any other FairlibError. Latencies are
+    over replies, in seconds; throughput is replies per second of the run's
+    wall time. ttft is the time to the first chunk with content on astream
+    (None on the other entries), and ttft_simulated marks a model that does
+    not stream, whose first content is its whole reply. peak_in_flight is the
+    most calls the run had in flight at once; declared_floor is the model's
     guaranteed_concurrent_calls. events counts the calls' events
     (ModelInvocationEvent, or ModelStreamEndEvent on astream); spent_usd is
     what the budget charged during the run, owed_usd what those events owe,
@@ -272,16 +271,9 @@ class LoadReport:
         return self.outcomes.get("reply", 0)
 
     @property
-    def untyped(self) -> int:
-        """The calls that ended in an error that is not an AdapterError."""
-        return sum(
-            n for kind, n in self.outcomes.items() if kind.startswith("untyped:")
-        )
-
-    @property
     def typed_errors(self) -> int:
-        """The calls that ended in a typed AdapterError."""
-        return sum(self.outcomes.values()) - self.replies - self.untyped
+        """The calls that ended in a typed error."""
+        return sum(self.outcomes.values()) - self.replies
 
     def compare(self, baseline: "LoadReport") -> Tuple[str, ...]:
         """The timings by which this run falls outside the baseline's margin; empty when inside.
@@ -521,22 +513,18 @@ class _Recorder:
             self.stream_ends.append(event)
 
 
-def _failure_kind(exc: Exception) -> str:
-    """How a call that raised ended: its DegradedResponse kind, adapter_error, or untyped."""
+_INTERRUPTED = "interrupted"
+"""The record of a call a cancellation or a raw error ended, which ends the run too."""
+
+
+def _failure_kind(exc: FairlibError) -> str:
+    """How a call that raised ended: its DegradedResponse kind, adapter_error, or its type."""
     if exact_isinstance(exc, DegradedResponse):
         # A fairlib error's own fields are trusted, whoever raised it.
         return cast(DegradedResponse, exc).kind.value
     if exact_isinstance(exc, AdapterError):
         return "adapter_error"
-    return f"untyped:{exception_type_name(exc)}"
-
-
-def _reply_usage(reply: object) -> Tuple[str, Optional[Usage]]:
-    """How a call that returned ended, and the usage its reply carries."""
-    if not exact_isinstance(reply, Message):
-        return f"untyped:{type(reply).__name__}", None
-    usage = cast(Message, reply).usage
-    return "reply", usage if exact_isinstance(usage, Usage) else None
+    return type_name(exc)
 
 
 class _Driver:
@@ -544,7 +532,7 @@ class _Driver:
 
     def __init__(
         self,
-        model: AbstractChatModel,
+        model: ChatModel,
         profile: LoadProfile,
         options: Mapping[str, Any],
         requests: Sequence[List[Message]],
@@ -555,7 +543,7 @@ class _Driver:
         self.options = dict(options)
         self.requests = requests
         self.recorder = recorder
-        # The first error that is not an Exception a client thread raised.
+        # The first error that is not a FairlibError a client thread raised.
         self._escaped: Optional[BaseException] = None
 
     async def run(self) -> None:
@@ -585,15 +573,14 @@ class _Driver:
             messages = self.requests[index]
             started = self.recorder.enter()
             first: List[float] = []
-            kind, usage = "untyped:none", None
+            kind, usage = _INTERRUPTED, None
             try:
                 if self.profile.entry == "ainvoke":
-                    kind, usage = _reply_usage(
-                        await self.model.ainvoke(messages, **self.options)
-                    )
+                    reply = await self.model.ainvoke(messages, **self.options)
+                    kind, usage = "reply", reply.usage
                 else:
                     kind, usage = await self._stream(messages, first)
-            except Exception as exc:
+            except FairlibError as exc:
                 kind = _failure_kind(exc)
             finally:
                 ended = time.monotonic()
@@ -675,12 +662,11 @@ class _Driver:
     def _thread_client(self, client: int) -> None:
         while (index := self.recorder.take()) is not None:
             started = self.recorder.enter()
-            kind, usage = "untyped:none", None
+            kind, usage = _INTERRUPTED, None
             try:
-                kind, usage = _reply_usage(
-                    self.model.invoke(self.requests[index], **self.options)
-                )
-            except Exception as exc:
+                reply = self.model.invoke(self.requests[index], **self.options)
+                kind, usage = "reply", reply.usage
+            except FairlibError as exc:
                 kind = _failure_kind(exc)
             finally:
                 call = _Call(client, started, time.monotonic(), kind, None, usage)
@@ -711,7 +697,7 @@ def _charge(budget: CostBudget, usage: Optional[Usage], floor: float) -> float:
 
 def _owed(
     budget: CostBudget,
-    model: AbstractChatModel,
+    model: ChatModel,
     entry: str,
     recorder: _Recorder,
     requests: Sequence[List[Message]],
@@ -788,10 +774,6 @@ def _breaches(
 ) -> Tuple[str, ...]:
     calls = profile.calls
     found: List[str] = []
-    untyped = {kind: n for kind, n in outcomes.items() if kind.startswith("untyped:")}
-    if untyped:
-        named = ", ".join(f"{kind} {n}" for kind, n in sorted(untyped.items()))
-        found.append(f"{sum(untyped.values())} call(s) ended untyped: {named}")
     ended = sum(outcomes.values())
     if ended != calls:
         found.append(f"{calls} calls ended with {ended} outcome(s)")
@@ -814,7 +796,7 @@ def _breaches(
         )
     if reserved != 0.0:
         found.append(f"the budget holds {reserved:.9f} USD reserved after the run")
-    typed = ended - outcomes.get("reply", 0) - sum(untyped.values())
+    typed = ended - outcomes.get("reply", 0)
     if profile.concurrency <= ERROR_FREE_LEVEL and typed:
         found.append(
             f"{typed} typed error(s) at level {profile.concurrency}; none is allowed "
@@ -828,7 +810,7 @@ def _digest(text: str) -> str:
 
 
 async def run_load(
-    model: AbstractChatModel,
+    model: ChatModel,
     profile: LoadProfile,
     *,
     route: Optional[str] = None,
@@ -839,8 +821,8 @@ async def run_load(
     The run binds a bus of its own to the model for its length, and
     measures the CostBudget in force (cost_budget_scope) by the change in its
     spend; with none in force it opens a scope on a fixed-rate one of its own.
-    A call that raises anything but an Exception (a cancellation,
-    an interrupt), or a cancellation of the run itself, ends the run with
+    A call that raises anything but a FairlibError (a cancellation, an
+    interrupt, a raw error), or a cancellation of the run itself, ends the run with
     it, and no client sends another call: on ainvoke and astream every
     other client is cancelled before the run re-raises, and on invoke a
     thread that is still in a call finishes that call on its own, after
@@ -855,15 +837,15 @@ async def run_load(
             options, calls); a comparison refuses a baseline whose pairs differ.
 
     Raises:
-        ConfigurationError: When the model's declared
-            guaranteed_concurrent_calls is neither a positive int nor None,
-            or a fingerprint pair is not a str key and value or repeats a key
-            the instrument sets.
+        ConfigurationError: When model is not a ChatModel, its capability record is
+            not a ModelCapabilities, or a fingerprint pair is not a str key and value
+            or repeats a key the instrument sets.
     """
+    model = checked_chat_model(model, "run_load")
     capabilities = model.get_model_capabilities()
-    floor = concurrency_floor(capabilities)
-    streams = getattr(capabilities, "streaming", False) is True
-    declared = getattr(capabilities, "generation_options", frozenset())
+    floor = capabilities.guaranteed_concurrent_calls
+    streams = capabilities.streaming is True
+    declared = capabilities.generation_options
     options = {
         name: value
         for name, value in (

@@ -405,7 +405,7 @@ receives the same request shape.
 \textbf{What it teaches.} The script builds the same calculator agent around a
 Hugging Face model, an Ollama model and, when a Gemini key is set, a Gemini model,
 and gives each one the same question. Only the function that constructs the
-adapters names a provider; the agent code sees one type, AbstractChatModel. This is
+adapters names a provider; the agent code sees one type, ChatModel. This is
 pedagogically useful because it isolates the variable you care about---the
 model---while keeping the surrounding agent structure constant. Students compare each
 route's answer and run time, then read the role sequence each provider received and

@@ -81,8 +81,8 @@ from fairlib.core.posix_file_lock import PosixFileLock
 from fairlib.core.text_hygiene import log_safe
 
 if TYPE_CHECKING:
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.event_bus import AgentEventBus
-    from fairlib.core.interfaces.llm import AbstractChatModel
 
 logger = get_logger(__name__)
 
@@ -167,9 +167,7 @@ def cost_budget_scope(budget: Optional[CostBudget]) -> Iterator[None]:
         _RUN_BUDGET.reset(token)
 
 
-def estimate_messages_tokens(
-    llm: "AbstractChatModel", messages: Sequence[Message]
-) -> int:
+def estimate_messages_tokens(llm: "ChatModel", messages: Sequence[Message]) -> int:
     """Sum estimate_token_count over message contents; never raises on bad content."""
     total = 0
     for message in messages:
@@ -410,7 +408,7 @@ class CostBudget:
 
     def estimate_call_usd(
         self,
-        llm: "AbstractChatModel",
+        llm: "ChatModel",
         messages: Sequence[Message],
         *,
         completion_tokens: Optional[int] = None,
@@ -574,7 +572,7 @@ class CostBudget:
 
     def gate_before_model(
         self,
-        llm: "AbstractChatModel",
+        llm: "ChatModel",
         messages: Sequence[Message],
         *,
         completion_tokens: Optional[int] = None,
@@ -586,7 +584,7 @@ class CostBudget:
 
     def reserve_before_model(
         self,
-        llm: "AbstractChatModel",
+        llm: "ChatModel",
         messages: Sequence[Message],
         *,
         completion_tokens: Optional[int] = None,

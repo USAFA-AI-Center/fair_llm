@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -41,7 +42,6 @@ from fairlib.core.events import (
     ToolCallRetryEvent,
     TruncatedFinalAnswerEvent,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     exact_isinstance,
@@ -352,7 +352,7 @@ class TraceRecorder:
 
         Raises:
             ConfigurationError: Before arun runs, when the agent's events is not
-                this recorder's bus, its llm is not an AbstractChatModel, or the
+                this recorder's bus, its llm is not a ChatModel, or the
                 recorder has been used. When arun returns NeedsInput: a traced run
                 ends in an answer or a failure, so the pause is recorded as the
                 failure.
@@ -364,14 +364,11 @@ class TraceRecorder:
             )
         input_text = _trace_input_text(user_input)
         llm = agent.llm
-        if llm is not None and not exact_isinstance(llm, AbstractChatModel):
-            raise ConfigurationError(
-                f"{type_name(agent)}.llm is {type_name(llm)}, not an AbstractChatModel, "
-                "so its events cannot reach the agent's bus."
-            )
+        if llm is not None:
+            checked_chat_model(llm, f"{type_name(agent)}.llm")
         self._refuse_a_second_recording()
         self.metadata.update(metadata or {})
-        bound: Optional[AbstractChatModel] = None
+        bound: Optional[ChatModel] = None
         recording = _RECORDING.set((*_RECORDING.get(), self))
         try:
             self._subscribe(self._record_own_run)

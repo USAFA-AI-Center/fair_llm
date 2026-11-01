@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Message
@@ -28,7 +30,9 @@ CALL = Message.assistant(
 
 def _observation(text: str) -> Message:
     return AbstractPlanner.format_observation_for_memory(
-        ReActPlanner(llm=None, tool_registry=ToolRegistry()), "shell", text
+        ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()),
+        "shell",
+        text,
     )
 
 
@@ -45,7 +49,9 @@ HISTORIES = {
 
 
 def _continuation(history: list[Message]) -> str:
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     text = planner._resolve_user_input(history, None)
     assert isinstance(text, str)
     return text
@@ -75,7 +81,9 @@ def test_the_continuation_only_steers_the_next_move():
 
 
 def test_the_planner_sends_the_continuation_after_the_last_observation():
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     history = HISTORIES["failure"]
     assert planner._resolve_user_input(history, None) == _continuation(history)
     messages = planner._prepare_and_build_messages(history, None)
@@ -84,7 +92,9 @@ def test_the_planner_sends_the_continuation_after_the_last_observation():
 
 
 def test_the_planner_sends_the_continuation_as_the_last_user_turn():
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     history = HISTORIES["success"]
     messages = planner._prepare_and_build_messages(history, None)
     assert messages[-1].role == "user"
@@ -97,16 +107,22 @@ def test_a_subclass_can_reword_the_continuation():
         def _continuation_prompt(self) -> str:
             return "Carry on."
 
-    planner = _Reworded(llm=None, tool_registry=ToolRegistry())
+    planner = _Reworded(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     messages = planner._prepare_and_build_messages(HISTORIES["success"], None)
     assert messages[-1].text == f"{SUCCESS.text}\n\nCarry on."
 
 
 def test_an_explicit_empty_string_is_not_a_continuation():
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     assert planner._resolve_user_input(HISTORIES["success"], "") == ""
 
 
 def test_an_empty_history_gets_no_continuation():
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     assert planner._resolve_user_input([], None) is None

@@ -1496,7 +1496,7 @@ def test_streaming_usage_does_not_apply_to_a_model_that_does_not_stream():
 
 
 class _PositionalOnlyModel(ConformingFakeModel):
-    """Takes no construction keywords: ModelManager could not build it."""
+    """Takes no construction keywords."""
 
     def __init__(self) -> None:
         super().__init__()

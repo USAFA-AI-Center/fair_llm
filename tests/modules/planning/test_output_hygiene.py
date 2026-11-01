@@ -15,6 +15,8 @@ failure.
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat
@@ -62,7 +64,9 @@ class TestKeyValueHygiene:
     @pytest.mark.parametrize("raw", MALFORMED_RESPONSES)
     def test_malformed_raises_with_raw_output_preserved(self, raw):
         planner = ReActPlanner(
-            llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+            llm=ChatModel(ScriptedAdapter([])),
+            tool_registry=ToolRegistry(),
+            reply_format=ReplyFormat.KEY_VALUE,
         )
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
@@ -71,7 +75,9 @@ class TestKeyValueHygiene:
     @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
     def test_garbage_raises_with_raw_output_preserved(self, raw):
         planner = ReActPlanner(
-            llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+            llm=ChatModel(ScriptedAdapter([])),
+            tool_registry=ToolRegistry(),
+            reply_format=ReplyFormat.KEY_VALUE,
         )
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
@@ -81,14 +87,18 @@ class TestKeyValueHygiene:
 class TestReActPlannerHygiene:
     @pytest.mark.parametrize("raw", MALFORMED_RESPONSES)
     def test_malformed_raises_with_raw_output_preserved(self, raw):
-        planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+        planner = ReActPlanner(
+            llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+        )
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
         assert ei.value.raw_output == raw
 
     @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
     def test_garbage_raises_with_raw_output_preserved(self, raw):
-        planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+        planner = ReActPlanner(
+            llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+        )
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
         assert ei.value.raw_output == raw

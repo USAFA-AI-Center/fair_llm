@@ -11,8 +11,8 @@ import abc
 from typing import TYPE_CHECKING, Optional, Union
 
 if TYPE_CHECKING:
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.event_bus import AgentEventBus
-    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.message import Message
     from fairlib.core.session_log import SessionLog
     from fairlib.core.session_records import NeedsInput, ResumeInput
@@ -50,7 +50,7 @@ class AbstractAgent(abc.ABC):
     agent no tool and binds its bag only as the ambient manager.
     """
 
-    llm: Optional[AbstractChatModel] = None
+    llm: Optional[ChatModel] = None
     """The model this agent calls.
 
     Read to grant the agent its own model under a capability bag, and to carry

@@ -33,7 +33,6 @@ from fairlib import (
     ModelEvent,
     ModelFinished,
     ModelInvocationEvent,
-    ModelManager,
     ModelRequest,
     ModelRequestEvent,
     PreparedRequest,
@@ -46,8 +45,9 @@ from fairlib import (
     UsageDelta,
 )
 from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core import _model_gates
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
-from fairlib.core.config_schemas import APIKeys, ModelSettings
+from fairlib.core.chat_model import checked_chat_model, checked_construction
 from fairlib.core.events import ModelInvocationOutcome, StreamSource
 from fairlib.core.json_utils import plain_data
 from fairlib.core.message import (
@@ -58,7 +58,6 @@ from fairlib.core.message import (
     ToolCallBlock,
 )
 from fairlib.core.streaming import consume_model_stream
-from fairlib.modules.mal import model_manager as manager_module
 
 CONVERSATION = [Message.system("Be brief."), Message.user("Hello")]
 USAGE = Usage(prompt_tokens=3, completion_tokens=2, done_reason=DoneReason.STOP)
@@ -1466,185 +1465,28 @@ class TestConcurrency:
         assert len({event.request_digest for event in bound.requests}) == len(words)
 
 
-class TestModelManager:
-    def _manager(self, monkeypatch: Any, factory: Any, **kwargs: Any) -> ModelManager:
-        monkeypatch.setitem(manager_module._PROVIDERS, "scripted", factory)
-        return ModelManager(
-            SimpleNamespace(
-                models={
-                    "row": ModelSettings(
-                        provider="scripted", model_name="m", kwargs=kwargs
-                    )
-                },
-                default_model="row",
-                api_keys=APIKeys(),
-                llm=SimpleNamespace(timeout=None, max_retries=0),
-            )
-        )
-
-    class _Built(_Declared):
-        def __init__(self, model_name: str) -> None:
-            self.model_name = model_name
-
-        async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
-            yield ModelFinished(Message.assistant("built"))
-
-    def test_a_built_adapter_is_wrapped_and_cached(self, monkeypatch: Any) -> None:
-        manager = self._manager(monkeypatch, self._Built)
-        model = manager.get_model("row")
-        assert isinstance(model, ChatModel)
-        assert manager.get_model() is model
-        assert asyncio.run(model.ainvoke(CONVERSATION)).text == "built"
-
-    def test_capture_in_a_settings_row_reaches_the_chat_model(
-        self, monkeypatch: Any
-    ) -> None:
-        manager = self._manager(monkeypatch, self._Built, capture_rendered_prompt=True)
-        assert manager.get_model("row").capture_rendered_prompt is True
-
-    def test_a_row_without_capture_leaves_it_off(self, monkeypatch: Any) -> None:
-        manager = self._manager(monkeypatch, self._Built)
-        assert manager.get_model("row").capture_rendered_prompt is False
-
-    def test_a_factory_returning_a_chat_model_is_left_alone(
-        self, monkeypatch: Any
-    ) -> None:
-        made = ChatModel(ScriptedAdapter(["x"]))
-
-        def factory(model_name: str, timeout: Any, options: Any) -> ChatModel:
-            return made
-
-        assert self._manager(monkeypatch, factory).get_model("row") is made
-
-    class _Unmigrated(AbstractChatModel):
-        """A model that implements AbstractChatModel itself and takes capture."""
-
-        def __init__(
-            self,
-            model_name: str,
-            timeout: Any,
-            options: Any,
-            capture_rendered_prompt: bool = False,
-        ) -> None:
-            self._init_capture_rendered_prompt(capture_rendered_prompt)
-
-        def get_model_capabilities(self) -> ModelCapabilities:
-            return _capabilities()
-
-        def describe_config(self) -> ModelDescription:
-            return ModelDescription("Unmigrated", "m", "unmigrated", {})
-
-        def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-            return Message.assistant("x")
-
-        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-            return Message.assistant("x")
-
-        def stream(self, messages: List[Message], **kwargs: Any) -> Any:
-            yield Message.assistant("x")
-
-        async def astream(self, messages: List[Message], **kwargs: Any) -> Any:
-            yield Message.assistant("x")
-
-    def test_an_unmigrated_model_takes_capture_at_its_constructor(
-        self, monkeypatch: Any
-    ) -> None:
-        manager = self._manager(
-            monkeypatch, self._Unmigrated, capture_rendered_prompt=True
-        )
-        model = manager.get_model("row")
-        assert type(model) is self._Unmigrated
-        assert model.capture_rendered_prompt is True
-
-    def test_a_function_factory_that_takes_capture_reaches_the_chat_model(
-        self, monkeypatch: Any
-    ) -> None:
-        taken: List[bool] = []
-
-        def factory(
-            model_name: str,
-            capture_rendered_prompt: bool = False,
-        ) -> AbstractModelAdapter:
-            taken.append(capture_rendered_prompt)
-            return ScriptedAdapter(["x"])
-
-        manager = self._manager(monkeypatch, factory, capture_rendered_prompt=True)
-        model = manager.get_model("row")
-        assert isinstance(model, ChatModel)
-        assert model.capture_rendered_prompt is True
-        assert taken == [True]
-
-    def test_a_function_factory_that_does_not_take_capture_is_refused_unbuilt(
-        self, monkeypatch: Any
-    ) -> None:
-        built: List[str] = []
-
-        def factory(model_name: str, timeout: Any) -> AbstractModelAdapter:
-            built.append(model_name)
-            return ScriptedAdapter(["x"])
-
-        manager = self._manager(monkeypatch, factory, capture_rendered_prompt=True)
-        with pytest.raises(ConfigurationError, match="capture_rendered_prompt"):
-            manager.get_model("row")
-        assert built == []
-
-    def test_capture_no_built_model_can_take_is_refused(self, monkeypatch: Any) -> None:
-        made = ChatModel(ScriptedAdapter(["x"]))
-        built: List[str] = []
-
-        def factory(model_name: str, timeout: Any, options: Any) -> ChatModel:
-            built.append(model_name)
-            return made
-
-        manager = self._manager(monkeypatch, factory, capture_rendered_prompt=True)
-        with pytest.raises(ConfigurationError, match="capture_rendered_prompt"):
-            manager.get_model("row")
-        assert built == []
-
-    def test_an_adapter_class_that_takes_capture_holds_it_with_the_chat_model(
-        self, monkeypatch: Any
-    ) -> None:
-        taken: List[bool] = []
-
-        class _Taking(self._Built):
-            def __init__(
-                self,
-                model_name: str,
-                capture_rendered_prompt: bool = False,
-            ) -> None:
-                taken.append(capture_rendered_prompt)
-                self.model_name = model_name
-
-        manager = self._manager(monkeypatch, _Taking, capture_rendered_prompt=True)
-        assert manager.get_model("row").capture_rendered_prompt is True
-        assert taken == [True]
-
-    def test_a_typo_in_a_row_is_still_refused_before_anything_is_built(
-        self, monkeypatch: Any
-    ) -> None:
-        built: List[str] = []
-
-        class _Counted(self._Built):
-            def __init__(self, model_name: str) -> None:
-                built.append(model_name)
-                self.model_name = model_name
-
-        manager = self._manager(
-            monkeypatch, _Counted, capture_rendered_prompt=True, temprature=1
-        )
-        with pytest.raises(ConfigurationError, match="temprature"):
-            manager.get_model("row")
-        assert built == []
-
-    def test_anything_else_is_refused(self, monkeypatch: Any) -> None:
-        def factory(model_name: str, timeout: Any, options: Any) -> object:
-            return object()
-
-        with pytest.raises(ConfigurationError, match="does not implement"):
-            self._manager(monkeypatch, factory).get_model("row")
-
-
 class TestDeclarations:
+    def test_a_capability_record_of_another_type_is_refused(self) -> None:
+        class _Forged(ScriptedAdapter):
+            def get_model_capabilities(self) -> Any:
+                return SimpleNamespace(guaranteed_concurrent_calls=-3)
+
+        with pytest.raises(ConfigurationError, match="_Forged.*SimpleNamespace"):
+            ChatModel(_Forged([])).get_model_capabilities()
+
+    def test_a_capability_record_claiming_its_type_is_refused(self) -> None:
+        class _Claims:
+            @property
+            def __class__(self) -> type:
+                return ModelCapabilities
+
+        class _Forged(ScriptedAdapter):
+            def get_model_capabilities(self) -> Any:
+                return _Claims()
+
+        with pytest.raises(ConfigurationError, match="_Forged.*_Claims"):
+            ChatModel(_Forged([])).get_model_capabilities()
+
     def test_input_media_defaults_to_not_declared(self) -> None:
         assert _capabilities().input_media is None
 
@@ -1978,3 +1820,118 @@ class TestScriptedAdapter:
 
         with pytest.raises(ConfigurationError, match="ScriptedAdapter"):
             ScriptedAdapter([_Claims()])  # type: ignore[list-item]
+
+
+class TestCheckedChatModel:
+    """The refusal every caller that takes a model states."""
+
+    def test_a_chat_model_is_returned(self) -> None:
+        model = ChatModel(ScriptedAdapter(["x"]))
+        assert checked_chat_model(model, "SimpleAgent") is model
+
+    def test_a_real_subclass_is_returned(self) -> None:
+        class _Sub(ChatModel):
+            pass
+
+        model = _Sub(ScriptedAdapter(["x"]))
+        assert checked_chat_model(model, "SimpleAgent") is model
+
+    def test_a_bare_adapter_is_told_to_wrap_it(self) -> None:
+        with pytest.raises(ConfigurationError) as caught:
+            checked_chat_model(ScriptedAdapter(["x"]), "SimpleAgent")
+        text = str(caught.value)
+        assert "SimpleAgent" in text
+        assert "ScriptedAdapter" in text
+        assert "ChatModel(adapter)" in text
+
+    @pytest.mark.parametrize(
+        ("value", "shown"), [(None, "NoneType"), (object(), "object")]
+    )
+    def test_anything_else_is_refused_naming_owner_and_type(
+        self, value: object, shown: str
+    ) -> None:
+        with pytest.raises(ConfigurationError) as caught:
+            checked_chat_model(value, "the planner")
+        text = str(caught.value)
+        assert "the planner" in text
+        assert shown in text
+        assert "ChatModel(adapter)" not in text
+
+    def test_a_class_claiming_to_be_a_chat_model_is_refused(self) -> None:
+        class _Claims:
+            @property
+            def __class__(self) -> type:
+                return ChatModel
+
+        with pytest.raises(ConfigurationError, match="_Claims"):
+            checked_chat_model(_Claims(), "SimpleAgent")
+
+
+class TestRefusedWithoutTheAdapter:
+    """The checks ChatModel and ModelManager share, written once."""
+
+    def test_a_chat_model_reads_its_timeout_once(self) -> None:
+        reads: List[int] = []
+
+        class _Counted:
+            def __float__(self) -> float:
+                reads.append(1)
+                return 5.0
+
+        ChatModel(ScriptedAdapter([]), timeout=_Counted())
+        assert len(reads) == 1
+
+    def test_a_chat_model_scans_its_options_for_a_credential_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        scans: List[Any] = []
+        scan = _model_gates._credential_option_path
+
+        def counted(value: Any, *args: Any, **kwargs: Any) -> Any:
+            if type(value) is dict and "stop" in value:
+                scans.append(value)
+            return scan(value, *args, **kwargs)
+
+        monkeypatch.setattr(_model_gates, "_credential_option_path", counted)
+        adapter = ScriptedAdapter(
+            [], capabilities=_capabilities(generation_options=frozenset({"stop"}))
+        )
+        ChatModel(adapter, options={"stop": ["x"]})
+        assert len(scans) == 1
+
+    def test_they_hold_nothing_of_an_adapter(self) -> None:
+        options, seconds = checked_construction("Owner", {"stop": ["x"]}, False, 5, 0)
+        assert seconds == 5.0
+        assert options == {"stop": ["x"]}
+
+    def test_no_options_is_an_empty_mapping(self) -> None:
+        assert checked_construction("Owner", None, False, None, 0) == ({}, None)
+
+    @pytest.mark.parametrize(
+        ("options", "capture", "timeout", "retries", "named"),
+        [
+            (None, "yes", None, 0, "Owner capture_rendered_prompt must be a bool"),
+            (None, 1, None, 0, "Owner capture_rendered_prompt must be a bool"),
+            ([], False, None, 0, "Owner options must be a mapping"),
+            ({5: 1}, False, None, 0, "keys must be str"),
+            ({"api_key": "k"}, False, None, 0, "Owner options must not.*credential"),
+            ({"response_schema": {}}, False, None, 0, "Owner refuses.*per-call"),
+            (None, False, -1, 0, "timeout"),
+            (None, False, None, -1, "max_retries"),
+        ],
+    )
+    def test_each_refusal(
+        self, options: Any, capture: Any, timeout: Any, retries: Any, named: str
+    ) -> None:
+        with pytest.raises(ConfigurationError, match=named):
+            checked_construction("Owner", options, capture, timeout, retries)
+
+    def test_chat_model_refuses_a_non_mapping_as_a_mapping(self) -> None:
+        with pytest.raises(
+            ConfigurationError, match="ScriptedAdapter options.*mapping"
+        ):
+            ChatModel(ScriptedAdapter(["x"]), options=[])  # type: ignore[arg-type]
+
+    def test_a_call_only_option_of_no_json_value_is_named_as_per_call(self) -> None:
+        with pytest.raises(ConfigurationError, match="per-call"):
+            ChatModel(ScriptedAdapter(["x"]), options={"response_schema": object()})

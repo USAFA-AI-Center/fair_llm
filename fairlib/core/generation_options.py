@@ -169,7 +169,7 @@ _RUN_OPTIONS: ContextVar[Mapping[str, Any]] = ContextVar(
 def current_generation_options() -> Mapping[str, Any]:
     """The generation options of the run in progress, read-only; empty outside a run.
 
-    AbstractChatModel applies them under each call's own keyword arguments,
+    ChatModel applies them under each call's own keyword arguments,
     so every model call a run causes carries them without its caller
     reading anything.
     """

@@ -10,6 +10,8 @@ import json
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.modules.planning.streaming import (
     JsonFinalAnswerStreamFilter,
     KVFinalAnswerStreamFilter,
@@ -295,7 +297,9 @@ def test_the_json_filter_streams_a_name_exactly_when_the_parse_reads_a_final_ans
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     reply = _react(name, {"text": ANSWER})
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     parsed = isinstance(planner._parse_response(reply), FinalAnswer)
     expected = ANSWER if parsed else ""
     assert _run(JsonFinalAnswerStreamFilter(), [reply]) == expected

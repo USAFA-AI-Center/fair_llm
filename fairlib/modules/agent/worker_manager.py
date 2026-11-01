@@ -20,10 +20,10 @@ class.
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fairlib.core.capability_bag import CapabilityBag, attenuate
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.communicator import AbstractCommunicator
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
@@ -311,7 +311,7 @@ def _wire_isolation(
 
 
 def build_worker_manager(
-    llm: AbstractChatModel,
+    llm: ChatModel,
     worker_tools: Sequence[AbstractTool],
     *,
     memory: Optional[AbstractMemory] = None,
@@ -350,7 +350,8 @@ def build_worker_manager(
     consistency check protects the executor wiring either way.
 
     Args:
-        llm: The manager's model.
+        llm: The manager's model. Anything but a ChatModel is refused with
+            ConfigurationError.
         worker_tools: The tools the manager delegates through, typically
             WorkerAgentTool instances. Ordinary tools may be mixed in; the
             registry rejects duplicate names.
@@ -410,6 +411,7 @@ def build_worker_manager(
     Returns:
         A SimpleAgent wired for concurrent worker fan-out.
     """
+    llm = checked_chat_model(llm, "build_worker_manager")
     owned = [key for key in _HELPER_OWNED_KWARGS if key in agent_kwargs]
     if owned:
         raise ConfigurationError(

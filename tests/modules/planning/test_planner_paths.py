@@ -23,6 +23,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
 import fairlib
+from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
@@ -378,7 +379,7 @@ def test_the_switch_off_does_not_constrain_a_declaring_model(kind):
 )
 def test_a_planner_keyword_of_the_wrong_kind_is_refused(keyword, value):
     with pytest.raises(ConfigurationError):
-        _planner("json_action", None, **{keyword: value})
+        _planner("json_action", ChatModel(ScriptedAdapter([])), **{keyword: value})
 
 
 def test_the_keyword_beats_the_setting_and_none_follows_it(restore_settings_singleton):
@@ -746,7 +747,7 @@ def test_a_stream_that_states_no_format_gets_no_filter():
 _SETTLED_DIGESTS = {
     "_ACTION_BOUNDARY_STOP": "9a112687edfe614794080c137022542790c28029883d5a26edf3c7e2d3d79d80",
     "_CONTINUATION_PROMPT": "4c5d81fa6d1cb7c00c314f2eed8b92dd068053f69900def5e0a40de4df34b158",
-    "_with_boundary_stop": "fbdcd156e41e6645049d9994f4746694aab02b79ce7a5295a77166ad51c5f067",
+    "_with_boundary_stop": "f0cc32c3af8345f90613f6e314fa43d2671c3c0fd49e4dace7ad149f7822ef2f",
     "_continuation_prompt": "83ce12c5b15d4163047a60b67d4d337df3e1066a8b5862c7d31bd28ad79c70d6",
 }
 
@@ -781,7 +782,7 @@ def test_a_kv_thought_holding_a_character_whose_lowercase_is_longer_parses():
         f"Thought: {thought}\nAction:\ntool_name: calc\n"
         'tool_input: {"expression": "1+1"}'
     )
-    step = _planner("key_value", None)._parse_response(reply)
+    step = _planner("key_value", ChatModel(ScriptedAdapter([])))._parse_response(reply)
     assert step.thought.text == thought
     assert step.actions[0].tool_input == {"expression": "1+1"}
 
@@ -793,7 +794,7 @@ def test_a_kv_final_answer_after_such_a_thought_streams_what_the_parser_reads():
     )
     stream_filter = KVFinalAnswerStreamFilter()
     streamed = stream_filter.feed(reply) + stream_filter.finish()
-    step = _planner("key_value", None)._parse_response(reply)
+    step = _planner("key_value", ChatModel(ScriptedAdapter([])))._parse_response(reply)
     assert streamed == step.text == "ok"
 
 
@@ -821,7 +822,7 @@ def test_the_stream_filter_reads_the_parsers_own_labels():
 def test_the_stream_filter_and_parser_agree_on_label_case_and_indent(reply):
     stream_filter = KVFinalAnswerStreamFilter()
     streamed = stream_filter.feed(reply) + stream_filter.finish()
-    step = _planner("key_value", None)._parse_response(reply)
+    step = _planner("key_value", ChatModel(ScriptedAdapter([])))._parse_response(reply)
     assert streamed == step.text
 
 
@@ -1079,7 +1080,7 @@ def test_the_key_value_cap_bounds_the_key_value_parse(restore_settings_singleton
     config_mod.settings.limits.planner.max_kv_response_chars = 65536
     assert match_key_value_reply(huge) is None
     with pytest.raises(PlannerParseError):
-        _planner("key_value", None)._parse_response(huge)
+        _planner("key_value", ChatModel(ScriptedAdapter([])))._parse_response(huge)
 
 
 def test_no_planner_module_reads_through_the_repairing_decoder():
@@ -1118,7 +1119,7 @@ _UNCLOSED = {
 def test_an_unclosed_object_is_refused_naming_its_brace_counts(kind):
     reply, counts = _UNCLOSED[kind]
     with pytest.raises(PlannerParseError) as caught:
-        _planner(kind, None)._parse_response(reply)
+        _planner(kind, ChatModel(ScriptedAdapter([])))._parse_response(reply)
     message = str(caught.value)
     assert counts in message
     assert "zq-thought" not in message and "zq-value" not in message
@@ -1130,7 +1131,7 @@ def test_a_brace_inside_a_string_is_not_counted():
         '"tool_input": {"expression": "1"}}'
     )
     with pytest.raises(PlannerParseError) as caught:
-        _planner("json_action", None)._parse_response(reply)
+        _planner("json_action", ChatModel(ScriptedAdapter([])))._parse_response(reply)
     assert "opens 3 '{' and closes 2" in str(caught.value)
 
 

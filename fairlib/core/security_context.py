@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Optional
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.interfaces.security import AbstractSecurityManager
     from fairlib.core.sandbox import IsolationLevel
 
@@ -341,7 +341,7 @@ def _bind_isolation(level: "IsolationLevel") -> Token:
     return _CURRENT_ISOLATION.set(level)
 
 
-def enforce_model_capability_for_llm(llm: "AbstractChatModel") -> None:
+def enforce_model_capability_for_llm(llm: "ChatModel") -> None:
     """Deny the call when the bound bag does not grant the LLM's model id.
 
     No-op when no security manager is bound. When a bag is attached but the

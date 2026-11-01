@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import AdapterError, ConfigurationError, PlannerParseError
 from fairlib.core.interfaces.tools import AbstractTool
@@ -96,7 +97,9 @@ def test_ten_step_run_prepares_the_builder_once(monkeypatch):
 
     monkeypatch.setattr(items_mod, "render_schema_hint", counting_render)
 
-    planner = ReActPlanner(llm=None, tool_registry=_registry(12))
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(12)
+    )
     for _ in range(10):
         planner._prepare_and_build_messages(HISTORY, "go")
 
@@ -109,7 +112,7 @@ def test_ten_step_run_prepares_the_builder_once(monkeypatch):
 
 def test_cache_invalidates_on_registry_mutation():
     registry = _registry(2)
-    planner = ReActPlanner(llm=None, tool_registry=registry)
+    planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
     before = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     assert "tool_99" not in before
 
@@ -121,7 +124,9 @@ def test_cache_invalidates_on_registry_mutation():
 def test_cache_invalidates_on_tool_registry_assignment():
     """Swapping the registry object invalidates even when the fingerprint
     cannot see the change: same tool NAME, different description."""
-    planner = ReActPlanner(llm=None, tool_registry=_registry(2))
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(2)
+    )
     planner._prepare_and_build_messages(HISTORY, "go")
 
     class _Replacement(AbstractTool):
@@ -145,7 +150,9 @@ def test_cache_invalidates_on_tool_registry_assignment():
 def test_cache_invalidates_on_prompt_builder_assignment():
     from fairlib.core.prompts import RoleDefinition
 
-    planner = ReActPlanner(llm=None, tool_registry=_registry(2))
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(2)
+    )
     planner._prepare_and_build_messages(HISTORY, "go")
 
     replacement = PromptBuilder()
@@ -161,7 +168,9 @@ def test_cache_invalidates_on_prompt_builder_assignment():
 def test_prepared_builder_is_not_mutated_by_repeat_builds():
     """The cached builder is read-only across builds: repeated plans must not
     re-prepend mandatory rules or grow the catalog."""
-    planner = ReActPlanner(llm=None, tool_registry=_registry(2))
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(2)
+    )
     first = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     for _ in range(5):
         again = planner._prepare_and_build_messages(HISTORY, "go")[0].text
@@ -185,7 +194,7 @@ def test_a_reply_that_is_no_message_raises_typed_error():
 
 def test_prepared_builder_rejects_hand_written_tool_instructions():
     registry = _registry(1)
-    planner = ReActPlanner(llm=None, tool_registry=registry)
+    planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
     planner.prompt_builder.tool_instructions.append(
         ToolInstruction("fake", "hand-written catalog entry")
     )
@@ -199,7 +208,7 @@ def test_cache_invalidates_on_same_name_replacement_after_gc():
     id()-based fingerprint compared equal there. The cache must hold the
     snapshot objects and compare by identity."""
     registry = _registry(2)
-    planner = ReActPlanner(llm=None, tool_registry=registry)
+    planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
     planner._prepare_and_build_messages(HISTORY, "go")
 
     class _Replacement(AbstractTool):
@@ -231,7 +240,7 @@ def _catalog_names(planner: ReActPlanner) -> list:
 
 def test_a_planner_built_without_a_registry_offers_only_final_answer():
     """No registry means no tools: an empty registry and a catalog of final_answer."""
-    planner = ReActPlanner(None)
+    planner = ReActPlanner(ChatModel(ScriptedAdapter([])))
     assert isinstance(planner.tool_registry, ToolRegistry)
     assert planner.tool_registry.get_all_tools() == {}
     assert _catalog_names(planner) == ["final_answer"]
@@ -239,7 +248,7 @@ def test_a_planner_built_without_a_registry_offers_only_final_answer():
 
 def test_a_registry_built_for_none_takes_tools_registered_later():
     """The registry a None gives is the planner's own, so later tools reach the catalog."""
-    planner = ReActPlanner(None)
+    planner = ReActPlanner(ChatModel(ScriptedAdapter([])))
     planner.tool_registry.register_tool(_make_tool("tool_00"))
     assert _catalog_names(planner) == ["tool_00", "final_answer"]
 
@@ -247,7 +256,7 @@ def test_a_registry_built_for_none_takes_tools_registered_later():
 def test_assigning_none_gives_a_fresh_empty_registry():
     """The setter follows the constructor's rule: None is an empty registry."""
     registry = _registry(1)
-    planner = ReActPlanner(None, registry)
+    planner = ReActPlanner(ChatModel(ScriptedAdapter([])), registry)
     assert _catalog_names(planner) == ["tool_00", "final_answer"]
     planner.tool_registry = None
     assert planner.tool_registry is not registry
@@ -260,7 +269,9 @@ def test_invalidate_prompt_cache_picks_up_in_place_mutation():
     served stale (documented), invalidate_prompt_cache forces the rebuild."""
     from fairlib.core.prompts import RoleDefinition
 
-    planner = ReActPlanner(llm=None, tool_registry=_registry(1))
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(1)
+    )
     planner._prepare_and_build_messages(HISTORY, "go")
 
     planner.prompt_builder.role_definition = RoleDefinition("Hot-swapped role.")
@@ -285,21 +296,11 @@ def test_valid_json_wrong_shape_raises_typed_error(degenerate):
     """Valid JSON that is not the contract shape must raise
     PlannerParseError, never an untyped AttributeError that escapes the
     agent's retry path."""
-    planner = ReActPlanner(llm=None, tool_registry=_registry(1))
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(1)
+    )
     with pytest.raises(PlannerParseError):
         planner._parse_response(degenerate)
-
-
-def test_direct_parser_call_with_none_raises_typed_error():
-    """The plan preamble guards the plan path; a direct parser call with a
-    non-string must still fail TYPED at the parser boundary."""
-    planners = [
-        ReActPlanner(llm=None, tool_registry=_registry(1)),
-        _key_value(None, _registry(1)),
-    ]
-    for planner in planners:
-        with pytest.raises(PlannerParseError):
-            planner._parse_response(None)
 
 
 # Generation options and the usage a parse failure carries.

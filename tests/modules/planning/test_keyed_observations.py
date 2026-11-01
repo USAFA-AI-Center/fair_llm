@@ -12,6 +12,8 @@ from dataclasses import replace
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
@@ -112,7 +114,11 @@ def test_default_observation_ignores_call_id_on_the_user_shape():
 
 
 def test_a_batch_planner_takes_the_same_block_and_no_id():
-    planner = ReActPlanner(llm=None, tool_registry=_registry(), max_actions_per_turn=16)
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=_registry(),
+        max_actions_per_turn=16,
+    )
     msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
     assert msg.text == observation_text("echo_tool", "42")
     assert msg.role == "user"
@@ -125,7 +131,9 @@ def test_a_batch_planner_takes_the_same_block_and_no_id():
 )
 def test_a_one_action_planner_takes_the_interface_observation(reply_format):
     planner = ReActPlanner(
-        llm=None, tool_registry=_registry(), reply_format=reply_format
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=_registry(),
+        reply_format=reply_format,
     )
     msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
     expected = _MinimalPlanner().format_observation_for_memory(

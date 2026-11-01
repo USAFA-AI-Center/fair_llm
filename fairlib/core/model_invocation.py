@@ -50,7 +50,7 @@ from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.types import ModelDescription
 
 __all__ = [
@@ -200,16 +200,10 @@ def reply_usage(reply: object) -> Optional[Usage]:
 
     The one reader of usage on adapter data: the accounting event, the
     stream consumer and the planner's stored turn all come through here.
-    The reply is adapter data: a subclass whose attribute access raises or
-    answers differently on a second read cannot fail the call or put a
-    non-Usage on the event, the stream result or the stored turn.
     """
-    try:
-        if not exact_isinstance(reply, Message):
-            return None
-        usage = reply.usage
-    except Exception:  # noqa: BLE001 - the reply is adapter data
+    if not exact_isinstance(reply, Message):
         return None
+    usage = reply.usage
     return usage if exact_isinstance(usage, Usage) else None
 
 
@@ -383,7 +377,7 @@ class ModelInvocation:
         identity: Optional[ModelIdentity],
         messages: List[Message],
         budget: Optional["CostBudget"] = None,
-        llm: Optional["AbstractChatModel"] = None,
+        llm: Optional["ChatModel"] = None,
         measured: Optional[Tuple[str, int]] = None,
         started: Optional[float] = None,
     ) -> None:

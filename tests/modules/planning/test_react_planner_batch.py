@@ -23,7 +23,7 @@ from fairlib.modules.planning.react_planner import ReActPlanner
 def _parser(max_actions_per_turn: int = 16) -> ReActPlanner:
     # _parse_response needs no llm and no registered tool, only the count.
     return ReActPlanner(
-        llm=None,
+        llm=ChatModel(ScriptedAdapter([])),
         tool_registry=ToolRegistry(),
         max_actions_per_turn=max_actions_per_turn,
     )

@@ -45,6 +45,7 @@ from tests.evaluation.conftest import (
     scripted_adapter,
     scripted_chat_model,
 )
+from tests.modules.mal.adapter_access import adapter_of
 
 
 def _calculator_agent(llm: ChatModel) -> AbstractAgent:
@@ -243,6 +244,8 @@ models:
   fake-route:
     provider: scripted-fake
     model_name: scripted
+    kwargs:
+      capture_rendered_prompt: true
 """
 
 
@@ -251,11 +254,11 @@ def test_routes_are_built_from_a_settings_document(
 ) -> None:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES)
-    grid = GridRoutes(load_routes(routes))
+    grid = GridRoutes(load_routes(routes), providers={"scripted-fake": fake_provider})
     assert grid.route_names == ("fake-route",)
     first = grid.route("fake-route")
     assert grid.route("fake-route") is first
-    assert fake_provider.built == [first]
+    assert fake_provider.built == [adapter_of(first)]
     with pytest.raises(ConfigurationError, match="missing"):
         grid.route("missing")
 
@@ -265,7 +268,9 @@ def test_the_builder_builds_each_task_with_only_its_tools_rooted(
 ) -> None:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES)
-    llm = GridRoutes(load_routes(routes)).route("fake-route")
+    llm = GridRoutes(
+        load_routes(routes), providers={"scripted-fake": fake_provider}
+    ).route("fake-route")
     root = tmp_path / "root"
     root.mkdir()
     agent = asyncio.run(grid_builder(llm, "json_action")(task_by_id("T09"), root))
@@ -295,7 +300,9 @@ def test_a_tool_that_declares_no_capability_is_granted_by_name(
 ) -> None:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES)
-    llm = GridRoutes(load_routes(routes)).route("fake-route")
+    llm = GridRoutes(
+        load_routes(routes), providers={"scripted-fake": fake_provider}
+    ).route("fake-route")
     root = tmp_path / "root"
     root.mkdir()
     agent = asyncio.run(grid_builder(llm, "json_action")(task_by_id("T09"), root))
@@ -388,22 +395,22 @@ def test_task_delay_paces_between_tasks_only(tmp_path: Path, monkeypatch) -> Non
     assert slept == [1.5]
 
 
-class _SilentScriptedModel(ChatModel):
-    def _emit_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-
-def test_a_model_that_publishes_no_request_event_gets_one_record_per_call(
+def test_a_call_that_fails_before_its_request_event_gets_one_record(
     tmp_path: Path,
 ) -> None:
-    llm = _SilentScriptedModel(
-        scripted_adapter([_call("100 - 3 * 17"), _final("49")]),
-        capture_rendered_prompt=True,
-    )
-    _run(llm, [task_by_id("T01")], tmp_path)
+    """A prepare that refuses ends the call with an invocation and no request."""
+    adapter = scripted_adapter([_final("49")])
+
+    def refuses(request: object, *, stream: bool) -> object:
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.CONTEXT_OVERFLOW, "too long", provider="fake"
+        )
+
+    adapter.prepare = refuses  # type: ignore[method-assign]
+    _run(ChatModel(adapter), [task_by_id("T01")], tmp_path)
     calls = _lines(cell_directory(tmp_path, "scripted") / "calls.jsonl")
-    assert len(calls) == 2
-    assert all(call["request"] is None and call["invocation"] for call in calls)
+    assert len(calls) == 1
+    assert calls[0]["request"] is None and calls[0]["invocation"]
 
 
 def test_a_checker_that_raises_is_a_miss_with_the_error_recorded(
@@ -597,10 +604,12 @@ def test_the_planner_table_is_read_only() -> None:
         PLANNERS["extra"] = object()  # type: ignore[index]
 
 
-def _grid_agent(tmp_path: Path, planner_name: str) -> AbstractAgent:
+def _grid_agent(tmp_path: Path, provider: object, planner_name: str) -> AbstractAgent:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES)
-    llm = GridRoutes(load_routes(routes)).route("fake-route")
+    llm = GridRoutes(load_routes(routes), providers={"scripted-fake": provider}).route(
+        "fake-route"
+    )
     root = tmp_path / "root"
     root.mkdir(exist_ok=True)
     return asyncio.run(grid_builder(llm, planner_name)(task_by_id("T01"), root))
@@ -620,7 +629,7 @@ def test_each_planner_label_builds_its_configuration(
     from fairlib.evaluation.composition import PLANNERS
 
     assert list(PLANNERS) == ["key_value", "json_action", "json_action_batch"]
-    planner = _grid_agent(tmp_path, label).planner
+    planner = _grid_agent(tmp_path, fake_provider, label).planner
     assert type(planner) is ReActPlanner
     assert planner.reply_format is reply_format
     assert planner.max_actions_per_turn == count
@@ -632,7 +641,7 @@ def test_the_batch_label_reads_the_count_when_the_agent_is_built(
     from fairlib.core.config import settings_overlay
 
     with settings_overlay({"tool_dispatch.max_actions_per_turn": 5}):
-        planner = _grid_agent(tmp_path, "json_action_batch").planner
+        planner = _grid_agent(tmp_path, fake_provider, "json_action_batch").planner
     assert planner.max_actions_per_turn == 5
 
 
@@ -641,7 +650,7 @@ def test_a_removed_planner_label_is_refused(
     tmp_path: Path, fake_provider, label
 ) -> None:
     with pytest.raises(ConfigurationError, match=f"Unknown planner '{label}'"):
-        _grid_agent(tmp_path, label)
+        _grid_agent(tmp_path, fake_provider, label)
 
 
 @pytest.mark.parametrize(
@@ -666,7 +675,9 @@ def test_a_routes_document_may_set_the_llm_section(
 ) -> None:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES + "llm:\n  timeout: 45\n")
-    assert GridRoutes(load_routes(routes)).route_names == ("fake-route",)
+    assert GridRoutes(
+        load_routes(routes), providers={"scripted-fake": fake_provider}
+    ).route_names == ("fake-route",)
 
 
 class _LyingError(Exception):

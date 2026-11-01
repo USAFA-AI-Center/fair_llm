@@ -16,7 +16,9 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 import pytest
@@ -37,7 +39,7 @@ from fairlib.evaluation import LoadProfile, LoadReport, run_load
 from fairlib.evaluation import _load_files as files
 from fairlib.evaluation import load as load_module
 from fairlib.evaluation.__main__ import main
-from fairlib.modules.mal import model_manager as manager_module
+from tests.evaluation.conftest import give_the_command_line
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 from tests.modules.mal.test_load_balancer_concurrency import MODEL, _Stub
 from tests.wall_clock import within
@@ -49,8 +51,8 @@ _FINAL = Usage(prompt_tokens=10, completion_tokens=2, done_reason=DoneReason.STO
 class _Fake(FakeAdapter):
     """An adapter for the instrument: replies, or fails as scripted per call.
 
-    outcome maps the call's index to "reply" or a DegradedResponse kind value, or
-    "untyped" (a ValueError). final is the usage a reply finishes with.
+    outcome maps the call's index to "reply" or a DegradedResponse kind value.
+    final is the usage a reply finishes with.
     hold is awaited, and sync_hold called, ahead of the reply, so a test can gate
     calls in flight; the sync one runs on a call's own loop, under the invoke
     entry. ttft_delay is the wait between the stream's first usage and its first
@@ -95,8 +97,6 @@ class _Fake(FakeAdapter):
         if self.hold is not None:
             await self.hold()
         what = self.outcome(index)
-        if what == "untyped":
-            raise ValueError("an untyped failure")
         if what != "reply":
             raise DegradedResponse.for_kind(
                 DegradedResponse.Kind(what), "scripted failure", provider="fake"
@@ -178,16 +178,16 @@ def _write_baseline(path: Path, *reports: LoadReport) -> None:
 
 @pytest.fixture
 def fake_route(monkeypatch, tmp_path):
-    """A routes file whose one route builds the given model through ModelManager."""
+    """A routes file whose one route builds the given adapter, for the command line."""
 
-    def install(model: ChatModel) -> Path:
-        monkeypatch.setitem(
-            manager_module._PROVIDERS, "fake-load", lambda **kwargs: model
-        )
+    def install(adapter: _Fake) -> Path:
+        give_the_command_line(monkeypatch, "fake-load", lambda model_name: adapter)
         routes = tmp_path / "routes.yml"
         routes.write_text(
             "api_keys: {}\n"
             "default_model: fake-route\n"
+            "llm:\n"
+            "  max_retries: 0\n"
             "models:\n"
             "  fake-route:\n"
             "    provider: fake-load\n"
@@ -237,34 +237,91 @@ def test_percentiles_are_nearest_rank():
 
 
 def test_outcomes_are_counted_by_kind():
-    script = ["reply", "server_error", "rate_limit", "untyped"]
-
-    class _LeaksRaw(ChatModel):
-        """Undoes ChatModel's typing of a raw error, so one reaches the instrument."""
-
-        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-            try:
-                return await super().ainvoke(messages, **kwargs)
-            except DegradedResponse as failure:
-                if type(failure.__cause__) is ValueError:
-                    raise failure.__cause__ from None
-                raise
-
+    script = ["reply", "server_error", "rate_limit"]
     report = _run(
-        _LeaksRaw(_Fake(outcome=lambda index: script[index % 4])),
-        concurrency=4,
+        ChatModel(_Fake(outcome=lambda index: script[index % 3])),
+        concurrency=3,
+        calls_per_client=8,
+        min_calls=24,
         entry="ainvoke",
     )
-    assert report.outcomes == {
-        "reply": 8,
-        "server_error": 8,
-        "rate_limit": 8,
-        "untyped:ValueError": 8,
-    }
-    assert report.calls == 32
-    breaches = " | ".join(report.invariant_breaches)
-    assert "8 call(s) ended untyped" in breaches
-    assert "16 typed error(s) at level 4" in breaches
+    assert report.outcomes == {"reply": 8, "server_error": 8, "rate_limit": 8}
+    assert report.calls == 24
+    assert report.replies == 8
+    assert report.typed_errors == 16
+    assert "16 typed error(s) at level 3" in " | ".join(report.invariant_breaches)
+
+
+def test_a_fairlib_error_that_is_no_adapter_error_is_counted_under_its_type():
+    budget = CostBudget(
+        session_usd_ceiling=1e-12,
+        rates=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0),
+    )
+
+    async def under_a_spent_budget() -> LoadReport:
+        with cost_budget_scope(budget):
+            return await run_load(
+                ChatModel(_Fake()), LoadProfile(concurrency=2, min_calls=4)
+            )
+
+    report = within(30, lambda: asyncio.run(under_a_spent_budget()))
+    assert report.outcomes == {"BudgetExceededError": report.calls}
+    assert report.replies == 0
+    assert report.typed_errors == report.calls
+
+
+def test_a_raw_error_out_of_the_model_ends_the_run_and_cancels_its_siblings():
+    ended: List[str] = []
+    entered = threading.Event()
+
+    class _Leaks(ChatModel):
+        """Holds the first client and lets a raw error out of the next.
+
+        ChatModel never lets one out for its adapter's.
+        """
+
+        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            if entered.is_set():
+                raise ValueError("raw")
+            entered.set()
+            try:
+                await asyncio.wait_for(asyncio.Event().wait(), 25)
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+            return Message.assistant("never reached while cancelled")
+
+    async def scenario() -> List[str]:
+        with pytest.raises(ValueError, match="raw"):
+            await run_load(_Leaks(_Fake()), LoadProfile(concurrency=2, entry="ainvoke"))
+        return list(ended)
+
+    assert within(30, lambda: asyncio.run(scenario())) == ["cancelled"]
+
+
+def test_a_raw_error_out_of_a_thread_client_waits_for_its_siblings_to_finish():
+    ended: List[str] = []
+    first_caller = threading.Lock()
+    release = threading.Event()
+
+    class _Leaks(ChatModel):
+        """Holds the first client on an event the next releases before its raw error."""
+
+        def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            if not first_caller.acquire(blocking=False):
+                release.set()
+                raise ValueError("raw")
+            release.wait(25)
+            time.sleep(0.05)
+            ended.append("finished")
+            return Message.assistant("after the release")
+
+    async def scenario() -> List[str]:
+        with pytest.raises(ValueError, match="raw"):
+            await run_load(_Leaks(_Fake()), LoadProfile(concurrency=2, entry="invoke"))
+        return list(ended)
+
+    assert within(30, lambda: asyncio.run(scenario())) == ["finished"]
 
 
 def test_time_to_first_content_skips_a_content_less_first_chunk():
@@ -350,7 +407,7 @@ def test_compare_outside_the_margin_exits_one_naming_the_metric(tmp_path, caplog
 def test_an_invariant_breach_exits_three(tmp_path):
     _write_cells(
         tmp_path / "run",
-        _report(breaches=("1 call(s) ended untyped: untyped:ValueError 1",)),
+        _report(breaches=("120 calls ended with 119 outcome(s)",)),
     )
     _write_baseline(tmp_path / "base.json", _report())
     code = main(
@@ -385,11 +442,13 @@ def test_a_fingerprint_mismatch_exits_two(tmp_path, caplog):
     assert "host" in caplog.text
 
 
-def test_a_forged_declared_floor_exits_two(fake_route, tmp_path):
-    adapter = _Fake()
-    record = adapter.get_model_capabilities()
-    object.__setattr__(record, "guaranteed_concurrent_calls", -3)
-    routes = fake_route(ChatModel(adapter))
+def test_a_forged_capability_record_exits_two(fake_route, tmp_path):
+    class _Forged(_Fake):
+        def get_model_capabilities(self) -> Any:
+            return SimpleNamespace(guaranteed_concurrent_calls=-3)
+
+    adapter = _Forged()
+    routes = fake_route(adapter)
     code = main(
         [
             "load",
@@ -417,7 +476,7 @@ def test_the_report_carries_the_declared_floor():
 
 
 def test_a_run_writes_only_under_out(fake_route, tmp_path):
-    routes = fake_route(ChatModel(_Fake()))
+    routes = fake_route(_Fake())
     before = {path for path in tmp_path.rglob("*")}
     out = tmp_path / "out"
     code = main(
@@ -448,7 +507,7 @@ def test_a_run_writes_only_under_out(fake_route, tmp_path):
 
 
 def test_no_prompt_text_or_secret_reaches_the_files(fake_route, tmp_path):
-    routes = fake_route(ChatModel(_Fake()))
+    routes = fake_route(_Fake())
     out = tmp_path / "out"
     assert (
         main(
@@ -575,8 +634,7 @@ def test_merge_writes_the_report_and_a_median_baseline(tmp_path):
 
 def test_a_cell_option_runs_that_one_cell(fake_route, tmp_path):
     adapter = _Fake()
-    model = ChatModel(adapter)
-    routes = fake_route(model)
+    routes = fake_route(adapter)
     out = tmp_path / "out"
     code = main(
         [
@@ -687,7 +745,7 @@ def test_the_load_cli_does_not_log_a_line_per_http_request(
 
     httpx_logger = logging.getLogger("httpx")
     before = httpx_logger.level
-    routes = fake_route(ChatModel(_Fake(hold=chatty)))
+    routes = fake_route(_Fake(hold=chatty))
     caplog.set_level(logging.INFO)
     code = main(
         [
@@ -845,8 +903,7 @@ def test_an_unreadable_baseline_refuses_a_run_before_any_call(
     spoil, fake_route, tmp_path, caplog
 ):
     adapter = _Fake()
-    model = ChatModel(adapter)
-    routes = fake_route(model)
+    routes = fake_route(adapter)
     baseline = tmp_path / "base.json"
     if spoil == "baseline-not-utf8":
         baseline.write_bytes(b"\xff" * 8)
@@ -887,8 +944,7 @@ def test_a_level_written_in_non_ascii_digits_is_refused_with_exit_two(
     option, fake_route, tmp_path, caplog
 ):
     adapter = _Fake()
-    model = ChatModel(adapter)
-    routes = fake_route(model)
+    routes = fake_route(adapter)
     base = ["load", "run", "--routes-file", str(routes), "--route", "fake-route"]
     code = main(base + option + ["--out", str(tmp_path / "out")])
     assert code == 2
@@ -898,8 +954,7 @@ def test_a_level_written_in_non_ascii_digits_is_refused_with_exit_two(
 
 def test_a_cell_with_no_entry_is_refused_naming_it(fake_route, tmp_path, caplog):
     adapter = _Fake()
-    model = ChatModel(adapter)
-    routes = fake_route(model)
+    routes = fake_route(adapter)
     code = main(
         [
             "load",
@@ -922,8 +977,7 @@ def test_a_cell_with_no_entry_is_refused_naming_it(fake_route, tmp_path, caplog)
 def test_a_run_with_a_baseline_that_measures_no_gated_level_exits_two(
     fake_route, tmp_path, caplog
 ):
-    model = ChatModel(_Fake())
-    routes = fake_route(model)
+    routes = fake_route(_Fake())
     baseline = tmp_path / "base.json"
     _write_baseline(baseline, _report(level=30), _report(level=60))
     code = main(
@@ -963,17 +1017,6 @@ def test_compare_of_a_run_without_a_gated_level_exits_two(tmp_path, caplog):
     assert "gated level 60" in caplog.text
 
 
-def test_a_stream_charged_the_reserve_floor_is_owed_what_it_spent():
-    from tests.core.test_stream_partial_usage import _CountlessPartial
-
-    llm = _CountlessPartial(FakeAdapter())
-    report = _run(llm, concurrency=1, entry="astream", min_calls=1, calls_per_client=1)
-    assert report.outcomes == {"connection": 1}
-    assert report.spent_usd > 0.0
-    assert report.owed_usd == pytest.approx(report.spent_usd, rel=1e-9)
-    assert not [b for b in report.invariant_breaches if "budget" in b]
-
-
 # Every exact invariant fires when it breaks, not only holds when it holds.
 
 
@@ -1005,7 +1048,6 @@ def test_a_run_that_holds_every_invariant_reports_no_breach():
         ({"outcomes": {"reply": 119}}, "120 calls ended with 119 outcome(s)"),
         ({"digests_match": False}, "do not carry each request's digest once"),
         ({"spent": 0.5, "owed": 0.6}, "the budget spent 0.500000000 USD"),
-        ({"outcomes": {"reply": 119, "untyped:ValueError": 1}}, "ended untyped"),
     ],
     ids=[
         "reservation-left",
@@ -1014,7 +1056,6 @@ def test_a_run_that_holds_every_invariant_reports_no_breach():
         "outcome-missing",
         "digest-crossed",
         "spent-differs-from-owed",
-        "untyped-outcome",
     ],
 )
 def test_each_invariant_is_a_breach_when_it_breaks(overrides, fragment):

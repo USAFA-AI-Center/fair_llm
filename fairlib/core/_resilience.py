@@ -14,6 +14,7 @@ import math
 import time
 from contextlib import aclosing
 from typing import (
+    Any,
     AsyncGenerator,
     Awaitable,
     Callable,
@@ -66,14 +67,43 @@ class GuardedCall:
         return None if self._ends is None else self._ends - time.monotonic()
 
 
+def checked_guard(timeout: Any, max_retries: object) -> Optional[float]:
+    """Return the deadline in seconds, or refuse a bad timeout or max_retries.
+
+    Raises:
+        ConfigurationError: When timeout is not a positive finite number of seconds
+            or None, or max_retries is not a non-negative int.
+    """
+    if type(max_retries) is not int or max_retries < 0:
+        raise ConfigurationError(
+            "max_retries must be a non-negative int, "
+            f"got a value of type {type_name(max_retries)}"
+        )
+    if timeout is None:
+        return None
+    try:
+        seconds = float(timeout)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ConfigurationError(
+            "timeout must be a positive finite number of seconds or None, "
+            f"got a value of type {type_name(timeout)}"
+        ) from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ConfigurationError(
+            "timeout must be a positive finite number of seconds or None, "
+            f"got {seconds!r}"
+        )
+    return seconds
+
+
 class Resilience:
     """The wall-clock, availability and resend guard of one model's calls.
 
-    Each ChatModel builds one from its provider tag, timeout, max_retries and an emit
-    callable that delivers breaker events to the model's bound buses. The instance owns
-    timeout validation, the async deadlines, the retry rule, and its own circuit breaker
-    registry, built from the breaker settings. emit is required, so no breaker's changes
-    go unstated.
+    Each ChatModel builds one from its provider tag, the timeout and max_retries that
+    checked_guard passed, and an emit callable that delivers breaker events to the model's
+    bound buses. The instance owns the async deadlines, the retry rule, and its own circuit
+    breaker registry, built from the breaker settings. emit is required, so no breaker's
+    changes go unstated.
     """
 
     def __init__(
@@ -86,35 +116,15 @@ class Resilience:
     ) -> None:
         """
         Raises:
-            ConfigurationError: When emit is not callable, timeout is not a positive
-                finite number of seconds or None, or max_retries is not a non-negative
-                int.
+            ConfigurationError: When emit is not callable.
         """
         if not callable(emit):
             raise ConfigurationError(
                 "Resilience requires emit, the callable that delivers its "
                 f"breaker state changes; got {type_name(emit)}."
             )
-        if type(max_retries) is not int or max_retries < 0:
-            raise ConfigurationError(
-                "max_retries must be a non-negative int, "
-                f"got a value of type {type_name(max_retries)}"
-            )
+        self.timeout = timeout
         self.provider = provider
-        self.timeout: Optional[float] = None
-        if timeout is not None:
-            try:
-                self.timeout = float(timeout)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise ConfigurationError(
-                    "timeout must be a positive finite number of seconds or None, "
-                    f"got a value of type {type_name(timeout)}"
-                ) from exc
-            if not math.isfinite(self.timeout) or self.timeout <= 0:
-                raise ConfigurationError(
-                    "timeout must be a positive finite number of seconds or None, "
-                    f"got {self.timeout!r}"
-                )
         self.max_retries = max_retries
         # The breaker and backoff settings are read when the guard is built.
         self._backoff_seconds = settings.llm.retry_backoff_seconds

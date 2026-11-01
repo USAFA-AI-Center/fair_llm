@@ -4,6 +4,8 @@
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import FairlibError, PlannerParseError
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat
@@ -12,7 +14,9 @@ from fairlib.modules.planning.react_planner import ReActPlanner
 
 def _key_value_planner() -> ReActPlanner:
     return ReActPlanner(
-        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=ToolRegistry(),
+        reply_format=ReplyFormat.KEY_VALUE,
     )
 
 
@@ -32,7 +36,9 @@ def test_parse_json_degenerate_brace_flood_fails_fast():
     so on a regression this test hangs rather than passes. ReActPlanner
     reads the reply with read_json_strict, which this guards.
     """
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     with pytest.raises(PlannerParseError):
         planner._parse_response("{" * 1_000_000)
 
@@ -42,7 +48,9 @@ def test_react_planner_accepts_empty_thought():
     # string is a usable turn, at one action per turn as in a batch.
     from fairlib.core.message import ToolCallBatch
 
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     step = planner._parse_response(
         '{"thought": "", "action": {"tool_name": "calc", "tool_input": {"e": "2+2"}}}'
     )

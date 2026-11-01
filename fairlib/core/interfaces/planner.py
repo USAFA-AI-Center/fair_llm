@@ -11,8 +11,8 @@ from fairlib.core.message import (
 )
 
 if TYPE_CHECKING:
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.event_bus import AgentEventBus
-    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.prompts.models import PromptCapture, PromptContent
     from fairlib.core.tool_registry import ToolRegistry
 
@@ -48,10 +48,15 @@ class AbstractPlanner(abc.ABC):
     reply_format), so a consumer chooses that stream's filter from the
     event; a planner that states none leaves the consumer to print the
     returned answer.
+
+    A class named in an agent document is built as cls(llm, tool_registry),
+    with reply_format= and max_actions_per_turn= only when the document
+    records them, and is refused with ConfigurationError when it cannot take
+    them.
     """
 
     @property
-    def llm(self) -> Optional["AbstractChatModel"]:
+    def llm(self) -> Optional["ChatModel"]:
         """The chat model this planner uses for plan steps, if any.
 
         When present, SimpleAgent requires the same object as its own llm

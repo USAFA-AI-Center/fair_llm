@@ -6,7 +6,9 @@ import time
 
 import pytest
 
-from fairlib.core._resilience import Resilience
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core._resilience import Resilience, checked_guard
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 
@@ -26,8 +28,8 @@ def _per_chunk(guard, fn):
 
 
 def _timeout_of(value):
-    """What the guard holds as its timeout when built with value."""
-    return Resilience(provider="test", timeout=value, emit=_ignore).timeout
+    """The deadline in seconds a ChatModel hands its guard when built with value."""
+    return checked_guard(value, 0)
 
 
 class TestTheTimeoutValue:
@@ -56,11 +58,12 @@ class TestResilienceConstruction:
         assert Resilience(provider="test", emit=_ignore).timeout is None
 
     def test_member_timeout_is_normalized(self):
-        assert Resilience(provider="test", timeout="30", emit=_ignore).timeout == 30.0
+        model = ChatModel(ScriptedAdapter([]), timeout="30")
+        assert model.describe_config().adapter_kwargs["timeout"] == 30.0
 
     def test_invalid_timeout_rejected_at_construction(self):
         with pytest.raises(ConfigurationError):
-            Resilience(provider="test", timeout=0, emit=_ignore)
+            ChatModel(ScriptedAdapter([]), timeout=0)
 
 
 class TestInvokeAsync:

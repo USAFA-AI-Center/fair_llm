@@ -507,24 +507,15 @@ class TestCaptureOnTheInterface:
 
     def test_rendered_text_is_published_once_the_flag_is_set(self):
         model = self._scripted()
-        model._init_capture_rendered_prompt(True)
+        model.capture_rendered_prompt = True
         requests, _ = _bound(model)
         model._emit_request(CONVERSATION, ROLES, "the prompt")
         assert requests[0].rendered == "the prompt"
 
-    @pytest.mark.parametrize("value", ["yes", 1, None, 0.0])
-    def test_the_capture_helper_refuses_a_non_bool(self, value):
-        from fairlib.core.errors import ConfigurationError
-
-        model = self._scripted()
-        with pytest.raises(ConfigurationError, match="ConformingFakeModel"):
-            model._init_capture_rendered_prompt(value)
-        assert model.capture_rendered_prompt is False
-
     def test_the_describe_config_export_names_the_flag_only_when_on(self):
         model = self._scripted()
         assert model._capture_rendered_prompt_kwargs() == {}
-        model._init_capture_rendered_prompt(True)
+        model.capture_rendered_prompt = True
         assert model._capture_rendered_prompt_kwargs() == {
             "capture_rendered_prompt": True
         }

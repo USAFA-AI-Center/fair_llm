@@ -32,6 +32,7 @@ from typing import (
 )
 
 from fairlib.core.budget import CostBudget, cost_budget_scope, require_cost_budget
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.checkpoint import AgentCheckpoint, _agent_checkpoint_from_members
 from fairlib.core.errors import (
     ConfigurationError,
@@ -70,7 +71,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     LifecycleHookRunner,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.security import AbstractSecurityManager
@@ -229,7 +229,7 @@ def _planner_ceiling(planner: AbstractPlanner, ceiling_limit: int) -> Optional[i
     return count
 
 
-def require_shared_llm(planner: AbstractPlanner, llm: AbstractChatModel) -> None:
+def require_shared_llm(planner: AbstractPlanner, llm: ChatModel) -> None:
     """Require the planner's optional model to be the agent's llm object."""
     planner_llm = _planner_member(planner, "llm")
     if planner_llm is not None and planner_llm is not llm:
@@ -263,7 +263,7 @@ class SimpleAgent(AbstractAgent):
 
     def __init__(
         self,
-        llm: AbstractChatModel,
+        llm: ChatModel,
         planner: AbstractPlanner,
         memory: AbstractMemory,
         max_steps: int = 10,
@@ -371,6 +371,8 @@ class SimpleAgent(AbstractAgent):
         """
         from fairlib.core.config import resolve_setting
 
+        # A bare adapter is refused here, with how to wrap it, not at its first call.
+        llm = checked_chat_model(llm, "SimpleAgent")
         if not exact_isinstance(memory, AbstractMemory):
             raise ConfigurationError(
                 f"memory must be an AbstractMemory; got {type_name(memory)}."
@@ -382,7 +384,7 @@ class SimpleAgent(AbstractAgent):
         self.events = (  # pyright: ignore[reportIncompatibleVariableOverride]
             events if events is not None else AgentEventBus()
         )
-        self.llm: AbstractChatModel = llm  # pyright: ignore[reportIncompatibleVariableOverride]
+        self.llm: ChatModel = llm  # pyright: ignore[reportIncompatibleVariableOverride]
         # The planner's count is checked against the operator's limit, so the
         # limit is resolved before the first planner.
         self._max_actions_per_turn_limit = exact_int(
@@ -1820,10 +1822,7 @@ class SimpleAgent(AbstractAgent):
         except DegradedResponse as exc:
             self._emit_degraded_response(exc)
             raise
-        content = response_msg.text
-        # Non-text content is "" here, matching the streaming branch.
-        text = content if isinstance(content, str) else ""
-        return text, reply_usage(response_msg)
+        return response_msg.text, reply_usage(response_msg)
 
     def _checked_observation(self, step_turn: Message, observation: Any) -> Message:
         """Return the planner's observation, stamped, when every model carries its shape.

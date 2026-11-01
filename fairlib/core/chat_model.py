@@ -38,6 +38,7 @@ from fairlib.core._model_gates import (
     check_context_window_usage,
     checked_call_options,
     checked_messages,
+    checked_option_shape,
     checked_persisted_options,
     control_text_pattern,
     enforce_model_capability,
@@ -46,7 +47,7 @@ from fairlib.core._model_gates import (
     options_under_neutral_names,
     refuse_images_without_vision,
 )
-from fairlib.core._resilience import GuardedCall, Resilience
+from fairlib.core._resilience import GuardedCall, Resilience, checked_guard
 from fairlib.core._sync_worker import Worker, abandon, run_sync, wait_for
 from fairlib.core.errors import (
     AdapterError,
@@ -234,6 +235,52 @@ def _chunk(delta: _Delta) -> Optional[Message]:
     return None
 
 
+def checked_construction(
+    owner: str,
+    options: object,
+    capture_rendered_prompt: object,
+    timeout: object,
+    max_retries: object,
+) -> Tuple[Dict[str, Any], Optional[float]]:
+    """Refuse what a ChatModel refuses without reading its adapter.
+
+    Returns the options as a plain dict and the deadline in seconds. owner names what
+    is being built, for the refusal. ChatModel runs this first, and ModelManager runs
+    it before a factory, so a bad row is refused with nothing built.
+
+    Raises:
+        ConfigurationError: When capture_rendered_prompt is not a bool, options is
+            not a mapping or holds a call-only option or a credential, or timeout or
+            max_retries is not what Resilience takes.
+    """
+    if type(capture_rendered_prompt) is not bool:
+        raise ConfigurationError(
+            f"{owner} capture_rendered_prompt must be a bool; "
+            f"got {type_name(capture_rendered_prompt)}."
+        )
+    checked = checked_option_shape(owner, options)
+    return checked, checked_guard(timeout, max_retries)
+
+
+def checked_chat_model(value: object, owner: str) -> "ChatModel":
+    """Return value when it is a ChatModel; a caller that takes a model runs this first.
+
+    Raises:
+        ConfigurationError: When it is not, naming owner and the type got, and saying
+            to wrap an AbstractModelAdapter.
+    """
+    if exact_isinstance(value, ChatModel):
+        return value
+    wrap = (
+        ", an AbstractModelAdapter: wrap it, as ChatModel(adapter)"
+        if exact_isinstance(value, AbstractModelAdapter)
+        else ""
+    )
+    raise ConfigurationError(
+        f"{owner} takes a ChatModel; got {type_name(value)}{wrap}."
+    )
+
+
 class ChatModel(AbstractChatModel):
     """Drives one AbstractModelAdapter, so implementing only its members gives a full model.
 
@@ -333,28 +380,39 @@ class ChatModel(AbstractChatModel):
                 f"ChatModel drives an AbstractModelAdapter; got {type_name(adapter)}."
             )
         self._adapter = adapter
-        self._init_capture_rendered_prompt(capture_rendered_prompt)
+        options, seconds = checked_construction(
+            type_name(adapter), options, capture_rendered_prompt, timeout, max_retries
+        )
+        self.capture_rendered_prompt = capture_rendered_prompt
         self._control_texts: Optional[Tuple[frozenset, Optional[Pattern[str]]]] = None
         self._options = self._gated(
             lambda: plain_data(
                 options_under_neutral_names(
-                    adapter,
-                    checked_persisted_options(
-                        adapter, {} if options is None else options
-                    ),
+                    adapter, checked_persisted_options(adapter, options)
                 )
             )
         )
         self._settle_read = False
         self._guard = Resilience(
             self._provider() or type_name(adapter),
-            timeout,
+            seconds,
             emit=self._emit_event,
             max_retries=max_retries,
         )
 
     def get_model_capabilities(self) -> ModelCapabilities:
-        return self._adapter.get_model_capabilities()
+        """The adapter's record, so a caller reads its fields and checks none of them.
+
+        Raises:
+            ConfigurationError: When it is not a ModelCapabilities.
+        """
+        capabilities = self._adapter.get_model_capabilities()
+        if not exact_isinstance(capabilities, ModelCapabilities):
+            raise ConfigurationError(
+                f"{type_name(self._adapter)}.get_model_capabilities returned a "
+                f"{type_name(capabilities)}, not a ModelCapabilities."
+            )
+        return capabilities
 
     def describe_config(self) -> ModelDescription:
         described = self._adapter.describe_config()

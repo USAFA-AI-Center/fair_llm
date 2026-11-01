@@ -11,7 +11,7 @@ import dataclasses
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType
 from typing import Any, List, Optional, Sequence, Tuple
 
 import httpx
@@ -28,7 +28,6 @@ from fairlib import (
     ModelEvent,
     ModelFinished,
     ModelInvocationEvent,
-    ModelManager,
     ModelRequest,
     ModelRequestEvent,
     PreparedRequest,
@@ -36,7 +35,6 @@ from fairlib import (
 )
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.config_schemas import APIKeys, ModelSettings
 from fairlib.core.errors import (
     CapabilityDeniedError,
     DegradedResponse,
@@ -54,10 +52,9 @@ from fairlib.core.model_invocation import (
     response_schema_digest,
 )
 from fairlib.core.security_context import security_manager_scope
-from fairlib.modules.mal import model_manager as manager_module
 from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from tests.modules.mal.adapter_access import adapter_of, use_client
+from tests.modules.mal.adapter_access import use_client
 
 ENTRIES = ["ainvoke", "astream", "invoke", "stream"]
 ONE_SHOT_ENTRIES = ["ainvoke", "invoke"]
@@ -936,131 +933,6 @@ class TestConstructionOptions:
         model = ChatModel(adapter, options={"stop": ["a"]})
         model.describe_config().adapter_kwargs["options"]["stop"].append("b")
         assert model.describe_config().adapter_kwargs["options"] == {"stop": ["a"]}
-
-
-class TestModelManager:
-    def _manager(self, monkeypatch: Any, factory: Any, **row: Any) -> ModelManager:
-        monkeypatch.setitem(manager_module._PROVIDERS, "scripted", factory)
-        return ModelManager(
-            SimpleNamespace(
-                models={
-                    "row": ModelSettings(provider="scripted", model_name="m", **row)
-                },
-                default_model="row",
-                api_keys=APIKeys(),
-                llm=SimpleNamespace(timeout=None, max_retries=0),
-            )
-        )
-
-    class _TakesNoOptions(_Bare):
-        capabilities = _capabilities(generation_options=frozenset({"temperature"}))
-
-        def __init__(self, model_name: str) -> None:
-            super().__init__()
-            self.model_name = model_name
-
-    def test_a_rows_options_reach_the_chat_model(self, monkeypatch: Any) -> None:
-        manager = self._manager(
-            monkeypatch, self._TakesNoOptions, kwargs={"options": {"temperature": 0.2}}
-        )
-        model = manager.get_model("row")
-        assert isinstance(model, ChatModel)
-        _call("ainvoke", model, HELLO)
-        assert dict(adapter_of(model).requests[0].options) == {"temperature": 0.2}
-
-    def test_a_rows_temperature_slot_reaches_the_chat_model(
-        self, monkeypatch: Any
-    ) -> None:
-        manager = self._manager(monkeypatch, self._TakesNoOptions, temperature=0.4)
-        assert manager.get_model("row")._options == {"temperature": 0.4}
-
-    def test_a_row_option_the_adapter_does_not_carry_is_refused_at_the_build(
-        self, monkeypatch: Any
-    ) -> None:
-        manager = self._manager(
-            monkeypatch, self._TakesNoOptions, kwargs={"options": {"bogus": 1}}
-        )
-        with pytest.raises(ConfigurationError, match="Invalid configuration"):
-            manager.get_model("row")
-
-    def test_stops_do_not_double_for_an_adapter_class_whose_signature_takes_options(
-        self, monkeypatch: Any
-    ) -> None:
-        """A class that adds its own options to the request's sends each stop once."""
-
-        class _AddsItsOwn(self._TakesNoOptions):
-            capabilities = _capabilities(generation_options=frozenset({"stop"}))
-
-            def __init__(self, model_name: str, options: Any = None) -> None:
-                super().__init__(model_name)
-                self.held = options or {}
-
-            def prepare(
-                self, request: ModelRequest, *, stream: bool
-            ) -> PreparedRequest:
-                sent = [*self.held.get("stop", ()), *request.options.get("stop", ())]
-                return PreparedRequest(
-                    {"stop": sent}, tuple(m.role for m in request.messages)
-                )
-
-            async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
-                self.sent = payload["stop"]
-                yield ModelFinished(Message.assistant("done"))
-
-        manager = self._manager(
-            monkeypatch, _AddsItsOwn, kwargs={"options": {"stop": ["END"]}}
-        )
-        model = manager.get_model("row")
-        _call("ainvoke", model, HELLO)
-        assert adapter_of(model).held == {}
-        assert adapter_of(model).sent == ["END"]
-
-    def test_an_adapter_class_that_requires_options_is_refused_unbuilt(
-        self, monkeypatch: Any
-    ) -> None:
-        built: List[str] = []
-
-        class _Requires(self._TakesNoOptions):
-            def __init__(self, model_name: str, options: Any) -> None:
-                built.append(model_name)
-                super().__init__(model_name)
-
-        with pytest.raises(ConfigurationError, match="options"):
-            self._manager(monkeypatch, _Requires).get_model("row")
-        assert built == []
-
-    def test_a_function_factory_that_takes_no_options_reaches_the_chat_model(
-        self, monkeypatch: Any
-    ) -> None:
-        def factory(model_name: str) -> AbstractModelAdapter:
-            return self._TakesNoOptions(model_name)
-
-        manager = self._manager(
-            monkeypatch, factory, kwargs={"options": {"temperature": 0.2}}
-        )
-        assert manager.get_model("row")._options == {"temperature": 0.2}
-
-    def test_a_function_factory_that_takes_options_and_builds_an_adapter_is_refused(
-        self, monkeypatch: Any
-    ) -> None:
-        def named(model_name: str, timeout: Any, options: Any) -> AbstractModelAdapter:
-            return self._TakesNoOptions(model_name)
-
-        def by_kwargs(**kwargs: Any) -> AbstractModelAdapter:
-            return self._TakesNoOptions(kwargs["model_name"])
-
-        for factory in (named, by_kwargs):
-            with pytest.raises(ConfigurationError, match="ChatModel holds"):
-                self._manager(monkeypatch, factory).get_model("row")
-
-    def test_a_function_factory_without_options_that_builds_a_chat_model_is_refused(
-        self, monkeypatch: Any
-    ) -> None:
-        def factory(model_name: str, timeout: Any) -> ChatModel:
-            return ChatModel(self._TakesNoOptions(model_name))
-
-        with pytest.raises(ConfigurationError, match="holds them itself"):
-            self._manager(monkeypatch, factory).get_model("row")
 
 
 class _ReadsFirst(_Bare):

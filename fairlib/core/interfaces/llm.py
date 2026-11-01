@@ -86,10 +86,9 @@ class AbstractChatModel(abc.ABC):
     describe_config and estimate_token_count are present (declared_surface);
     describe_config returns a ModelDescription with a non-empty adapter,
     model_name and provider (describe_config); the class accepts model_name,
-    timeout and options by keyword, the names ModelManager builds it with
-    (construction); get_model_capabilities returns a ModelCapabilities record
-    (capabilities); estimate_token_count is a non-negative int that does not
-    shrink as text grows (token_estimate).
+    timeout and options by keyword (construction); get_model_capabilities
+    returns a ModelCapabilities record (capabilities); estimate_token_count is
+    a non-negative int that does not shrink as text grows (token_estimate).
 
     Replies: ainvoke returns one assistant Message
     (ainvoke_returns_assistant_message), and invoke agrees with it on the
@@ -438,7 +437,11 @@ class AbstractChatModel(abc.ABC):
         """
         from fairlib.core._model_gates import enforce_model_capability
 
-        enforce_model_capability(self, self._bound_buses, self._emit_event)
+        enforce_model_capability(
+            self,  # pyright: ignore[reportArgumentType]
+            self._bound_buses,
+            self._emit_event,
+        )
 
     def _refuse_images_without_vision(self, messages: List[Message]) -> None:
         """Raise ConfigurationError when a message carries media this model cannot deliver.
@@ -531,9 +534,13 @@ class AbstractChatModel(abc.ABC):
 
         A refusal is a ConfigurationError.
         """
-        from fairlib.core._model_gates import checked_persisted_options
+        from fairlib.core._model_gates import (
+            checked_option_shape,
+            checked_persisted_options,
+        )
 
-        return checked_persisted_options(self, kwargs)
+        options = checked_option_shape(type_name(self), kwargs)
+        return checked_persisted_options(self, options)
 
     def _checked_option_names(self, options: Dict[str, Any]) -> Dict[str, Any]:
         """Return options whose names the model carries, or refuse them with ConfigurationError."""
@@ -563,27 +570,13 @@ class AbstractChatModel(abc.ABC):
     is exactly True: the text carries tool output and user data to every
     subscriber and into any trace export. ChatModel, or an implementation of
     this class that can render its prompt, takes the flag as a constructor
-    argument (settings models.<alias>.kwargs.capture_rendered_prompt), sets it
-    through _init_capture_rendered_prompt, and reports it in describe_config
+    argument (settings models.<alias>.kwargs.capture_rendered_prompt), refuses a
+    value that is not a bool with ConfigurationError, and reports it in describe_config
     through _capture_rendered_prompt_kwargs; that argument is the one opt-in. On a
     model shared by concurrently running agents, the rendered prompt of
     every call reaches every bound bus, so each agent's subscribers read the
     others' prompts too.
     """
-
-    def _init_capture_rendered_prompt(self, value: object) -> None:
-        """Set capture_rendered_prompt from the adapter's constructor argument.
-
-        Raises:
-            ConfigurationError: When value is not a bool; the message names
-                the adapter class.
-        """
-        if type(value) is not bool:
-            raise ConfigurationError(
-                f"{type(self).__name__} capture_rendered_prompt must be a bool; "
-                f"got {type_name(value)}."
-            )
-        self.capture_rendered_prompt = value
 
     def _capture_rendered_prompt_kwargs(self) -> Dict[str, Any]:
         """The describe_config adapter_kwargs entry for the capture flag.
@@ -676,7 +669,7 @@ class AbstractChatModel(abc.ABC):
             identity=self._invocation_identity,
             messages=messages,
             budget=current_cost_budget(),
-            llm=self,
+            llm=self,  # pyright: ignore[reportArgumentType]
             measured=measured,
         )
 

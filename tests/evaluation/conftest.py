@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import signal
 from typing import (
@@ -93,22 +94,26 @@ def scripted_chat_model(replies: List[object], **script: Any) -> ChatModel:
     return ChatModel(scripted_adapter(replies, **script), capture_rendered_prompt=True)
 
 
+def _declaring_scripted_adapter(
+    replies: List[object], *, refusal: Optional[str] = None
+) -> FakeAdapter:
+    """A scripted route that declares response_schema and carries any schema."""
+    return FakeAdapter(
+        [str(reply) for reply in replies],
+        capabilities=fake_capabilities(
+            streaming=False,
+            generation_options=frozenset(GENERATION_OPTION_NAMES) | {"response_schema"},
+        ),
+        description=ModelDescription("scripted", "scripted", "fake", {}),
+        refusal=refusal,
+    )
+
+
 def _declaring_scripted_model(
     replies: List[object], *, refusal: Optional[str] = None
 ) -> ChatModel:
-    """A scripted route that declares response_schema and carries any schema."""
-    return ChatModel(
-        FakeAdapter(
-            [str(reply) for reply in replies],
-            capabilities=fake_capabilities(
-                streaming=False,
-                generation_options=frozenset(GENERATION_OPTION_NAMES)
-                | {"response_schema"},
-            ),
-            description=ModelDescription("scripted", "scripted", "fake", {}),
-            refusal=refusal,
-        )
-    )
+    """A ChatModel over _declaring_scripted_adapter."""
+    return ChatModel(_declaring_scripted_adapter(replies, refusal=refusal))
 
 
 class ScriptedProvider:
@@ -116,22 +121,40 @@ class ScriptedProvider:
 
     def __init__(self) -> None:
         self.script: List[object] = [_final("49")]
-        self.model_class: Callable[[List[object]], ChatModel] = scripted_chat_model
-        self.built: List[ChatModel] = []
+        self.adapter_class: Callable[[List[object]], FakeAdapter] = scripted_adapter
+        self.built: List[FakeAdapter] = []
 
-    def __call__(
-        self, model_name: str, options: Any = None, timeout: Any = None
-    ) -> ChatModel:
-        model = self.model_class(list(self.script))
-        self.built.append(model)
-        return model
+    def __call__(self, model_name: str) -> FakeAdapter:
+        adapter = self.adapter_class(list(self.script))
+        self.built.append(adapter)
+        return adapter
 
 
 @pytest.fixture
-def fake_provider(monkeypatch: pytest.MonkeyPatch) -> ScriptedProvider:
-    """Registers the provider "scripted-fake" with ModelManager for one test."""
-    from fairlib.modules.mal import model_manager
+def fake_provider() -> ScriptedProvider:
+    """The provider "scripted-fake", to hand to GridRoutes as providers."""
+    return ScriptedProvider()
 
-    provider = ScriptedProvider()
-    monkeypatch.setitem(model_manager._PROVIDERS, "scripted-fake", provider)
-    return provider
+
+def give_the_command_line(
+    monkeypatch: pytest.MonkeyPatch, name: str, factory: Callable[..., Any]
+) -> None:
+    """Hands a provider to the GridRoutes the command line builds.
+
+    A command line cannot name a class, so a test of one puts it there.
+    """
+    from fairlib.evaluation import __main__ as cli
+    from fairlib.evaluation.composition import GridRoutes
+
+    monkeypatch.setattr(
+        cli, "GridRoutes", functools.partial(GridRoutes, providers={name: factory})
+    )
+
+
+@pytest.fixture
+def cli_provider(
+    monkeypatch: pytest.MonkeyPatch, fake_provider: ScriptedProvider
+) -> ScriptedProvider:
+    """The scripted provider, in the GridRoutes the command line builds."""
+    give_the_command_line(monkeypatch, "scripted-fake", fake_provider)
+    return fake_provider

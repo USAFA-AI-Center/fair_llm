@@ -9,8 +9,9 @@ import pytest
 from pydantic import BaseModel
 
 from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.agent_config import AgentConfigDocument, AgentSpec
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -3203,3 +3204,139 @@ def test_an_edited_rendered_section_is_not_what_load_uses(tmp_path, loader):
     assert "fake_tool" not in after
     if loader == "load_agent":
         assert after == before
+
+
+class _PlannerThatRaises:
+    """A planner whose constructor takes what load passes and then fails."""
+
+    failure: Exception = ValueError("the constructor's own failure")
+
+    def __init__(self, llm, tool_registry):
+        raise type(self).failure
+
+
+class _PlannerTakingNeither:
+    built = 0
+
+    def __init__(self):
+        type(self).built += 1
+
+
+def _load_planner(cls):
+    factory = AgentFactory(
+        ChatModel(ScriptedAdapter([])), planner_classes={"Named": cls}
+    )
+    return factory.from_document(
+        AgentConfigDocument(agent=AgentSpec(planner_type="Named"))
+    )
+
+
+class TestAPlannerClassAtLoad:
+    def test_one_that_cannot_take_the_arguments_is_refused_unbuilt(self):
+        _PlannerTakingNeither.built = 0
+        with pytest.raises(ConfigurationError) as caught:
+            _load_planner(_PlannerTakingNeither)
+        text = str(caught.value)
+        assert "'Named'" in text
+        assert "cls(llm, tool_registry)" in text
+        assert _PlannerTakingNeither.built == 0
+
+    @pytest.mark.parametrize(
+        "failure", [ValueError("its own"), TypeError("its own"), KeyError("its own")]
+    )
+    def test_a_raw_failure_inside_one_that_binds_is_typed(self, failure, monkeypatch):
+        monkeypatch.setattr(_PlannerThatRaises, "failure", failure)
+        with pytest.raises(ConfigurationError) as caught:
+            _load_planner(_PlannerThatRaises)
+        text = str(caught.value)
+        assert "'Named'" in text
+        assert type(failure).__name__ in text
+        assert "its own" in text
+        assert "cls(llm, tool_registry)" not in text
+        assert caught.value.__cause__ is failure
+
+    @pytest.mark.parametrize(
+        "failure",
+        [PlannerParseError("kept"), ImportError("pip install the-extra")],
+    )
+    def test_a_fairlib_or_import_error_inside_one_keeps_its_type(
+        self, failure, monkeypatch
+    ):
+        monkeypatch.setattr(_PlannerThatRaises, "failure", failure)
+        with pytest.raises(type(failure)) as caught:
+            _load_planner(_PlannerThatRaises)
+        assert caught.value is failure
+
+    def test_a_fairlib_error_inside_one_gains_a_note_naming_it(self, monkeypatch):
+        failure = PlannerParseError("kept")
+        monkeypatch.setattr(_PlannerThatRaises, "failure", failure)
+        with pytest.raises(PlannerParseError) as caught:
+            _load_planner(_PlannerThatRaises)
+        assert any("'Named'" in note for note in caught.value.__notes__)
+
+    def test_a_callable_with_no_readable_signature_is_refused(self):
+        with pytest.raises(ConfigurationError, match="'Named'.*signature"):
+            _load_planner(dict)
+
+    def test_a_value_that_is_not_callable_is_refused(self):
+        with pytest.raises(ConfigurationError, match="'Named'.*signature"):
+            _load_planner(7)
+
+
+def _naming_tools(*names):
+    return AgentConfigDocument(agent=AgentSpec(tools=list(names)))
+
+
+class TestAToolClassAtLoad:
+    def test_one_that_cannot_build_with_no_arguments_is_refused_unbuilt(self):
+        built = []
+
+        class Needs:
+            def __init__(self, required):
+                built.append(required)
+
+        factory = AgentFactory(
+            ChatModel(ScriptedAdapter([])), tool_classes={"Needs": Needs}
+        )
+        with pytest.raises(ConfigurationError) as caught:
+            factory.from_document(_naming_tools("Needs"))
+        text = str(caught.value)
+        assert "'Needs'" in text
+        assert "cls()" in text
+        assert built == []
+
+    @pytest.mark.parametrize("failure", [ValueError("its own"), TypeError("its own")])
+    def test_a_raw_failure_inside_one_that_binds_is_typed(self, failure):
+        class Fails:
+            def __init__(self):
+                raise failure
+
+        factory = AgentFactory(
+            ChatModel(ScriptedAdapter([])), tool_classes={"Fails": Fails}
+        )
+        with pytest.raises(ConfigurationError) as caught:
+            factory.from_document(_naming_tools("Fails"))
+        text = str(caught.value)
+        assert "'Fails'" in text
+        assert type(failure).__name__ in text
+        assert "its own" in text
+        assert "cls()" not in text
+
+    def test_a_fairlib_or_import_error_inside_one_keeps_its_type(self):
+        failure = ImportError("pip install the-extra")
+
+        class Fails:
+            def __init__(self):
+                raise failure
+
+        factory = AgentFactory(
+            ChatModel(ScriptedAdapter([])), tool_classes={"Fails": Fails}
+        )
+        with pytest.raises(ImportError) as caught:
+            factory.from_document(_naming_tools("Fails"))
+        assert caught.value is failure
+
+    def test_a_callable_with_no_readable_signature_is_refused(self):
+        factory = AgentFactory(ChatModel(ScriptedAdapter([])), tool_classes={"D": dict})
+        with pytest.raises(ConfigurationError, match="'D'.*signature"):
+            factory.from_document(_naming_tools("D"))

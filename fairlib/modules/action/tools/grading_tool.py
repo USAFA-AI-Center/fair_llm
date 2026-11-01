@@ -18,12 +18,12 @@ from typing import Annotated, Any, List, Optional, Sequence, Tuple
 from pydantic import AfterValidator, BaseModel, Field, ValidationError
 
 from fairlib import AbstractTool, FinalGrade
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import (
     FairlibError,
     PlannerParseError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.json_utils import read_leading_json
 from fairlib.core.limits import (
     exact_int,
@@ -102,7 +102,7 @@ class GradeCodeInput(BaseModel):
 
 def _wire_grading_network_egress(
     tool: AbstractTool,
-    llm: AbstractChatModel,
+    llm: ChatModel,
     *,
     network_egress: Optional[Sequence[Tuple[str, int]]] = None,
 ) -> None:
@@ -149,7 +149,7 @@ def _correction_request(reason: str) -> str:
 
 
 async def _generate_grade(
-    tool: AbstractTool, llm: AbstractChatModel, system_prompt: str, request: str
+    tool: AbstractTool, llm: ChatModel, system_prompt: str, request: str
 ) -> GradeResult:
     """Ask the model for a FinalGrade, returning each refusal to it to correct.
 
@@ -232,7 +232,7 @@ class _RubricGradingTool(RootedContentTool):
 
     def __init__(
         self,
-        llm: AbstractChatModel,
+        llm: ChatModel,
         root: "str | Path | None",
         *,
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
@@ -240,16 +240,17 @@ class _RubricGradingTool(RootedContentTool):
         """Grade with llm from the files of root, the case folder.
 
         Raises:
-            ConfigurationError: root is missing or not a directory.
+            ConfigurationError: llm is not a ChatModel, or root is missing or not a
+                directory.
         """
         from fairlib.core.config import resolve_setting
 
+        self.llm = checked_chat_model(llm, type_name(self))
         super().__init__(root)
         cap = resolve_setting(None, "limits", "files", "max_read_bytes")
         self._max_read_bytes = exact_int(
             0 if cap is None else cap, f"{type_name(self)} max_read_bytes"
         )
-        self.llm = llm
         _wire_grading_network_egress(self, llm, network_egress=network_egress)
 
     def _read_texts(self, *candidates: str) -> List[str]:

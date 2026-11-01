@@ -8,7 +8,7 @@ charge.
 """
 
 import asyncio
-from typing import Any, AsyncIterator, List, Optional
+from typing import AsyncIterator, List, Optional
 
 import pytest
 
@@ -65,21 +65,6 @@ def _scripted(
         yield ModelFinished(Message.assistant(""), final)
 
     return ChatModel(FakeAdapter(events), timeout=timeout)
-
-
-_COUNTLESS = Usage(model="fake")
-
-
-class _CountlessPartial(ChatModel):
-    """Streams a usage with no token count, then fails.
-
-    No adapter can give this, since a UsageDelta holds a token count.
-    """
-
-    async def astream(self, messages: Any, **kwargs: Any) -> Any:
-        yield Message.assistant("par")
-        yield Message.assistant("", usage=_COUNTLESS)
-        raise _broken()
 
 
 def _budget() -> CostBudget:
@@ -155,21 +140,6 @@ def test_a_completed_stream_is_charged_its_final_usage_not_a_partial():
     assert budget.reserved_usd == 0.0
     assert [(e.finish_reason, e.usage) for e in ends] == [
         (StreamFinishReason.COMPLETED, _FINAL)
-    ]
-
-
-def test_a_partial_with_no_token_count_settles_at_the_reserve_floor():
-    llm = _CountlessPartial(FakeAdapter())
-    estimate = _budget().estimate_call_usd(llm, _MESSAGES)
-    budget, ends, outcome = _consume(llm)
-    assert type(outcome) is DegradedResponse
-    assert estimate > 0.0
-    assert budget.session_spent_usd == pytest.approx(estimate)
-    assert budget.reserved_usd == 0.0
-    # The end event carries the usage the floor was charged on, so it reads
-    # as charged; None is left to a stream released uncharged.
-    assert [(e.finish_reason, e.usage) for e in ends] == [
-        (StreamFinishReason.DEGRADED, _COUNTLESS)
     ]
 
 

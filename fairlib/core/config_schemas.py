@@ -50,7 +50,10 @@ class ModelSettings(BaseModel):
     """One named model entry in the models map."""
 
     provider: str
-    """The provider name, such as openai, anthropic, gemini, or ollama."""
+    """The provider name, such as openai, anthropic, gemini, or ollama.
+
+    Or one given in ModelManager's providers.
+    """
 
     model_name: str
     """The provider's model identifier."""
@@ -62,7 +65,10 @@ class ModelSettings(BaseModel):
     """Maximum tokens to generate. None means the adapter default applies."""
 
     kwargs: Dict[str, Any] = Field(default_factory=dict)
-    """Additional keyword arguments passed to the selected MAL adapter."""
+    """Keyword arguments for the adapter.
+
+    Except options, timeout and max_retries, which its ChatModel holds.
+    """
 
 
 class GrantsSettings(BaseModel):

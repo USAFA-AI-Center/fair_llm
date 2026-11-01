@@ -111,8 +111,6 @@ llm.py::AbstractChatModel._emit_request::private-name
 llm.py::AbstractChatModel._emit_request::working-body
 llm.py::AbstractChatModel._enforce_model_capability::private-name
 llm.py::AbstractChatModel._enforce_model_capability::working-body
-llm.py::AbstractChatModel._init_capture_rendered_prompt::private-name
-llm.py::AbstractChatModel._init_capture_rendered_prompt::working-body
 llm.py::AbstractChatModel._invocation::method-docstring
 llm.py::AbstractChatModel._invocation::private-name
 llm.py::AbstractChatModel._invocation::working-body

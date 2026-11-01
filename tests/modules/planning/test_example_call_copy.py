@@ -10,6 +10,8 @@ from typing import List
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import ToolCallBatch
 from fairlib.core.prompts import render_schema_example, render_schema_hint
@@ -48,7 +50,7 @@ _SCHEMAS = [
 
 def _kv_planner() -> ReActPlanner:
     return ReActPlanner(
-        llm=None,
+        llm=ChatModel(ScriptedAdapter([])),
         tool_registry=ToolRegistry(),
         reply_format=ReplyFormat.KEY_VALUE,
         stream=False,
@@ -56,7 +58,9 @@ def _kv_planner() -> ReActPlanner:
 
 
 def _json_planner() -> ReActPlanner:
-    return ReActPlanner(llm=None, tool_registry=ToolRegistry(), stream=False)
+    return ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry(), stream=False
+    )
 
 
 def _kv_call_lines(name: str, schema: type) -> str:

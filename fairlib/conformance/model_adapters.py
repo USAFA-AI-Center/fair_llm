@@ -764,7 +764,7 @@ async def _construction_keywords(
 ) -> ConformanceFinding:
     """A class takes what ModelManager loads it by, or the manager refuses it, typed.
 
-    A signature no one can read is neither: the manager would fail raw on it.
+    A signature no one can read fails: nobody can tell what the class takes.
     """
     check = "construction_keywords"
 

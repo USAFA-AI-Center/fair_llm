@@ -27,13 +27,13 @@ messages even when over-pinning would defeat compression.
 """
 
 from dataclasses import replace
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import AdapterError, CapabilityDeniedError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.generation_options import checked_generation_options
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
 from fairlib.core.limits import (
     exact_int,
@@ -89,16 +89,15 @@ def _summary_defect(reply: Optional[Message]) -> Optional[SummarizationReason]:
     """Why a summarizer reply cannot replace the turns it summarizes, or None when it can.
 
     A reply whose usage reports done_reason LENGTH was cut off by its output
-    budget (SUMMARY_TRUNCATED); one whose content holds no text, or is not
-    text, is SUMMARY_EMPTY. A reply with no usage is judged by its content.
+    budget (SUMMARY_TRUNCATED); one whose content holds no text is SUMMARY_EMPTY. A
+    reply with no usage is judged by its content.
     """
     if reply is None:
         return None
     usage = reply.usage
     if usage is not None and usage.done_reason is DoneReason.LENGTH:
         return SummarizationReason.SUMMARY_TRUNCATED
-    content = reply.text
-    if not exact_isinstance(content, str) or not exact_str(content).strip():
+    if not exact_str(reply.text).strip():
         return SummarizationReason.SUMMARY_EMPTY
     return None
 
@@ -223,7 +222,7 @@ class SummarizingMemory(AbstractMemory):
 
     def __init__(
         self,
-        llm: AbstractChatModel,
+        llm: ChatModel,
         max_history_length: int = 10,
         messages_to_keep_at_end: int = 4,
         *,
@@ -272,11 +271,10 @@ class SummarizingMemory(AbstractMemory):
                 summarizer's calls through the model).
 
         Raises:
-            ConfigurationError: When generation_options names an option
-                outside the provider-neutral vocabulary.
+            ConfigurationError: When llm is not a ChatModel, or generation_options
+                names an option outside the provider-neutral vocabulary.
         """
-        # The LLM is a dependency, as it's required to perform the summarization.
-        self.llm = llm
+        self.llm = checked_chat_model(llm, "SummarizingMemory")
         self.generation_options: Dict[str, Any] = checked_generation_options(
             generation_options
         )
@@ -381,36 +379,31 @@ class SummarizingMemory(AbstractMemory):
         A raising estimator must not escape aget_history and break the agent
         loop; fall back to the heuristic instead.
         """
-        estimate: Optional[Callable[[str], int]] = getattr(
-            self.llm, "estimate_token_count", None
-        )
-        if callable(estimate):
-            try:
-                estimated = int(estimate(text))
-            except Exception as exc:
+        try:
+            estimated = int(self.llm.estimate_token_count(text))
+        except Exception as exc:
+            _logger.warning(
+                "estimate_token_count failed (%s); using len//4 fallback.",
+                exception_text(exc),
+            )
+            self._plugin_degraded_pending.add("estimate_token_count")
+            return len(text) // 4
+        if estimated < 0:
+            _logger.warning(
+                "estimate_token_count returned %s; using len//4 fallback.",
+                estimated,
+            )
+            return len(text) // 4
+        # Zero is valid for very short text under len//4-style estimators.
+        if estimated == 0 and len(text) > 12:
+            if not self._zero_estimate_warned:
                 _logger.warning(
-                    "estimate_token_count failed (%s); using len//4 fallback.",
-                    exception_text(exc),
+                    "estimate_token_count returned 0 for long text; "
+                    "using len//4 fallback.",
                 )
-                self._plugin_degraded_pending.add("estimate_token_count")
-                return len(text) // 4
-            if estimated < 0:
-                _logger.warning(
-                    "estimate_token_count returned %s; using len//4 fallback.",
-                    estimated,
-                )
-                return len(text) // 4
-            # Zero is valid for very short text under len//4-style estimators.
-            if estimated == 0 and len(text) > 12:
-                if not self._zero_estimate_warned:
-                    _logger.warning(
-                        "estimate_token_count returned 0 for long text; "
-                        "using len//4 fallback.",
-                    )
-                    self._zero_estimate_warned = True
-                return max(1, len(text) // 4)
-            return estimated
-        return len(text) // 4
+                self._zero_estimate_warned = True
+            return max(1, len(text) // 4)
+        return estimated
 
     def _emit_plugin_degraded_event(self, plugin: str) -> None:
         """Emit a typed event when a plugin boundary degrades via fallback."""

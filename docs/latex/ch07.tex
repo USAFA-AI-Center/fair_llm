@@ -264,13 +264,13 @@ plan-generation prompt and return a validated ExecutionPlan object.
 \begin{lstlisting}[language=Python]
 # In a new file like modules/planning/plan_and_execute_planner.py
 from core.interfaces.planner import AbstractPlanner
-from core.interfaces.llm import AbstractChatModel
+from core.chat_model import ChatModel
 from core.message import Message
 from core.types import ExecutionPlan  # Assuming we defined this
 import json
 
 class PlanGenerator(AbstractPlanner):
-    def __init__(self, llm: AbstractChatModel, prompt_template: str):
+    def __init__(self, llm: ChatModel, prompt_template: str):
         self.llm = llm
         self.prompt_template = prompt_template
 

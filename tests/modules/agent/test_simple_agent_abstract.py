@@ -865,21 +865,15 @@ class TestTheObservationIsCheckedAtCommit:
         assert [m.role for m in history] == ["user", "assistant", "tool", "assistant"]
 
 
-def test_a_tool_observation_check_names_a_model_whose_type_name_raises():
+def test_a_role_tool_observation_names_a_model_that_does_not_declare_them():
     from types import SimpleNamespace
 
     from fairlib.core.errors import ConfigurationError
 
-    class _NamelessMeta(type):
-        @property
-        def __name__(cls):
-            raise RuntimeError("hostile name")
-
-    class _NamelessModel(metaclass=_NamelessMeta):
-        def get_model_capabilities(self):
-            return fake_capabilities(streaming=False)
-
-    fake = SimpleNamespace(planner=object(), llm=_NamelessModel())
+    fake = SimpleNamespace(
+        planner=object(),
+        llm=ChatModel(FakeAdapter(capabilities=fake_capabilities(tool_results=False))),
+    )
     observation = Message.tool_result("c1", "x")
     step = Message.assistant("")
     with pytest.raises(ConfigurationError, match="does not declare tool_results"):

@@ -379,7 +379,7 @@ class TestTheRecorderRunsAnAgent:
         agent.events = AgentEventBus()
         agent.llm = model  # type: ignore[assignment]  # the wrong type is the point
         recorder = TraceRecorder(agent.events)
-        with pytest.raises(ConfigurationError, match="AbstractChatModel"):
+        with pytest.raises(ConfigurationError, match="takes a ChatModel"):
             await recorder.arun(agent, "go")
         assert agent.ran is False
         assert recorder.trace is None

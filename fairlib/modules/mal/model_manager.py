@@ -1,46 +1,43 @@
 # <NOT_REVIEWED>
-"""Settings-driven registry and factory for MAL model adapters.
+"""Settings-driven registry that builds a ChatModel for each configured alias.
 
 ModelManager is the registry: application code asks for a configured alias
-and receives a ready chat adapter, without importing provider modules or
+and receives a ready ChatModel, without importing provider modules or
 knowing how each adapter is constructed.
 
 Configuration lives in AppSettings.models (and related api_keys / llm fields).
 Each alias maps to a ModelSettings row with a provider name, model name, and
-optional kwargs. Providers are registered lazily in _PROVIDERS as
-(module, class) pairs so unused adapter stacks are not imported at process
-start.
+optional kwargs. A provider name is one the manager was given in providers, else
+a shipped one, whose adapter stack is imported only when a row names it.
 
-Adapters are built on first get_model for an alias. A built
-AbstractModelAdapter is wrapped in a ChatModel, the result is checked to
-implement AbstractChatModel, then cached. The map lock and the cache belong to this
-manager instance; share one manager to share adapters. Each alias also has
-its own lock so concurrent first lookups for different aliases do not
-serialize, while a double-checked pattern prevents duplicate construction for
-the same alias. A ConfigurationError raised while deriving
-kwargs, binding the constructor signature, or constructing the adapter is
-re-raised with the alias name attached; other exception types from the
-adapter constructor pass through unchanged.
+The ChatModel is built on first get_model for an alias, then cached. The map lock
+and the cache belong to this manager instance; share one manager to share models.
+Each alias also has its own lock so concurrent first lookups for different aliases
+do not serialize, while a double-checked pattern prevents duplicate construction for
+the same alias. A ConfigurationError raised while reading the row, binding the
+factory's signature, running the factory or building the ChatModel names the alias in
+its message. A raw exception from a factory becomes one. Any other FairlibError, a
+subclass of ConfigurationError included, keeps its type and gains one note naming the
+alias and the provider, and an ImportError passes, since a missing extra must say what
+to install.
 """
 
 from collections.abc import Mapping
 from importlib import import_module
-from inspect import signature
+from inspect import Signature
 from threading import Lock
-from typing import Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
-from fairlib.core.chat_model import ChatModel
+from fairlib.core.chat_model import ChatModel, checked_construction
 from fairlib.core.config import settings
 from fairlib.core.config_schemas import AppSettings, ModelSettings
+from fairlib.core.construction import checked_binding, constructed, named_signature
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.generation_options import canonical_option_names
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
 
-AdapterFactory = Callable[..., object]
-LazyFactory = Tuple[str, str]
-
-_PROVIDERS: Dict[str, Union[AdapterFactory, LazyFactory]] = {
+_PROVIDERS: Dict[str, Tuple[str, str]] = {
     "openai": ("fairlib.modules.mal.openai_adapter", "OpenAIAdapter"),
     "anthropic": ("fairlib.modules.mal.anthropic_adapter", "AnthropicAdapter"),
     "gemini": ("fairlib.modules.mal.gemini_adapter", "GeminiAdapter"),
@@ -62,19 +59,57 @@ _CAPTURE_KEY = "capture_rendered_prompt"
 _OPTIONS_KEY = "options"
 _TIMEOUT_KEY = "timeout"
 _RETRIES_KEY = "max_retries"
+_FACTORY_RULE = (
+    "a provider's factory is called with the row's model_name and kwargs by keyword, "
+    "and a ChatModel holds options, timeout and max_retries, so they never reach it"
+)
 
 
-def _takes(factory: AdapterFactory, key: str) -> bool:
-    """Whether a factory's own signature takes a row's key."""
+def _checked_providers(
+    providers: object,
+) -> Dict[str, Callable[..., AbstractModelAdapter]]:
+    """Return providers under lowercased names, or refuse a bad entry, naming it."""
+    if providers is None:
+        return {}
+    if not exact_isinstance(providers, Mapping):
+        raise ConfigurationError(
+            f"ModelManager providers must be a mapping; got {type_name(providers)}."
+        )
+    checked: Dict[str, Callable[..., AbstractModelAdapter]] = {}
+    entries = canonical_option_names(providers, "ModelManager providers")
+    for name, factory in entries.items():
+        if not name:
+            raise ConfigurationError(
+                f"ModelManager providers give the empty name {name!r} to a "
+                f"{type_name(factory)}."
+            )
+        if not callable(factory):
+            raise ConfigurationError(
+                f"ModelManager providers entry {name!r} must be an "
+                "AbstractModelAdapter class or a function building one; "
+                f"got {type_name(factory)}."
+            )
+        lowered = name.lower()
+        if lowered in checked:
+            raise ConfigurationError(
+                f"ModelManager providers name {lowered!r} twice; names are compared "
+                "lowercased."
+            )
+        checked[lowered] = cast(Callable[..., AbstractModelAdapter], factory)
+    return checked
+
+
+def _takes(accepted: Signature, key: str) -> bool:
+    """Whether a factory's signature takes a row's key."""
     try:
-        signature(factory).bind_partial(**{key: True})
+        accepted.bind_partial(**{key: True})
     except TypeError:
         return False
     return True
 
 
 class ModelManager:
-    """Resolve configured model aliases into cached MAL adapters.
+    """Resolve configured model aliases into cached ChatModels.
 
     Typical use:
 
@@ -82,22 +117,43 @@ class ModelManager:
         for alias in manager.list_models():
             ...
         chat = manager.get_model()                    # settings.default_model
-        chat = manager.get_model("my_alias")           # AbstractChatModel
+        chat = manager.get_model("my_alias")          # a ChatModel
 
-    The manager does not talk to providers itself. Every adapter constructor
-    takes the same shape: model_name, optional timeout, optional options
-    under the neutral generation names in fairlib.core.generation_options,
-    plus api_key when the settings row's provider has one set. An
-    AbstractModelAdapter takes no options, timeout or max_retries, which its
-    ChatModel holds. Adapters own their own spellings and refusals. The manager
-    binds those kwargs against the constructor so typos fail before construction,
-    then calls the factory. Successful instances stay in _models for the life of the
-    manager; later get_model calls return the same object.
+    A custom adapter is named in a row through providers, a map from a provider name
+    to an AbstractModelAdapter class or a function building one:
+
+        manager = ModelManager(providers={"mine": MyAdapter})
+        chat = manager.get_model("alias")             # the row says provider: mine
+
+    A name is compared lowercased, and a name given wins over a shipped one.
+
+    The manager does not talk to providers itself. A factory is called with the row's
+    model_name and kwargs by keyword, plus api_key when the settings row's provider
+    has one set, and what it builds must be an AbstractModelAdapter. The manager binds
+    those kwargs against its signature so typos fail before construction. options,
+    timeout and max_retries go to the ChatModel around it, never the factory, the
+    timeout and retries falling back to settings.llm. capture_rendered_prompt goes to
+    the ChatModel and to a factory whose signature takes it. A successful ChatModel
+    stays for the life of the manager; later get_model calls return the same object.
+
+    Args:
+        app_settings: The settings whose models section holds the rows.
+        providers: Provider names a row may name beyond the shipped ones.
+
+    Raises:
+        ConfigurationError: When providers is not a mapping, or a key in it is not a
+            non-empty str, two keys differ only by case, or a value is not callable.
     """
 
-    def __init__(self, app_settings: AppSettings = settings) -> None:
+    def __init__(
+        self,
+        app_settings: AppSettings = settings,
+        *,
+        providers: Optional[Mapping[str, Callable[..., AbstractModelAdapter]]] = None,
+    ) -> None:
         self.settings = app_settings
-        self._models: Dict[str, AbstractChatModel] = {}
+        self._providers = _checked_providers(providers)
+        self._models: Dict[str, ChatModel] = {}
         self._model_lock = Lock()
         self._model_locks: Dict[str, Lock] = {}
 
@@ -105,24 +161,25 @@ class ModelManager:
         """Return configured model aliases in settings insertion order.
 
         This is the inventory view: aliases present in settings, whether or
-        not an adapter has been constructed yet.
+        not a model has been constructed yet.
         """
         return list(self.settings.models)
 
-    def get_model(self, model_id: Optional[str] = None) -> AbstractChatModel:
-        """Return the cached adapter configured for model_id.
+    def get_model(self, model_id: Optional[str] = None) -> ChatModel:
+        """Return the cached ChatModel configured for model_id.
 
         Args:
             model_id: Alias key from settings.models. None resolves to
                 settings.default_model.
 
         Returns:
-            The cached adapter instance for that alias.
+            The cached ChatModel for that alias.
 
         Raises:
             ConfigurationError: Unknown alias (or a dangling default_model),
-                adapter does not implement AbstractChatModel, unsupported
-                provider, or invalid/mismatched constructor kwargs.
+                unsupported provider, invalid row, a factory that builds no
+                AbstractModelAdapter, or a raw exception from a factory.
+            FairlibError: Any other raised while building, with a note naming the alias.
         """
         from_default = model_id is None
         if from_default:
@@ -146,139 +203,95 @@ class ModelManager:
                 with self._model_lock:
                     model = self._models.get(model_id)
                 if model is None:
-                    built = self._build_model(model_id, self.settings.models[model_id])
-                    # Failed interface check leaves nothing cached.
-                    if not isinstance(built, AbstractChatModel):
-                        raise ConfigurationError(
-                            f"Model {model_id!r} does not implement AbstractChatModel."
-                        )
-                    model = built
+                    # A failed build leaves nothing cached.
+                    model = self._build_model(model_id, self.settings.models[model_id])
                     with self._model_lock:
                         self._models[model_id] = model
         return model
 
-    def _resolve_factory(self, provider: str) -> AdapterFactory:
-        """Import and return the adapter factory for provider on demand."""
-        factory_entry = _PROVIDERS.get(provider)
-        if factory_entry is None:
-            raise ConfigurationError(f"Unsupported model provider {provider!r}.")
-        return (
-            getattr(import_module(factory_entry[0]), factory_entry[1])
-            if isinstance(factory_entry, tuple)
-            else factory_entry
+    def _resolve_factory(
+        self, provider: str, building: str
+    ) -> Callable[..., AbstractModelAdapter]:
+        """Return the factory of a lowercased provider name, a given one first."""
+        given = self._providers.get(provider)
+        if given is not None:
+            return given
+        shipped = _PROVIDERS.get(provider)
+        if shipped is None:
+            raise ConfigurationError(
+                f"Unsupported model provider {provider!r}; a custom adapter is named "
+                "through ModelManager(providers=...)."
+            )
+        return constructed(
+            lambda: getattr(import_module(shipped[0]), shipped[1]), building
         )
 
-    def _adapter_kwargs(self, config: ModelSettings) -> dict:
-        """Translate one model setting into shared adapter constructor kwargs.
+    def _chat_model_keys(
+        self, config: ModelSettings, kwargs: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Take what a ChatModel holds out of a row's kwargs, refused when it is bad.
 
-        They carry model_name, optional timeout, and options under the neutral
-        generation names, for _build_model to hand on. Explicit entries under the
-        row's kwargs win via setdefault for model_name, timeout, and an options mapping.
-        A flat spelling of the same generation slot in kwargs is not an
-        override: the adapter refuses the contradictory row. api_key is only
-        passed when set so the adapter's own environment lookup still
-        applies. Adapters own provider spellings and refusals; this method
-        names no provider.
+        Explicit entries under the row's kwargs win. A flat spelling of a generation
+        slot in kwargs is not an override: it stays for the factory, which refuses the
+        contradictory row. This method names no provider.
         """
-        kwargs = dict(config.kwargs)
-        kwargs.setdefault("model_name", config.model_name)
         # None is its own "no deadline".
-        kwargs.setdefault(_TIMEOUT_KEY, self.settings.llm.timeout)
-        configured = kwargs.pop("options", None)
-        if configured is not None and not isinstance(configured, Mapping):
-            raise ConfigurationError("Model 'options' must be a mapping or null.")
-        options = dict(configured or {})
+        timeout = kwargs.pop(_TIMEOUT_KEY, self.settings.llm.timeout)
+        max_retries = kwargs.pop(_RETRIES_KEY, self.settings.llm.max_retries)
+        capture = kwargs.get(_CAPTURE_KEY, False)
+        options, _ = checked_construction(
+            "ChatModel", kwargs.pop(_OPTIONS_KEY, None), capture, timeout, max_retries
+        )
         if config.temperature is not None:
             options.setdefault("temperature", config.temperature)
         if config.max_tokens is not None:
             options.setdefault("max_tokens", config.max_tokens)
-        kwargs["options"] = options
-        api_key = getattr(
-            self.settings.api_keys, f"{config.provider.lower()}_api_key", None
-        )
-        if api_key:
-            kwargs.setdefault("api_key", api_key)
-        return kwargs
+        return {
+            _OPTIONS_KEY: options,
+            _CAPTURE_KEY: capture,
+            _TIMEOUT_KEY: timeout,
+            _RETRIES_KEY: max_retries,
+        }
 
-    def _build_model(self, model_id: str, config: ModelSettings) -> object:
-        """Construct one adapter, wrapped when it needs a ChatModel; the caller caches it.
+    def _chat_model(self, model_id: str, config: ModelSettings) -> ChatModel:
+        """Build one row: refuse what needs no adapter, run the factory, wrap the result.
 
-        A row's capture_rendered_prompt reaches the factory when its signature takes
-        it, and the ChatModel around any AbstractModelAdapter it builds. A factory
-        that does not take it is refused like any other unknown key, unless it is an
-        AbstractModelAdapter class, whose ChatModel reads the key.
-
-        A row's options, timeout and max_retries reach one owner. The ChatModel around
-        a built AbstractModelAdapter holds them, the timeout and max_retries falling
-        back to settings.llm, so an AbstractModelAdapter class is built without them. A
-        function shows what it builds only by building it, so it takes options and
-        timeout exactly when it builds something else, which holds them itself, and
-        max_retries reaches it only when the row states it, refused like any other
-        unknown key when it does not take it. A function that breaks this is refused
-        once it has built: one handed any of them that builds an AbstractModelAdapter,
-        and one without options or timeout that builds anything else.
+        What needs the adapter to refuse, such as an option it does not carry, is
+        refused by the ChatModel once the factory has built it.
         """
         provider = config.provider.lower()
-        factory = self._resolve_factory(provider)
-        try:
-            kwargs = self._adapter_kwargs(config)
-        except ConfigurationError as exc:
+        kwargs = dict(config.kwargs)
+        kwargs.setdefault("model_name", config.model_name)
+        held = self._chat_model_keys(config, kwargs)
+        building = f"Building model {model_id!r} with provider {provider!r}"
+        factory = self._resolve_factory(provider, building)
+        # Only when set, so the adapter's own environment lookup still applies.
+        api_key = getattr(self.settings.api_keys, f"{provider}_api_key", None)
+        if api_key:
+            kwargs.setdefault("api_key", api_key)
+        what = f"the adapter of provider {provider!r}"
+        accepted = named_signature(factory, what)
+        if _CAPTURE_KEY in kwargs and not _takes(accepted, _CAPTURE_KEY):
+            del kwargs[_CAPTURE_KEY]
+        # Refuse a typo in the settings row before any client, socket, or model weight
+        # is created.
+        checked_binding(accepted, what, _FACTORY_RULE, **kwargs)
+        built = constructed(lambda: factory(**kwargs), building)
+        if not exact_isinstance(built, AbstractModelAdapter):
             raise ConfigurationError(
-                f"Invalid configuration for model {model_id!r}: {exc}"
-            ) from exc
-        capture = kwargs.get(_CAPTURE_KEY, False)
-        options = kwargs[_OPTIONS_KEY]
-        timeout = kwargs[_TIMEOUT_KEY]
-        max_retries = kwargs.get(_RETRIES_KEY, self.settings.llm.max_retries)
-        if isinstance(factory, type):
-            if issubclass(factory, AbstractModelAdapter):
-                del kwargs[_OPTIONS_KEY], kwargs[_TIMEOUT_KEY]
-                kwargs.pop(_RETRIES_KEY, None)
-                if not _takes(factory, _CAPTURE_KEY):
-                    kwargs.pop(_CAPTURE_KEY, None)
-        else:
-            if not _takes(factory, _OPTIONS_KEY):
-                del kwargs[_OPTIONS_KEY]
-            if not _takes(factory, _TIMEOUT_KEY):
-                del kwargs[_TIMEOUT_KEY]
+                f"The factory of provider {provider!r} built a value of type "
+                f"{type_name(built)}, not an AbstractModelAdapter; the manager puts "
+                "the ChatModel around the adapter it builds."
+            )
+        return constructed(lambda: ChatModel(built, **held), building)
+
+    def _build_model(self, model_id: str, config: ModelSettings) -> ChatModel:
+        """One row's ChatModel, which the caller caches; a failure names the alias."""
         try:
-            # Refuse a typo in the settings row before any client, socket, or
-            # model weight is created.
-            signature(factory).bind(**kwargs)
-        except TypeError as exc:
+            return self._chat_model(model_id, config)
+        except ConfigurationError as exc:
+            if type(exc) is not ConfigurationError:
+                raise
             raise ConfigurationError(
                 f"Invalid configuration for model {model_id!r}: {exception_text(exc)}"
-            ) from exc
-        try:
-            built = factory(**kwargs)
-            if exact_isinstance(built, AbstractModelAdapter):
-                handed = [
-                    key
-                    for key in (_OPTIONS_KEY, _TIMEOUT_KEY, _RETRIES_KEY)
-                    if key in kwargs
-                ]
-                if handed:
-                    raise ConfigurationError(
-                        f"the factory was handed {', '.join(handed)} and built an "
-                        "AbstractModelAdapter, whose ChatModel holds what the row "
-                        "states; a factory that builds an adapter takes no options, "
-                        "timeout or max_retries."
-                    )
-                return ChatModel(
-                    built,
-                    options=options,
-                    capture_rendered_prompt=capture,
-                    timeout=timeout,
-                    max_retries=max_retries,
-                )
-            if _OPTIONS_KEY not in kwargs or _TIMEOUT_KEY not in kwargs:
-                raise ConfigurationError(
-                    "the factory takes no options or no timeout and built a "
-                    f"{type_name(built)}, which holds them itself; a factory that "
-                    "builds anything but an AbstractModelAdapter takes both."
-                )
-            return built
-        except ConfigurationError as exc:
-            raise ConfigurationError(
-                f"Invalid configuration for model {model_id!r}: {exc}"
             ) from exc

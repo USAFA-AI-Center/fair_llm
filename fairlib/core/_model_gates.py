@@ -72,8 +72,8 @@ from fairlib.core.security_context import enforce_model_capability_for_llm
 from fairlib.core.types import ModelCapabilities
 
 if TYPE_CHECKING:
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.event_bus import AgentEventBus
-    from fairlib.core.interfaces.llm import AbstractChatModel
 
 logger = get_logger(__name__)
 
@@ -782,7 +782,7 @@ def neutral_messages(
 
 
 def enforce_model_capability(
-    model: "AbstractChatModel",
+    model: "ChatModel",
     bound_buses: Optional[Dict[int, Tuple["AgentEventBus", int]]],
     emit: Callable[[FairlibEvent], None],
 ) -> None:
@@ -1088,40 +1088,66 @@ def merged_option_layers(
     return merged
 
 
-def checked_persisted_options(
-    model: _Declaring, kwargs: Mapping[str, Any]
-) -> Dict[str, Any]:
-    """Validate constructor options that describe_config may persist.
+def checked_option_shape(owner: str, options: object) -> Dict[str, Any]:
+    """Return construction options as a plain dict, refusing what needs no adapter to see.
 
-    A call-only option (CALL_ONLY_OPTION_NAMES, under its neutral name or
-    a declared synonym) is refused first: options set at construction
-    apply to every call of the model, and a response_schema is one
-    call's. The credential scan runs before the option rule, so a
-    credential spelled as an option is named as one; persisted options
-    are the constructor's own and never take a run's options.
+    None is no options. owner names what the options belong to, for the refusal.
+    A call-only option under its neutral name is refused first: options set at
+    construction apply to every call of the model, and a response_schema is one
+    call's. The credential scan comes next, so a credential spelled as an option is
+    named as one.
 
     Raises:
-        ConfigurationError: When an option is call-only, names a
-            credential, or breaks the option rule.
+        ConfigurationError: When options is not a mapping, its names cannot be read,
+            or an option is call-only or names a credential.
     """
-    options = canonical_option_names(kwargs, f"{type_name(model)} options")
-    aliases = provider_option_aliases(model, provider_option_names(model))
+    if options is None:
+        return {}
+    if not exact_isinstance(options, Mapping):
+        raise ConfigurationError(
+            f"{owner} options must be a mapping or None; got {type_name(options)}."
+        )
+    canonical = canonical_option_names(options, f"{owner} options")
+    _refuse_call_only(owner, canonical, {})
+    credential_path = _credential_option_path(canonical)
+    if credential_path is not None:
+        raise ConfigurationError(
+            f"{owner} options must not contain credential field "
+            f"{credential_path!r}; configure credentials through the adapter's "
+            "dedicated constructor argument."
+        )
+    return canonical
+
+
+def _refuse_call_only(
+    owner: str, options: Mapping[str, Any], aliases: Mapping[str, str]
+) -> None:
+    """Refuse a call-only option, read through aliases, as a construction option."""
     call_only = sorted(
         name for name in options if aliases.get(name, name) in CALL_ONLY_OPTION_NAMES
     )
     if call_only:
         raise ConfigurationError(
-            f"{type_name(model)} refuses {option_name_labels(call_only)} as a "
+            f"{owner} refuses {option_name_labels(call_only)} as a "
             "construction option: it is a per-call option, passed with the "
             "one call it shapes, never applied to every call of a model."
         )
-    credential_path = _credential_option_path(options)
-    if credential_path is not None:
-        raise ConfigurationError(
-            f"{type(model).__name__} options must not contain credential field "
-            f"{credential_path!r}; configure credentials through the adapter's "
-            "dedicated constructor argument."
-        )
+
+
+def checked_persisted_options(
+    model: _Declaring, options: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Validate the options checked_option_shape returned, by what model declares.
+
+    A call-only option under a declared synonym is refused, since that is what the
+    shape's check cannot see; persisted options are the constructor's own and never
+    take a run's options.
+
+    Raises:
+        ConfigurationError: When an option is call-only or breaks the option rule.
+    """
+    aliases = provider_option_aliases(model, provider_option_names(model))
+    _refuse_call_only(type_name(model), options, aliases)
     return checked_option_names(model, options)
 
 

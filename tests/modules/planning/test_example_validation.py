@@ -12,6 +12,8 @@ import pytest
 from pydantic import BaseModel, Field
 
 import fairlib.modules.planning.key_value_reply as kv
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.prompts import Example, PromptBuilder
@@ -124,7 +126,10 @@ def _planner(config, *examples, builder=None, planner_class=ReActPlanner):
     builder = builder if builder is not None else PromptBuilder()
     builder.examples.extend(examples)
     return planner_class(
-        llm=None, tool_registry=_registry(), prompt_builder=builder, **CONFIGS[config]
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=_registry(),
+        prompt_builder=builder,
+        **CONFIGS[config],
     )
 
 
@@ -637,7 +642,10 @@ def test_an_example_in_a_shape_the_text_reader_refuses_fails_at_preparation(
     if config == "json_action_batch":
         kwargs = {"max_actions_per_turn": 4}
     planner = ReActPlanner(
-        llm=None, tool_registry=registry, prompt_builder=builder, **kwargs
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=registry,
+        prompt_builder=builder,
+        **kwargs,
     )
     with pytest.raises(ConfigurationError, match="does not parse"):
         planner.validate_examples()

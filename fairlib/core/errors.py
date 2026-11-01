@@ -43,7 +43,15 @@ Hierarchy:
 
 import math
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Iterable, List, Mapping, Optional, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Union,
+)
 
 from pydantic import ValidationError
 

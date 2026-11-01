@@ -76,6 +76,7 @@ from typing import (
     Union,
 )
 
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ConstrainedDecodingDeclinedEvent, StreamSource
@@ -83,7 +84,7 @@ from fairlib.core.generation_options import (
     checked_generation_options,
     current_generation_options,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
+from fairlib.core.interfaces.llm import declares_response_schema
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
@@ -315,7 +316,7 @@ class ReActPlanner(AbstractPlanner):
 
     def __init__(
         self,
-        llm: AbstractChatModel,
+        llm: ChatModel,
         tool_registry: Optional[ToolRegistry] = None,
         prompt_builder: Optional[PromptBuilder] = None,
         *,
@@ -347,8 +348,8 @@ class ReActPlanner(AbstractPlanner):
         while stream is read here, once.
 
         Raises:
-            ConfigurationError: When reply_format is not a ReplyFormat
-                member, max_actions_per_turn is not an int of at least 1,
+            ConfigurationError: When llm is not a ChatModel, reply_format is not a
+                ReplyFormat member, max_actions_per_turn is not an int of at least 1,
                 KEY_VALUE is asked for with more than one action per turn,
                 or constrained_decoding is not None or a bool.
         """
@@ -356,6 +357,7 @@ class ReActPlanner(AbstractPlanner):
         # required=True turns a missing value into a typed ConfigurationError.
         from fairlib.core.config import resolve_setting
 
+        llm = checked_chat_model(llm, "ReActPlanner")
         if not exact_isinstance(reply_format, ReplyFormat):
             raise ConfigurationError(
                 "ReActPlanner reply_format must be a ReplyFormat member "
@@ -406,13 +408,13 @@ class ReActPlanner(AbstractPlanner):
         return self._max_actions_per_turn > 1
 
     @property
-    def llm(self) -> AbstractChatModel:
+    def llm(self) -> ChatModel:
         """The chat model this planner invokes for plan steps."""
         return self._llm
 
     @llm.setter
-    def llm(self, value: AbstractChatModel) -> None:
-        self._llm = value
+    def llm(self, value: ChatModel) -> None:
+        self._llm = checked_chat_model(value, "ReActPlanner.llm")
 
     def bind_event_bus(self, bus: AgentEventBus) -> None:
         """Bind the bus that receives the planner's recovery and stream events."""
@@ -618,12 +620,9 @@ class ReActPlanner(AbstractPlanner):
                 hold as many sequences as the model takes, so the boundary
                 cannot be added.
         """
-        llm = self.llm
-        if llm is None:
-            return options
-        capabilities = llm.get_model_capabilities()
+        capabilities = self.llm.get_model_capabilities()
         declared = capabilities.generation_options
-        if type(declared) is not frozenset or "stop" not in declared:
+        if "stop" not in declared:
             return options
         stops: List[str] = []
         # Each entry is checked as an exact str before it is kept, so a set
@@ -968,21 +967,12 @@ class ReActPlanner(AbstractPlanner):
                 generation_options=options,
                 reply_format=self._wire_format(path),
             )
-            content: object = streamed.text
+            content = streamed.text
             usage = streamed.usage
         else:
             response_message = await self.llm.ainvoke(prepared, **options)
             content = response_message.text
             usage = reply_usage(response_message)
-        # A missing or non-string completion is refused before any reader
-        # runs, whatever the reply format and the count.
-        if not isinstance(content, str):
-            raise PlannerParseError(
-                f"{type(self).__name__}: the model returned no usable text "
-                "content to parse.",
-                raw_output=repr(content),
-                usage=usage,
-            )
         try:
             step = self._parse_reply(content, path)
         except PlannerParseError as exc:
@@ -1029,8 +1019,8 @@ class ReActPlanner(AbstractPlanner):
                 something that is not a fairlib error, or the action schema
                 cannot be built from the catalog (action_json_schema).
         """
-        llm = getattr(self, "_llm", None)
-        if llm is None or not self._constrained_decoding_on():
+        llm = self.llm
+        if not self._constrained_decoding_on():
             return _CallPath(False, None)
         if not declares_response_schema(llm):
             return _CallPath(False, None)
@@ -1066,9 +1056,7 @@ class ReActPlanner(AbstractPlanner):
         return schema
 
     @staticmethod
-    def _schema_refusal(
-        llm: AbstractChatModel, schema: Dict[str, Any]
-    ) -> Optional[str]:
+    def _schema_refusal(llm: ChatModel, schema: Dict[str, Any]) -> Optional[str]:
         """The model's reason it cannot carry schema (response_schema_refusal), bounded, or None.
 
         The model reads a copy, so the cached schema is never changed. A
@@ -1094,7 +1082,7 @@ class ReActPlanner(AbstractPlanner):
         return bounded(exact_str(reason), _DECLINE_REASON_CHARS)
 
     def _announce_decline(
-        self, llm: AbstractChatModel, reason: str, step: Optional[int]
+        self, llm: ChatModel, reason: str, step: Optional[int]
     ) -> None:
         """Fire ConstrainedDecodingDeclinedEvent for a call the model cannot constrain."""
         bus = getattr(self, "_event_bus", None)
@@ -1190,12 +1178,7 @@ class ReActPlanner(AbstractPlanner):
         Raises:
             PlannerParseError: On any deviation, stating the expected shape.
         """
-        if not exact_isinstance(response_text, str):
-            raise PlannerParseError(
-                f"{type(self).__name__}: the completion was not text.",
-                raw_output=repr(response_text),
-            )
-        text = exact_str(response_text)
+        text = response_text
         try:
             data = read_json_strict(text)
         except PlannerParseError as exc:
@@ -1341,11 +1324,6 @@ class ReActPlanner(AbstractPlanner):
                 tool_input is not one JSON object.
         """
         planner_name = type(self).__name__
-        if not isinstance(response_text, str):
-            raise PlannerParseError(
-                f"{planner_name}: the completion was not text.",
-                raw_output=repr(response_text),
-            )
         if response_text.lstrip().startswith("{"):
             return self._parse_json_action(response_text)
         match = match_key_value_reply(response_text)
