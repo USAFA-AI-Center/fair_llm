@@ -6,7 +6,9 @@ from __future__ import annotations
 from typing import Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.limits import exact_isinstance
 
 
 def _host_port_from_url(
@@ -33,8 +35,11 @@ def declared_egress_for_llm(
     """Return (host, port) tuples the injected LLM adapter may contact.
 
     Keeps provider-specific hostnames inside modules/mal/ so action and agent
-    tools do not hardcode OpenAI/Anthropic endpoints.
+    tools do not hardcode OpenAI/Anthropic endpoints. A ChatModel answers from
+    its adapter's declaration, and None when that declaration is empty.
     """
+    if exact_isinstance(llm, ChatModel):
+        return llm.network_egress() or None
     # Local imports avoid import cycles and keep adapter types in MAL.
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
     from fairlib.modules.mal.gemini_adapter import DEFAULT_GEMINI_HOST, GeminiAdapter
@@ -63,6 +68,8 @@ def declared_egress_for_llm(
 
 def is_local_llm_adapter(llm: AbstractChatModel) -> bool:
     """True when the adapter performs inference locally without remote API egress."""
+    if exact_isinstance(llm, ChatModel):
+        return not llm.network_egress()
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
     return isinstance(llm, HuggingFaceAdapter)

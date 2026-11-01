@@ -40,7 +40,7 @@ from fairlib.core.agent_config import (
     parse_multi_agent_document,
     validate_config_version,
 )
-from fairlib.core.budget import CostBudget, require_cost_budget
+from fairlib.core.budget import CostBudget
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -269,6 +269,7 @@ class AgentFactory:
     ) -> None:
         """Store an optional LLM and injectable tool/planner class maps."""
         self.llm = llm
+        self._settings_budget: Optional[CostBudget] = None
         self.tool_classes: Mapping[str, type] = (
             _BuiltinToolClasses() if tool_classes is None else tool_classes
         )
@@ -676,19 +677,20 @@ class AgentFactory:
     def _resolve_cost_budget(
         self, budget: Optional[CostBudget]
     ) -> Optional[CostBudget]:
-        """Reuse a model-bound budget; skip binding when settings gate nothing."""
+        """The budget given, else this factory's settings-built one, built once.
+
+        Every build of one factory shares that budget, so a manager, its workers
+        and later builds spend against one session ceiling. None when settings
+        gate nothing.
+        """
         if budget is not None:
             return budget
-        llm = self._require_llm()
-        # The model's bound budget is read through the chat-model contract
-        # and checked by its real type, so only a CostBudget is reused.
-        bound = require_cost_budget(llm.cost_budget)
-        if bound is not None:
-            return bound
-        candidate = CostBudget.from_settings()
-        if candidate.is_unbounded():
-            return None
-        return candidate
+        if self._settings_budget is None:
+            candidate = CostBudget.from_settings()
+            if candidate.is_unbounded():
+                return None
+            self._settings_budget = candidate
+        return self._settings_budget
 
     def _build_security_manager(self) -> BasicSecurityManager:
         """Attach a BasicSecurityManager from AppSettings (egress + EXTERNAL)."""

@@ -136,7 +136,13 @@ from fairlib.core.events import (
     Verdict,
     SubscriptionHandle,
 )
-from fairlib.core.budget import BudgetScope, CostBudget, CostRates
+from fairlib.core.budget import (
+    BudgetScope,
+    CostBudget,
+    CostRates,
+    cost_budget_scope,
+    current_cost_budget,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.types import ReplyFormat
 # isort: on
@@ -435,6 +441,8 @@ __all__ = [
     "BudgetScope",
     "CostBudget",
     "CostRates",
+    "cost_budget_scope",
+    "current_cost_budget",
     "FairlibError",
     "PlannerParseError",
     "NoJsonValueError",
@@ -852,7 +860,13 @@ if TYPE_CHECKING:
         bounded_entry_point,
         isolation_satisfies,
     )
-    from fairlib.core.budget import BudgetScope, CostBudget, CostRates
+    from fairlib.core.budget import (
+        BudgetScope,
+        CostBudget,
+        CostRates,
+        cost_budget_scope,
+        current_cost_budget,
+    )
     from fairlib.core.errors import (
         CapabilityAttenuationError,
         CapabilityDeniedError,

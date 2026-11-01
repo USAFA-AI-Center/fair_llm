@@ -17,6 +17,7 @@ pytest.importorskip("google.genai", reason="google-genai SDK not installed")
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
+from fairlib.core.budget import cost_budget_scope
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.message import (
     DoneReason,
@@ -756,20 +757,20 @@ def _consumed(adapter):
     from fairlib.core.streaming import consume_model_stream
 
     budget = _stream_budget()
-    adapter.bind_cost_budget(budget)
-    bus = AgentEventBus()
-    ends = []
-    bus.subscribe(ModelStreamEndEvent, ends.append)
-    with pytest.raises(DegradedResponse) as caught:
-        asyncio.run(
-            consume_model_stream(
-                adapter,
-                [Message.user("hi")],
-                events=bus,
-                source=StreamSource.PLANNER,
+    with cost_budget_scope(budget):
+        bus = AgentEventBus()
+        ends = []
+        bus.subscribe(ModelStreamEndEvent, ends.append)
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(
+                consume_model_stream(
+                    adapter,
+                    [Message.user("hi")],
+                    events=bus,
+                    source=StreamSource.PLANNER,
+                )
             )
-        )
-    return budget, ends, caught.value
+        return budget, ends, caught.value
 
 
 def test_a_sync_stream_yields_the_usage_it_read_before_failing():

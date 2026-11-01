@@ -9,7 +9,7 @@ this module, so it imports nothing from core/interfaces/.
 
 import inspect
 from collections.abc import Callable, Sequence
-from typing import Optional, Tuple, Union
+from typing import Any, Optional, Tuple, Union, cast
 
 from pydantic import BaseModel
 
@@ -63,6 +63,43 @@ def declares_network_reach(tool: object) -> bool:
     )
 
 
+def checked_egress_pairs(egress: object, *, where: str) -> Tuple[Tuple[str, int], ...]:
+    """Return a declaration's (host, port) pairs as tuples, or refuse its shape.
+
+    It holds what a tool's and a model's declaration share: a list or tuple of
+    pairs, each a host str that is not empty or all whitespace and a port int in
+    0..65535. An empty sequence passes here; what empty means is the declarer's
+    to say. where names the declaration in the refusal.
+
+    Raises:
+        ConfigurationError: When egress is not of that shape.
+    """
+    if not exact_isinstance(egress, (list, tuple)):
+        raise ConfigurationError(
+            f"{where} must be a sequence of (host, port) pairs, got {type_name(egress)}"
+        )
+    pairs = []
+    for idx, item in enumerate(cast(Sequence[Any], egress)):
+        if not exact_isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ConfigurationError(
+                f"{where}[{idx}] must be (host: str, port: int); "
+                "expected Sequence[Tuple[str, int]]"
+            )
+        host, port = item
+        if type(port) is not int or not exact_isinstance(host, str):
+            raise ConfigurationError(f"{where}[{idx}] must be (host: str, port: int)")
+        if not exact_str(host).strip():
+            raise ConfigurationError(
+                f"{where}[{idx}] host must not be empty or all whitespace"
+            )
+        if not (0 <= port <= 65535):
+            raise ConfigurationError(
+                f"{where}[{idx}] port must be in range 0..65535, got {port}"
+            )
+        pairs.append((exact_str(host), port))
+    return tuple(pairs)
+
+
 def validate_network_egress_declaration(
     egress: Optional[Union[Sequence[Tuple[str, int]], object]],
     *,
@@ -71,37 +108,12 @@ def validate_network_egress_declaration(
     """Validate a tool's network_egress class attribute at registration time."""
     if egress is None or is_verified_no_agent_side_egress(egress):
         return
-    if not isinstance(egress, (list, tuple)):
-        raise ConfigurationError(
-            f"Tool '{tool_name}' network_egress must be a sequence of "
-            f"(host, port) pairs, got {type(egress).__name__}"
-        )
-    if len(egress) == 0:
+    pairs = checked_egress_pairs(egress, where=f"Tool '{tool_name}' network_egress")
+    if not pairs:
         raise ConfigurationError(
             f"Tool '{tool_name}' network_egress must not be empty; use "
             f"VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP."
         )
-    for idx, item in enumerate(egress):
-        if not isinstance(item, (list, tuple)) or len(item) != 2:
-            raise ConfigurationError(
-                f"Tool '{tool_name}' network_egress[{idx}] must be "
-                f"(host: str, port: int); expected Sequence[Tuple[str, int]]"
-            )
-        host, port = item
-        if (
-            not isinstance(host, str)
-            or not isinstance(port, int)
-            or isinstance(port, bool)
-        ):
-            raise ConfigurationError(
-                f"Tool '{tool_name}' network_egress[{idx}] must be "
-                f"(host: str, port: int)"
-            )
-        if not (0 <= port <= 65535):
-            raise ConfigurationError(
-                f"Tool '{tool_name}' network_egress[{idx}] port must be "
-                f"in range 0..65535, got {port}"
-            )
 
 
 def tool_name_refusal(name: str) -> Optional[str]:

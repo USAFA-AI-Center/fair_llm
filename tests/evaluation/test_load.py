@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -500,14 +500,24 @@ def test_an_already_bound_budget_is_measured_by_its_delta():
         rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=2e-3)
     )
     budget.settle_usd(0.5)
-    model.bind_cost_budget(budget)
-    report = _run(model, concurrency=4, entry="ainvoke")
-    owed = 32 * budget.cost_usd(10, 2)
-    assert report.spent_usd == pytest.approx(owed, rel=1e-9)
-    assert report.owed_usd == pytest.approx(owed, rel=1e-9)
-    assert budget.session_spent_usd == pytest.approx(0.5 + owed, rel=1e-9)
-    assert model.cost_budget is budget
-    assert report.invariant_breaches == ()
+    with cost_budget_scope(budget):
+        report = _run(model, concurrency=4, entry="ainvoke")
+        owed = 32 * budget.cost_usd(10, 2)
+        assert report.spent_usd == pytest.approx(owed, rel=1e-9)
+        assert report.owed_usd == pytest.approx(owed, rel=1e-9)
+        assert budget.session_spent_usd == pytest.approx(0.5 + owed, rel=1e-9)
+        assert report.invariant_breaches == ()
+
+
+def test_the_invoke_clients_charge_the_budget_in_force_on_their_own_threads():
+    budget = CostBudget(
+        rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=2e-3)
+    )
+    budget.settle_usd(0.5)
+    with cost_budget_scope(budget):
+        report = _run(_Fake(), concurrency=4, entry="invoke")
+    assert report.spent_usd > 0.0
+    assert report.spent_usd == pytest.approx(budget.session_spent_usd - 0.5, rel=1e-9)
 
 
 def test_the_stream_entry_counts_stream_end_events():
@@ -759,7 +769,6 @@ def test_a_cancelled_run_on_the_invoke_entry_starts_no_further_call(monkeypatch)
     assert started_after_cancel[0] <= level
     assert model._calls < 200
     assert raised == []
-    assert model.cost_budget is None
 
 
 @pytest.mark.parametrize("entry", ["ainvoke", "astream"])
@@ -1047,13 +1056,13 @@ def test_a_failed_call_that_carries_no_usage_owes_nothing():
         rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=1e-3),
         estimated_completion_tokens=50,
     )
-    model.bind_cost_budget(budget)
-    report = _run(model, concurrency=17, entry="ainvoke")
-    assert report.outcomes == {"server_error": report.calls}
-    assert report.spent_usd == 0.0
-    assert report.owed_usd == 0.0
-    assert budget.reserved_usd == 0.0
-    assert report.invariant_breaches == ()
+    with cost_budget_scope(budget):
+        report = _run(model, concurrency=17, entry="ainvoke")
+        assert report.outcomes == {"server_error": report.calls}
+        assert report.spent_usd == 0.0
+        assert report.owed_usd == 0.0
+        assert budget.reserved_usd == 0.0
+        assert report.invariant_breaches == ()
 
 
 def test_the_margin_is_three_times_the_baselines_spread_when_that_is_wider():
@@ -1111,14 +1120,13 @@ def test_a_reply_without_usage_charged_the_reserve_floor_is_owed_what_it_spent(e
             return Message.assistant("42")
 
     model = _NoUsage()
-    model.bind_cost_budget(
-        CostBudget(
-            session_usd_ceiling=100.0,
-            rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=1e-3),
-            estimated_completion_tokens=50,
-        )
+    budget = CostBudget(
+        session_usd_ceiling=100.0,
+        rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=1e-3),
+        estimated_completion_tokens=50,
     )
-    report = _run(model, concurrency=2, entry=entry)
+    with cost_budget_scope(budget):
+        report = _run(model, concurrency=2, entry=entry)
     assert report.spent_usd > 0.0
     assert report.owed_usd == pytest.approx(report.spent_usd, rel=1e-9)
     assert report.invariant_breaches == ()

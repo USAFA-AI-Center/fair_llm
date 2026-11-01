@@ -74,8 +74,6 @@ def _comparable(config: dict) -> dict:
 
 def _mock_llm() -> MagicMock:
     llm = MagicMock(spec=AbstractChatModel)
-    # The contract's cost_budget is None until a budget is bound.
-    llm.cost_budget = None
     llm.describe_config.return_value = ModelDescription(
         adapter="MagicMock",
         model_name="test-model",
@@ -2853,23 +2851,6 @@ def test_resolved_settings_from_capture_renders_a_hostile_settings_error_typed(
     with pytest.raises(ConfigurationError) as caught:
         _resolved_settings_from_capture(capture)
     assert "<unrenderable _UnrenderableAttributeError>" in str(caught.value)
-
-
-def test_the_factory_refuses_a_model_bound_budget_that_is_not_a_cost_budget():
-    source_llm = _mock_llm()
-    registry = ToolRegistry()
-    toolless = SimpleAgent(
-        source_llm,
-        ReActPlanner(source_llm, registry),
-        _ListMemory(),
-        tool_executor=ToolExecutor(registry),
-    )
-    document = AgentFactory(source_llm).export(toolless)
-    llm = _mock_llm()
-    # A model whose cost_budget answers with something that is not a budget.
-    llm.cost_budget = MagicMock()
-    with pytest.raises(ConfigurationError, match="CostBudget"):
-        AgentFactory(llm).from_document(document)
 
 
 class _UnrenderableOSError(OSError):

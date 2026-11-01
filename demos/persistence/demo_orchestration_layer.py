@@ -24,7 +24,7 @@ Teaches:
         corrupt/ and the queue goes on to the next job
     - JsonSessionStore: holds the conversation the resumed run restores
     - stored_history: the resumed agent's messages, the restored ones first
-    - CostBudget: bound to the model, it totals the session's spend
+    - CostBudget: passed to each agent, it totals the session's spend
     - JobClaimedEvent and JobCompletedEvent: each claim, and the answer
 
 You will see:
@@ -96,7 +96,6 @@ def build_agent(budget: CostBudget) -> SimpleAgent:
     llm = HuggingFaceAdapter(
         MODEL_NAME, options={"max_tokens": 128, "do_sample": False}
     )
-    llm.bind_cost_budget(budget)
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     executor = ToolExecutor(registry)

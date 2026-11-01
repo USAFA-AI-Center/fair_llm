@@ -261,6 +261,9 @@ class ScriptedAdapter(AbstractModelAdapter):
     def describe_config(self) -> ModelDescription:
         return ModelDescription("ScriptedAdapter", "scripted", "scripted", {})
 
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        return ()
+
     def estimate_token_count(self, text: str) -> int:
         return len(text) // 4
 

@@ -31,7 +31,7 @@ from typing import (
     Union,
 )
 
-from fairlib.core.budget import CostBudget, require_cost_budget
+from fairlib.core.budget import CostBudget, cost_budget_scope, require_cost_budget
 from fairlib.core.checkpoint import AgentCheckpoint, _agent_checkpoint_from_members
 from fairlib.core.errors import (
     ConfigurationError,
@@ -360,13 +360,14 @@ class SimpleAgent(AbstractAgent):
                 streaming.enabled. The planner streams its own calls. With
                 a validator, a rejected answer has already streamed before
                 the rewrite streams its replacement.
-            budget: Optional CostBudget bound to this agent's LLM via
-                bind_cost_budget so every billable ModelInvocation /
-                stream call is reserved and settled. Agents that share one
-                model must share one CostBudget; attaching a second budget
-                to the same model raises ConfigurationError, and so does a
-                budget that is not a CostBudget, before it is bound or
-                attached.
+            budget: Optional CostBudget in force for each run of this agent,
+                so every billable model call the run causes (a planner's, a
+                tool's, a compactor's) is reserved and settled against it.
+                Agents sharing one model may hold different budgets; each is
+                charged only its own runs. With None, a run delegated from
+                another agent's is charged to that agent's budget, and any
+                other run to none. A budget that is not a CostBudget raises
+                ConfigurationError, before it is attached.
         """
         from fairlib.core.config import resolve_setting
 
@@ -406,12 +407,10 @@ class SimpleAgent(AbstractAgent):
         self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
         self.role_description = role_description  # pyright: ignore[reportIncompatibleVariableOverride]
 
-        # The budget is checked first, then bound to the model (which
-        # refuses a second budget), and only then attached to the bus, so a
-        # refused budget never subscribes.
+        # The budget is checked first and only then attached to the bus, so a
+        # refused budget never subscribes. arun puts it in force for each run.
         self.budget = require_cost_budget(budget)
         if self.budget is not None:
-            self.llm.bind_cost_budget(self.budget)
             self.budget.attach(self.events)
             # EXTERNAL ceilings come from limits.budget.max_external_calls or
             # the security manager constructor; spend budgets do not invent one.
@@ -858,9 +857,12 @@ class SimpleAgent(AbstractAgent):
             The agent's final answer as a string. Never returns a
             placeholder or apology copy on failure; failures raise.
         """
-        # Every model call the run causes reads the options from this scope, a
-        # delegated worker's and a tool's own included.
-        with generation_options_scope(generation_options):
+        # Every model call the run causes reads its options and its budget from
+        # these scopes, a delegated worker's and a tool's own included.
+        with (
+            generation_options_scope(generation_options),
+            cost_budget_scope(self.budget),
+        ):
             # The model delivers its events to this agent's bus for the run only:
             # bound on entry, unbound on every exit, so an idle agent's bus hears
             # nothing from another agent's run on a shared model.

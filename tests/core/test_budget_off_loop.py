@@ -13,7 +13,7 @@ from typing import Any, AsyncIterator, Iterator, List
 import pytest
 
 import fairlib.core.budget as budget_module
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.errors import BudgetExceededError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -161,19 +161,18 @@ def test_a_consumed_stream_writes_the_day_ledger_off_the_event_loop(
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
     llm = _StreamingLLM()
-    llm.bind_cost_budget(budget)
-
-    result = asyncio.run(
-        consume_model_stream(
-            llm, list(_MESSAGES), events=None, source=StreamSource.PLANNER
+    with cost_budget_scope(budget):
+        result = asyncio.run(
+            consume_model_stream(
+                llm, list(_MESSAGES), events=None, source=StreamSource.PLANNER
+            )
         )
-    )
 
-    assert result.text == "streamed"
-    assert len(ledger_writes) >= 2
-    assert not any(ledger_writes)
-    assert _day_total(ledger) == pytest.approx(_CHARGE)
-    assert budget.reserved_usd == 0.0
+        assert result.text == "streamed"
+        assert len(ledger_writes) >= 2
+        assert not any(ledger_writes)
+        assert _day_total(ledger) == pytest.approx(_CHARGE)
+        assert budget.reserved_usd == 0.0
 
 
 def test_concurrent_async_charges_from_two_budgets_on_one_ledger_lose_no_update(
@@ -434,36 +433,36 @@ def test_a_stream_cancelled_while_its_reserve_runs_hands_the_reservation_back(
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
     llm = _StreamingLLM()
-    llm.bind_cost_budget(budget)
-    entered, proceed = _gated_first_write(monkeypatch)
-    names: list[str] = []
-    gated = budget_module.write_text_atomic
+    with cost_budget_scope(budget):
+        entered, proceed = _gated_first_write(monkeypatch)
+        names: list[str] = []
+        gated = budget_module.write_text_atomic
 
-    def naming(*args: Any, **kwargs: Any) -> Path:
-        names.append(threading.current_thread().name)
-        return gated(*args, **kwargs)
+        def naming(*args: Any, **kwargs: Any) -> Path:
+            names.append(threading.current_thread().name)
+            return gated(*args, **kwargs)
 
-    monkeypatch.setattr(budget_module, "write_text_atomic", naming)
+        monkeypatch.setattr(budget_module, "write_text_atomic", naming)
 
-    async def _main() -> None:
-        task = asyncio.ensure_future(
-            consume_model_stream(
-                llm, list(_MESSAGES), events=None, source=StreamSource.PLANNER
+        async def _main() -> None:
+            task = asyncio.ensure_future(
+                consume_model_stream(
+                    llm, list(_MESSAGES), events=None, source=StreamSource.PLANNER
+                )
             )
-        )
-        await asyncio.to_thread(entered.wait, 10)
-        task.cancel()
-        await asyncio.sleep(0)
-        proceed.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+            await asyncio.to_thread(entered.wait, 10)
+            task.cancel()
+            await asyncio.sleep(0)
+            proceed.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
 
-    asyncio.run(_main())
+        asyncio.run(_main())
 
-    assert budget.reserved_usd == 0.0
-    assert _day_total(ledger) == pytest.approx(0.0)
-    assert len(names) == 2
-    assert _on_the_ledger_thread(names)
+        assert budget.reserved_usd == 0.0
+        assert _day_total(ledger) == pytest.approx(0.0)
+        assert len(names) == 2
+        assert _on_the_ledger_thread(names)
 
 
 class _FailingStreamingLLM(_StreamingLLM):
@@ -482,20 +481,19 @@ def test_a_failed_stream_releases_its_reservation_on_the_ledger_thread(
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
     llm = _FailingStreamingLLM()
-    llm.bind_cost_budget(budget)
-
-    with pytest.raises(ConfigurationError, match="stream broke"):
-        asyncio.run(
-            consume_model_stream(
-                llm, list(_MESSAGES), events=None, source=StreamSource.PLANNER
+    with cost_budget_scope(budget):
+        with pytest.raises(ConfigurationError, match="stream broke"):
+            asyncio.run(
+                consume_model_stream(
+                    llm, list(_MESSAGES), events=None, source=StreamSource.PLANNER
+                )
             )
-        )
 
-    # The reserve wrote a positive hold and the release wrote it back.
-    assert len(ledger_threads) == 2
-    assert _on_the_ledger_thread(ledger_threads)
-    assert budget.reserved_usd == 0.0
-    assert _day_total(ledger) == pytest.approx(0.0)
+        # The reserve wrote a positive hold and the release wrote it back.
+        assert len(ledger_threads) == 2
+        assert _on_the_ledger_thread(ledger_threads)
+        assert budget.reserved_usd == 0.0
+        assert _day_total(ledger) == pytest.approx(0.0)
 
 
 def test_a_cancellation_during_exit_still_settles_and_publishes(

@@ -6,7 +6,7 @@ from typing import Any, AsyncIterator, Iterator, List, Optional
 
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -86,21 +86,21 @@ class _FailsMidStream(AbstractChatModel):
 def _run(failure: DegradedResponse):
     llm = _FailsMidStream(failure)
     budget = _CountingBudget()
-    llm.bind_cost_budget(budget)
-    bus = AgentEventBus()
-    ends: List[ModelStreamEndEvent] = []
-    bus.subscribe(ModelStreamEndEvent, ends.append)
-    with pytest.raises(DegradedResponse) as caught:
-        asyncio.run(
-            consume_model_stream(
-                llm,
-                [Message.user("hi")],
-                events=bus,
-                source=StreamSource.PLANNER,
+    with cost_budget_scope(budget):
+        bus = AgentEventBus()
+        ends: List[ModelStreamEndEvent] = []
+        bus.subscribe(ModelStreamEndEvent, ends.append)
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(
+                consume_model_stream(
+                    llm,
+                    [Message.user("hi")],
+                    events=bus,
+                    source=StreamSource.PLANNER,
+                )
             )
-        )
-    assert caught.value is failure
-    return budget, ends
+        assert caught.value is failure
+        return budget, ends
 
 
 def test_a_billed_failure_after_the_first_chunk_is_charged_once():

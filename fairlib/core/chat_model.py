@@ -81,6 +81,7 @@ from fairlib.core.model_events import (
     UsageDelta,
 )
 from fairlib.core.model_invocation import resolve_model_identity
+from fairlib.core.tool_declarations import checked_egress_pairs
 from fairlib.core.types import ModelCapabilities, ModelDescription
 
 logger = get_logger(__name__)
@@ -245,6 +246,10 @@ class ChatModel(AbstractChatModel):
     event is refused with AdapterError. The adapter's iterator is closed on every
     path. The event and accounting duties are those of AbstractChatModel.
 
+    A call is charged to the CostBudget in force where it is made (cost_budget_scope,
+    which an agent's run opens). The model holds no budget, so agents sharing it hold
+    budgets of their own. network_egress states the adapter's transport targets.
+
     Raises:
         ConfigurationError: When adapter is not an AbstractModelAdapter,
             capture_rendered_prompt is not a bool, or options breaks the option rule.
@@ -287,6 +292,23 @@ class ChatModel(AbstractChatModel):
             return described
         return dataclasses.replace(
             described, adapter_kwargs={**described.adapter_kwargs, **held}
+        )
+
+    def network_egress(self) -> Tuple[Tuple[str, int], ...]:
+        """The (host, port) pairs the adapter says its transport call contacts.
+
+        Raises:
+            ConfigurationError: When the answer is not a sequence of (host: str,
+                port: int in 0..65535) pairs with no blank host, or the adapter's
+                declaration fails with a raw exception. A FairlibError it raises
+                passes as raised.
+        """
+        return self._gated(
+            lambda: checked_egress_pairs(
+                self._adapter.network_egress(),
+                where=f"{type_name(self._adapter)}.network_egress()",
+            ),
+            "state its network egress",
         )
 
     def estimate_token_count(self, text: str) -> int:
@@ -364,7 +386,7 @@ class ChatModel(AbstractChatModel):
             raise
         wait_for(worker)
 
-    def _gated(self, read: Callable[[], _Read]) -> _Read:
+    def _gated(self, read: Callable[[], _Read], doing: str = "be gated") -> _Read:
         """Run read; a raw failure of the adapter's declarations is refused typed."""
         try:
             return read()
@@ -372,7 +394,7 @@ class ChatModel(AbstractChatModel):
             if exact_isinstance(exc, FairlibError):
                 raise
             raise ConfigurationError(
-                f"{type_name(self._adapter)} could not be gated: "
+                f"{type_name(self._adapter)} could not {doing}: "
                 f"{exception_type_name(exc)}: {exception_text(exc)}"
             ) from exc
 

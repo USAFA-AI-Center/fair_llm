@@ -13,7 +13,7 @@ import json
 import threading
 from collections.abc import AsyncIterator, Iterator, Mapping
 from types import SimpleNamespace
-from typing import Any, Callable, List, Optional, Sequence
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 import pytest
 
@@ -45,7 +45,7 @@ from fairlib import (
     UsageDelta,
 )
 from fairlib.conformance.partners import ScriptedAdapter
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.config_schemas import APIKeys, ModelSettings
 from fairlib.core.events import ModelInvocationOutcome, StreamSource
 from fairlib.core.json_utils import plain_data
@@ -106,6 +106,9 @@ class _Declared(AbstractModelAdapter):
     def describe_config(self) -> ModelDescription:
         return ModelDescription("Inline", "inline-model", "inline", {})
 
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        return ()
+
     def estimate_token_count(self, text: str) -> int:
         return len(text)
 
@@ -155,7 +158,6 @@ class _Bound:
         adapter: AbstractModelAdapter,
         *,
         capture: bool = False,
-        budget: Any = None,
     ) -> None:
         self.adapter = adapter
         self.model = ChatModel(adapter, capture_rendered_prompt=capture)
@@ -165,8 +167,6 @@ class _Bound:
         bus.subscribe(ModelRequestEvent, self.requests.append)
         bus.subscribe(ModelInvocationEvent, self.invocations.append)
         self.model.bind_event_bus(bus)
-        if budget is not None:
-            self.model.bind_cost_budget(budget)
 
     async def stream(self) -> List[Message]:
         return [chunk async for chunk in self.model.astream(CONVERSATION)]
@@ -231,6 +231,9 @@ class _AdoptersAdapter(AbstractModelAdapter):
             adapter_kwargs={},
         )
 
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        return (("api.adopter.example", 443),)
+
     def estimate_token_count(self, text: str) -> int:
         return len(text) // 4
 
@@ -251,6 +254,7 @@ class TestTheAdoptersPath:
             "get_model_capabilities",
             "describe_config",
             "estimate_token_count",
+            "network_egress",
         }
 
     async def _drive(self) -> None:
@@ -1085,8 +1089,9 @@ class TestBudget:
 
     def test_a_reply_is_charged_once_with_one_invocation_event(self) -> None:
         budget = self._budget()
-        bound = _Bound(_hello(), budget=budget)
-        asyncio.run(bound.model.ainvoke(CONVERSATION))
+        bound = _Bound(_hello())
+        with cost_budget_scope(budget):
+            asyncio.run(bound.model.ainvoke(CONVERSATION))
         assert budget.session_spent_usd == 5.0
         assert budget.reserved_usd == 0.0
         assert len(bound.invocations) == 1
@@ -1094,8 +1099,8 @@ class TestBudget:
 
     def test_a_failed_call_is_released_uncharged(self) -> None:
         budget = self._budget()
-        bound = _Bound(_Yields(ConnectionError("down")), budget=budget)
-        with pytest.raises(DegradedResponse):
+        bound = _Bound(_Yields(ConnectionError("down")))
+        with cost_budget_scope(budget), pytest.raises(DegradedResponse):
             asyncio.run(bound.model.ainvoke(CONVERSATION))
         assert budget.session_spent_usd == 0.0
         assert budget.reserved_usd == 0.0
@@ -1109,31 +1114,31 @@ class TestBudget:
             provider="inline",
             usage=USAGE,
         )
-        bound = _Bound(_Yields(refused), budget=budget)
-        with pytest.raises(DegradedResponse):
+        bound = _Bound(_Yields(refused))
+        with cost_budget_scope(budget), pytest.raises(DegradedResponse):
             asyncio.run(bound.model.ainvoke(CONVERSATION))
         assert budget.session_spent_usd == 5.0
 
     def test_a_consumed_stream_is_charged_once(self) -> None:
         budget = self._budget()
         model = ChatModel(_hello())
-        model.bind_cost_budget(budget)
-        asyncio.run(
-            consume_model_stream(
-                model, CONVERSATION, events=None, source=StreamSource.PLANNER
+        with cost_budget_scope(budget):
+            asyncio.run(
+                consume_model_stream(
+                    model, CONVERSATION, events=None, source=StreamSource.PLANNER
+                )
             )
-        )
-        assert budget.session_spent_usd == 5.0
-        assert budget.reserved_usd == 0.0
+            assert budget.session_spent_usd == 5.0
+            assert budget.reserved_usd == 0.0
 
     def _consume(self, budget: CostBudget, adapter: AbstractModelAdapter) -> None:
         model = ChatModel(adapter)
-        model.bind_cost_budget(budget)
-        asyncio.run(
-            consume_model_stream(
-                model, CONVERSATION, events=None, source=StreamSource.PLANNER
+        with cost_budget_scope(budget):
+            asyncio.run(
+                consume_model_stream(
+                    model, CONVERSATION, events=None, source=StreamSource.PLANNER
+                )
             )
-        )
 
     def test_a_stream_failing_after_a_usage_delta_is_charged_it(self) -> None:
         budget = self._budget()
@@ -1166,8 +1171,9 @@ class TestBudget:
     def test_a_finish_with_no_usage_is_charged_the_last_usage_delta(self) -> None:
         budget = self._budget()
         adapter = _Yields(UsageDelta(SO_FAR), ModelFinished(Message.assistant("Hi")))
-        bound = _Bound(adapter, budget=budget)
-        asyncio.run(bound.model.ainvoke(CONVERSATION))
+        bound = _Bound(adapter)
+        with cost_budget_scope(budget):
+            asyncio.run(bound.model.ainvoke(CONVERSATION))
         assert budget.session_spent_usd == 4.0
         assert bound.invocations[0].usage == SO_FAR
 

@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from fairlib.core.budget import cost_budget_scope
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelRequestEvent
@@ -549,24 +550,24 @@ def test_an_openai_refusal_is_charged_to_the_cost_budget_once(entry):
 
     adapter = _openai_refusing(entry, usage=_openai_billed_usage())
     budget = _billing_budget()
-    adapter.bind_cost_budget(budget)
-    bus = AgentEventBus()
-    invocations: List[ModelInvocationEvent] = []
-    bus.subscribe(ModelInvocationEvent, invocations.append)
-    adapter.bind_event_bus(bus)
-    with pytest.raises(DegradedResponse) as caught:
-        if entry == "invoke":
-            adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
-        elif entry == "ainvoke":
-            asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
-        else:
-            _consume_stream(adapter)
-    assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
-    assert budget.reserved_usd == 0.0
-    if entry != "astream":
-        assert [(e.outcome, e.usage, e.reserved_usd) for e in invocations] == [
-            (ModelInvocationOutcome.FAILED, caught.value.usage, 0.0)
-        ]
+    with cost_budget_scope(budget):
+        bus = AgentEventBus()
+        invocations: List[ModelInvocationEvent] = []
+        bus.subscribe(ModelInvocationEvent, invocations.append)
+        adapter.bind_event_bus(bus)
+        with pytest.raises(DegradedResponse) as caught:
+            if entry == "invoke":
+                adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
+            elif entry == "ainvoke":
+                asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
+            else:
+                _consume_stream(adapter)
+        assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
+        assert budget.reserved_usd == 0.0
+        if entry != "astream":
+            assert [(e.outcome, e.usage, e.reserved_usd) for e in invocations] == [
+                (ModelInvocationOutcome.FAILED, caught.value.usage, 0.0)
+            ]
 
 
 @pytest.mark.parametrize("entry", ["invoke", "astream"])
@@ -584,15 +585,15 @@ def test_a_load_balancer_refusal_is_charged_to_the_cost_budget_once(entry):
         }
         adapter._transport.post.return_value = reply
         budget = _billing_budget()
-        adapter.bind_cost_budget(budget)
-        with pytest.raises(DegradedResponse) as caught:
-            if entry == "invoke":
-                adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
-            else:
-                _consume_stream(adapter)
-        assert caught.value.usage.prompt_tokens == 1000
-        assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
-        assert budget.reserved_usd == 0.0
+        with cost_budget_scope(budget):
+            with pytest.raises(DegradedResponse) as caught:
+                if entry == "invoke":
+                    adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
+                else:
+                    _consume_stream(adapter)
+            assert caught.value.usage.prompt_tokens == 1000
+            assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
+            assert budget.reserved_usd == 0.0
     finally:
         adapter._patcher.stop()
 
@@ -615,16 +616,16 @@ def test_an_anthropic_reply_with_no_text_is_charged_to_the_cost_budget(entry):
 
     mocks["async_client"].messages.create.side_effect = create
     budget = _billing_budget()
-    adapter.bind_cost_budget(budget)
-    with pytest.raises(DegradedResponse) as caught:
-        if entry == "invoke":
-            adapter.invoke(_MESSAGES)
-        else:
-            asyncio.run(adapter.ainvoke(_MESSAGES))
-    assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
-    assert caught.value.usage.prompt_tokens == 1000
-    assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
-    assert budget.reserved_usd == 0.0
+    with cost_budget_scope(budget):
+        with pytest.raises(DegradedResponse) as caught:
+            if entry == "invoke":
+                adapter.invoke(_MESSAGES)
+            else:
+                asyncio.run(adapter.ainvoke(_MESSAGES))
+        assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+        assert caught.value.usage.prompt_tokens == 1000
+        assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
+        assert budget.reserved_usd == 0.0
 
 
 def test_an_openai_failure_with_no_billed_reply_releases_uncharged():
@@ -633,21 +634,21 @@ def test_an_openai_failure_with_no_billed_reply_releases_uncharged():
     adapter, mocks = _make_adapter()
     mocks["sync_client"].chat.completions.create.side_effect = _Recorded("down")
     budget = _billing_budget()
-    adapter.bind_cost_budget(budget)
-    with pytest.raises(DegradedResponse) as caught:
-        adapter.invoke(_MESSAGES)
-    assert caught.value.usage is None
-    assert budget.session_spent_usd == 0.0
-    assert budget.reserved_usd == 0.0
+    with cost_budget_scope(budget):
+        with pytest.raises(DegradedResponse) as caught:
+            adapter.invoke(_MESSAGES)
+        assert caught.value.usage is None
+        assert budget.session_spent_usd == 0.0
+        assert budget.reserved_usd == 0.0
 
 
 def _raised_and_charged(adapter: Any, call: Callable[[Any], None]) -> Any:
     """The failure call raises on adapter with a bound budget, and the budget after."""
     budget = _billing_budget()
-    adapter.bind_cost_budget(budget)
-    with pytest.raises(DegradedResponse) as caught:
-        call(adapter)
-    return caught.value, budget
+    with cost_budget_scope(budget):
+        with pytest.raises(DegradedResponse) as caught:
+            call(adapter)
+        return caught.value, budget
 
 
 def _one_shot(entry: str) -> Callable[[Any], None]:
@@ -840,11 +841,14 @@ def test_a_load_balancer_choice_with_no_message_reads_as_the_empty_reply(choice)
     adapter = _load_balancer_answering({"choices": [choice], "usage": _LB_USAGE})
     try:
         budget = _billing_budget()
-        adapter.bind_cost_budget(budget)
-        reply = adapter.invoke(_MESSAGES)
-        assert reply.text == ""
-        assert (reply.usage.prompt_tokens, reply.usage.completion_tokens) == (1000, 50)
-        assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
+        with cost_budget_scope(budget):
+            reply = adapter.invoke(_MESSAGES)
+            assert reply.text == ""
+            assert (reply.usage.prompt_tokens, reply.usage.completion_tokens) == (
+                1000,
+                50,
+            )
+            assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
     finally:
         adapter._patcher.stop()
 
@@ -891,11 +895,11 @@ def test_an_openai_choice_that_cannot_be_read_is_charged_to_the_cost_budget(
 def test_an_openai_choice_whose_message_is_null_reads_as_the_empty_reply():
     adapter = _openai_answering([SimpleNamespace(message=None)])
     budget = _billing_budget()
-    adapter.bind_cost_budget(budget)
-    reply = adapter.invoke(_MESSAGES)
-    assert reply.text == ""
-    assert reply.usage.prompt_tokens == 1000
-    assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
+    with cost_budget_scope(budget):
+        reply = adapter.invoke(_MESSAGES)
+        assert reply.text == ""
+        assert reply.usage.prompt_tokens == 1000
+        assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
 
 
 def test_an_anthropic_failure_carries_the_reply_cut_to_the_raw_output_bound():

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from fairlib.core.budget import cost_budget_scope
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
@@ -472,11 +473,10 @@ def test_ainvoke_charges_the_day_ledger_off_the_event_loop(
     monkeypatch.setattr(budget_module, "write_text_atomic", recording)
     adapter = factory()
     budget = _ledger_budget(tmp_path / "day.json")
-    adapter.bind_cost_budget(budget)
+    with cost_budget_scope(budget):
+        asyncio.run(adapter.ainvoke(_MESSAGES))
 
-    asyncio.run(adapter.ainvoke(_MESSAGES))
-
-    assert len(on_loop) >= 2
-    assert on_loop == [False] * len(on_loop)
-    assert budget.reserved_usd == 0.0
-    assert budget.day_spent_usd > 0.0
+        assert len(on_loop) >= 2
+        assert on_loop == [False] * len(on_loop)
+        assert budget.reserved_usd == 0.0
+        assert budget.day_spent_usd > 0.0

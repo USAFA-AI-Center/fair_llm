@@ -12,7 +12,7 @@ from typing import Any, AsyncIterator, Iterator, List, Optional
 
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelStreamEndEvent, StreamFinishReason, StreamSource
@@ -111,20 +111,20 @@ def _partial(usage: Usage) -> Message:
 def _consume(llm: _Scripted) -> tuple:
     """Stream llm through consume_model_stream; the budget, end events and outcome."""
     budget = _budget()
-    llm.bind_cost_budget(budget)
-    bus = AgentEventBus()
-    ends: List[ModelStreamEndEvent] = []
-    bus.subscribe(ModelStreamEndEvent, ends.append)
-    outcome: Optional[BaseException] = None
-    try:
-        asyncio.run(
-            consume_model_stream(
-                llm, _MESSAGES, events=bus, source=StreamSource.PLANNER
+    with cost_budget_scope(budget):
+        bus = AgentEventBus()
+        ends: List[ModelStreamEndEvent] = []
+        bus.subscribe(ModelStreamEndEvent, ends.append)
+        outcome: Optional[BaseException] = None
+        try:
+            asyncio.run(
+                consume_model_stream(
+                    llm, _MESSAGES, events=bus, source=StreamSource.PLANNER
+                )
             )
-        )
-    except DegradedResponse as exc:
-        outcome = exc
-    return budget, ends, outcome
+        except DegradedResponse as exc:
+            outcome = exc
+        return budget, ends, outcome
 
 
 def test_a_typed_failure_after_partial_usage_charges_that_usage_once():
@@ -197,26 +197,26 @@ def test_a_cancelled_stream_after_partial_usage_is_released_uncharged():
     llm = _Scripted([_text("par"), _partial(_PARTIAL)], "stall")
     llm._resilience = Resilience(provider="fake", timeout=None, emit=lambda e: None)
     budget = _budget()
-    llm.bind_cost_budget(budget)
-    bus = AgentEventBus()
-    ends: List[ModelStreamEndEvent] = []
-    bus.subscribe(ModelStreamEndEvent, ends.append)
+    with cost_budget_scope(budget):
+        bus = AgentEventBus()
+        ends: List[ModelStreamEndEvent] = []
+        bus.subscribe(ModelStreamEndEvent, ends.append)
 
-    async def main() -> None:
-        task = asyncio.ensure_future(
-            consume_model_stream(
-                llm, _MESSAGES, events=bus, source=StreamSource.PLANNER
+        async def main() -> None:
+            task = asyncio.ensure_future(
+                consume_model_stream(
+                    llm, _MESSAGES, events=bus, source=StreamSource.PLANNER
+                )
             )
-        )
-        await asyncio.sleep(0.1)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+            await asyncio.sleep(0.1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
 
-    asyncio.run(main())
-    assert budget.session_spent_usd == 0.0
-    assert budget.reserved_usd == 0.0
-    assert [e.finish_reason for e in ends] == [StreamFinishReason.CANCELLED]
+        asyncio.run(main())
+        assert budget.session_spent_usd == 0.0
+        assert budget.reserved_usd == 0.0
+        assert [e.finish_reason for e in ends] == [StreamFinishReason.CANCELLED]
 
 
 def test_the_end_event_carries_the_charge_and_the_failure_carries_no_usage():

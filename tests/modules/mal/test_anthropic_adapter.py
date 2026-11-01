@@ -17,6 +17,7 @@ import pytest
 # AsyncAnthropic won't exist as module-level names to patch against.
 pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 
+from fairlib.core.budget import cost_budget_scope
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.message import (
     DoneReason,
@@ -767,20 +768,20 @@ def _consumed_stream(adapter):
     budget = CostBudget(
         rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
     )
-    adapter.bind_cost_budget(budget)
-    bus = AgentEventBus()
-    ends = []
-    bus.subscribe(ModelStreamEndEvent, ends.append)
-    with pytest.raises(DegradedResponse) as caught:
-        asyncio.run(
-            consume_model_stream(
-                adapter,
-                [Message.user("hi")],
-                events=bus,
-                source=StreamSource.PLANNER,
+    with cost_budget_scope(budget):
+        bus = AgentEventBus()
+        ends = []
+        bus.subscribe(ModelStreamEndEvent, ends.append)
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(
+                consume_model_stream(
+                    adapter,
+                    [Message.user("hi")],
+                    events=bus,
+                    source=StreamSource.PLANNER,
+                )
             )
-        )
-    return budget, ends, caught.value
+        return budget, ends, caught.value
 
 
 def test_a_sync_stream_yields_the_snapshot_usage_before_failing():

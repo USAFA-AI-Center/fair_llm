@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 from fairlib.modules.mal import load_balancer_adapter as lb_module
@@ -210,29 +210,29 @@ def test_a_cancelled_call_closes_its_request_and_is_not_charged(entry, managers)
     budget = CostBudget(
         rates=CostRates(usd_per_prompt_token=1e-6, usd_per_completion_token=1e-6)
     )
-    adapter.bind_cost_budget(budget)
+    with cost_budget_scope(budget):
 
-    async def call() -> None:
-        if entry == "ainvoke":
-            await adapter.ainvoke(_request(0))
-        else:
-            async for _ in adapter.astream(_request(0)):
-                pass
+        async def call() -> None:
+            if entry == "ainvoke":
+                await adapter.ainvoke(_request(0))
+            else:
+                async for _ in adapter.astream(_request(0)):
+                    pass
 
-    async def main() -> None:
-        task = asyncio.ensure_future(call())
-        arrived = await asyncio.to_thread(manager.arrived.wait, 5.0)
-        assert arrived
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        async def main() -> None:
+            task = asyncio.ensure_future(call())
+            arrived = await asyncio.to_thread(manager.arrived.wait, 5.0)
+            assert arrived
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
 
-    within(10, lambda: asyncio.run(main()))
-    assert manager.closed_by_caller.wait(1.0)
-    # Nothing is charged afterwards either: the request did not complete.
-    time.sleep(0.2)
-    assert budget.session_spent_usd == 0.0
-    assert budget.reserved_usd == 0.0
+        within(10, lambda: asyncio.run(main()))
+        assert manager.closed_by_caller.wait(1.0)
+        # Nothing is charged afterwards either: the request did not complete.
+        time.sleep(0.2)
+        assert budget.session_spent_usd == 0.0
+        assert budget.reserved_usd == 0.0
 
 
 def test_the_breaker_refuses_every_call_entry_once_open(

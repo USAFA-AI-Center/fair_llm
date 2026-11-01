@@ -22,7 +22,7 @@ from typing import (
     Tuple,
 )
 
-from fairlib.core.budget import CostBudget, budget_step_off_loop, require_cost_budget
+from fairlib.core.budget import CostBudget, budget_step_off_loop, current_cost_budget
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -184,15 +184,12 @@ async def consume_model_stream(
     Cancellation emits end(CANCELLED), charges nothing, and re-raises; any
     other exception emits end(ERROR) and propagates unwrapped.
 
-    A CostBudget bound on the model reserves before provider I/O. Native
+    The CostBudget in force (cost_budget_scope) reserves before provider I/O. Native
     streams settle usage here; simulated streams release the stream reserve
     and let ainvoke's ModelInvocation own reserve/settle. An adapter whose
     astream opens a ModelInvocation of its own for the same request (a
     stream built on its one-shot call) adopts the reservation through
     StreamBudgetHold, so that call is charged once.
-
-    A non-None budget must be a CostBudget (including subclasses); any other
-    type raises ConfigurationError before reservation or provider I/O.
 
     When events is not None, the start and end events carry the model's
     model_name and provider, resolved from describe_config through
@@ -201,8 +198,7 @@ async def consume_model_stream(
     identity raises ConfigurationError before the model is called, the same
     refusal bind_event_bus makes. With events None nothing is resolved.
     """
-    # Models without a cost_budget attribute stream without budget accounting.
-    budget = require_cost_budget(getattr(llm, "cost_budget", None))
+    budget = current_cost_budget()
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
     identity: Dict[str, Any] = {}

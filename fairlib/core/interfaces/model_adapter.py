@@ -2,7 +2,7 @@
 """The model adapter contract: one provider's wire format and one transport call."""
 
 import abc
-from typing import Any, AsyncIterator, Mapping, Optional
+from typing import Any, AsyncIterator, Mapping, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.model_events import ModelEvent, ModelRequest, PreparedRequest
@@ -52,6 +52,16 @@ class AbstractModelAdapter(abc.ABC):
     @abc.abstractmethod
     def describe_config(self) -> ModelDescription:
         """Return the model's identity and construction kwargs, with no credential. No I/O."""
+        ...
+
+    @abc.abstractmethod
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        """Return the (host, port) pairs the transport call contacts.
+
+        An empty sequence says the model runs in this process and opens no
+        connection for a call, so answer empty only when that is so. An adapter
+        that cannot state a target refuses with a typed error. No I/O.
+        """
         ...
 
     @abc.abstractmethod

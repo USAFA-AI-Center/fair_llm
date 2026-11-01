@@ -7,7 +7,7 @@ from typing import Any, AsyncIterator, List, Optional
 
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.errors import BudgetExceededError
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -110,14 +110,13 @@ def test_cost_budget_does_not_invent_external_ceiling():
 
 @pytest.mark.asyncio
 async def test_simple_agent_bound_ainvoke_refuses_before_transport():
-    """SimpleAgent.bind_cost_budget gates on exact transported messages."""
+    """A budget in force gates a bare call on the exact transported messages."""
     budget = CostBudget(
         session_usd_ceiling=0.05,
         rates=CostRates(usd_per_prompt_token=0.001),
         estimated_completion_tokens=0,
     )
-    agent, llm, _mgr = _build_agent(budget=budget)
-    assert llm.cost_budget is budget
+    llm = _GatingLLM()
 
     history_only = [Message.user("hi")]
     prepared = [
@@ -127,14 +126,14 @@ async def test_simple_agent_bound_ainvoke_refuses_before_transport():
     assert budget.estimate_call_usd(llm, history_only) < 0.05
     assert budget.estimate_call_usd(llm, prepared) > 0.05
 
-    await llm.ainvoke(history_only)
-    assert llm.transport_entered is True
-    llm.transport_entered = False
+    with cost_budget_scope(budget):
+        await llm.ainvoke(history_only)
+        assert llm.transport_entered is True
+        llm.transport_entered = False
 
-    with pytest.raises(BudgetExceededError):
-        await llm.ainvoke(prepared)
+        with pytest.raises(BudgetExceededError):
+            await llm.ainvoke(prepared)
     assert llm.transport_entered is False
-    assert agent.budget is budget
 
 
 @pytest.mark.asyncio
@@ -146,7 +145,6 @@ async def test_simple_agent_arun_refuses_before_transport():
         estimated_completion_tokens=0,
     )
     agent, llm, _mgr = _build_agent(budget=budget)
-    assert llm.cost_budget is budget
 
     with pytest.raises(BudgetExceededError):
         await agent.arun("hi")
@@ -211,13 +209,8 @@ async def test_simple_agent_caller_budget_on_agent_bus_emits_event():
     assert len(seen) >= 1
 
 
-def test_factory_second_agent_reuses_or_skips_budget_on_shared_llm():
-    """Two AgentFactory builds on one AbstractChatModel must not crash on bind.
-
-    Default limits.budget is all-zero (unlimited). Building a second agent on
-    the same model must either bind no budget, or reuse the same CostBudget
-    instance - not construct a fresh one that bind_cost_budget refuses.
-    """
+def test_factory_builds_under_unlimited_settings_hold_no_budget():
+    """Default limits.budget is all-zero (unlimited), so no build holds a budget."""
     from fairlib.core.agent_config import parse_agent_document
     from fairlib.modules.agent.factory import AgentFactory
 
@@ -227,10 +220,25 @@ def test_factory_second_agent_reuses_or_skips_budget_on_shared_llm():
     agent1 = factory.from_document(doc)
     agent2 = factory.from_document(doc)
     assert agent1.llm is agent2.llm is llm
-    # Default limits.budget is all-zero: bind nothing rather than a fresh budget.
     assert agent1.budget is None
     assert agent2.budget is None
-    assert llm.cost_budget is None
+
+
+def test_two_builds_of_one_factory_share_one_settings_budget(monkeypatch):
+    """A session ceiling from settings holds across a factory's builds."""
+    from fairlib.core.agent_config import parse_agent_document
+    from fairlib.core.config import settings
+    from fairlib.modules.agent.factory import AgentFactory
+
+    monkeypatch.setattr(settings.limits.budget, "session_usd_ceiling", 1.0)
+    monkeypatch.setattr(settings.limits.budget, "usd_per_prompt_token", 0.001)
+    factory = AgentFactory(_GatingLLM())
+    doc = parse_agent_document({"prompts": {}, "agent": {"tools": [], "max_steps": 2}})
+    first = factory.from_document(doc)
+    second = factory.from_document(doc)
+    assert first.budget is not None
+    assert second.budget is first.budget
+    assert AgentFactory(_GatingLLM()).from_document(doc).budget is not first.budget
 
 
 def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch):
@@ -261,7 +269,7 @@ def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch)
     assert helper.worker.budget is manager.budget
 
 
-def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_bound_or_attached():
+def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_attached():
     from fairlib.core.errors import ConfigurationError
 
     class _DuckBudget:
@@ -283,4 +291,3 @@ def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_bound_or_att
             budget=duck,  # type: ignore[arg-type]
         )
     assert duck.attached == []
-    assert llm.cost_budget is None

@@ -24,6 +24,7 @@ evaluation grid's composition root.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import math
 import platform
@@ -45,7 +46,12 @@ from typing import (
 )
 
 from fairlib.core._model_gates import concurrency_floor
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import (
+    CostBudget,
+    CostRates,
+    cost_budget_scope,
+    current_cost_budget,
+)
 from fairlib.core.errors import (
     AdapterError,
     ConfigurationError,
@@ -644,10 +650,11 @@ class _Driver:
 
         # Daemon threads: a client still in a call when the run is
         # cancelled ends with that call and never holds the process open.
+        # Each runs in a copy of this context, so the run's budget reaches it.
         threads = [
             threading.Thread(
-                target=run,
-                args=(client,),
+                target=contextvars.copy_context().run,
+                args=(run, client),
                 name=f"fairlib-load-{client}",
                 daemon=True,
             )
@@ -830,9 +837,9 @@ async def run_load(
     """Run profile's calls against model at its concurrency and report what they did.
 
     The run binds a bus of its own to the model for its length, and
-    measures the budget the model has bound by the change in its spend;
-    with none bound it binds a fixed-rate CostBudget of its own and unbinds
-    it after. A call that raises anything but an Exception (a cancellation,
+    measures the CostBudget in force (cost_budget_scope) by the change in its
+    spend; with none in force it opens a scope on a fixed-rate one of its own.
+    A call that raises anything but an Exception (a cancellation,
     an interrupt), or a cancellation of the run itself, ends the run with
     it, and no client sends another call: on ainvoke and astream every
     other client is cancelled before the run re-raises, and on invoke a
@@ -874,28 +881,23 @@ async def run_load(
     recorder = _Recorder(profile.calls)
     bus = AgentEventBus()
     bus.subscribe(ModelInvocationEvent, recorder.hear_invocation)
-    bound = model.cost_budget
-    budget = bound
+    budget = current_cost_budget()
     if budget is None:
         rate = profile.usd_per_token
         budget = CostBudget(
             rates=CostRates(usd_per_prompt_token=rate, usd_per_completion_token=rate)
         )
-        model.bind_cost_budget(budget)
+    spent_before = budget.session_spent_usd
+    reserved_before = budget.reserved_usd
+    model.bind_event_bus(bus)
     try:
-        spent_before = budget.session_spent_usd
-        reserved_before = budget.reserved_usd
-        model.bind_event_bus(bus)
-        try:
+        with cost_budget_scope(budget):
             await _Driver(model, profile, options, requests, recorder).run()
-        finally:
-            model.unbind_event_bus(bus)
-        spent = budget.session_spent_usd - spent_before
-        reserved = budget.reserved_usd - reserved_before
-        owed = _owed(budget, model, profile.entry, recorder, requests)
     finally:
-        if bound is None:
-            model.bind_cost_budget(None)
+        model.unbind_event_bus(bus)
+    spent = budget.session_spent_usd - spent_before
+    reserved = budget.reserved_usd - reserved_before
+    owed = _owed(budget, model, profile.entry, recorder, requests)
     return _report(
         profile,
         route or str(description.model_name),

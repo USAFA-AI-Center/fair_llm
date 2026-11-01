@@ -8,6 +8,10 @@ configured USD rates, reserve the estimate until the call finishes, refuse
 with BudgetExceededError before a billable request, then settle from Usage
 after the call.
 
+A budget is in force for a block of the call path, not held by a model:
+cost_budget_scope opens it, and current_cost_budget reads it, so one model
+serves concurrent runs that each pay their own.
+
 budget_step_off_loop is how fairlib's async paths run one budget step:
 inline for a budget without a day ledger, and on the ledger's own thread
 for one with a ledger, so the ledger's file work never blocks the event
@@ -89,6 +93,8 @@ __all__ = [
     "BudgetScope",
     "CostBudget",
     "CostRates",
+    "cost_budget_scope",
+    "current_cost_budget",
     "estimate_messages_tokens",
     "require_cost_budget",
 ]
@@ -123,6 +129,44 @@ def require_cost_budget(budget: object) -> Optional[CostBudget]:
     )
 
 
+# The budget every model call the current run causes is charged to.
+_RUN_BUDGET: ContextVar[Optional["CostBudget"]] = ContextVar(
+    "fairlib_run_cost_budget", default=None
+)
+
+
+def current_cost_budget() -> Optional[CostBudget]:
+    """The budget a model call made here is charged to, or None when there is none."""
+    return _RUN_BUDGET.get()
+
+
+@contextmanager
+def cost_budget_scope(budget: Optional[CostBudget]) -> Iterator[None]:
+    """Charge every model call the block causes to budget.
+
+    SimpleAgent opens this around each run, so nothing on the agent path names
+    it; it is for a model call made outside a run. None leaves the enclosing
+    budget in force, so a delegated worker with no budget of its own is charged
+    to its parent's run, and one with its own is charged to that alone. The
+    scope is a context variable: one model serves concurrent runs, and each is
+    charged to its own budget. It follows the block's tasks and asyncio.to_thread,
+    and is restored on every exit. A thread started without a copy of the context
+    (a bare threading.Thread, an executor submit) runs outside the scope.
+
+    Raises:
+        ConfigurationError: When budget is neither None nor a CostBudget.
+    """
+    checked = require_cost_budget(budget)
+    if checked is None:
+        yield
+        return
+    token = _RUN_BUDGET.set(checked)
+    try:
+        yield
+    finally:
+        _RUN_BUDGET.reset(token)
+
+
 def estimate_messages_tokens(
     llm: "AbstractChatModel", messages: Sequence[Message]
 ) -> int:
@@ -152,11 +196,13 @@ class CostBudget:
     """Session and calendar-day USD ceilings with a pre-call gate.
 
     Attach to an event bus so BudgetExceededEvent is published on ceiling
-    crossings. Bind to a chat model (bind_cost_budget) so ModelInvocation
-    and consume_model_stream reserve against the exact transported messages
-    before provider I/O. gate_before_* is check-only (day figures can be
-    stale during ledger I/O trouble); reserve_before_* is the enforced gate
-    and holds headroom until release or settle.
+    crossings. Pass to SimpleAgent, or open cost_budget_scope around a bare
+    model call, so ModelInvocation and consume_model_stream reserve against the
+    exact transported messages before provider I/O. Agents sharing one model
+    may hold different budgets, and one budget may serve several agents.
+    gate_before_* is check-only (day figures can be stale during ledger I/O
+    trouble); reserve_before_* is the enforced gate and holds headroom until
+    release or settle.
 
     The shared day ledger (opt-in via day_ledger_path) is durable: every
     write fsyncs the file, and the directory once the lock is released.

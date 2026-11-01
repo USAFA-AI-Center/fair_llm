@@ -22,6 +22,7 @@ from fairlib.conformance import (
     check_chat_model_conformance,
 )
 from fairlib.conformance.chat_models import _CHECKS
+from fairlib.core.budget import current_cost_budget
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -1194,7 +1195,6 @@ def test_a_billed_refusal_carrying_its_usage_is_charged_once():
     report = _billed_report(model)
     assert _status(report, "billed_failure_accounting") is CheckStatus.PASSED
     assert "1000/50" in _detail(report, "billed_failure_accounting")
-    assert model.cost_budget is None
 
 
 @pytest.mark.parametrize(
@@ -1210,24 +1210,12 @@ def test_a_billed_refusal_that_is_not_charged_as_billed_is_a_finding(model, frag
     report = _billed_report(model)
     assert _status(report, "billed_failure_accounting") is CheckStatus.FAILED
     assert fragment in _detail(report, "billed_failure_accounting")
-    assert model.cost_budget is None
 
 
 def test_the_billed_failure_check_is_not_observed_without_its_hook():
     report = check_chat_model_conformance(_case(ConformingFakeModel()))
     assert _status(report, "billed_failure_accounting") is CheckStatus.NOT_OBSERVED
     assert "no billed_failure_mode hook" in _detail(report, "billed_failure_accounting")
-
-
-def test_the_billed_failure_check_leaves_a_budget_the_case_bound():
-    from fairlib.core.budget import CostBudget
-
-    model = ConformingFakeModel()
-    mine = CostBudget()
-    model.bind_cost_budget(mine)
-    report = _billed_report(model)
-    assert _status(report, "billed_failure_accounting") is CheckStatus.NOT_OBSERVED
-    assert model.cost_budget is mine
 
 
 def test_a_bus_the_case_bound_before_the_suite_stays_bound_alone_after():
@@ -2574,7 +2562,6 @@ def test_ainvoke_budget_steps_off_loop_passes_a_conforming_model():
     model = ConformingFakeModel()
     finding = _finding("ainvoke_budget_steps_off_loop", _case(model))
     assert finding.status is CheckStatus.PASSED, finding.detail
-    assert model.cost_budget is None
 
 
 def test_ainvoke_budget_steps_off_loop_fails_an_invocation_opened_with_with():
@@ -2584,17 +2571,6 @@ def test_ainvoke_budget_steps_off_loop_fails_an_invocation_opened_with_with():
     assert finding.status is CheckStatus.FAILED
     assert "event-loop thread" in finding.detail
     assert "async with" in finding.detail
-
-
-def test_ainvoke_budget_steps_off_loop_is_not_observed_for_a_case_that_bound_a_budget():
-    from fairlib.core.budget import CostBudget
-
-    model = ConformingFakeModel()
-    budget = CostBudget()
-    model.bind_cost_budget(budget)
-    finding = _finding("ainvoke_budget_steps_off_loop", _case(model))
-    assert finding.status is CheckStatus.NOT_OBSERVED
-    assert model.cost_budget is budget
 
 
 def test_ainvoke_budget_steps_off_loop_is_not_observed_for_a_model_that_never_reserves():
@@ -2790,7 +2766,7 @@ class _LeavesAReservationModel(ConformingFakeModel):
     """One of the concurrent ainvoke calls reserves against the budget and never settles."""
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        budget = self.cost_budget
+        budget = current_cost_budget()
         if _is_numbered(messages, 3) and budget is not None:
             budget.reserve_before_call(0.01)
         return await super().ainvoke(messages, **kwargs)

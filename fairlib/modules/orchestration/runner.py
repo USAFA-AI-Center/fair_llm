@@ -3,7 +3,7 @@
 
 One runner claims a job, renews the lease while working, restores conversation
 state from AbstractSessionStore keyed by job_id, and settles model spend
-through the agent's bound CostBudget. The answer a succeeded run returns is
+through the agent's CostBudget. The answer a succeeded run returns is
 completed onto the job, so the finished JobRecord and JobCompletedEvent carry
 it.
 """

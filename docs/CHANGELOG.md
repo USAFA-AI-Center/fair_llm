@@ -25,8 +25,32 @@ project follows Semantic Versioning 2.0.0 as
 - `ModelCapabilities.input_media`, a frozenset of media types such as `image/png`, default None. The media gate reads it first and
   reads `vision` when it is None.
 - `ScriptedAdapter` in `fairlib.conformance.partners`: replies from a list, and a call beyond the list raises `ConfigurationError`.
+- `AbstractModelAdapter.network_egress()`, abstract, is the (host, port) pairs an adapter's transport call contacts, or an empty
+  sequence for a model that runs in this process and opens no connection for a call. An adapter that cannot state a target refuses
+  with a typed error. `ChatModel.network_egress()` forwards it and refuses a malformed answer or a raw failure of the declaration with
+  `ConfigurationError`. Migration: every `AbstractModelAdapter` subclass implements it.
+- A host that is empty or all whitespace is refused with `ConfigurationError`, in a model's `network_egress()` answer and in a tool's
+  `network_egress` declaration alike.
+- `cost_budget_scope(budget)` and `current_cost_budget()` in `fairlib.core.budget`, exported from `fairlib`: every model call the block
+  causes is charged to `budget`, and `None` leaves the enclosing budget in force. `SimpleAgent` opens it for each run; it is for a bare
+  model call outside a run.
 
 ### Changed
+- **Breaking:** a `CostBudget` is in force for a run, not held by a model. `SimpleAgent(..., budget=...)` charges every model call the run causes to
+  it, a planner's, a tool's and a compactor's alike, on any model, so agents sharing one model hold different budgets. A run with no
+  budget delegated from another is charged to the parent's, and a worker with its own budget is charged to that alone, so the
+  parent's ceiling does not see that spend. A model call outside a run and any scope charges nothing. Migration: drop
+  `llm.bind_cost_budget(...)`, pass `budget=` to the agent, and open `cost_budget_scope(budget)` around a bare model call.
+- `AgentFactory` holds the budget it builds from settings, so a factory's builds and their workers share one session ceiling; two
+  factories on one model hold two.
+- `run_load` measures `current_cost_budget()` when one is in force, and opens a scope on a fixed-rate budget of its own when none is.
+  Its `invoke` client threads run in a copy of the caller's context.
+- `enforce_model_capability_for_llm` and `WorkerAgentTool` read a model's id from `describe_config().model_name` alone; a `model_name`
+  attribute on a model is not read. Migration: a stand-in model states its id in `describe_config`.
+- `declared_egress_for_llm` and `is_local_llm_adapter` read `ChatModel.network_egress()` for a `ChatModel`, so a `GradeEssayFromRubricTool`
+  or `GradeCodeFromRubricTool` over one declares the adapter's targets, or `VERIFIED_NO_AGENT_SIDE_EGRESS` when it answers empty.
+- The chat-model conformance rows `ainvoke_budget_steps_off_loop`, `billed_failure_accounting` and `concurrent_calls` open a scope on a
+  budget of their own for the calls they check.
 
 - **Breaking:** `ModelCapabilities.tool_results` is `Optional[bool]`, where None means the model has not yet stated whether it
   carries tool results. A tool turn is refused under None as it is under False, by a refusal that says the model has not yet stated
@@ -4283,6 +4307,8 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** `AbstractChatModel.bind_cost_budget` and `AbstractChatModel.cost_budget`. A model holds no budget. Migration: `SimpleAgent(..., budget=...)`
+  for a run, `cost_budget_scope(budget)` around a bare model call, and `current_cost_budget()` to read the budget in force.
 - **Breaking:** `CompositeToolRegistry.get_tools_from_registry`, `registry_count`, `tool_count` and `__len__` are
   removed: nothing read them. Migration: read `get_all_tools()` for the merged catalog, or ask the registry you hold
   for its own tools.

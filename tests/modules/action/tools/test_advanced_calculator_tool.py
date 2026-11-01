@@ -666,9 +666,6 @@ def _in_process(request: CalculusInput) -> tuple:
 class _StubModel:
     """Constructor-compatible stand-in for the factory; never invoked."""
 
-    # The chat-model contract's bound budget: none is bound.
-    cost_budget = None
-
     def bind_event_bus(self, bus) -> None:
         pass
 

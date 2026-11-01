@@ -93,7 +93,7 @@ from fairlib.core._model_gates import (
     provider_option_aliases,
     provider_option_names,
 )
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     AdapterError,
@@ -365,7 +365,7 @@ class ChatModelConformanceCase:
             must refuse (a refusal, or a body with no text); entering it
             yields the Usage that reply reports. The billed-failure check
             requires the raised DegradedResponse to carry that usage and a
-            CostBudget the check binds to be charged for it once. None, or
+            CostBudget the check puts in force to be charged for it once. None, or
             a model with no such refusal, leaves that check not observed.
         vision_sample: A user Message carrying at least one image, sent
             by the vision image-handling check. A model declaring the
@@ -412,7 +412,7 @@ class ChatModelConformanceCase:
             transport of astream reports usage for the call and then fails
             (the stream yields that usage on a content-less chunk and raises
             a DegradedResponse); entering it yields that Usage. The stream
-            arm of billed_failure_accounting requires a CostBudget it binds
+            arm of billed_failure_accounting requires a CostBudget it puts in force
             to be charged that usage once through consume_model_stream. None
             leaves the arm unchecked and says so in the finding's detail.
     """
@@ -1988,43 +1988,30 @@ class _ThreadRecordingBudget(CostBudget):
 async def _check_budget_steps_off_loop(
     case: ChatModelConformanceCase,
 ) -> ConformanceFinding:
-    """Pin that ainvoke never runs a bound CostBudget's ledger work on the event loop.
+    """Pin that ainvoke never runs the CostBudget in force's ledger work on the event loop.
 
-    The check binds a CostBudget with a day ledger in a temporary folder
-    and records the thread its reserve and settle run on. Both must run off
-    the event-loop thread: an adapter opens self._invocation(messages) with
+    The check opens a scope on a CostBudget with a day ledger in a temporary
+    folder and records the thread its reserve and settle run on. Both must run
+    off the event-loop thread: an adapter opens self._invocation(messages) with
     async with in ainvoke (or runs its one-shot invoke in a worker thread),
     so the ledger's fsyncs never block the loop. A plain with in ainvoke
     runs them on the loop, which this check reports.
     """
     check = "ainvoke_budget_steps_off_loop"
-    try:
-        bound = await _off_loop(case, lambda: case.model.cost_budget)
-    except Exception as exc:
-        return failed(check, f"cost_budget raised {failure_words(exc)}")
-    if bound is not None:
-        return not_observed(
-            check, "the case bound a CostBudget; the check binds its own"
-        )
     loop_thread = threading.get_ident()
     with tempfile.TemporaryDirectory(prefix="fairlib-conformance-") as folder:
         budget = _ThreadRecordingBudget(Path(folder) / "day.json")
         try:
-            await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
-        except Exception as exc:
-            return failed(check, f"bind_cost_budget raised {failure_words(exc)}")
-        try:
-            await _acall(case, lambda: case.model.ainvoke(case.messages))
+            with cost_budget_scope(budget):
+                await _acall(case, lambda: case.model.ainvoke(case.messages))
         except Exception as exc:
             return failed(check, f"ainvoke raised {failure_words(exc)}")
-        finally:
-            await _off_loop(case, lambda: case.model.bind_cost_budget(None))
     steps = list(budget.steps)
     if not any(name == "reserve" for name, _ in steps):
         # Opening the invocation at all is model_invocation_event's to check.
         return not_observed(
             check,
-            "ainvoke reserved nothing against the bound CostBudget, so there "
+            "ainvoke reserved nothing against the CostBudget in force, so there "
             "was no budget step to observe (model_invocation_event checks that "
             "the call opens self._invocation)",
         )
@@ -2079,11 +2066,11 @@ def _billed_failure_verdict(
     spent = budget.session_spent_usd
     if abs(spent - owed) > 1e-9:
         return False, (
-            f"the bound CostBudget was charged {spent!r} USD for a billed "
+            f"the CostBudget in force was charged {spent!r} USD for a billed "
             f"reply costing {owed!r} USD; it is charged once"
         )
     if budget.reserved_usd != 0.0:
-        return False, "the bound CostBudget holds a reservation after the call"
+        return False, "the CostBudget in force holds a reservation after the call"
     return True, (
         f"{exception_type_name(caught)} carries {billed[0]}/{billed[1]} "
         "prompt/completion tokens, charged once"
@@ -2096,13 +2083,13 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
     Under the case's billed_failure_mode the transport answers with a reply
     the provider billed that the model refuses; the call must raise a
     DegradedResponse whose usage carries the reply's token counts
-    (DegradedResponse.usage), and a CostBudget the check binds for the call
+    (DegradedResponse.usage), and a CostBudget the check puts in force
     must be charged for them once with nothing left reserved. An adapter
     that drops the usage of a reply it refuses leaves the call uncharged,
     which this check reports.
 
     The stream arm runs under billed_stream_failure_mode: the stream
-    reports usage and then fails, and a CostBudget the check binds must be
+    reports usage and then fails, and a CostBudget the check puts in force must be
     charged that usage once when the stream is consumed through
     consume_model_stream. Without that hook the detail says the arm was not
     checked.
@@ -2113,14 +2100,6 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
     if hook is None and stream_hook is None:
         return not_observed(
             check, "no billed_failure_mode hook to answer with a billed reply"
-        )
-    try:
-        bound = await _off_loop(case, lambda: case.model.cost_budget)
-    except Exception as exc:
-        return failed(check, f"cost_budget raised {failure_words(exc)}")
-    if bound is not None:
-        return not_observed(
-            check, "the case bound a CostBudget; the check binds its own"
         )
     if hook is None:
         one_shot: Tuple[str, str] = (
@@ -2148,43 +2127,37 @@ async def _billed_one_shot_arm(
 ) -> Tuple[str, str]:
     """The one-shot arm: "passed", "failed" or "not_observed", and the detail."""
     budget = CostBudget(rates=_BILLED_RATES)
+    # The hook is wired to the transport under test, so each stage of
+    # its context-manager protocol is a touch and runs off the loop.
+    cm = await _off_loop(case, hook)
+    expected = await _off_loop(case, lambda: cm.__enter__())
+    caught: Optional[BaseException] = None
     try:
-        await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
-    except Exception as exc:
-        return "failed", f"bind_cost_budget raised {failure_words(exc)}"
-    try:
-        # The hook is wired to the transport under test, so each stage of
-        # its context-manager protocol is a touch and runs off the loop.
-        cm = await _off_loop(case, hook)
-        expected = await _off_loop(case, lambda: cm.__enter__())
-        caught: Optional[BaseException] = None
-        try:
+        with cost_budget_scope(budget):
             await _acall(case, lambda: case.model.ainvoke(case.messages))
-        except BaseException as exc:
-            caught = exc
-        handled = await _off_loop(
-            case,
-            lambda: bool(
-                cm.__exit__(
-                    type(caught) if caught is not None else None,
-                    caught,
-                    caught.__traceback__ if caught is not None else None,
-                )
-            ),
-        )
-        if caught is not None and not exact_isinstance(caught, Exception):
-            raise caught
-        if not exact_isinstance(expected, Usage):
-            return "failed", "the billed_failure_mode hook yielded no Usage to compare"
-        billed = _token_counts(expected)
-        if not (billed[0] or billed[1]):
-            return "not_observed", "the billed reply reports no tokens to charge"
-        billed_ok, detail = await _off_loop(
-            case, lambda: _billed_failure_verdict(caught, handled, billed, budget)
-        )
-        return ("passed" if billed_ok else "failed"), detail
-    finally:
-        await _off_loop(case, lambda: case.model.bind_cost_budget(None))
+    except BaseException as exc:
+        caught = exc
+    handled = await _off_loop(
+        case,
+        lambda: bool(
+            cm.__exit__(
+                type(caught) if caught is not None else None,
+                caught,
+                caught.__traceback__ if caught is not None else None,
+            )
+        ),
+    )
+    if caught is not None and not exact_isinstance(caught, Exception):
+        raise caught
+    if not exact_isinstance(expected, Usage):
+        return "failed", "the billed_failure_mode hook yielded no Usage to compare"
+    billed = _token_counts(expected)
+    if not (billed[0] or billed[1]):
+        return "not_observed", "the billed reply reports no tokens to charge"
+    billed_ok, detail = await _off_loop(
+        case, lambda: _billed_failure_verdict(caught, handled, billed, budget)
+    )
+    return ("passed" if billed_ok else "failed"), detail
 
 
 async def _billed_stream_arm(
@@ -2194,15 +2167,11 @@ async def _billed_stream_arm(
     if not await _off_loop(case, _declares(case, "streaming")):
         return True, "stream arm not checked: the model declares no streaming"
     budget = CostBudget(rates=_BILLED_RATES)
+    cm = await _off_loop(case, hook)
+    expected = await _off_loop(case, lambda: cm.__enter__())
+    caught: Optional[BaseException] = None
     try:
-        await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
-    except Exception as exc:
-        return False, f"bind_cost_budget raised {failure_words(exc)}"
-    try:
-        cm = await _off_loop(case, hook)
-        expected = await _off_loop(case, lambda: cm.__enter__())
-        caught: Optional[BaseException] = None
-        try:
+        with cost_budget_scope(budget):
             await case.call(
                 consume_model_stream(
                     case.model,
@@ -2211,44 +2180,42 @@ async def _billed_stream_arm(
                     source=StreamSource.PLANNER,
                 )
             )
-        except BaseException as exc:
-            caught = exc
-        handled = await _off_loop(
-            case,
-            lambda: bool(
-                cm.__exit__(
-                    type(caught) if caught is not None else None,
-                    caught,
-                    caught.__traceback__ if caught is not None else None,
-                )
-            ),
+    except BaseException as exc:
+        caught = exc
+    handled = await _off_loop(
+        case,
+        lambda: bool(
+            cm.__exit__(
+                type(caught) if caught is not None else None,
+                caught,
+                caught.__traceback__ if caught is not None else None,
+            )
+        ),
+    )
+    if caught is not None and not exact_isinstance(caught, Exception):
+        raise caught
+    if not exact_isinstance(expected, Usage):
+        return False, (
+            "the billed_stream_failure_mode hook yielded no Usage to compare"
         )
-        if caught is not None and not exact_isinstance(caught, Exception):
-            raise caught
-        if not exact_isinstance(expected, Usage):
-            return False, (
-                "the billed_stream_failure_mode hook yielded no Usage to compare"
-            )
-        if caught is None or handled:
-            return False, "the stream under billed_stream_failure_mode did not fail"
-        if not exact_isinstance(caught, DegradedResponse):
-            return False, (
-                f"the stream under billed_stream_failure_mode raised "
-                f"{failure_words(caught)}; the contract is a DegradedResponse"
-            )
-        counts = _token_counts(expected)
-        owed = budget.cost_usd(counts[0] or 0, counts[1] or 0)
-        spent = budget.session_spent_usd
-        if abs(spent - owed) > 1e-9:
-            return False, (
-                f"the stream that failed after its usage was charged {spent!r} "
-                f"USD; the usage it reported costs {owed!r} USD, charged once"
-            )
-        if budget.reserved_usd != 0.0:
-            return False, "the bound CostBudget holds a reservation after the stream"
-        return True, "a stream that failed after its usage is charged it once"
-    finally:
-        await _off_loop(case, lambda: case.model.bind_cost_budget(None))
+    if caught is None or handled:
+        return False, "the stream under billed_stream_failure_mode did not fail"
+    if not exact_isinstance(caught, DegradedResponse):
+        return False, (
+            f"the stream under billed_stream_failure_mode raised "
+            f"{failure_words(caught)}; the contract is a DegradedResponse"
+        )
+    counts = _token_counts(expected)
+    owed = budget.cost_usd(counts[0] or 0, counts[1] or 0)
+    spent = budget.session_spent_usd
+    if abs(spent - owed) > 1e-9:
+        return False, (
+            f"the stream that failed after its usage was charged {spent!r} "
+            f"USD; the usage it reported costs {owed!r} USD, charged once"
+        )
+    if budget.reserved_usd != 0.0:
+        return False, "the CostBudget in force holds a reservation after the stream"
+    return True, "a stream that failed after its usage is charged it once"
 
 
 def _request_event_problem(request: ModelRequestEvent, captures: bool) -> Optional[str]:
@@ -3280,7 +3247,7 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
     on the suite's loop, then on invoke from as many threads. Each call
     must end in a reply or an AdapterError, each must publish exactly one
     ModelInvocationEvent carrying its own request's digest, and a
-    CostBudget the check binds (when the case bound none) must hold no
+    CostBudget the check puts in force must hold no
     reservation after. Under the case's concurrency_gate the fake holds
     every reply until the model's declared guaranteed_concurrent_calls are
     in flight together (all of them when it declares None); a gate that
@@ -3296,7 +3263,6 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
         capabilities = await _off_loop(
             case, lambda: case.model.get_model_capabilities()
         )
-        bound = await _off_loop(case, lambda: case.model.cost_budget)
     except Exception as exc:
         return failed(check, f"reading the model raised {failure_words(exc)}")
     try:
@@ -3318,14 +3284,12 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
             heard.append(event)
 
     bus.subscribe(ModelInvocationEvent, _hear)
-    budget = CostBudget(rates=_BILLED_RATES) if bound is None else None
+    budget = CostBudget(rates=_BILLED_RATES)
     try:
         await _off_loop(case, lambda: case.model.bind_event_bus(bus))
     except Exception as exc:
         return failed(check, f"bind_event_bus raised {failure_words(exc)}")
     try:
-        if budget is not None:
-            await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
         for entry in ("ainvoke", "invoke"):
             with lock:
                 heard.clear()
@@ -3345,7 +3309,8 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
                 await _off_loop(case, lambda: entering.__enter__())
                 installed = entering
             try:
-                outcomes = await _concurrent_batch(case, entry, requests)
+                with cost_budget_scope(budget):
+                    outcomes = await _concurrent_batch(case, entry, requests)
             finally:
                 if installed is not None:
                     leaving = installed
@@ -3396,16 +3361,14 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
                     f"only {gate.peak} of {target} {entry} calls were in flight "
                     "together",
                 )
-        if budget is not None and budget.reserved_usd != 0.0:
+        if budget.reserved_usd != 0.0:
             return failed(
-                check, "the bound CostBudget holds a reservation after the calls"
+                check, "the CostBudget in force holds a reservation after the calls"
             )
     except Exception as exc:
         return failed(check, f"the concurrent calls raised {failure_words(exc)}")
     finally:
         await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
-        if budget is not None:
-            await _off_loop(case, lambda: case.model.bind_cost_budget(None))
     if hook is None:
         return passed(
             check,

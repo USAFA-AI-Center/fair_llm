@@ -104,7 +104,6 @@ llm.py::AbstractChatModel._checked_persisted_options::working-body
 llm.py::AbstractChatModel._control_text_cache::private-name
 llm.py::AbstractChatModel._control_text_pattern::private-name
 llm.py::AbstractChatModel._control_text_pattern::working-body
-llm.py::AbstractChatModel._cost_budget::private-name
 llm.py::AbstractChatModel._emit_event::private-name
 llm.py::AbstractChatModel._emit_event::working-body
 llm.py::AbstractChatModel._emit_request::method-docstring
@@ -130,15 +129,11 @@ llm.py::AbstractChatModel.ainvoke::method-docstring
 llm.py::AbstractChatModel.ainvoke::var-keyword
 llm.py::AbstractChatModel.astream::method-docstring
 llm.py::AbstractChatModel.astream::var-keyword
-llm.py::AbstractChatModel.bind_cost_budget::method-docstring
-llm.py::AbstractChatModel.bind_cost_budget::sync-method
-llm.py::AbstractChatModel.bind_cost_budget::working-body
 llm.py::AbstractChatModel.bind_event_bus::method-docstring
 llm.py::AbstractChatModel.bind_event_bus::sync-method
 llm.py::AbstractChatModel.bind_event_bus::working-body
 llm.py::AbstractChatModel.control_token_texts::method-docstring
 llm.py::AbstractChatModel.control_token_texts::sync-method
-llm.py::AbstractChatModel.cost_budget::working-body
 llm.py::AbstractChatModel.describe_config::sync-method
 llm.py::AbstractChatModel.estimate_token_count::sync-method
 llm.py::AbstractChatModel.estimate_token_count::working-body

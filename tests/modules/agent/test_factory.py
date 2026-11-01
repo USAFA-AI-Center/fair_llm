@@ -27,9 +27,6 @@ def _build_tool_registry(agent_spec: dict):
 class _FakeLLM:
     """Constructor-compatible stand-in; never invoked by these tests."""
 
-    # The chat-model contract's bound budget: none is bound.
-    cost_budget = None
-
     def bind_event_bus(self, bus) -> None:
         pass
 

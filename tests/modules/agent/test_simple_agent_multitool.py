@@ -280,7 +280,6 @@ def test_constructor_raises_on_mismatched_llms(mock_components, build_agent):
 
     other_llm = MagicMock()
     other_llm.bind_event_bus = MagicMock()
-    other_llm.bind_cost_budget = MagicMock()
     mock_components["planner"].llm = other_llm
     with pytest.raises(ConfigurationError, match="different objects"):
         build_agent(mock_components)

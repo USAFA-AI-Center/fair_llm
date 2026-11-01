@@ -360,20 +360,18 @@ def enforce_model_capability_for_llm(llm: "AbstractChatModel") -> None:
     bag = _bag_of(manager)
     if bag is None:
         return
-    model = getattr(llm, "model_name", None)
-    if not isinstance(model, str) or not model:
-        try:
-            model = llm.describe_config().model_name
-        except Exception as exc:
-            from fairlib.core.errors import CapabilityDeniedError, GrantKind
-            from fairlib.core.limits import exception_text
+    try:
+        model = llm.describe_config().model_name
+    except Exception as exc:
+        from fairlib.core.errors import CapabilityDeniedError, GrantKind
+        from fairlib.core.limits import exception_text
 
-            raise CapabilityDeniedError(
-                "Model capability bag is active but the LLM model id could "
-                f"not be resolved ({exception_text(exc)}); denying the call.",
-                grant_kind=GrantKind.MODEL,
-                resource="<unknown>",
-            ) from exc
+        raise CapabilityDeniedError(
+            "Model capability bag is active but the LLM model id could "
+            f"not be resolved ({exception_text(exc)}); denying the call.",
+            grant_kind=GrantKind.MODEL,
+            resource="<unknown>",
+        ) from exc
     if not isinstance(model, str) or not model:
         from fairlib.core.errors import CapabilityDeniedError, GrantKind
 

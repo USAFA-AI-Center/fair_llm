@@ -6,7 +6,7 @@ transport call for invoke and ainvoke: it times the call, digests the
 request, and emits exactly one ModelInvocationEvent on exit when an event
 bus is bound. With no bus bound it costs nothing beyond a clock read and
 resolves nothing, so an adapter used outside an agent never pays for
-observability it did not ask for. A bound CostBudget reserves against the
+observability it did not ask for. The run's CostBudget reserves against the
 exact transported messages on enter and settles via consume_reservation on
 exit (failure releases, unless it carries a billed reply's usage, which
 settles); the bus event is telemetry after settle.

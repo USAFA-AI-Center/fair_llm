@@ -11,7 +11,7 @@ import dataclasses
 import logging
 from collections.abc import AsyncIterator
 from types import MappingProxyType, SimpleNamespace
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Sequence, Tuple
 
 import pytest
 
@@ -86,6 +86,9 @@ class _Bare(AbstractModelAdapter):
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription("Bare", "bare-model", "bare", {})
+
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        return ()
 
     def estimate_token_count(self, text: str) -> int:
         return len(text)

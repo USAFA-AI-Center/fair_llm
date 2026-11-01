@@ -23,7 +23,7 @@ from typing import (
     Tuple,
 )
 
-from fairlib.core.budget import CostBudget, require_cost_budget
+from fairlib.core.budget import current_cost_budget
 from fairlib.core.errors import (
     ConfigurationError,
 )
@@ -95,15 +95,15 @@ class AbstractChatModel(abc.ABC):
     (ainvoke_returns_assistant_message), and invoke agrees with it on the
     same request (sync_async_parity); stream and astream yield Message chunks that join
     to ainvoke's content (streaming_consistency); ainvoke yields to the event
-    loop while it waits (ainvoke_cooperates_with_the_loop) and runs a bound
-    CostBudget's reserve and settle off the event-loop thread
+    loop while it waits (ainvoke_cooperates_with_the_loop) and runs the
+    CostBudget in force's reserve and settle off the event-loop thread
     (ainvoke_budget_steps_off_loop); identical calls
     send identical payloads, with no state carried between calls
     (stateless_calls). A provider failure raises a provider-tagged
     AdapterError (typically DegradedResponse), never a raw exception
     (typed_failure). A reply the provider billed that the implementation
     refuses (a refusal, a body with no text) raises a DegradedResponse
-    carrying that reply's usage, so a bound CostBudget is charged for it
+    carrying that reply's usage, so the CostBudget in force is charged for it
     once (billed_failure_accounting).
 
     Concurrency: one instance serves concurrent calls from several tasks,
@@ -556,7 +556,6 @@ class AbstractChatModel(abc.ABC):
     # reused while it is bound; built at the first bind.
     _bound_buses: Optional[Dict[int, Tuple["AgentEventBus", int]]] = None
     _invocation_identity: Optional[ModelIdentity] = None
-    _cost_budget: Optional["CostBudget"] = None
     # The last control-token declaration read, and the pattern built from it.
     _control_text_cache: Optional[Tuple[frozenset, Optional[Pattern[str]]]] = None
 
@@ -598,11 +597,6 @@ class AbstractChatModel(abc.ABC):
         if self.capture_rendered_prompt is True:
             return {"capture_rendered_prompt": True}
         return {}
-
-    @property
-    def cost_budget(self) -> Optional["CostBudget"]:
-        """CostBudget bound via bind_cost_budget, or None when unbound."""
-        return self._cost_budget
 
     def bind_event_bus(self, bus: "AgentEventBus") -> None:
         """Add a bus that receives this model's events.
@@ -664,37 +658,11 @@ class AbstractChatModel(abc.ABC):
                 del buses[id(bus)]
             self._bound_buses = buses
 
-    def bind_cost_budget(self, budget: Optional["CostBudget"]) -> None:
-        """Bind one CostBudget for pre-transport reserve on this model.
-
-        ModelInvocation and consume_model_stream reserve against the exact
-        messages about to be sent, then settle via consume_reservation on
-        exit (or release on failure). Pass None to clear.
-
-        One model shares one budget: two SimpleAgents on the same LLM must
-        share that CostBudget (as AgentFactory / build_worker_manager already
-        do). Binding a second, different budget without clearing first is
-        refused so agents cannot silently steal one model's spend slot.
-
-        Raises:
-            ConfigurationError: If budget is neither None nor a CostBudget
-                (including subclasses), or a different budget is already bound.
-        """
-        budget = require_cost_budget(budget)
-        current = self._cost_budget
-        if budget is not None and current is not None and current is not budget:
-            raise ConfigurationError(
-                "a CostBudget is already bound to this model; share that one "
-                "budget across agents that share the model (as the factory "
-                "does), or bind_cost_budget(None) first."
-            )
-        self._cost_budget = budget
-
     def _invocation(self, messages: List[Message]) -> ModelInvocation:
         """Return the with-block an adapter wraps around one transport call.
 
         Concrete adapters open it around the body of invoke (with) and
-        ainvoke (async with, so a bound CostBudget's day-ledger work runs on
+        ainvoke (async with, so the run's CostBudget's day-ledger work runs on
         the ledger's own thread, never on the event loop; the conformance
         check ainvoke_budget_steps_off_loop pins it, and a ledger write on
         an event-loop thread logs a warning) - only the one that actually
@@ -709,7 +677,7 @@ class AbstractChatModel(abc.ABC):
             self._emit_event if self._observed() else None,
             identity=self._invocation_identity,
             messages=messages,
-            budget=self._cost_budget,
+            budget=current_cost_budget(),
             llm=self,
         )
 

@@ -308,23 +308,18 @@ class WorkerAgentTool(AbstractTool):
         llm = self.worker.llm
         if llm is None:
             return None
-        model = getattr(llm, "model_name", None)
-        if isinstance(model, str) and model:
-            return model
-        describe = getattr(llm, "describe_config", None)
-        if callable(describe):
-            try:
-                name = getattr(describe(), "model_name", None)
-            except Exception as exc:
-                logger.warning(
-                    "Worker tool '%s': describe_config failed while resolving "
-                    "model id for spawn grants: %s",
-                    self.name,
-                    exception_text(exc),
-                )
-                return None
-            if isinstance(name, str) and name:
-                return name
+        try:
+            name = llm.describe_config().model_name
+        except Exception as exc:
+            logger.warning(
+                "Worker tool '%s': describe_config failed while resolving "
+                "model id for spawn grants: %s",
+                self.name,
+                exception_text(exc),
+            )
+            return None
+        if isinstance(name, str) and name:
+            return name
         return None
 
     def _requested_bag_under(

@@ -51,6 +51,9 @@ SYNC_BY_CONTRACT: dict[str, str] = {
     "model_adapter.py::AbstractModelAdapter.get_model_capabilities": (
         "No I/O by its docstring: a declaration a caller reads for each decision."
     ),
+    "model_adapter.py::AbstractModelAdapter.network_egress": (
+        "No I/O by its docstring: a declaration of where the transport call goes."
+    ),
     "model_adapter.py::AbstractModelAdapter.prepare": (
         "Pure by contract: the same request gives the same payload, with no I/O."
     ),

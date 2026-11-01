@@ -10,6 +10,7 @@ loop) and the stream entry (consume_model_stream over astream).
 """
 
 import asyncio
+import contextvars
 import json
 import threading
 from collections import Counter
@@ -19,7 +20,7 @@ from typing import Callable, Dict, List, Optional
 
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.errors import BudgetExceededError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelStreamEndEvent, StreamSource
@@ -228,8 +229,17 @@ def _call_all(
             except Exception as exc:
                 return exc
 
+        # Each caller thread runs in a copy of this context, as an agent's do,
+        # so the budget in force reaches it.
+        contexts = [contextvars.copy_context() for _ in call_ids]
         with ThreadPoolExecutor(max_workers=min(len(call_ids), 64)) as pool:
-            return list(pool.map(one, call_ids))
+            return list(
+                pool.map(
+                    lambda context, call_id: context.run(one, call_id),
+                    contexts,
+                    call_ids,
+                )
+            )
 
     async def aone(call_id: int) -> object:
         if mode == "async":
@@ -323,19 +333,19 @@ def test_the_budget_is_exact_under_concurrent_calls(mode, stubs):
     stub = stubs(script=script)
     adapter = _adapter(stub)
     budget = CostBudget(rates=_RATES)
-    adapter.bind_cost_budget(budget)
-    call_ids = list(range(32))
-    outcomes = within(10, lambda: _call_all(adapter, mode, call_ids))
-    charged = [i for i in call_ids if script(i) in ("ok", "refusal")]
-    owed = sum(
-        budget.cost_usd(
-            _usage_of(i)["prompt_tokens"], _usage_of(i)["completion_tokens"]
+    with cost_budget_scope(budget):
+        call_ids = list(range(32))
+        outcomes = within(10, lambda: _call_all(adapter, mode, call_ids))
+        charged = [i for i in call_ids if script(i) in ("ok", "refusal")]
+        owed = sum(
+            budget.cost_usd(
+                _usage_of(i)["prompt_tokens"], _usage_of(i)["completion_tokens"]
+            )
+            for i in charged
         )
-        for i in charged
-    )
-    assert [_kind(o) for o in outcomes].count("server_error") == 8
-    assert budget.session_spent_usd == pytest.approx(owed, rel=1e-12)
-    assert budget.reserved_usd == 0.0
+        assert [_kind(o) for o in outcomes].count("server_error") == 8
+        assert budget.session_spent_usd == pytest.approx(owed, rel=1e-12)
+        assert budget.reserved_usd == 0.0
 
 
 def test_a_session_ceiling_refuses_concurrent_calls_typed(stubs):
@@ -344,16 +354,16 @@ def test_a_session_ceiling_refuses_concurrent_calls_typed(stubs):
     budget = CostBudget(
         session_usd_ceiling=0.0015, rates=_RATES, estimated_completion_tokens=200
     )
-    adapter.bind_cost_budget(budget)
-    outcomes = within(10, lambda: _call_all(adapter, "async", list(range(32))))
-    replies = [o for o in outcomes if isinstance(o, Message)]
-    refused = [o for o in outcomes if type(o) is BudgetExceededError]
-    assert len(replies) + len(refused) == 32
-    assert replies and refused
-    assert budget.session_spent_usd <= 0.0015
-    assert budget.reserved_usd == 0.0
-    # A refused call never reached the manager.
-    assert sum(stub.hits.values()) == len(replies)
+    with cost_budget_scope(budget):
+        outcomes = within(10, lambda: _call_all(adapter, "async", list(range(32))))
+        replies = [o for o in outcomes if isinstance(o, Message)]
+        refused = [o for o in outcomes if type(o) is BudgetExceededError]
+        assert len(replies) + len(refused) == 32
+        assert replies and refused
+        assert budget.session_spent_usd <= 0.0015
+        assert budget.reserved_usd == 0.0
+        # A refused call never reached the manager.
+        assert sum(stub.hits.values()) == len(replies)
 
 
 @pytest.mark.parametrize("mode", MODES)
