@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field
 from fairlib import (
     AbstractTool,
     BasicSecurityManager,
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     SideEffect,
@@ -90,8 +91,8 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     notebook = SaveNoteTool()

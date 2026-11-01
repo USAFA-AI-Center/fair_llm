@@ -46,6 +46,7 @@ from fairlib import (
     AbstractAgent,
     AbstractChatModel,
     AgentEventBus,
+    ChatModel,
     HuggingFaceAdapter,
     Message,
     ToolCallPostEvent,
@@ -87,8 +88,8 @@ def print_observation(event: ToolCallPostEvent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     writer = GlossaryWriter(llm)

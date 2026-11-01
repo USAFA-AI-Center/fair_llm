@@ -483,6 +483,40 @@ class TestNeutralMessages:
         assert watched.of(ModelRequestEvent)[0].request_digest == digest
         assert watched.of(ModelInvocationEvent)[0].request_digest == digest
 
+    def test_a_list_changed_during_the_call_cannot_split_its_digest(self) -> None:
+        messages = [Message.user("before")]
+        taken = request_digest(messages)
+
+        class _Changing(_Bare):
+            async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+                messages.append(Message.user("added while the call runs"))
+                yield ModelFinished(Message.assistant("done"))
+
+        watched = _Watched(_Changing())
+        _call("ainvoke", watched.model, messages)
+        assert watched.adapter.requests[0].request_digest == taken
+        assert watched.of(ModelRequestEvent)[0].request_digest == taken
+        invocation = watched.of(ModelInvocationEvent)[0]
+        assert invocation.request_digest == taken
+        assert invocation.message_count == 1
+
+    @pytest.mark.parametrize("entry", ["ainvoke", "astream"])
+    def test_a_call_hashes_its_messages_once(
+        self, entry: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        taken: List[Any] = []
+
+        def counted(messages: Any) -> str:
+            taken.append(messages)
+            return request_digest(messages)
+
+        for module in ("chat_model", "model_invocation", "interfaces.llm"):
+            monkeypatch.setattr(f"fairlib.core.{module}.request_digest", counted)
+        watched = _Watched(_adapter())
+        _call(entry, watched.model, HELLO)
+        assert watched.of(ModelRequestEvent)
+        assert len(taken) == 1
+
     def test_with_no_declared_text_the_callers_objects_reach_prepare(self) -> None:
         adapter = _adapter()
         _call("ainvoke", ChatModel(adapter), HELLO)

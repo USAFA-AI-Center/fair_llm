@@ -56,6 +56,7 @@ from fairlib import (
     AbstractLifecycleHooks,
     AbstractTool,
     CallableLifecycleHooks,
+    ChatModel,
     HookResult,
     HuggingFaceAdapter,
     LifecycleHookAction,
@@ -222,8 +223,8 @@ def _on_hook(event: LifecycleHookEvent) -> None:
 
 async def main() -> None:
     print(f"Loading local model {MODEL_NAME!r}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     tool_registry = ToolRegistry()

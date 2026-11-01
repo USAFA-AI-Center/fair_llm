@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from fairlib import (
+    ChatModel,
     HuggingFaceAdapter,
     MaxStepsExceeded,
     ReActPlanner,
@@ -98,8 +99,8 @@ def describe(event_type: str, payload: dict[str, Any]) -> str:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     # --- Assemble a minimal calculator agent (same pieces as demo_single_agent_calculator) ---

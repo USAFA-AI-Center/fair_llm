@@ -38,6 +38,7 @@ from pathlib import Path
 from sentence_transformers import CrossEncoder
 
 from fairlib import (
+    ChatModel,
     CrossEncoderRerankingRetriever,
     CrossEncoderScorer,
     DocumentProcessor,
@@ -96,8 +97,9 @@ async def main():
     rerank_k = 15
 
     try:
-        llm = HuggingFaceAdapter(
-            "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+        llm = ChatModel(
+            HuggingFaceAdapter("qwen25-7b", do_sample=False),
+            options={"max_tokens": 512},
         )
         embedder = SentenceTransformerEmbedder(model_name=embed_model)
     except Exception as e:

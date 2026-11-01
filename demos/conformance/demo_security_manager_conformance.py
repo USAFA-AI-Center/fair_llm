@@ -63,6 +63,7 @@ from fairlib import (
     AbstractSecurityManager,
     AbstractTool,
     CapabilityBag,
+    ChatModel,
     CheckStatus,
     ConformanceFinding,
     ConformanceReport,
@@ -171,8 +172,8 @@ async def main() -> None:
     print_report(report)
 
     print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     help_desk = OpenTicketTool()
     registry = ToolRegistry()

@@ -61,6 +61,7 @@ import os
 from fairlib import (
     BasicSecurityManager,
     BoundedResult,
+    ChatModel,
     ComputeBounds,
     HuggingFaceAdapter,
     ReActPlanner,
@@ -88,7 +89,7 @@ QUESTIONS = (
 )
 
 
-def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
+def build_agent(llm: ChatModel) -> SimpleAgent:
     """An agent with no tools: it answers from what the model knows."""
     registry = ToolRegistry()
     return SimpleAgent(
@@ -102,8 +103,8 @@ def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     manager = BasicSecurityManager()
     print(f"Entry point: {FACTOR}")

@@ -76,7 +76,8 @@ class ModelRequest:
     adapter that renders its prompt keeps it in the payload, so generate can yield
     RenderedPrompt. response_schema is the JSON Schema the call constrains its
     reply to, under any spelling, as the caller passed it, or None; it is never in
-    options.
+    options. request_digest is the digest of the caller's messages, the value the
+    call's own events carry, and an adapter copies it onto an event it yields.
     """
 
     messages: Tuple[Message, ...]
@@ -84,8 +85,10 @@ class ModelRequest:
     options: Mapping[str, Any] = field(default_factory=dict)
     capture: bool = False
     response_schema: Optional[Mapping[str, Any]] = None
+    request_digest: str = ""
 
     def __post_init__(self) -> None:
+        _check_text("ModelRequest", "request_digest", self.request_digest)
         if not exact_isinstance(self.messages, (list, tuple)):
             raise ConfigurationError(
                 f"ModelRequest.messages is {type_name(self.messages)}; expected a "

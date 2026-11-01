@@ -57,6 +57,7 @@ Run:
 import asyncio
 
 from fairlib import (
+    ChatModel,
     HuggingFaceAdapter,
     PlannerParseError,
     PlannerParseErrorEvent,
@@ -73,7 +74,7 @@ MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
 QUESTION = "Explain photosynthesis in one sentence."
 
 
-def build_agent(llm: HuggingFaceAdapter, max_parse_attempts: int | None) -> SimpleAgent:
+def build_agent(llm: ChatModel, max_parse_attempts: int | None) -> SimpleAgent:
     """An agent whose planner reads key-value replies on the text path."""
     registry = ToolRegistry()
     agent = SimpleAgent(
@@ -106,8 +107,8 @@ def show_parse_error(event: PlannerParseErrorEvent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     print("\nRun 1, with the default max_parse_attempts of 2")

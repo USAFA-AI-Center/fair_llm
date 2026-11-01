@@ -50,6 +50,7 @@ from typing import List, Tuple
 
 from fairlib import (
     AgentEventBus,
+    ChatModel,
     EventBusError,
     FairlibEvent,
     HuggingFaceAdapter,
@@ -94,7 +95,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     print(f"  [{event.tool_name}] {event.tool_input} -> {event.observation}")
 
 
-def build_agent(llm: HuggingFaceAdapter, bus: AgentEventBus) -> SimpleAgent:
+def build_agent(llm: ChatModel, bus: AgentEventBus) -> SimpleAgent:
     """Build a calculator agent that emits on the given bus."""
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
@@ -104,8 +105,8 @@ def build_agent(llm: HuggingFaceAdapter, bus: AgentEventBus) -> SimpleAgent:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     bus = AgentEventBus()
     agent = build_agent(llm, bus)

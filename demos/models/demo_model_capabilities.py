@@ -138,9 +138,9 @@ def build_models() -> List[Tuple[str, AbstractChatModel]]:
         ),
         (
             "text model via transformers",
-            HuggingFaceAdapter(
-                model_name=TEXT_MODEL,
-                options={"max_tokens": 60, "do_sample": False},
+            ChatModel(
+                HuggingFaceAdapter(model_name=TEXT_MODEL, do_sample=False),
+                options={"max_tokens": 60},
             ),
         ),
         (
@@ -156,7 +156,7 @@ def show_record(label: str, model: AbstractChatModel) -> None:
     for field in fields(caps):
         value = getattr(caps, field.name)
         if isinstance(value, frozenset):
-            value = ", ".join(sorted(value))
+            value = ", ".join(sorted(value)) or "(none)"
         print(f"  {field.name}: {value}")
 
 

@@ -54,6 +54,22 @@ project follows Semantic Versioning 2.0.0 as
   model call outside a run.
 
 ### Changed
+- **Breaking:** `HuggingFaceAdapter` implements `AbstractModelAdapter`, and `ChatModel` drives it. It has no `invoke`, `ainvoke`, `stream`, `astream`,
+  `options`, `default_gen_kwargs` or `bind_event_bus`. Migration: `llm = ChatModel(HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512})`;
+  `ModelManager().get_model("alias")` already returns the `ChatModel`.
+- **Breaking:** `HuggingFaceAdapter`'s constructor takes no generation keyword (`temperature`, `top_p`, `top_k`, `stop`, `max_new_tokens`), `options` or
+  `capture_rendered_prompt`. Migration: pass them to `ChatModel`, as `options={"temperature": 0.2, "max_tokens": 512}` and `capture_rendered_prompt=True`.
+- **Breaking:** `do_sample` is `HuggingFaceAdapter`'s decoding mode, a constructor keyword only. An `options` entry naming it is refused, and so is a sampling
+  option under `do_sample=False`. Migration: `HuggingFaceAdapter(m, do_sample=False)`, and in a settings row `do_sample` under `kwargs`, not under `kwargs.options`.
+- `HuggingFaceAdapter` keeps no `auth_token`: the token reaches the load and nothing holds it after.
+- A `HuggingFaceAdapter` call cancelled while it generates is released uncharged, where a completed one is charged, so a run's spend holds only completed calls.
+- `ModelRequest.request_digest` is the digest of the caller's messages, the value the call's own events carry, and an adapter copies it onto an event it
+  yields. A `ChatTemplateFallbackEvent` carries the same digest as its call's `ModelRequestEvent`.
+- A `ChatModel` call hashes its messages once: `ModelRequest.request_digest`, its `ModelRequestEvent` and its `ModelInvocationEvent` hold that one digest,
+  so a list changed during the call cannot split them.
+- A `DegradedResponse` raised under `HuggingFaceAdapter`'s generation passes through as it is, never as its own `__cause__`.
+- `fairlib/evaluation/routes.yml` sets `do_sample` under `kwargs` on its Hugging Face routes.
+- `demos/conformance/demo_chat_model_conformance.py` runs `ModelAdapterCase` on the real tokenizer with stand-in generation, then `probe_live_adapter` on the real model.
 - **Breaking:** `OpenAIAdapter`, `AnthropicAdapter` and `GeminiAdapter` implement `AbstractModelAdapter`, and `ChatModel` drives them. They have
   no `invoke`, `ainvoke`, `stream`, `astream`, `options`, `bind_event_bus` or synchronous SDK client, and their constructors take `api_key`,
   `model_name` and `timeout`. Migration: `llm = ChatModel(OpenAIAdapter(model_name="gpt-4o"), options={"temperature": 0})`;
@@ -123,8 +139,10 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `ModelCapabilities.tool_results` is `Optional[bool]`, where None means the model has not yet stated whether it
   carries tool results. A tool turn is refused under None as it is under False, by a refusal that says the model has not yet stated
   it. Migration: a reader that tested for False tests `is not True`.
+- With capture off, `ModelRequestEvent` is published before generation begins; with capture on, at the first event of `generate`, or when `generate` fails
+  before one.
 - `ModelRequestEvent` is published once per call. `ChatModel` publishes it from its adapter's prepared roles and any
-  `RenderedPrompt`, at the first event of `generate` or when `generate` fails before one; a `prepare` that fails publishes none.
+  `RenderedPrompt`; a `prepare` that fails publishes none.
   Under capture `rendered` is filled on every `ChatModel` adapter, remote included, from the prepared payload as JSON text when the
   adapter renders nothing.
 - `ChatModel` runs every gate on `ainvoke`, `astream`, `invoke` and `stream` before the adapter's `prepare`: the context-window warning,
@@ -4358,6 +4376,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** `fairlib.modules.mal.huggingface_adapter.run_cli` and running that module as a script. Migration: write the loop over `ChatModel.astream`,
+  as `demos/models/demo_huggingface_adapter.py` does.
+- **Breaking:** transformers v4 support in `HuggingFaceAdapter` and its `torch_dtype` keyword. Migration: the `local` extra already needs transformers 5.6 or
+  later; pass `dtype=`.
 - **Breaking:** `simulated` on `ModelStreamStartEvent` and `ModelStreamEndEvent`, with the replay it marked. Migration: stop reading it;
   every stream is what the model yielded.
 - **Breaking:** `AbstractChatModel.bind_cost_budget` and `AbstractChatModel.cost_budget`. A model holds no budget. Migration: `SimpleAgent(..., budget=...)`

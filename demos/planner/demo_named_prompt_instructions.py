@@ -46,6 +46,7 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
+    ChatModel,
     ConfigurationError,
     HuggingFaceAdapter,
     PromptBuilder,
@@ -157,8 +158,8 @@ async def main() -> None:
     print("=" * 70)
     print("FAIR-LLM: Named prompt instructions and example validation")
     print("=" * 70)
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
     planner = build_planner(llm)
     agent = build_agent(llm, planner)

@@ -14,7 +14,8 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
-from typing import Iterator, List, Tuple
+import threading
+from typing import Any, Iterator, List, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -37,6 +38,11 @@ CONVERSATION = [
 ]
 
 ROLES = ("system", "user", "assistant", "user")
+
+
+def _bounded(coroutine: Any) -> Any:
+    """Run coroutine to its end, or fail the test when it does not end in time."""
+    return asyncio.run(asyncio.wait_for(coroutine, 30))
 
 
 def _bound(adapter: AbstractChatModel) -> Tuple[List[ModelRequestEvent], list]:
@@ -125,7 +131,9 @@ def _chat_posts(client) -> list:
 
 
 @contextlib.contextmanager
-def _huggingface(**kwargs) -> Iterator[Tuple[AbstractChatModel, MagicMock]]:
+def _huggingface(
+    capture_rendered_prompt: bool = False,
+) -> Iterator[Tuple[AbstractChatModel, MagicMock]]:
     pytest.importorskip("transformers")
     module = "fairlib.modules.mal.huggingface_adapter"
     with contextlib.ExitStack() as stack:
@@ -136,7 +144,6 @@ def _huggingface(**kwargs) -> Iterator[Tuple[AbstractChatModel, MagicMock]]:
         stack.enter_context(patch(f"{module}.TORCH_INSTALLED", True))
         stack.enter_context(patch(f"{module}.TRANSFORMERS_INSTALLED", True))
         stack.enter_context(patch(f"{module}.BitsAndBytesConfig"))
-        stack.enter_context(patch(f"{module}.TRANSFORMERS_V5", False))
         torch.float16 = "float16"
         tokenizer = MagicMock()
         tokenizer.apply_chat_template.return_value = "<rendered prompt text>"
@@ -148,7 +155,13 @@ def _huggingface(**kwargs) -> Iterator[Tuple[AbstractChatModel, MagicMock]]:
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
-        yield HuggingFaceAdapter(verbose=False, **kwargs), tokenizer
+        yield (
+            ChatModel(
+                HuggingFaceAdapter(verbose=False),
+                capture_rendered_prompt=capture_rendered_prompt,
+            ),
+            tokenizer,
+        )
 
 
 def _load_balancer():
@@ -201,8 +214,8 @@ def _call_ollama():
 
 def _call_huggingface():
     stack = contextlib.ExitStack()
-    adapter, _ = stack.enter_context(_huggingface())
-    return adapter, adapter.invoke, stack
+    model, _ = stack.enter_context(_huggingface())
+    return model, lambda messages: _bounded(model.ainvoke(messages)), stack
 
 
 def _call_load_balancer():
@@ -273,9 +286,9 @@ class TestRoleSequences:
         assert len(_chat_posts(client)) == 1
 
     def test_huggingface_reports_the_roles_its_chat_template_receives(self):
-        with _huggingface() as (adapter, tokenizer):
-            requests, _ = _bound(adapter)
-            adapter.invoke(CONVERSATION)
+        with _huggingface() as (model, tokenizer):
+            requests, _ = _bound(model)
+            _bounded(model.ainvoke(CONVERSATION))
         templated = tokenizer.apply_chat_template.call_args.args[0]
         assert requests[0].roles == tuple(d["role"] for d in templated)
         assert requests[0].roles == ROLES
@@ -301,9 +314,9 @@ class TestStreams:
 
 class TestRenderedPrompt:
     def test_huggingface_capture_publishes_the_text_it_tokenizes(self):
-        with _huggingface(capture_rendered_prompt=True) as (adapter, _):
-            requests, _ = _bound(adapter)
-            adapter.invoke(CONVERSATION)
+        with _huggingface(capture_rendered_prompt=True) as (model, _):
+            requests, _ = _bound(model)
+            _bounded(model.ainvoke(CONVERSATION))
         assert requests[0].rendered == "<rendered prompt text>"
 
     def test_huggingface_capture_is_off_by_default(self):
@@ -377,9 +390,9 @@ class TestRenderedPrompt:
         import fairlib.core.config as config_mod
 
         config_mod.settings.limits.mal.max_rendered_prompt_chars = 10
-        with _huggingface(capture_rendered_prompt=True) as (adapter, _):
-            requests, _ = _bound(adapter)
-            adapter.invoke(CONVERSATION)
+        with _huggingface(capture_rendered_prompt=True) as (model, _):
+            requests, _ = _bound(model)
+            _bounded(model.ainvoke(CONVERSATION))
         assert requests[0].rendered == "<render..."
 
     def test_capture_rendered_prompt_is_a_constructor_flag_and_must_be_a_bool(self):
@@ -515,13 +528,6 @@ class TestCaptureOnTheInterface:
             "capture_rendered_prompt": True
         }
 
-    def test_huggingface_refuses_a_non_bool_flag(self):
-        from fairlib.core.errors import ConfigurationError
-
-        with pytest.raises(ConfigurationError, match="HuggingFaceAdapter"):
-            with _huggingface(capture_rendered_prompt="yes"):
-                pass
-
     def test_both_local_adapters_export_the_flag_when_on(self):
         adapter, _ = _ollama(capture_rendered_prompt=True)
         assert adapter.describe_config().adapter_kwargs["capture_rendered_prompt"]
@@ -529,22 +535,8 @@ class TestCaptureOnTheInterface:
             assert hf.describe_config().adapter_kwargs["capture_rendered_prompt"]
 
 
-class TestHuggingFacePublishing:
-    def test_an_unbound_adapter_prepares_nothing_for_the_event(self):
-        with _huggingface() as (adapter, _):
-            with patch.object(adapter, "_prepare_messages") as prepare:
-                adapter._publish_request(CONVERSATION, "prompt")
-        prepare.assert_not_called()
-
-    def test_a_bound_adapter_reports_the_message_roles(self):
-        with _huggingface() as (adapter, _):
-            requests, _ = _bound(adapter)
-            adapter._publish_request(CONVERSATION, "prompt")
-        assert requests[0].roles == ROLES
-
-
 @contextlib.contextmanager
-def _huggingface_streaming(v5: bool):
+def _huggingface_streaming():
     module = "fairlib.modules.mal.huggingface_adapter"
     thread = MagicMock()
     thread.is_alive.return_value = False
@@ -565,25 +557,22 @@ def _huggingface_streaming(v5: bool):
             yield "5"
 
     with contextlib.ExitStack() as stack:
-        adapter, tokenizer = stack.enter_context(_huggingface())
+        model, _ = stack.enter_context(_huggingface())
         stack.enter_context(patch(f"{module}._start_stream_worker", start))
         stack.enter_context(
-            patch(f"{module}.TextIteratorStreamer", lambda *a, **k: iter(["5"]))
+            patch("transformers.AsyncTextIteratorStreamer", _AsyncStreamer)
         )
-        if v5:
-            stack.enter_context(patch(f"{module}.TRANSFORMERS_V5", True))
-            stack.enter_context(
-                patch("transformers.AsyncTextIteratorStreamer", _AsyncStreamer)
-            )
-        yield adapter
+        yield model
 
 
-@pytest.mark.parametrize("v5", [False, True], ids=["v4", "v5"])
 @pytest.mark.parametrize("path", sorted(_PATHS))
-def test_every_huggingface_call_path_publishes_exactly_one_request_event(path, v5):
-    with _huggingface_streaming(v5) as adapter:
-        requests, _ = _bound(adapter)
-        _PATHS[path](adapter)
+def test_every_huggingface_call_path_publishes_exactly_one_request_event(path):
+    with _huggingface_streaming() as model:
+        requests, _ = _bound(model)
+        worker = threading.Thread(target=_PATHS[path], args=(model,), daemon=True)
+        worker.start()
+        worker.join(30)
+        assert not worker.is_alive()
     assert len(requests) == 1
     assert requests[0].roles == ROLES
 

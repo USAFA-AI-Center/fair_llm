@@ -1403,7 +1403,15 @@ def test_a_large_stop_limit_is_no_obstacle() -> None:
 def test_a_huge_floor_is_proven_at_a_bounded_count() -> None:
     report = _check(_wide_case(_HugeFloor))
     assert _status(report, "concurrency_floor_honest") is CheckStatus.PASSED
-    assert "64 calls" in _detail(report, "concurrency_floor_honest")
+    assert "together: 64, of 1000" in _detail(report, "concurrency_floor_honest")
+
+
+def test_a_floor_not_reached_states_the_peak_the_target_and_the_declaration() -> None:
+    report = _check(_wide_case(_HoldsOneLockAcrossItsStream))
+    assert _status(report, "concurrency_floor_honest") is CheckStatus.FAILED
+    assert "calls in flight together: 1, of 4 wanted and 4 declared" in _detail(
+        report, "concurrency_floor_honest"
+    )
 
 
 class _CannotStateItsEgress(_Wide):

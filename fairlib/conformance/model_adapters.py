@@ -1682,10 +1682,10 @@ async def _concurrency_floor_honest(
     if not gate.opened:
         return failed(
             check,
-            f"only {gate.peak} of {target} calls were in flight together, and the "
-            f"model declares {floor}",
+            f"calls in flight together: {gate.peak}, of {target} wanted and "
+            f"{floor} declared",
         )
-    return passed(check, f"{target} calls were in flight together, of {floor} declared")
+    return passed(check, f"calls in flight together: {target}, of {floor} declared")
 
 
 SUITE: Suite[ModelAdapterCase, AbstractModelAdapter] = Suite(

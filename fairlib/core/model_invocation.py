@@ -366,7 +366,9 @@ class ModelInvocation:
     total helper that yields a sentinel or None on any failure, and
     __exit__ and __aexit__ read only values already materialized as base
     types, then publish the event in a finally with one guarded emit. With
-    no emit target the block costs one clock read.
+    no emit target the block costs one clock read. measured is the request's
+    digest and message count when the caller already took them, and the block
+    then does not walk the messages for either.
 
     Construction refuses a non-None budget outside the CostBudget hierarchy
     with ConfigurationError, before any reservation or provider call.
@@ -380,6 +382,7 @@ class ModelInvocation:
         messages: List[Message],
         budget: Optional["CostBudget"] = None,
         llm: Optional["AbstractChatModel"] = None,
+        measured: Optional[Tuple[str, int]] = None,
     ) -> None:
         budget = require_cost_budget(budget)
         if emit is not None and identity is None:
@@ -393,6 +396,7 @@ class ModelInvocation:
         self._emit = emit
         self._identity = identity
         self._messages = messages
+        self._measured = measured
         self._budget = budget
         self._llm = llm
         self._reserved_usd = 0.0
@@ -409,7 +413,13 @@ class ModelInvocation:
     def _begin(self) -> None:
         self._start = time.monotonic()
         if self._emit is not None:
-            self._digest, self._message_count = _materialize_request(self._messages)
+            self._digest, self._message_count = self._measurement()
+
+    def _measurement(self) -> Tuple[str, int]:
+        """The request's digest and count: the caller's, or taken from messages."""
+        if self._measured is not None:
+            return self._measured
+        return _materialize_request(self._messages)
 
     def completed(self, reply: Message) -> Message:
         """Record the reply the adapter is about to return; returns it unchanged."""
@@ -539,11 +549,7 @@ class ModelInvocation:
         # release that would free the room for a concurrent caller.
         hold = _STREAM_BUDGET_HOLD.get()
         if hold is not None:
-            digest = (
-                self._digest
-                if self._emit is not None
-                else _materialize_request(self._messages)[0]
-            )
+            digest = self._digest if self._emit is not None else self._measurement()[0]
             adopted = hold.claim(budget, digest)
             if adopted is not None:
                 # A claim that succeeded adopts the stream's gate decision

@@ -56,6 +56,7 @@ from urllib.parse import urlparse
 from fairlib import (
     AbstractRetriever,
     AgentEventBus,
+    ChatModel,
     CitationKind,
     CitationReport,
     CitationVerificationError,
@@ -188,8 +189,8 @@ def _print_report(title: str, report: CitationReport) -> None:
 async def main() -> None:
     print("=== Two-sided grounding: agent retrieval + citation verification ===")
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     # One bus carries both sides: the tool reports each retrieval on it, the

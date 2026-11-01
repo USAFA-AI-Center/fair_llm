@@ -654,7 +654,9 @@ class AbstractChatModel(abc.ABC):
                 del buses[id(bus)]
             self._bound_buses = buses
 
-    def _invocation(self, messages: List[Message]) -> ModelInvocation:
+    def _invocation(
+        self, messages: List[Message], measured: Optional[Tuple[str, int]] = None
+    ) -> ModelInvocation:
         """Return the with-block an adapter wraps around one transport call.
 
         Concrete adapters open it around the body of invoke (with) and
@@ -664,7 +666,8 @@ class AbstractChatModel(abc.ABC):
         reaches the provider when one delegates to the other - and pass the
         reply through completed(), so every one-shot call emits exactly one
         ModelInvocationEvent on the bound bus. Streams keep the ModelStream
-        events instead.
+        events instead. measured is the request's digest and message count when
+        the caller already took them; otherwise the block takes them from messages.
         """
         # ModelInvocation itself refuses an emit target without an identity,
         # before any transport call.
@@ -674,6 +677,7 @@ class AbstractChatModel(abc.ABC):
             messages=messages,
             budget=current_cost_budget(),
             llm=self,
+            measured=measured,
         )
 
     def _observed(self) -> bool:
@@ -704,6 +708,7 @@ class AbstractChatModel(abc.ABC):
         roles: Sequence[Role],
         rendered: Optional[str] = None,
         response_schema: Optional[Mapping[str, Any]] = None,
+        digest: Optional[str] = None,
     ) -> None:
         """Publish the request an adapter built as one ModelRequestEvent on every bound bus.
 
@@ -723,8 +728,9 @@ class AbstractChatModel(abc.ABC):
         bounded by limits.mal.max_rendered_prompt_chars. response_schema is
         the schema the call carries (_call_response_schema), as the caller
         passed it; the event carries its digest, never the schema, and None
-        when the call carries none. With no bus bound
-        nothing is computed. Publishing is observability, so a failure to
+        when the call carries none. digest is the request's digest when the
+        caller already took it; otherwise it is taken from messages. With no bus
+        bound nothing is computed. Publishing is observability, so a failure to
         build or deliver the event is logged and never fails the call; a
         role outside the vocabulary is logged and the event is not
         published, since it would misstate the request.
@@ -765,7 +771,9 @@ class AbstractChatModel(abc.ABC):
                 ModelRequestEvent(
                     model_name=model_name,
                     provider=provider,
-                    request_digest=request_digest(messages),
+                    request_digest=(
+                        request_digest(messages) if digest is None else digest
+                    ),
                     roles=tuple(vocabulary),
                     rendered=text,
                     response_schema_digest=(

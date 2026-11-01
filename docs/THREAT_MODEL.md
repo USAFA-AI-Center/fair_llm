@@ -122,9 +122,9 @@ tool results and narrow capability grants, not the role.
 The contract holds at the token level too, for the tokens a model declares.
 Every chat model declares its control-token texts (`control_token_texts`; the
 default refuses, so an undeclared adapter is never read as having none), and
-`HuggingFaceAdapter` and `OllamaAdapter` pass every message through
-`_neutral_messages`, which writes an ASCII space after the first character of
-each declared text in a message's content, name and tool_call_id and in a tool
+`ChatModel`, for the adapters it drives such as `HuggingFaceAdapter`, and
+`OllamaAdapter` pass every message through the same neutralizing step, which
+writes an ASCII space after the first character of each declared text in a message's content, name and tool_call_id and in a tool
 call's id, function name and arguments (`<|im_end|>` becomes `< |im_end|>`).
 A tool output, a user input, a resumed session record or a worker reply that
 spells `<|im_end|>` followed by `<|im_start|>system` therefore reaches the

@@ -39,6 +39,7 @@ import sys
 from fairlib import (
     AdvancedCalculusTool,
     CalculusResult,
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
@@ -80,7 +81,7 @@ async def main():
     # nested calculus command inside its JSON tool_input (it writes 1")} for
     # 1)"}), so the calculus tool never sees a valid command; the 14B model
     # writes the command correctly.
-    llm = HuggingFaceAdapter("qwen25-14b")
+    llm = ChatModel(HuggingFaceAdapter("qwen25-14b"))
 
     # === (b) Toolbelt: Register both calculator and calculus tools ===
     tool_registry = ToolRegistry()

@@ -49,6 +49,7 @@ import os
 from typing import List, Union
 
 from fairlib import (
+    ChatModel,
     FinalAnswer,
     HuggingFaceAdapter,
     ModelRequestEvent,
@@ -82,9 +83,9 @@ def show_step(step: Union[ToolCallBatch, FinalAnswer]) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME,
-        options={"max_tokens": 256, "do_sample": False},
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False),
+        options={"max_tokens": 256},
         capture_rendered_prompt=True,
     )
     registry = ToolRegistry()

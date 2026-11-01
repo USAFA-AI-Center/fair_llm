@@ -59,6 +59,7 @@ from fairlib import (
     AbstractChatModel,
     AbstractTool,
     AgentEventBus,
+    ChatModel,
     ChromaDBVectorStore,
     DocumentProcessor,
     Example,
@@ -600,9 +601,12 @@ async def main(
     # excellent submission from an average one, and a 7B grader scores them
     # alike, so the default is a 14B instruct model; override with
     # FAIR_LLM_DEMO_MODEL to experiment.
-    llm = HuggingFaceAdapter(
-        os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct"),
-        options={"max_tokens": 2048, "do_sample": False},
+    llm = ChatModel(
+        HuggingFaceAdapter(
+            os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct"),
+            do_sample=False,
+        ),
+        options={"max_tokens": 2048},
     )
 
     # The committee grades anonymous labels and a case folder that holds the

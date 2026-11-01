@@ -10,6 +10,7 @@ drops the nulls its dialect added.
 
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from fairlib.core.budget import cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelRequestEvent
@@ -123,6 +125,7 @@ def _huggingface() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]]
     from tests.modules.mal.test_huggingface_adapter import _make_adapter
 
     adapter, _ = _make_adapter()
+    model = ChatModel(adapter)
     compiled: List[Any] = []
     seen: List[Dict[str, Any]] = []
 
@@ -156,11 +159,11 @@ def _huggingface() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]]
     ]
     for patcher in patchers:
         patcher.start()
-    adapter._patcher = SimpleNamespace(
+    model._patcher = SimpleNamespace(
         stop=lambda: [patcher.stop() for patcher in patchers]
     )
     return (
-        adapter,
+        model,
         seen,
         lambda kwargs: {
             "compiled": kwargs["compiled"],
@@ -182,24 +185,39 @@ _WIRE = {**_EXPECTED_WIRE, "ollama": _SENT}
 
 
 def _call(adapter: Any, entry: str, **options: Any) -> None:
-    """Drive one entry point to its transport; a transport failure ends the call."""
+    """Drive one entry point to its transport; a transport failure ends the call.
+
+    It runs on a thread of its own, so a call that never ends fails the test.
+    """
 
     async def drain_async() -> None:
         async for _ in adapter.astream(_MESSAGES, **options):
             pass
 
-    try:
-        if entry == "invoke":
-            adapter.invoke(_MESSAGES, **options)
-        elif entry == "ainvoke":
-            asyncio.run(adapter.ainvoke(_MESSAGES, **options))
-        elif entry == "stream":
-            for _ in adapter.stream(_MESSAGES, **options):
-                pass
-        else:
-            asyncio.run(drain_async())
-    except (_Recorded, DegradedResponse):
-        pass
+    refused: List[ConfigurationError] = []
+
+    def enter() -> None:
+        try:
+            if entry == "invoke":
+                adapter.invoke(_MESSAGES, **options)
+            elif entry == "ainvoke":
+                asyncio.run(adapter.ainvoke(_MESSAGES, **options))
+            elif entry == "stream":
+                for _ in adapter.stream(_MESSAGES, **options):
+                    pass
+            else:
+                asyncio.run(drain_async())
+        except (_Recorded, DegradedResponse):
+            pass
+        except ConfigurationError as exc:
+            refused.append(exc)
+
+    worker = threading.Thread(target=enter, daemon=True)
+    worker.start()
+    worker.join(30)
+    assert not worker.is_alive()
+    if refused:
+        raise refused[0]
 
 
 @pytest.fixture

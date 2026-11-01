@@ -46,6 +46,7 @@ from typing import Dict, List, Optional, Tuple
 
 from fairlib import (
     AgentEventBus,
+    ChatModel,
     FairlibError,
     HuggingFaceAdapter,
     MCPError,
@@ -384,8 +385,9 @@ async def main() -> int:
             for name in brave.get_tools_by_server("brave-search"):
                 print(f"    - {name}")
 
-            llm = HuggingFaceAdapter(
-                "qwen25-14b", options={"max_tokens": 512, "do_sample": False}
+            llm = ChatModel(
+                HuggingFaceAdapter("qwen25-14b", do_sample=False),
+                options={"max_tokens": 512},
             )
             manager, reporter = build_research_team(llm, brave)
             await run_scripted_question(manager, reporter)

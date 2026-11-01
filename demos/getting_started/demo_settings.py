@@ -53,6 +53,7 @@ from pydantic import BaseModel
 from fairlib import (
     AbstractTool,
     AppSettings,
+    ChatModel,
     ConfigurationError,
     HuggingFaceAdapter,
     ReActPlanner,
@@ -142,7 +143,7 @@ def show_settings(label: str, current: AppSettings) -> None:
     )
 
 
-def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
+def build_agent(llm: ChatModel) -> SimpleAgent:
     """An agent with the logbook tool. Its executor reads the cap when it is built."""
     registry = ToolRegistry()
     registry.register_tool(LogbookTool())
@@ -214,8 +215,8 @@ async def main() -> None:
 
     # Part 3: one limits.* cap in a real agent run
     print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     print(f"The logbook tool returns {len(LOGBOOK)} characters.")
     print(f"Question: {QUESTION}")

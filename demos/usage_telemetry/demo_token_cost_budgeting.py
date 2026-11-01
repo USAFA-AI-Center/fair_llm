@@ -59,6 +59,7 @@ from fairlib import (
     BudgetExceededError,
     BudgetExceededEvent,
     BudgetScope,
+    ChatModel,
     CostBudget,
     CostRates,
     HuggingFaceAdapter,
@@ -120,7 +121,7 @@ def report_refusal(exc: BudgetExceededError) -> None:
         print(f"    estimate of the refused call: {exc.estimate:.4f} USD")
 
 
-def build_agent(llm: HuggingFaceAdapter, budget: CostBudget) -> SimpleAgent:
+def build_agent(llm: ChatModel, budget: CostBudget) -> SimpleAgent:
     """An agent with no tools whose every model call is gated by budget."""
     agent = SimpleAgent(
         llm=llm,
@@ -134,7 +135,9 @@ def build_agent(llm: HuggingFaceAdapter, budget: CostBudget) -> SimpleAgent:
 
 
 async def main() -> None:
-    llm = HuggingFaceAdapter(MODEL_NAME, options={"max_tokens": 64, "do_sample": False})
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 64}
+    )
     rates = CostRates(
         usd_per_prompt_token=USD_PER_PROMPT_TOKEN,
         usd_per_completion_token=USD_PER_COMPLETION_TOKEN,

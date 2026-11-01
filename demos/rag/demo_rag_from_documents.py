@@ -52,6 +52,7 @@ except ImportError:
     sys.exit('chromadb not found. Run: pip install "fair-llm[rag,documents,local]"')
 
 from fairlib import (
+    ChatModel,
     ChromaDBVectorStore,
     ConfigurationError,
     Document,
@@ -202,8 +203,8 @@ async def demo_chroma_rag_agent() -> None:
 
     logger.info("Initializing RAG components...")
     try:
-        llm = HuggingFaceAdapter(
-            MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+        llm = ChatModel(
+            HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
         )
         embedder = SentenceTransformerEmbedder()
         vector_store = ChromaDBVectorStore(

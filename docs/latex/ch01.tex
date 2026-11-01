@@ -325,6 +325,7 @@ accident. Repetition is how the framework teaches you its architecture.
 
 \begin{lstlisting}[language=Python]
 from fairlib import (
+    ChatModel,
     HuggingFaceAdapter,
     ToolRegistry,
     ToolExecutor,
@@ -335,7 +336,7 @@ from fairlib import (
     SafeCalculatorTool,
 )
 
-llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
+llm = ChatModel(HuggingFaceAdapter("dolphin3-qwen25-3b"))
 
 registry = ToolRegistry()
 registry.register_tool(SafeCalculatorTool())

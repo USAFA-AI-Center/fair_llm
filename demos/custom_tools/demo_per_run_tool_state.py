@@ -49,6 +49,7 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     SideEffect,
@@ -125,7 +126,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     print(f"    -> {event.observation}")
 
 
-def build_agent(llm: HuggingFaceAdapter, tool: ExpenseLogTool) -> SimpleAgent:
+def build_agent(llm: ChatModel, tool: ExpenseLogTool) -> SimpleAgent:
     """Build an agent whose only tool is the expense log."""
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -143,8 +144,8 @@ def build_agent(llm: HuggingFaceAdapter, tool: ExpenseLogTool) -> SimpleAgent:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     tool = ExpenseLogTool()
     agent = build_agent(llm, tool)

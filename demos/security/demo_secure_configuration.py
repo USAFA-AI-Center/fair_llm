@@ -61,6 +61,7 @@ from fairlib import (
     CapabilityBag,
     CapabilityDeniedError,
     CapabilityDeniedEvent,
+    ChatModel,
     HuggingFaceAdapter,
     IsolationLevel,
     ReActPlanner,
@@ -175,8 +176,8 @@ def print_bounded_run(event: BoundedRunEvent) -> None:
 
 async def main() -> None:
     print(f"Loading model {MODEL_NAME} ...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     model_id = llm.describe_config().model_name
     print(f"Resolved model id: {model_id}")

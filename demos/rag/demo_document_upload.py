@@ -77,6 +77,7 @@ from typing import Sequence
 from PIL import Image, ImageDraw, ImageFont
 
 from fairlib import (
+    ChatModel,
     Document,
     DocumentProcessingError,
     DocumentProcessor,
@@ -198,8 +199,8 @@ def on_search(event: ToolCallPostEvent) -> None:
 
 def build_agent(rag_tool: RAGQueryTool) -> SimpleAgent:
     """A ReAct agent whose only tool is the search over the uploads."""
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
     registry = ToolRegistry()
     registry.register_tool(rag_tool)

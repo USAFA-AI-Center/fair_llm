@@ -38,6 +38,7 @@ import os
 import tempfile
 
 from fairlib import (
+    ChatModel,
     HuggingFaceAdapter,
     JsonSessionStore,
     ReActPlanner,
@@ -62,8 +63,8 @@ def show_tool_call(event: ToolCallPostEvent) -> None:
 
 def build_calculator_agent() -> SimpleAgent:
     """Assemble a small calculator agent used for both live and recovered runs."""
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())

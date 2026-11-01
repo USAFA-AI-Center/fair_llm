@@ -48,6 +48,7 @@ from pathlib import Path
 
 from fairlib import (
     AgentEventBus,
+    ChatModel,
     FairlibError,
     HuggingFaceAdapter,
     ListDirTool,
@@ -103,7 +104,7 @@ def print_tools_by_source(registry: ToolRegistry, brave: MCPToolSource) -> None:
 
 
 def build_agent(
-    llm: HuggingFaceAdapter, registry: ToolRegistry, bus: AgentEventBus
+    llm: ChatModel, registry: ToolRegistry, bus: AgentEventBus
 ) -> SimpleAgent:
     """One conversational agent over the one registry."""
     planner = ReActPlanner(llm, registry)
@@ -155,7 +156,7 @@ async def main() -> int:
         print_tools_by_source(registry, brave)
 
         print("\nLoading LLM (Qwen2.5-7B)...")
-        llm = HuggingFaceAdapter("qwen25-7b")
+        llm = ChatModel(HuggingFaceAdapter("qwen25-7b"))
 
         bus = AgentEventBus()
         bus.subscribe(ToolCallPostEvent, on_tool_call)

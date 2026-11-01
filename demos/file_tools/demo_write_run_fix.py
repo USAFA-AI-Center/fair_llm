@@ -42,6 +42,7 @@ from pathlib import Path
 from fairlib import (
     BasicSecurityManager,
     BoundedRunEvent,
+    ChatModel,
     EditFileTool,
     FairlibError,
     HuggingFaceAdapter,
@@ -241,7 +242,7 @@ class CaseLog:
         )
 
 
-def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
+def build_agent(llm: ChatModel, case: Path) -> SimpleAgent:
     """An agent whose tools edit, rewrite, read and run case-folder files."""
     registry = ToolRegistry()
     registry.register_tool(EditFileTool(case))
@@ -278,7 +279,9 @@ def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(MODEL_NAME, temperature=0.2, options={"max_tokens": 1024})
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME), options={"max_tokens": 1024, "temperature": 0.2}
+    )
 
     with tempfile.TemporaryDirectory() as tmp:
         case = Path(tmp).resolve()

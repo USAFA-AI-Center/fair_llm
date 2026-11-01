@@ -596,12 +596,13 @@ def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist(
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
-def test_grading_tool_huggingface_adapter_allowed_under_allowlist(tmp_path) -> None:
+def test_grading_tool_local_adapter_allowed_under_allowlist(tmp_path) -> None:
+    from fairlib.conformance.partners import ScriptedAdapter
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
     from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
-    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
-    llm = object.__new__(HuggingFaceAdapter)
+    llm = ChatModel(ScriptedAdapter(["x"]))
     registry = ToolRegistry()
     tool = GradeEssayFromRubricTool(llm, tmp_path)
     assert tool.network_egress == VERIFIED_NO_AGENT_SIDE_EGRESS

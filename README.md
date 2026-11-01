@@ -259,6 +259,7 @@ from pathlib import Path
 from fairlib import (
     AbstractAgent,
     AgentBuilder,
+    ChatModel,
     CheckContext,
     CheckResult,
     HuggingFaceAdapter,
@@ -290,8 +291,8 @@ def calculator_agents(llm) -> AgentBuilder:
 
 
 async def main() -> None:
-    llm = HuggingFaceAdapter(
-        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512}
     )
     prompt = (
         "A notebook costs 3 dollars and a pen costs 1 dollar. "
@@ -491,11 +492,11 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### models
 
-  * `demos/models/demo_huggingface_adapter.py`: Build HuggingFaceAdapter and chat with it through ainvoke and astream.
+  * `demos/models/demo_huggingface_adapter.py`: Wrap HuggingFaceAdapter in a ChatModel and chat with it through ainvoke and astream.
   * `demos/models/demo_ollama_adapter.py`: Build OllamaAdapter and chat with it through ainvoke and astream.
-  * `demos/models/demo_openai_adapter.py`: Build OpenAIAdapter and chat with it through ainvoke and astream.
-  * `demos/models/demo_anthropic_adapter.py`: Build AnthropicAdapter and chat with it through ainvoke and astream.
-  * `demos/models/demo_gemini_adapter.py`: Build GeminiAdapter and chat with it through ainvoke and astream.
+  * `demos/models/demo_openai_adapter.py`: Wrap OpenAIAdapter in a ChatModel and chat with it through ainvoke and astream.
+  * `demos/models/demo_anthropic_adapter.py`: Wrap AnthropicAdapter in a ChatModel and chat with it through ainvoke and astream.
+  * `demos/models/demo_gemini_adapter.py`: Wrap GeminiAdapter in a ChatModel and chat with it through ainvoke and astream.
   * `demos/models/demo_load_balancer_adapter.py`: Build LoadBalancerAdapter and chat with it through ainvoke and astream.
   * `demos/models/demo_custom_chat_model.py`: Write a custom `AbstractModelAdapter` over Ollama's HTTP API with httpx, prove it with `check_conformance` and a `ModelAdapterCase`, then run a `SimpleAgent` on `ChatModel(adapter)` (Ollama, llama3.1:8b).
   * `demos/models/demo_model_manager.py`: Three role aliases (tutor, student, judge) from a temp settings YAML via `ModelManager` / `load_settings`, then the same app against a complete lab settings file where the student role moves to HuggingFace. Uses `FAIR_LLM_DEMO_MODEL` and `FAIR_LLM_DEMO_HF_MODEL`; run `python demos/models/demo_model_manager.py` with no arguments.
@@ -597,7 +598,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### conformance
 
-  * `demos/conformance/demo_chat_model_conformance.py`: Run the chat-model conformance suite over a real adapter and a broken twin.
+  * `demos/conformance/demo_chat_model_conformance.py`: Prove a local adapter with the model adapter suite, then probe its real model.
   * `demos/conformance/demo_security_manager_conformance.py`: Write your own `AbstractSecurityManager` (an SSN screen that holds a capability bag), prove it with `check_conformance`, and run an agent under it through `ToolExecutor`.
   * `demos/conformance/demo_tool_conformance.py`: Check a tool you wrote with the tool conformance suite, then use it in an agent.
   * `demos/conformance/demo_vector_store_conformance.py`: Write your own vector store, prove it with `check_conformance`, then search it from an agent through `RAGQueryTool(SimpleRetriever(store))`.

@@ -18,9 +18,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
 from fairlib.core.model_events import ModelRequest
+from tests.modules.mal.adapter_access import adapter_of
 from tests.modules.mal.test_stop_option_per_adapter import _ADAPTERS
 
 _MESSAGES = [Message.user("hi")]
@@ -157,7 +159,8 @@ def _load_balancer(declared=True):
 def _huggingface():
     from fairlib.modules.mal import huggingface_adapter
 
-    adapter, sent = _ADAPTERS["huggingface"]()
+    model, sent = _ADAPTERS["huggingface"]()
+    adapter = adapter_of(model)
     compiled = []
 
     class _Compiler:
@@ -179,13 +182,13 @@ def _huggingface():
     )
     patcher.start()
     processor.start()
-    adapter._patcher = SimpleNamespace(stop=lambda: (patcher.stop(), processor.stop()))
+    model._patcher = SimpleNamespace(stop=lambda: (patcher.stop(), processor.stop()))
 
     def wire():
         call = adapter.generator.call_args
         return {"compiled": compiled[-1], "processors": call.kwargs["logits_processor"]}
 
-    return adapter, sent, wire
+    return model, sent, wire
 
 
 _WITH_SCHEMA = {
@@ -212,6 +215,11 @@ _EXPECTED_WIRE = {
 }
 
 
+def _bounded(coroutine):
+    """Run coroutine to its end, or fail the test when it does not end in time."""
+    return asyncio.run(asyncio.wait_for(coroutine, 30))
+
+
 @pytest.fixture
 def built(request):
     made = _WITH_SCHEMA[request.param]()
@@ -231,7 +239,7 @@ def test_each_adapter_declares_response_schema(built):
 def test_the_schema_reaches_the_provider_field_in_the_dialect(built, request):
     adapter, sent, wire = built
     name = request.node.callspec.params["built"]
-    asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
+    _bounded(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
     assert sent()
     if name == "ollama":
         body = wire()
@@ -247,7 +255,7 @@ def test_the_schema_reaches_the_provider_field_in_the_dialect(built, request):
 def test_a_schema_the_dialect_cannot_express_is_refused_before_the_transport(built):
     adapter, sent, _ = built
     with pytest.raises(ConfigurationError, match="cannot express the keyword 'x-note'"):
-        asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_INEXPRESSIBLE))
+        _bounded(adapter.ainvoke(_MESSAGES, response_schema=_INEXPRESSIBLE))
     assert not sent()
     assert adapter.response_schema_refusal(_INEXPRESSIBLE) is not None
     assert adapter.response_schema_refusal(_SCHEMA) is None
@@ -265,9 +273,9 @@ def test_construction_options_refuse_the_schema(name):
         "gemini": lambda options: __import__(
             "tests.modules.mal.test_gemini_adapter", fromlist=["_make_adapter"]
         )._make_adapter(options=options),
-        "huggingface": lambda options: __import__(
-            "tests.modules.mal.test_huggingface_adapter", fromlist=["_make_adapter"]
-        )._make_adapter(options=options),
+        "huggingface": lambda options: ChatModel(
+            adapter_of(_ADAPTERS["huggingface"]()[0]), options=options
+        ),
         "ollama": lambda options: __import__(
             "tests.modules.mal.test_ollama_adapter", fromlist=["_make_adapter"]
         )._make_adapter(options=options),
@@ -303,7 +311,7 @@ def test_a_load_balancer_that_does_not_declare_it_refuses_the_call():
             "LoadBalancerAdapter does not declare response_schema"
         )
         with pytest.raises(ConfigurationError, match="does not carry"):
-            adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
+            _bounded(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
         assert not sent()
     finally:
         adapter._patcher.stop()
@@ -314,14 +322,14 @@ def test_openai_removes_the_null_it_added_from_the_reply():
     reply.choices[0].message.content = '{"answer": "a", "count": null}'
     adapter, _, _ = _openai(reply)
     schema = {**_SCHEMA, "required": ["answer"]}
-    message = asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=schema))
+    message = _bounded(adapter.ainvoke(_MESSAGES, response_schema=schema))
     assert json.loads(message.text) == {"answer": "a"}
 
 
 def test_gemini_refuses_a_schema_beside_another_mime_type():
     adapter, sent, _ = _gemini()
     with pytest.raises(ConfigurationError, match="application/json"):
-        asyncio.run(
+        _bounded(
             adapter.ainvoke(
                 _MESSAGES, response_schema=_SCHEMA, response_mime_type="text/plain"
             )
@@ -331,7 +339,7 @@ def test_gemini_refuses_a_schema_beside_another_mime_type():
 
 def test_gemini_carries_the_synonym_like_the_neutral_name():
     adapter, _, wire = _gemini()
-    asyncio.run(adapter.ainvoke(_MESSAGES, response_json_schema=_SCHEMA))
+    _bounded(adapter.ainvoke(_MESSAGES, response_json_schema=_SCHEMA))
     assert wire() == _EXPECTED_WIRE["gemini"]
 
 
@@ -339,29 +347,32 @@ def test_the_huggingface_adapter_without_the_grammar_backend_refuses_the_call():
     from fairlib.modules.mal import huggingface_adapter
 
     with patch.object(huggingface_adapter, "GRAMMAR_INSTALLED", False):
-        adapter, sent = _ADAPTERS["huggingface"]()
-        assert adapter.response_schema_refusal(_SCHEMA) == (
-            "HuggingFaceAdapter does not declare response_schema"
-        )
+        model, sent = _ADAPTERS["huggingface"]()
+        capabilities = adapter_of(model).get_model_capabilities()
+        assert "response_schema" not in capabilities.generation_options
         with pytest.raises(ConfigurationError, match="does not carry"):
-            adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
+            asyncio.run(
+                asyncio.wait_for(model.ainvoke(_MESSAGES, response_schema=_SCHEMA), 30)
+            )
     assert not sent()
 
 
 def test_the_huggingface_adapter_names_a_compile_failure_typed():
-    adapter, sent, _ = _huggingface()
+    model, sent, _ = _huggingface()
     try:
 
         class _Failing:
             def compile_json_schema(self, text, any_whitespace=True):
                 raise RuntimeError("bad grammar")
 
-        adapter._grammar_compiler = lambda: _Failing()
+        adapter_of(model)._grammar_compiler = lambda: _Failing()
         with pytest.raises(ConfigurationError, match="could not compile"):
-            adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
+            asyncio.run(
+                asyncio.wait_for(model.ainvoke(_MESSAGES, response_schema=_SCHEMA), 30)
+            )
         assert not sent()
     finally:
-        adapter._patcher.stop()
+        model._patcher.stop()
 
 
 def _real_compiler():
@@ -375,7 +386,7 @@ def test_the_huggingface_processor_is_fresh_per_call_over_one_compiled_grammar()
     xgrammar, compiler = _real_compiler()
     from xgrammar.contrib.hf import LogitsProcessor
 
-    adapter, _ = _ADAPTERS["huggingface"]()
+    adapter = adapter_of(_ADAPTERS["huggingface"]()[0])
     adapter._grammar_compiler = lambda: compiler
     first = adapter._schema_processors(_SCHEMA)
     second = adapter._schema_processors(_SCHEMA)
@@ -394,7 +405,7 @@ def test_the_huggingface_grammar_takes_only_replies_the_schema_takes():
             seen["grammar"] = compiler.compile_json_schema(text, **kwargs)
             return seen["grammar"]
 
-    adapter, _ = _ADAPTERS["huggingface"]()
+    adapter = adapter_of(_ADAPTERS["huggingface"]()[0])
     adapter._grammar_compiler = lambda: _Spy()
     adapter._schema_processors(_SCHEMA)
     assert seen["kwargs"] == {"any_whitespace": False}

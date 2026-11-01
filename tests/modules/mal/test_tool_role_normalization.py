@@ -8,6 +8,7 @@ ConfigurationError: never remapped to system, never sent as user text, never
 dropped. A model that declares True carries a paired tool turn in position.
 """
 
+import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -158,7 +159,7 @@ def test_ollama_tool_message_is_refused_before_the_read_says_true():
 
 
 def test_huggingface_paired_tool_turn_reaches_the_template_in_place():
-    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+    from fairlib.modules.mal.huggingface_adapter import _template_turns
 
     call = {
         "id": "call_1",
@@ -175,9 +176,7 @@ def test_huggingface_paired_tool_turn_reaches_the_template_in_place():
             ),
         ),
     )
-    # Called unbound on a stub that declares tool_results, as a load whose
-    # paired probe rendered would.
-    prepared = HuggingFaceAdapter._prepare_messages(_ToolResultsSelf(), history)
+    prepared = _template_turns(history)
     assert [m["role"] for m in prepared] == ["system", "user", "assistant", "tool"]
     assert prepared[2]["tool_calls"] == [call]
     assert prepared[3] == {
@@ -188,12 +187,17 @@ def test_huggingface_paired_tool_turn_reaches_the_template_in_place():
 
 
 def test_huggingface_tool_message_is_refused_when_the_probe_says_false():
-    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+    from tests.modules.mal.test_huggingface_adapter import _make_adapter
 
+    adapter, mocks = _make_adapter()
+    assert adapter.get_model_capabilities().tool_results is False
     with pytest.raises(ConfigurationError, match="tool_results"):
-        HuggingFaceAdapter._prepare_messages(
-            _GuardOnlySelf(), _history_with_tool(keyed=True)
+        asyncio.run(
+            asyncio.wait_for(
+                ChatModel(adapter).ainvoke(_history_with_tool(keyed=True)), 30
+            )
         )
+    assert not mocks["generator"].called
 
 
 def _multi_tool_history():
@@ -359,14 +363,9 @@ def test_ollama_emits_tool_calls_only_on_an_assistant_message():
 
 
 def test_huggingface_emits_tool_calls_only_on_an_assistant_message():
-    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+    from fairlib.modules.mal.huggingface_adapter import _template_turns
 
-    class _Unchecked(_ToolResultsSelf):
-        def _checked_messages(self, messages):
-            return messages
-
-    prepared = HuggingFaceAdapter._prepare_messages(
-        _Unchecked(),
+    prepared = _template_turns(
         [
             Message(
                 role="user",

@@ -50,6 +50,7 @@ from pathlib import Path
 
 from fairlib import (
     AgentEventBus,
+    ChatModel,
     CheckpointWorkRunner,
     CostBudget,
     CostRates,
@@ -93,8 +94,8 @@ def show_queue_event(event: FairlibEvent) -> None:
 
 def build_agent(budget: CostBudget) -> SimpleAgent:
     """Assemble a calculator agent whose model spend is charged to budget."""
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 128, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 128}
     )
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())

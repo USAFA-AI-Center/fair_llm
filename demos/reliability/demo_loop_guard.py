@@ -63,6 +63,7 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
+    ChatModel,
     HuggingFaceAdapter,
     LoopGuardStoppedError,
     LoopGuardTrippedEvent,
@@ -102,7 +103,7 @@ class OrderStatusTool(AbstractTool):
         )
 
 
-def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
+def build_agent(llm: ChatModel) -> SimpleAgent:
     """An agent with the order-status tool and a loop guard at two calls."""
     registry = ToolRegistry()
     registry.register_tool(OrderStatusTool())
@@ -134,8 +135,8 @@ def show_trip(event: LoopGuardTrippedEvent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     print("\nRun 1, with stop_on_trip off (the default)")

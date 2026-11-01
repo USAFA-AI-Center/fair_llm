@@ -49,6 +49,7 @@ from typing import AsyncIterator
 
 from fairlib import (
     AbstractChatModel,
+    ChatModel,
     DegradedResponse,
     DegradedResponseEvent,
     FairlibError,
@@ -136,8 +137,8 @@ async def silent_server() -> AsyncIterator[int]:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    model = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 128, "do_sample": False}
+    model = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 128}
     )
 
     async with silent_server() as silent_port:

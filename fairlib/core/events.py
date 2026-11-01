@@ -527,10 +527,11 @@ class ModelRequestEvent(FairlibEvent):
 
     Every model publishes exactly one of these per call it sends (a one-shot
     call or a stream), after fairlib's messages became the provider's payload.
-    ChatModel publishes it from its adapter's prepared roles and any
-    RenderedPrompt, at the first event generate yields, or when generate fails
-    before yielding one, never twice. A prepare that fails sends nothing, so it
-    publishes none. The event carries the order of roles as the provider
+    ChatModel publishes it from its adapter's prepared roles, never twice: with
+    capture off before generate runs, and under capture with any RenderedPrompt
+    at the first event generate yields, or when generate fails before yielding
+    one. A prepare that fails sends nothing, so it publishes none. The event
+    carries the order of roles as the provider
     receives them, in fairlib's Role vocabulary (system, user, assistant,
     tool): a provider's own name for a role is mapped back (Gemini's model
     is assistant), a system instruction the provider takes outside its
@@ -590,10 +591,10 @@ class ChatTemplateFallbackReason(Enum):
 class ChatTemplateFallbackEvent(FairlibEvent):
     """A local model read a plain role: content transcript, not its chat template.
 
-    HuggingFaceAdapter emits one per call it sends when the tokenizer has
-    no chat template, so the fallback is observable rather than silent; a
-    tokenizer whose template refuses the conversation raises
-    ConfigurationError instead and emits nothing. The transcript gives the
+    HuggingFaceAdapter yields one per call it sends when the tokenizer has
+    no chat template, and ChatModel publishes it, so the fallback is observable
+    rather than silent; a tokenizer whose template refuses the conversation
+    raises ConfigurationError instead and yields nothing. The transcript gives the
     model no role separation. The event carries no prompt text.
 
     Attributes:

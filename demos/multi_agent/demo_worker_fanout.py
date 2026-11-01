@@ -52,6 +52,7 @@ from fairlib import (
     AgentEventBus,
     BasicSecurityManager,
     CapabilityBag,
+    ChatModel,
     ConfigurationError,
     HuggingFaceAdapter,
     Provenance,
@@ -159,8 +160,8 @@ async def main() -> None:
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     # Two real specialist agents; the whole team shares one loaded model.

@@ -45,6 +45,7 @@ from fairlib import (
     BasicSecurityManager,
     BoundedRunEvent,
     CapabilityBag,
+    ChatModel,
     EditFileTool,
     EditResult,
     FairlibError,
@@ -168,8 +169,8 @@ async def main():
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     # The shell's isolated child reads its timeout from

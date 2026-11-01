@@ -26,8 +26,7 @@ models:
     model_name: Qwen/Qwen2.5-14B-Instruct
     max_tokens: 1024
     kwargs:
-      options:
-        do_sample: false
+      do_sample: false
       capture_rendered_prompt: true
 
   hf-qwen25-7b:
@@ -35,8 +34,7 @@ models:
     model_name: Qwen/Qwen2.5-7B-Instruct
     max_tokens: 1024
     kwargs:
-      options:
-        do_sample: false
+      do_sample: false
       capture_rendered_prompt: true
 
   hf-gemma3-12b:
@@ -44,8 +42,7 @@ models:
     model_name: google/gemma-3-12b-it
     max_tokens: 1024
     kwargs:
-      options:
-        do_sample: false
+      do_sample: false
       capture_rendered_prompt: true
 
   ollama-qwen25-14b:

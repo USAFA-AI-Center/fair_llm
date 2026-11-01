@@ -46,6 +46,7 @@ from typing import Sequence
 from fairlib import (
     AbstractArtifactReGrounder,
     AgentEventBus,
+    ChatModel,
     HuggingFaceAdapter,
     MaxStepsExceeded,
     MemorySummarizedEvent,
@@ -178,8 +179,8 @@ async def show_layout(memory: SummarizingMemory, overhead: int) -> None:
 async def main() -> None:
     print("=== Smarter compaction on a live agent ===\n")
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     with tempfile.TemporaryDirectory() as tmp:

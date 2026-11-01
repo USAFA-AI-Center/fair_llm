@@ -43,6 +43,7 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     SideEffect,
@@ -112,8 +113,8 @@ def show_retry(event: ToolCallRetryEvent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     registry = ToolRegistry()
     registry.register_tool(OrderStatusTool())

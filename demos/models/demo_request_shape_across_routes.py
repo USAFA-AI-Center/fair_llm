@@ -16,7 +16,7 @@ Teaches:
         provider
     - ModelRequestEvent: per model call, the roles sent, the digest of the
         action schema it carried, and the rendered prompt
-    - capture_rendered_prompt=True: makes a local adapter publish the rendered
+    - capture_rendered_prompt=True: makes a local model publish the rendered
         prompt
     - control_token_texts: the control-token texts a local model declares
     - ChatTemplateFallbackEvent: a local model whose tokenizer has no chat
@@ -105,9 +105,9 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
         capture_rendered_prompt=True,
     )
     print(f"Loading {HF_MODEL} via HuggingFaceAdapter...")
-    hf = HuggingFaceAdapter(
-        HF_MODEL,
-        options={"max_tokens": 256, "do_sample": False},
+    hf = ChatModel(
+        HuggingFaceAdapter(HF_MODEL, do_sample=False),
+        options={"max_tokens": 256},
         capture_rendered_prompt=True,
     )
     routes: List[Tuple[str, AbstractChatModel]] = [
@@ -128,9 +128,9 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
 def build_untemplated_model() -> AbstractChatModel:
     """A local model whose tokenizer has no chat template."""
     print(f"Loading {UNTEMPLATED_MODEL} via HuggingFaceAdapter...")
-    return HuggingFaceAdapter(
-        UNTEMPLATED_MODEL,
-        options={"max_tokens": 16, "do_sample": False},
+    return ChatModel(
+        HuggingFaceAdapter(UNTEMPLATED_MODEL, do_sample=False),
+        options={"max_tokens": 16},
         capture_rendered_prompt=True,
     )
 

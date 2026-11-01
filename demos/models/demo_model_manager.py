@@ -10,13 +10,13 @@ Overview:
     a file with a typo in one row.
 
 Teaches:
-    - ModelManager: get_model(role) builds and caches the adapter a settings
-        row names
+    - ModelManager: get_model(role) builds and caches the ChatModel around the
+        adapter a settings row names
     - load_settings: reads a settings YAML file into AppSettings
-    - llm.timeout: the per-call deadline ModelManager gives every adapter it
-        builds
+    - llm.timeout: the settings key for the per-call deadline ModelManager
+        passes to the constructor of every adapter it builds
     - models.<alias>.kwargs: adapter arguments a row passes beside its flat
-        fields, here the Hugging Face options that turn sampling off
+        fields, here the Hugging Face do_sample that turns sampling off
     - api_keys.gemini_api_key: the key ModelManager passes to the Gemini
         adapter; only ModelManager reads api_keys
     - ConfigurationError: a bad row is refused by role name before any model is
@@ -86,8 +86,7 @@ HF_STUDENT_ROW = f"""  student:
     model_name: "{HF_MODEL}"
     max_tokens: 120
     kwargs:
-      options:
-        do_sample: false
+      do_sample: false
 """
 
 OLLAMA_JUDGE_ROW = f"""  judge:

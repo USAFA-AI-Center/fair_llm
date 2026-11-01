@@ -125,13 +125,6 @@ def test_gemini_carries_a_synonym_alone_under_the_sdk_name():
     assert config["max_output_tokens"] == 9
 
 
-def test_huggingface_carries_max_new_tokens_alone():
-    adapter, _ = _ADAPTERS["huggingface"]()
-    generation = adapter._generation_kwargs({"max_new_tokens": 9})
-    assert generation["max_new_tokens"] == 9
-    assert adapter._generation_kwargs({"max_tokens": 7})["max_new_tokens"] == 7
-
-
 def _anthropic_body(options, **kwargs):
     import httpx2
     from anthropic import AsyncAnthropic

@@ -60,6 +60,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 from fairlib import (
     AbstractWorkQueue,
     AgentEventBus,
+    ChatModel,
     CheckpointWorkRunner,
     ConfigurationError,
     DuplicateJobError,
@@ -316,8 +317,8 @@ def show_queue_event(event: FairlibEvent) -> None:
 
 def build_agent() -> SimpleAgent:
     """Assemble a calculator agent."""
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())

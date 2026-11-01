@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+import contextlib
 import subprocess
 import sys
 import time
@@ -457,7 +458,7 @@ def test_field_and_flat_kwarg_same_slot_refused_by_alias():
     )
 
     with pytest.raises(
-        ConfigurationError, match="chosen.*also be set as keywords.*temperature"
+        ConfigurationError, match="chosen.*unexpected keyword.*temperature"
     ):
         manager.get_model("chosen")
 
@@ -668,6 +669,23 @@ def test_load_balancer_narrowed_options_refuse_explicit_temperature():
         manager.get_model("lb_narrow_contradiction")
 
 
+@contextlib.contextmanager
+def _huggingface_load_mocked():
+    """Stands in for the weights, so a HuggingFace row builds with no download."""
+    module = "fairlib.modules.mal.huggingface_adapter"
+    with contextlib.ExitStack() as stack:
+        tok_cls = stack.enter_context(patch(f"{module}.AutoTokenizer"))
+        stack.enter_context(patch(f"{module}.AutoModelForCausalLM"))
+        stack.enter_context(patch(f"{module}.pipeline"))
+        torch = stack.enter_context(patch(f"{module}.torch"))
+        stack.enter_context(patch(f"{module}.TORCH_INSTALLED", True))
+        stack.enter_context(patch(f"{module}.TRANSFORMERS_INSTALLED", True))
+        stack.enter_context(patch(f"{module}.BitsAndBytesConfig"))
+        torch.float16 = "float16"
+        tok_cls.from_pretrained.return_value = MagicMock()
+        yield
+
+
 @pytest.mark.parametrize("provider", ["huggingface", "load_balancer"])
 def test_rejects_credentials_in_hf_and_lb_nested_options(provider):
     kwargs: dict = {
@@ -689,8 +707,9 @@ def test_rejects_credentials_in_hf_and_lb_nested_options(provider):
         )
     )
 
-    with pytest.raises(ConfigurationError, match="alias.*credential"):
-        manager.get_model("alias")
+    with _huggingface_load_mocked():
+        with pytest.raises(ConfigurationError, match="alias.*credential"):
+            manager.get_model("alias")
 
 
 def test_rejects_non_str_option_keys_through_manager_as_configuration_error():
@@ -786,25 +805,15 @@ def test_every_evaluation_route_builds_with_its_options(monkeypatch):
     adapter's option rule on the route's options, so a provider name a route
     passes that its adapter does not declare fails here, not in the grid.
     """
-    import contextlib
-
     from fairlib.evaluation.composition import load_routes
 
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    module = "fairlib.modules.mal.huggingface_adapter"
     routes = load_routes()
     manager = ModelManager(routes)
     built = {}
+    described = {}
     with contextlib.ExitStack() as stack:
-        tok_cls = stack.enter_context(patch(f"{module}.AutoTokenizer"))
-        stack.enter_context(patch(f"{module}.AutoModelForCausalLM"))
-        stack.enter_context(patch(f"{module}.pipeline"))
-        torch = stack.enter_context(patch(f"{module}.torch"))
-        stack.enter_context(patch(f"{module}.TORCH_INSTALLED", True))
-        stack.enter_context(patch(f"{module}.TRANSFORMERS_INSTALLED", True))
-        stack.enter_context(patch(f"{module}.BitsAndBytesConfig"))
-        torch.float16 = "float16"
-        tok_cls.from_pretrained.return_value = MagicMock()
+        stack.enter_context(_huggingface_load_mocked())
         genai = pytest.importorskip("google.genai")
         stack.enter_context(patch("fairlib.modules.mal.gemini_adapter.genai", genai))
         stack.enter_context(patch.object(genai, "Client", MagicMock()))
@@ -812,10 +821,14 @@ def test_every_evaluation_route_builds_with_its_options(monkeypatch):
             model = manager.get_model(name)
             model._checked_call_options({})
             built[name] = type(model).__name__
+            described[name] = model.describe_config()
+    for name in ("hf-qwen25-14b", "hf-qwen25-7b", "hf-gemma3-12b"):
+        assert described[name].adapter_kwargs["do_sample"] is False
+        assert described[name].adapter_kwargs["capture_rendered_prompt"] is True
     assert built == {
-        "hf-qwen25-14b": "HuggingFaceAdapter",
-        "hf-qwen25-7b": "HuggingFaceAdapter",
-        "hf-gemma3-12b": "HuggingFaceAdapter",
+        "hf-qwen25-14b": "ChatModel",
+        "hf-qwen25-7b": "ChatModel",
+        "hf-gemma3-12b": "ChatModel",
         "ollama-qwen25-14b": "OllamaAdapter",
         "ollama-llama31-8b": "OllamaAdapter",
         "gemini-flash": "ChatModel",

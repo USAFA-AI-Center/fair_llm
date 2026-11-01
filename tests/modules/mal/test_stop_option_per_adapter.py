@@ -44,7 +44,7 @@ def _huggingface():
     from tests.modules.mal.test_huggingface_adapter import _make_adapter
 
     adapter, mocks = _make_adapter()
-    return adapter, lambda: bool(mocks["generator"].called)
+    return ChatModel(adapter), lambda: bool(mocks["generator"].called)
 
 
 def _ollama():
@@ -233,7 +233,8 @@ def _sent_gemini(construction, call):
 def _sent_huggingface(construction, call):
     from tests.modules.mal.test_huggingface_adapter import _make_adapter
 
-    adapter, _ = _make_adapter(stop=construction)
+    adapter, _ = _make_adapter()
+    model = ChatModel(adapter, options={"stop": construction})
     seen = {}
 
     def recording(tokenizer, stops):
@@ -241,7 +242,7 @@ def _sent_huggingface(construction, call):
         return lambda **kwargs: False
 
     with patch("fairlib.modules.mal.huggingface_adapter._StopStrings", recording):
-        adapter.invoke([Message.user("hi")], **call)
+        asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")], **call), 30))
     return seen.get("stops")
 
 
@@ -407,14 +408,6 @@ def test_a_planner_run_on_a_model_with_a_construction_stop_keeps_it():
 # option rule as an options entry, at construction.
 
 
-@pytest.mark.parametrize("stop", ["", 5, ["a", 3], [], ["a", ""]])
-def test_a_malformed_huggingface_stop_keyword_is_refused_at_construction(stop):
-    from tests.modules.mal.test_huggingface_adapter import _make_adapter
-
-    with pytest.raises(ConfigurationError, match="refuses the stop option"):
-        _make_adapter(stop=stop)
-
-
 @pytest.mark.parametrize("stop", ["", 5, ["a", 3]])
 def test_a_malformed_load_balancer_stop_keyword_is_refused_at_construction(stop):
     from tests.modules.mal.lb_transport import patched_transport
@@ -435,22 +428,6 @@ def test_a_malformed_load_balancer_stop_keyword_is_refused_at_construction(stop)
                 generation_options={"max_tokens", "stop"},
                 stop=stop,
             )
-
-
-def test_a_huggingface_stop_keyword_past_a_declared_limit_is_refused():
-    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-    from tests.modules.mal.test_huggingface_adapter import _make_adapter
-
-    real = HuggingFaceAdapter.get_model_capabilities
-
-    def limited(self):
-        import dataclasses
-
-        return dataclasses.replace(real(self), max_stop_sequences=1)
-
-    with patch.object(HuggingFaceAdapter, "get_model_capabilities", limited):
-        with pytest.raises(ConfigurationError, match="at most 1 stop sequence"):
-            _make_adapter(stop=["a", "b"])
 
 
 # A long stop list is refused in time linear in its length: the merge keeps

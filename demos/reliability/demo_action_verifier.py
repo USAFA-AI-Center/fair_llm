@@ -52,6 +52,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from fairlib import (
     ActionVerificationError,
     ActionVerificationEvent,
+    ChatModel,
     EditFileTool,
     EditResult,
     HuggingFaceAdapter,
@@ -188,8 +189,8 @@ def _on_verification(event: ActionVerificationEvent) -> None:
 
 async def main() -> None:
     print(f"Loading local model {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 1024, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 1024}
     )
 
     with tempfile.TemporaryDirectory(prefix="service_settings_") as tmp:

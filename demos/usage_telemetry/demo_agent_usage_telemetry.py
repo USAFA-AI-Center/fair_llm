@@ -5,7 +5,7 @@ Token counts and stop reason of every model call, and what a LENGTH stop does to
 Overview:
     One SimpleAgent on HuggingFaceAdapter asks the same question three times,
     and a listener on the agent's bus prints each model call's telemetry as
-    the call finishes. The first run uses the adapter's own output budget.
+    the call finishes. The first run uses the ChatModel's own output budget.
     The second passes generation_options={"max_tokens": ...} through arun
     with one token less than the first reply used: the model writes the same
     answer but has no room left for its end-of-sequence token, so the call
@@ -53,6 +53,7 @@ import asyncio
 import os
 
 from fairlib import (
+    ChatModel,
     DoneReason,
     HuggingFaceAdapter,
     ModelInvocationEvent,
@@ -112,8 +113,8 @@ def report_truncated(event: TruncatedFinalAnswerEvent) -> None:
 
 
 async def main() -> None:
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
     # stateless: each run starts from an empty memory, so every run sends
     # the same prompt and their token counts compare directly.

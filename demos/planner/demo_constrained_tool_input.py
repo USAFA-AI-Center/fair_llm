@@ -48,6 +48,7 @@ from fairlib import (
     AbstractChatModel,
     AbstractTool,
     AgentEventBus,
+    ChatModel,
     ConstrainedDecodingDeclinedEvent,
     FairlibError,
     FinalAnswer,
@@ -125,7 +126,9 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
         model_name=OLLAMA_MODEL, timeout=300, options={"temperature": 0.0}
     )
     print(f"Loading {HF_MODEL} via HuggingFaceAdapter...")
-    hf = HuggingFaceAdapter(HF_MODEL, options={"max_tokens": 256, "do_sample": False})
+    hf = ChatModel(
+        HuggingFaceAdapter(HF_MODEL, do_sample=False), options={"max_tokens": 256}
+    )
     return [("ollama", ollama), ("huggingface", hf)]
 
 

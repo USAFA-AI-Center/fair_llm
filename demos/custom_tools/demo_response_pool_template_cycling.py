@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
+    ChatModel,
     HuggingFaceAdapter,
     MaxStepsExceeded,
     ReActPlanner,
@@ -111,8 +112,8 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     # Greedy decoding (do_sample=False): a sampled run sometimes relays the
     # hint alone or copies memory's observation label into the answer, where
     # the greedy one relays the redirect sentence as the tool returned it.
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     registry = ToolRegistry()

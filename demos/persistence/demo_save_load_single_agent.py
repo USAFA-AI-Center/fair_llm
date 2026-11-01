@@ -47,6 +47,7 @@ from pydantic import BaseModel, Field
 from fairlib import (
     AbstractTool,
     AgentFactory,
+    ChatModel,
     ConfigurationError,
     HuggingFaceAdapter,
     ReActPlanner,
@@ -95,7 +96,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     print(f"  [{event.tool_name}] {event.tool_input} -> {event.observation}")
 
 
-def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
+def build_agent(llm: ChatModel) -> SimpleAgent:
     """A calculator agent with a one-sentence role."""
     registry = ToolRegistry()
     registry.register_tool(MultiplyTool())
@@ -115,8 +116,8 @@ def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
 async def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
     path = OUTPUTS / "calculator_agent.yaml"
-    llm = HuggingFaceAdapter(
-        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512}
     )
 
     agent = build_agent(llm)

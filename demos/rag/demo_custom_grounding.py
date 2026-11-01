@@ -49,6 +49,7 @@ import os
 from typing import Sequence
 
 from fairlib import (
+    ChatModel,
     CitationVerifier,
     Document,
     GroundedContext,
@@ -130,7 +131,7 @@ async def one_line_per_source(
     return GroundedContext(sources=tuple(sources), prompt_block="\n".join(lines))
 
 
-def build_agent(llm: HuggingFaceAdapter, rag_tool: RAGQueryTool) -> SimpleAgent:
+def build_agent(llm: ChatModel, rag_tool: RAGQueryTool) -> SimpleAgent:
     """A ReAct agent whose only tool is the knowledge-base search."""
     registry = ToolRegistry()
     registry.register_tool(rag_tool)
@@ -148,9 +149,9 @@ def build_agent(llm: HuggingFaceAdapter, rag_tool: RAGQueryTool) -> SimpleAgent:
 async def main() -> None:
     # capture_rendered_prompt=True fills ModelRequestEvent.rendered with the
     # exact text the model reads, chat template included.
-    llm = HuggingFaceAdapter(
-        MODEL_NAME,
-        options={"max_tokens": 512, "do_sample": False},
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False),
+        options={"max_tokens": 512},
         capture_rendered_prompt=True,
     )
     store = InMemoryVectorStore(SentenceTransformerEmbedder())

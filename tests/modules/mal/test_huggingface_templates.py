@@ -74,18 +74,18 @@ def test_a_strict_template_refuses_a_late_system_turn_and_renders_the_portable_s
 
 
 def test_a_refusing_template_reaches_the_caller_as_a_configuration_error():
-    from unittest.mock import MagicMock
-
     from fairlib.core.errors import ConfigurationError
     from fairlib.core.message import Message
+    from fairlib.core.model_events import ModelRequest
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
     adapter = object.__new__(HuggingFaceAdapter)
     adapter.tokenizer = _tokenizer("google/gemma-3-12b-it")
     adapter.model_name = "google/gemma-3-12b-it"
-    adapter.model = MagicMock()
     adapter._do_sample = False
     # Two user turns in a row pass the role check; the strict template
     # refuses them, and the refusal is typed with the template's message.
     with pytest.raises(ConfigurationError, match="roles must alternate"):
-        adapter._format_prompt([Message.user("a"), Message.user("b")])
+        adapter.prepare(
+            ModelRequest((Message.user("a"), Message.user("b"))), stream=False
+        )

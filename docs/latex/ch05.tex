@@ -246,9 +246,9 @@ converting the framework's internal, standardized \texttt{Message} objects
 into the specific API format required by each LLM provider, and then
 translating the provider's response back into a \texttt{Message} object. The
 benefit is immense: your agent's logic remains completely decoupled from
-the specific LLM it is using. \texttt{OpenAIAdapter}, \texttt{AnthropicAdapter}
-and \texttt{GeminiAdapter} implement \texttt{AbstractModelAdapter}, and
-\texttt{ChatModel} drives one, as in
+the specific LLM it is using. \texttt{OpenAIAdapter}, \texttt{AnthropicAdapter},
+\texttt{GeminiAdapter} and \texttt{HuggingFaceAdapter} implement
+\texttt{AbstractModelAdapter}, and \texttt{ChatModel} drives one, as in
 \texttt{llm = ChatModel(OpenAIAdapter(model\_name="gpt-4o"))}. The others
 implement \texttt{AbstractChatModel} directly.
 
@@ -258,7 +258,9 @@ The current adapters are:
 \item \textbf{\texttt{OpenAIAdapter}} --- connects to OpenAI's chat completion API (e.g., GPT-4o).
 \item \textbf{\texttt{AnthropicAdapter}} --- connects to Anthropic's Claude models.
 \item \textbf{\texttt{HuggingFaceAdapter}} --- runs models locally via the Transformers library.
-  Supports both v4 and v5 code paths, including SDPA attention and async streaming on v5.
+  It needs Transformers v5, and uses SDPA attention and async streaming. The constructor
+  takes the decoding mode (\texttt{do\_sample}); generation defaults are \texttt{ChatModel}'s
+  \texttt{options}.
 \item \textbf{\texttt{OllamaAdapter}} --- connects to a locally running Ollama server for
   locally hosted open models.
 \item \textbf{\texttt{LoadBalancerAdapter}} --- connects to a \texttt{vllm\_load\_manager} service

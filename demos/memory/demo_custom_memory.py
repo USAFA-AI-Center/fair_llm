@@ -47,6 +47,7 @@ from typing import List, Sequence
 from fairlib import (
     AbstractChatModel,
     AbstractMemory,
+    ChatModel,
     ConfigurationError,
     HuggingFaceAdapter,
     Message,
@@ -138,8 +139,8 @@ def show(title: str, messages: List[Message]) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     with tempfile.TemporaryDirectory() as directory:

@@ -45,6 +45,7 @@ from typing import Any, List, Mapping, Optional, Tuple
 from fairlib import (
     AbstractEmbedder,
     AbstractVectorStore,
+    ChatModel,
     Document,
     HuggingFaceAdapter,
     RAGQueryTool,
@@ -204,8 +205,8 @@ async def main() -> None:
         print(f"  page {document.metadata['page']}: {document.page_content}")
 
     print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     registry = ToolRegistry()
     registry.register_tool(RAGQueryTool(SimpleRetriever(store), top_k=3))

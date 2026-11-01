@@ -47,6 +47,7 @@ from typing import Deque, Dict, Optional
 from fairlib import (
     AbstractChatModel,
     AbstractCommunicator,
+    ChatModel,
     CommunicatorCase,
     ConfigurationError,
     HuggingFaceAdapter,
@@ -127,8 +128,8 @@ async def main() -> None:
     print(report.render())
 
     print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     analyst = build_analyst(llm)

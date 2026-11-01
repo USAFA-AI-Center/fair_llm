@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field
 from fairlib import (
     AbstractTool,
     BasicSecurityManager,
+    ChatModel,
     ConformanceReport,
     HuggingFaceAdapter,
     ReActPlanner,
@@ -161,8 +162,8 @@ def print_report(report: ConformanceReport) -> None:
 
 
 def build_agent() -> SimpleAgent:
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
     registry = ToolRegistry()
     registry.register_tool(UnitConverterTool())

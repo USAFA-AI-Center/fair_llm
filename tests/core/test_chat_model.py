@@ -587,6 +587,22 @@ class TestThinkingAndToolCalls:
         assert adapter.requests == []
 
 
+class _SeesRequests(_Yields):
+    """Records the request events on the bus when generate runs and at each step."""
+
+    def __init__(self, *steps: Any) -> None:
+        super().__init__(*steps)
+        self.watched: List[ModelRequestEvent] = []
+        self.at_start: List[int] = []
+        self.after_each: List[int] = []
+
+    async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        self.at_start.append(len(self.watched))
+        async for step in super().generate(payload):
+            yield step
+            self.after_each.append(len(self.watched))
+
+
 class TestOneRequestEvent:
     def test_one_event_on_a_reply_sharing_the_invocation_digest(self) -> None:
         bound = _Bound(_hello())
@@ -599,6 +615,19 @@ class TestOneRequestEvent:
         assert len(bound.invocations) == 1
         assert bound.invocations[0].request_digest == event.request_digest
         assert bound.invocations[0].outcome is ModelInvocationOutcome.COMPLETED
+
+    @pytest.mark.parametrize("entry", ["ainvoke", "astream"])
+    def test_the_request_carries_the_digest_its_event_carries(self, entry: str) -> None:
+        adapter = _hello()
+        bound = _Bound(adapter)
+        call = (
+            bound.model.ainvoke(CONVERSATION) if entry == "ainvoke" else bound.stream()
+        )
+        asyncio.run(asyncio.wait_for(call, 5))
+        (request,) = adapter.requests
+        (event,) = bound.requests
+        assert request.request_digest
+        assert request.request_digest == event.request_digest
 
     def test_one_event_on_a_stream_and_no_invocation_event(self) -> None:
         bound = _Bound(_hello())
@@ -655,6 +684,67 @@ class TestOneRequestEvent:
             asyncio.run(bound.model.ainvoke(CONVERSATION))
         assert len(bound.requests) == 1
 
+    @staticmethod
+    def _run(bound: _Bound, entry: str) -> None:
+        call = (
+            bound.model.ainvoke(CONVERSATION) if entry == "ainvoke" else bound.stream()
+        )
+        asyncio.run(asyncio.wait_for(call, 5))
+
+    @pytest.mark.parametrize("entry", ["ainvoke", "astream"])
+    def test_with_capture_off_the_event_is_out_before_generate_runs(
+        self, entry: str
+    ) -> None:
+        adapter = _SeesRequests(ModelFinished(Message.assistant("x"), USAGE))
+        bound = _Bound(adapter)
+        adapter.watched = bound.requests
+        self._run(bound, entry)
+        assert adapter.at_start == [1]
+        (event,) = bound.requests
+        assert event.rendered is None
+
+    @pytest.mark.parametrize("entry", ["ainvoke", "astream"])
+    def test_with_capture_off_a_failed_first_step_publishes_exactly_one(
+        self, entry: str
+    ) -> None:
+        adapter = _SeesRequests(ConnectionError("down"))
+        bound = _Bound(adapter)
+        adapter.watched = bound.requests
+        with pytest.raises(DegradedResponse):
+            self._run(bound, entry)
+        assert adapter.at_start == [1]
+        assert len(bound.requests) == 1
+
+    @pytest.mark.parametrize("entry", ["ainvoke", "astream"])
+    def test_with_capture_off_it_comes_before_an_adapters_own_event(
+        self, entry: str
+    ) -> None:
+        own = AddedNullsRemovedEvent(provider="inline", paths=("/note",))
+        bound = _Bound(_Yields(own, ModelFinished(Message.assistant("x"), USAGE)))
+        order: List[str] = []
+        bus = AgentEventBus()
+        bus.subscribe(ModelRequestEvent, lambda _: order.append("request"))
+        bus.subscribe(AddedNullsRemovedEvent, lambda _: order.append("own"))
+        bound.model.bind_event_bus(bus)
+        self._run(bound, entry)
+        assert order == ["request", "own"]
+
+    @pytest.mark.parametrize("entry", ["ainvoke", "astream"])
+    def test_under_capture_the_event_waits_for_the_rendered_prompt(
+        self, entry: str
+    ) -> None:
+        adapter = _SeesRequests(
+            RenderedPrompt("<|turn|>Hello"),
+            ModelFinished(Message.assistant("x"), USAGE),
+        )
+        bound = _Bound(adapter, capture=True)
+        adapter.watched = bound.requests
+        self._run(bound, entry)
+        assert adapter.at_start == [0]
+        assert adapter.after_each[0] == 1
+        (event,) = bound.requests
+        assert event.rendered == "<|turn|>Hello"
+
     def test_the_event_states_the_response_schema_digest(self) -> None:
         class _Dialect(_Yields):
             capabilities = _capabilities(
@@ -688,6 +778,25 @@ class TestOneRequestEvent:
         asyncio.run(bound.model.ainvoke(CONVERSATION))
         assert read == ["items"]
         assert bound.requests[0].rendered == '{"a": 1}'
+
+    def test_a_long_stream_writes_the_payload_once(self) -> None:
+        read: List[str] = []
+
+        class _Watched(dict):
+            def items(self) -> Any:
+                read.append("items")
+                return super().items()
+
+        adapter = _Yields(
+            *(TextDelta(piece) for piece in "abcde"),
+            ModelFinished(Message.assistant("abcde")),
+            payload=_Watched(a=1),
+        )
+        bound = _Bound(adapter, capture=True)
+        chunks = asyncio.run(bound.stream())
+        assert [chunk.text for chunk in chunks] == list("abcde")
+        assert read == ["items"]
+        assert [event.rendered for event in bound.requests] == ['{"a": 1}']
 
 
 class TestCapture:
@@ -1606,6 +1715,7 @@ class TestValueTypes:
             lambda: ModelRequest("text"),
             lambda: ModelRequest((), options=[("a", 1)]),
             lambda: ModelRequest((), capture=1),
+            lambda: ModelRequest((), request_digest=1),
             lambda: ModelRequest((), tools=[{"name": "no schema"}]),
             lambda: ModelRequest((), tools=["add"]),
             lambda: ModelRequest(

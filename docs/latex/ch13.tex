@@ -33,9 +33,8 @@ A useful aspect of FAIR's current distribution model is that a developer does
 building with the framework. The public package can be installed directly, and the
 public demo repository provides runnable examples that show how to assemble agents,
 configure models, attach tools, ground agents in documents, serialize
-configurations, coordinate agent teams, and even wrap parts of the framework in a
-browser-based application. In other words, the demos are not just sample files; they
-are a guided tour of the framework's most important patterns.
+configurations, and coordinate agent teams. In other words, the demos are not just
+sample files; they are a guided tour of the framework's most important patterns.
 
 This chapter therefore has two jobs. First, it explains how to get a clean,
 working environment ready for the public FAIR package and the demo repository.
@@ -207,9 +206,6 @@ before you start.
   \texttt{chromadb}, \texttt{sentence-transformers}, and FAISS-related
   dependencies.
 \item
-  \textbf{Streamlit demos:} these require \texttt{streamlit} and, depending on the
-  exact path you use, supporting packages for the specific application wrapper.
-\item
   \textbf{Local-model demos:} Hugging Face and Ollama examples may rely on local
   model downloads, sufficient system memory, and provider-specific runtime tools.
 \item
@@ -221,9 +217,8 @@ before you start.
 The main practical lesson is simple: when a demo introduces a new capability, ask
 what that capability depends on. A RAG demo depends on document processing,
 embedding, and vector storage. A load-balanced demo depends on external serving
-infrastructure. A browser demo depends on a web application runtime. Thinking this
-way helps students debug systematically instead of treating every failure as a
-mystery.
+infrastructure. Thinking this way helps students debug systematically instead of
+treating every failure as a mystery.
 
 \section{How to Approach the Demos as a Learner}
 
@@ -242,9 +237,6 @@ of scripts. A new user should generally work in the following order:
 \item
   Then study \emph{RAG}, \emph{structured output}, and \emph{evaluation}
   patterns.
-\item
-  Finally, look at \emph{application wrappers} such as Streamlit, which show how
-  FAIR-based logic can be placed behind a user interface.
 \end{enumerate}
 
 This order matters. A learner who jumps directly into the autograders or the
@@ -267,8 +259,8 @@ friendlier if you sort the scripts into a rough difficulty ladder.
   and \texttt{demo\_advanced\_calculator\_calculus.py}.
 \item
   \textbf{Tier 2 -- Understanding configuration and backend swapping:}
-  \texttt{save\_load/demo\_save\_load\_single\_agent.py},
-  \texttt{save\_load/demo\_save\_load\_multi\_agent.py},
+  \texttt{persistence/demo\_save\_load\_single\_agent.py},
+  \texttt{persistence/demo\_save\_load\_multi\_agent.py},
   \texttt{demo\_request\_shape\_across\_routes.py}, and the Hugging Face / load-balancer
   variants.
 \item
@@ -279,8 +271,7 @@ friendlier if you sort the scripts into a rough difficulty ladder.
   \texttt{demo\_arun\_validator.py}.
 \item
   \textbf{Tier 4 -- Richer, more integrated examples:}
-  the autograder committees, Streamlit demos, and the MCP-backed research
-  demos.
+  the autograder committees and the MCP-backed research demos.
 \end{itemize}
 
 That ordering keeps a newcomer from encountering five ideas at once before they
@@ -332,7 +323,7 @@ integral, the bounds), so the demo needs no preprocessing of its own.
 because it teaches how to move from ``one agent, one tool'' to ``one agent, many
 capabilities'' without changing the overall architectural pattern.
 
-\subsection{\texttt{save\_load/demo\_save\_load\_single\_agent.py}}
+\subsection{\texttt{persistence/demo\_save\_load\_single\_agent.py}}
 
 \textbf{Focus.} This script is about reproducibility. It shows that a saved file
 \emph{is} the agent: edit the file and the agent loaded from it changes.
@@ -341,7 +332,7 @@ capabilities'' without changing the overall architectural pattern.
 once. This demo instead teaches the next important habit: making an agent
 \emph{portable}. The script builds a calculator agent with a one-sentence role, asks
 it ``What is 25 times 4?'', and saves it with \texttt{save\_agent\_config(agent,
-path)} to a YAML file in \texttt{demos/save\_load/outputs/}. It prints the two
+path)} to a YAML file in \texttt{demos/persistence/outputs/}. It prints the two
 sections a person edits: \texttt{agent} (the tools, the step limit, the planner) and
 \texttt{prompts.content} (the role, format instructions and examples). It then
 changes the role in the file to one that answers in English words, the way a person
@@ -363,7 +354,7 @@ student wants to preserve an agent for later experimentation---the saved file
 becomes the thing that is shared, versioned, and evaluated. This demo helps learners
 see agent definitions as assets, not just ephemeral Python objects.
 
-\subsection{\texttt{save\_load/demo\_save\_load\_multi\_agent.py}}
+\subsection{\texttt{persistence/demo\_save\_load\_multi\_agent.py}}
 
 \textbf{Focus.} A whole team is one file. A manager delegates to a Calculator worker
 (\texttt{SafeCalculatorTool}) and a Calculus worker (\texttt{AdvancedCalculusTool},
@@ -387,40 +378,23 @@ which lists every class a file may build.
 
 \section{Model Abstraction and Backend-Swapping Demos}
 
-\subsection{\texttt{demo\_huggingface\_v4.py}}
+\subsection{\texttt{demo\_huggingface\_adapter.py}}
 
 \textbf{Focus.} This demo steps below the ``complete agent'' level and looks directly
 at the Hugging Face adapter itself. It is a guided tour of the model abstraction
 layer from the perspective of a developer who wants to understand how FAIR talks to a
 specific backend.
 
-\textbf{What it teaches.} The script demonstrates model loading, capability
-inspection, synchronous and asynchronous generation, streaming, and the convenience
-chat interface. It is especially useful for students who want to separate two ideas
+\textbf{What it teaches.} The script wraps the adapter in a \texttt{ChatModel}, then
+demonstrates one reply through \texttt{ainvoke} and one streamed reply through
+\texttt{astream}. It is especially useful for students who want to separate two ideas
 that are often conflated: the model adapter and the agent built on top of it. FAIR
-can wrap a model adapter inside a planner-driven agent, but that does not mean the
+can drive a model adapter from a planner-driven agent, but that does not mean the
 adapter itself is mysterious. This demo makes that layer visible.
 
 \textbf{Why it matters.} If you ever need to troubleshoot a model-specific issue,
 compare generation behaviors, or learn the low-level interface before introducing
 planning and tools, this is an excellent place to work.
-
-\subsection{\texttt{demo\_huggingface\_v5.py}}
-
-\textbf{Focus.} This companion demo explains what changes when the adapter is used
-with the Transformers v5 code path. It is less about the broader FAIR architecture
-and more about how FAIR remains resilient as external model libraries evolve.
-
-\textbf{What it teaches.} The script discusses version detection,
-\texttt{TRANSFORMERS\_V5}, optimized attention settings, cleaner message
-preparation, and version-aware async streaming. For beginners, the important lesson
-is not every detail of the underlying Transformers library. The more important lesson
-is architectural: FAIR uses adapters precisely so the rest of your application does
-not have to be rewritten every time a backend library changes behavior.
-
-\textbf{Why it matters.} This demo is a useful reminder that abstraction layers are
-not academic decoration. They are what allow an agentic framework to stay usable
-while models and inference libraries continue to change rapidly.
 
 \subsection{\texttt{demo\_request\_shape\_across\_routes.py}}
 
@@ -441,19 +415,19 @@ the exact prompt the local models read.
 and forever. Teams compare options. They benchmark. They trade off size, cost,
 quality, and deployment constraints. This demo makes that workflow concrete.
 
-\subsection{\texttt{demo\_single\_agent\_calculator\_load\_balancer.py}}
+\subsection{\texttt{demo\_load\_balancer\_adapter.py}}
 
-\textbf{Focus.} This script revisits the simple calculator agent, but swaps the
-model backend so the agent talks to a centralized load-balanced inference service
-rather than a directly instantiated local adapter.
+\textbf{Focus.} This script talks to a centralized load-balanced inference service
+rather than a directly instantiated local adapter. It asks one question through
+\texttt{ainvoke} and a follow-up through \texttt{astream}.
 
 \textbf{What it teaches.} The architectural lesson here is subtle and important:
-agent logic does not need to be entangled with the serving topology underneath it.
-The planner, tool registry, memory, and overall run loop look familiar. What
-changes is the adapter that connects the agent to inference. This helps learners see
-why a clean model abstraction layer matters operationally. A classroom laptop,
-a lab GPU server, and a distributed vLLM backend can all be addressed through the
-same broader agent construction pattern.
+code built on a model does not need to be entangled with the serving topology
+underneath it. The calls read the same as on every other model. What changes is the
+adapter that connects them to inference. This helps learners see why a clean model
+abstraction layer matters operationally. A classroom laptop, a lab GPU server, and a
+distributed vLLM backend can all be addressed through the same broader agent
+construction pattern.
 
 \textbf{Why it matters.} This demo is valuable for teams moving from single-machine
 experimentation toward shared serving infrastructure.
@@ -597,23 +571,6 @@ engineering constraints such as testing, evidence, and security.
 
 \section{MCP and External Tooling Demos}
 
-\subsection{\texttt{mcp/demo\_mcp\_single\_agent.py}}
-
-\textbf{Focus.} This is a clean bridge from local FAIR tools to externally
-served tools. It is one of the best demos for learners who want to understand
-how FAIR can remain familiar even when capabilities live outside the current
-Python process.
-
-\textbf{What it teaches.} The demo shows a single FAIR agent using an
-MCP-backed registry so outside capabilities can appear in the agent workflow as
-usable tools. That helps beginners see that MCP is not a separate world so much
-as a standard way to expose capabilities to the same planning and execution loop
-already learned in earlier demos.
-
-\textbf{Why it matters.} Many real agentic systems eventually need access to
-services that are not defined as local classes. This demo makes that transition
-feel much less intimidating.
-
 \subsection{\texttt{mcp/demo\_mcp\_agent\_tool\_calling.py}}
 
 \textbf{Focus.} This demo emphasizes tool use through an MCP-connected setup and
@@ -643,55 +600,6 @@ systems-integration example.
 look like when it grows from classroom agent patterns into something closer to a
 real research or mission workflow.
 
-\section{User-Facing Application Demos}
-
-
-\subsection{\texttt{demo\_streamlit\_simple.py}}
-
-\textbf{Focus.} This script shows how FAIR-driven logic can be wrapped inside a small
-browser application. Instead of a terminal loop, the interaction happens through a
-Streamlit interface.
-
-\textbf{What it teaches.} The demo uses session state, a chat-style interface,
-connection testing, and a local-model workflow centered around Ollama and a
-WolframGPT-style assistant. For students, this is useful because it marks a clear
-transition from ``agent script'' to ``user-facing application.'' The underlying
-agentic ideas are still present, but now they are embedded in an interface that a
-non-developer could actually use.
-
-\textbf{Why it matters.} Many FAIR projects will eventually need a front end, even if
-that front end is simple. This demo provides a gentle introduction to that step.
-
-\subsection{\texttt{demo\_streamlit.py}}
-
-\textbf{Focus.} This is the richer Streamlit companion. It expands the browser
-experience with more formatting logic, more elaborate presentation behavior, and a
-stronger emphasis on rendering mathematical output cleanly.
-
-\textbf{What it teaches.} In addition to the basic app pattern, the script includes
-logic for handling and displaying LaTeX-style mathematical content. That makes it a
-helpful example for developers building educational tools, tutoring systems, or
-technical assistants where mathematical formatting is part of the experience and not
-just a cosmetic afterthought.
-
-\textbf{Why it matters.} It demonstrates an important maturity step in agentic
-application design: once you leave the terminal, presentation quality becomes part
-of the system design.
-
-\subsection{\texttt{run\_streamlit\_demo.sh}}
-
-\textbf{Focus.} Although this is not a Python demo script, it is a useful helper for
-new users working with the Streamlit examples.
-
-\textbf{What it teaches.} The script checks for the expected environment, verifies
-that Streamlit is installed, installs missing dependencies when necessary, and then
-launches the application. For beginners, helper scripts like this reduce the amount
-of environment friction standing between them and a working example.
-
-\textbf{Why it matters.} Good demo repositories do not only contain clever Python
-code; they also contain small bits of supporting infrastructure that make the
-examples easier to run and teach.
-
 \section{A Good Learning Order Through the Repository}
 
 If you are teaching FAIR to students or using the demo repository for
@@ -703,7 +611,7 @@ self-instruction, the following order tends to work well:
 \item
   \texttt{demo\_advanced\_calculator\_calculus.py}
 \item
-  \texttt{demo\_huggingface\_v4.py} or \texttt{demo\_huggingface\_v5.py}
+  \texttt{demo\_huggingface\_adapter.py}
 \item
   \texttt{demo\_request\_shape\_across\_routes.py}
 \item
@@ -713,7 +621,7 @@ self-instruction, the following order tends to work well:
 \item
   \texttt{demo\_arun\_validator.py}
 \item
-  The autograder and Streamlit examples once the earlier ideas feel familiar.
+  The autograder examples once the earlier ideas feel familiar.
 \end{enumerate}
 
 That order is not mandatory, but it tends to align with how understanding develops.
@@ -751,5 +659,4 @@ immediately.
 Used well, the demo repository is more than a collection of scripts. It is a
 curriculum. Each example teaches a distinct architectural lesson, and together they
 show how FAIR scales from a tiny one-tool agent to collaborative teams, grounded
-retrieval systems, structured extraction pipelines, grader workflows, and
-user-facing applications.
+retrieval systems, structured extraction pipelines, and grader workflows.

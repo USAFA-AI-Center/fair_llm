@@ -324,8 +324,8 @@ class GradeEssayFromRubricTool(_RubricGradingTool):
 
     The grading call samples as the model is configured, under the run's
     generation options: to grade greedily, configure the grading model
-    greedy (HuggingFaceAdapter(..., do_sample=False), or temperature 0 for
-    an API model).
+    greedy (ChatModel(HuggingFaceAdapter(..., do_sample=False)), or
+    temperature 0 for an API model).
     """
 
     name = "grade_essay_from_rubric"

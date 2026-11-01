@@ -48,6 +48,7 @@ import os
 from typing import List, Optional
 
 from fairlib import (
+    ChatModel,
     HuggingFaceAdapter,
     ModelRequestEvent,
     PromptBuilder,
@@ -72,9 +73,7 @@ RUNS = (
 )
 
 
-def build_agent(
-    llm: HuggingFaceAdapter, temporal_context: Optional[bool]
-) -> SimpleAgent:
+def build_agent(llm: ChatModel, temporal_context: Optional[bool]) -> SimpleAgent:
     """Build a tool-free agent whose prompt builder carries the given time switch."""
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition(
@@ -87,9 +86,9 @@ def build_agent(
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME,
-        options={"max_tokens": 256, "do_sample": False},
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False),
+        options={"max_tokens": 256},
         capture_rendered_prompt=True,
     )
     print(f"\nQuestion: {QUESTION}")

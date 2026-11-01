@@ -38,6 +38,7 @@ import os
 
 from fairlib import (
     AgentEventBus,
+    ChatModel,
     HuggingFaceAdapter,
     MemorySummarizedEvent,
     Message,
@@ -124,7 +125,9 @@ async def main() -> None:
     # summary the memory asks the model for.
     model = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
     print(f"Loading {model}...\n")
-    llm = HuggingFaceAdapter(model, options={"max_tokens": 512, "do_sample": False})
+    llm = ChatModel(
+        HuggingFaceAdapter(model, do_sample=False), options={"max_tokens": 512}
+    )
 
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, announce_compaction)

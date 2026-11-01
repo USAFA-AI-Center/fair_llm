@@ -39,6 +39,7 @@ import time
 from fairlib import (
     AgentEventBus,
     AgentStepEvent,
+    ChatModel,
     EventBusError,
     HuggingFaceAdapter,
     LoopGuardTrippedEvent,
@@ -211,8 +212,8 @@ async def main() -> None:
     except EventBusError as exc:
         print(f"The bus refused a subscription: {exc}\n")
 
-    llm = HuggingFaceAdapter(
-        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512}
     )
 
     tool_registry = ToolRegistry()

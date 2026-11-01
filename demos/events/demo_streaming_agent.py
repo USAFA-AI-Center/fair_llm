@@ -38,6 +38,7 @@ from typing import Dict, List
 from fairlib import (
     AbstractStreamFilter,
     AgentEventBus,
+    ChatModel,
     HuggingFaceAdapter,
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
@@ -171,8 +172,8 @@ async def main() -> None:
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
     declared = "response_schema" in llm.get_model_capabilities().generation_options
     print(f"The model declares response_schema: {declared}")

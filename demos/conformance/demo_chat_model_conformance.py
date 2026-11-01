@@ -1,41 +1,35 @@
 # <NOT_REVIEWED>
 """
-Run the chat-model conformance suite over a real adapter and a broken twin.
+Prove a local adapter with the model adapter suite, then probe its real model.
 
 Overview:
-    The demo loads one local Hugging Face model, records what each call sends
-    to it, and prints the suite's report. The suite never reads a transport
-    itself; it asks the case for the request each call sent, so the demo's
-    hooks on the adapter's tokenizer and generation pipeline are the
-    case-owned recording the suite asks for. It then wraps the same model in
-    SystemDroppingTwin, which silently drops system turns and does not
-    forward the event bus, and prints that report too.
+    The demo loads one local Hugging Face model. The suite needs failures on
+    demand, which a live model cannot produce, so it runs on copies of the
+    adapter whose generation is the demo's stand-ins: the real tokenizer and
+    chat template render every prompt the rows read, and only the replies are
+    scripted. The same suite then runs on a twin, a copy whose prepare
+    drop_system_turns replaces, so system turns are dropped. Last,
+    probe_live_adapter makes three real calls on the model, which is all that
+    runs on it.
 
 Teaches:
-    - acheck_chat_model_conformance: the suite's async entry, awaited inside
-        the demo's event loop; it checks a model against the
-        AbstractChatModel contract and returns a report, and it never raises
-        (check_chat_model_conformance is its synchronous form for a caller
-        with no event loop)
-    - ConformanceReport, ConformanceFinding and CheckStatus: the report is
-        typed data; the demo walks its findings and branches on each
-        finding's CheckStatus member instead of parsing the rendered text
-    - ChatModelConformanceCase: the model under test plus the hooks
-        (recorded_request, failure_mode) the suite observes it through;
-        the case owns them and builds them for its own transport, and
-        deterministic, declared on here because the model decodes greedily
+    - ModelAdapterCase: make wires an adapter for each ModelScenario, here a
+        stand-in for generation under the real tokenizer; cannot_happen states
+        what a local model has no such thing as
+    - check_conformance: the suite's one entry; it checks an adapter against
+        AbstractModelAdapter and returns a report, and it never raises
+    - probe_live_adapter: one reply, one stream and one call cut at max_tokens=1
+        on the real transport; no part of the suite, and it spends what they cost
+    - ConformanceReport and ConformanceFinding: the report is typed data; the
+        demo prints its findings and reads report.failures
 
 You will see:
-    Two reports. The real adapter passes. The twin's header counts its
-    failures, every one real: the system-turn checks (system_message_delivery
-    among them) for the dropped turns, concurrent_calls for the bus it does
-    not forward, construction because settings cannot build a wrapper, and
-    response_schema_handling because it forwards the capabilities that
-    declare response_schema but not the schema dialect behind them. Each
-    report is printed from its findings: a passed check by name, any other
-    with its detail. A not-observed line is never a pass. Because the case
-    declares the greedy model deterministic, sync_async_parity and
-    streaming_consistency compare reply content.
+    Three reports, each saying what it ran on. The suite on the stand-ins has no
+    failed row: it speaks for the adapter's code around the model and for the
+    real template, not for the model's replies. The twin fails system_carried,
+    printed again under its report with the row's detail. The probe's three rows
+    report what the loaded model really replied. A not-observed line is never a
+    pass.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -47,149 +41,141 @@ Run:
 """
 
 import asyncio
-import contextlib
+import copy
+import dataclasses
 import os
-from typing import Any, AsyncIterator, Iterator, List
+from typing import Any, Callable, List
 
 from fairlib import (
-    AbstractChatModel,
-    ChatModelConformanceCase,
-    CheckStatus,
-    ConformanceFinding,
+    AbstractModelAdapter,
     ConformanceReport,
+    DegradedResponse,
     HuggingFaceAdapter,
-    Message,
-    ModelCapabilities,
-    ModelDescription,
-    acheck_chat_model_conformance,
+    ModelAdapterCase,
+    ModelRequest,
+    ModelScenario,
+    PreparedRequest,
+    check_conformance,
+    probe_live_adapter,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
+# What a stand-in generates: this text, counted as this many tokens.
+STAND_IN_REPLY = "A stand-in reply."
+STAND_IN_TOKENS = 2
 
-class SystemDroppingTwin(AbstractChatModel):
-    """The same model behind a wrapper that quietly drops system turns.
 
-    One adapter diverging like this is why the suite checks delivery: the
-    agent's role definition simply stops arriving, and nothing raises. The
-    twin also leaves bind_event_bus at the base behavior, so the bus lands
-    on the twin while the wrapped model keeps emitting on its own; the
-    suite reports that on every check that counts the events a call
-    publishes, concurrent_calls among them, whose invocation events never
-    reach the twin's bus.
+def drop_system_turns(adapter: HuggingFaceAdapter) -> HuggingFaceAdapter:
+    """Replace prepare on the given copy so it drops system turns; return that copy.
+
+    The suite reads the payload because this defect raises nothing: the agent's
+    role definition simply stops arriving.
     """
+    prepare = adapter.prepare
 
-    def __init__(self, inner: AbstractChatModel) -> None:
-        self._inner = inner
+    def without_system_turns(request: ModelRequest, *, stream: bool) -> PreparedRequest:
+        kept = tuple(m for m in request.messages if m.role != "system")
+        return prepare(dataclasses.replace(request, messages=kept), stream=stream)
 
-    def _filtered(self, messages: List[Message]) -> List[Message]:
-        return [m for m in messages if m.role != "system"]
+    adapter.prepare = without_system_turns
+    return adapter
 
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self._inner.invoke(self._filtered(messages), **kwargs)
 
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return await self._inner.ainvoke(self._filtered(messages), **kwargs)
+def finish_generation(
+    criteria: Any, input_ids: Any, generated: int, last_id: int
+) -> None:
+    """Run each stopping criterion on the finished ids, as generate does per step.
 
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        return self._inner.stream(self._filtered(messages), **kwargs)
+    The adapter reads a reply's token count and why it ended from these calls.
+    """
+    ids = input_ids.new_full((1, input_ids.shape[-1] + generated), last_id)
+    for criterion in criteria:
+        criterion(ids, None)
 
-    def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
-        return self._inner.astream(self._filtered(messages), **kwargs)
 
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return self._inner.get_model_capabilities()
+class StandInPipeline:
+    """Stands in for the text-generation pipeline, as one scenario says."""
 
-    def describe_config(self) -> ModelDescription:
-        return self._inner.describe_config()
+    def __init__(self, scenario: ModelScenario, tokenizer: Any) -> None:
+        self._scenario = scenario
+        self._tokenizer = tokenizer
 
-    def estimate_token_count(self, text: str) -> int:
-        return self._inner.estimate_token_count(text)
+    def __call__(self, prompt: str, **keywords: Any) -> List[dict]:
+        if self._scenario is ModelScenario.CONTEXT_OVERFLOW:
+            # The exception type a real exhausted GPU raises, so the adapter's
+            # classification is exercised against the genuine failure shape.
+            import torch
 
-    def control_token_texts(self) -> frozenset[str]:
-        return self._inner.control_token_texts()
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (stand-in)")
+        if self._scenario is ModelScenario.TRANSIENT_FAILURE:
+            # What may pass when sent again on a local model: the wait for the
+            # model ran out, which the adapter raises as this same failure.
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.TIMEOUT,
+                "the wait for the model ran out (stand-in)",
+                provider="huggingface",
+            )
+        input_ids = self._tokenizer(
+            prompt,
+            return_tensors="pt",
+            add_special_tokens=keywords["add_special_tokens"],
+        )["input_ids"]
+        criteria = keywords["stopping_criteria"]
+        end_id = self._tokenizer.eos_token_id
+        if self._scenario is ModelScenario.CUT_OFF:
+            budget = keywords["generation_config"].max_new_tokens
+            finish_generation(criteria, input_ids, budget, end_id + 1)
+            return [{"generated_text": "cut"}]
+        finish_generation(criteria, input_ids, STAND_IN_TOKENS, end_id)
+        return [{"generated_text": STAND_IN_REPLY}]
+
+
+class StandInModel:
+    """Stands in for the model under a stream: it feeds the adapter's real streamer."""
+
+    device = "cpu"
+
+    def __init__(self, end_id: int) -> None:
+        self._end_id = end_id
+
+    def generate(
+        self, input_ids: Any, streamer: Any, stopping_criteria: Any, **_keywords: Any
+    ) -> None:
+        streamer.on_finalized_text(STAND_IN_REPLY[:6])
+        streamer.on_finalized_text(STAND_IN_REPLY[6:])
+        finish_generation(stopping_criteria, input_ids, STAND_IN_TOKENS, self._end_id)
+        streamer.end()
+
+
+def stand_in_adapter(
+    real: HuggingFaceAdapter, scenario: ModelScenario
+) -> HuggingFaceAdapter:
+    """A copy of the real adapter that holds its tokenizer and scripts its generation."""
+    stand_in = copy.copy(real)
+    stand_in.generator = StandInPipeline(scenario, real.tokenizer)
+    stand_in.model = StandInModel(real.tokenizer.eos_token_id)
+    return stand_in
 
 
 def build_case(
-    model: AbstractChatModel, adapter: HuggingFaceAdapter, label: str
-) -> ChatModelConformanceCase:
-    """A full case over a live model: every hook set, determinism declared on.
-
-    The suite asks the case for the transport-level request of the latest
-    call, however the case's transport records it, and for a context under
-    which that transport fails. These hooks are that case-owned recording
-    and failure, built for a local Hugging Face transport by wrapping the
-    adapter's tokenizer and generation pipeline; a case over another
-    transport records at its own wire.
-
-    On this adapter one request has two halves: the chat template call
-    carries the messages, and the generation pipeline call carries the
-    output budget, the sampling options and the grammar a response_schema
-    compiles to. The recorded-request hook returns both, so the suite sees
-    everything the adapter sends. The failure hook swaps the generation
-    pipeline for one that fails the way a real out-of-memory does.
-
-    The adapter decodes greedily (do_sample is False), so the same
-    conversation yields the same reply on every entry, and the case
-    declares deterministic. That turns on the two checks that compare reply
-    content: sync_async_parity (invoke against ainvoke) and
-    streaming_consistency (the astream chunks joined against ainvoke).
-    """
-    prompts: list = []
-    generations: list = []
-    templated = adapter.tokenizer.apply_chat_template
-    pipeline = adapter.generator
-
-    def recording_template(conversation, *args: Any, **kwargs: Any):
-        prompts.append(conversation)
-        return templated(conversation, *args, **kwargs)
-
-    def recording_generator(*args: Any, **kwargs: Any):
-        # A response_schema reaches generate compiled into a grammar logits
-        # processor, and the processor's repr does not show it, so the record
-        # also keeps the grammar text each processor holds the reply to.
-        grammars = []
-        for processor in kwargs.get("logits_processor") or []:
-            for compiled in getattr(processor, "compiled_grammars", []):
-                grammars.append(str(compiled.grammar))
-        generations.append({"options": kwargs, "grammars": grammars})
-        return pipeline(*args, **kwargs)
-
-    # The case installs its recording on the transport it was built for;
-    # the suite reads only what recorded_request returns.
-    adapter.tokenizer.apply_chat_template = recording_template
-    adapter.generator = recording_generator
-
-    def recorded_request() -> object:
-        if not prompts:
-            return None
-        return {
-            "prompt": prompts[-1],
-            "generation": generations[-1] if generations else None,
-        }
-
-    def out_of_memory(*args: Any, **kwargs: Any):
-        # The exception type a real exhausted GPU raises, so the adapter's
-        # classification is exercised against the genuine failure shape.
-        import torch
-
-        raise torch.cuda.OutOfMemoryError("CUDA out of memory (simulated for the demo)")
-
-    @contextlib.contextmanager
-    def failure_mode():
-        healthy = adapter.generator
-        adapter.generator = out_of_memory
-        try:
-            yield
-        finally:
-            adapter.generator = healthy
-
-    return ChatModelConformanceCase(
-        model=model,
-        recorded_request=recorded_request,
-        failure_mode=failure_mode,
-        deterministic=True,
-        label=label,
+    make: Callable[[ModelScenario], AbstractModelAdapter],
+    control_texts: frozenset[str],
+    name: str,
+) -> ModelAdapterCase:
+    return ModelAdapterCase(
+        make=make,
+        name=name,
+        expected_control_texts=control_texts,
+        cannot_happen=frozenset(
+            {
+                # The token is read when the model loads, and a call sends it nowhere.
+                ModelScenario.AUTH_FAILURE,
+                # A model in this process bills nothing, for a whole reply or a stream.
+                ModelScenario.BILLED_REFUSAL,
+                ModelScenario.BILLED_STREAM_FAILURE,
+            }
+        ),
     )
 
 
@@ -199,40 +185,40 @@ def print_report(report: ConformanceReport) -> None:
         f"{report.subject}: {len(report.findings)} checks, "
         f"{len(report.failures)} failed, {len(report.not_observed)} not observed"
     )
-    finding: ConformanceFinding
     for finding in report.findings:
-        if finding.status is CheckStatus.FAILED:
-            print(f"  FAILED  {finding.check}: {finding.detail}")
-        elif finding.status is CheckStatus.NOT_OBSERVED:
-            # A check the suite could not see on this transport; it is never
-            # a pass, and the report is not proven while one stands.
-            print(f"  not observed {finding.check}: {finding.detail}")
-        elif finding.status is CheckStatus.NOT_APPLICABLE:
-            # The model's own declaration rules this check out.
-            print(f"  not applicable {finding.check}: {finding.detail}")
-        else:
-            print(f"  passed  {finding.check}")
+        print(f"  {finding.render()}")
     print()
 
 
 async def main() -> None:
     print("=" * 70)
-    print("FAIR-LLM: Chat-Model Conformance Suite Demo")
+    print("FAIR-LLM: Model Adapter Conformance Demo")
     print("=" * 70)
     print(f"\nLoading {MODEL_NAME}...")
-    adapter = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 32, "do_sample": False}
-    )
-    print("\n--- The real adapter ---")
-    case = build_case(adapter, adapter, label=f"{MODEL_NAME} (real adapter)")
-    print_report(await acheck_chat_model_conformance(case))
-    print("--- The same model behind a twin that drops system turns ---")
+    real = HuggingFaceAdapter(MODEL_NAME, do_sample=False)
+    control_texts = frozenset(real.tokenizer.all_special_tokens)
+
+    print("\n--- The suite: the real tokenizer and template, stand-in generation ---")
     case = build_case(
-        SystemDroppingTwin(adapter),
-        adapter,
-        label=f"{MODEL_NAME} (system-dropping twin)",
+        lambda scenario: stand_in_adapter(real, scenario),
+        control_texts,
+        name=f"{MODEL_NAME} (stand-in generation)",
     )
-    print_report(await acheck_chat_model_conformance(case))
+    print_report(await check_conformance(case))
+
+    print("--- The same suite on a twin that drops system turns ---")
+    case = build_case(
+        lambda scenario: drop_system_turns(stand_in_adapter(real, scenario)),
+        control_texts,
+        name=f"{MODEL_NAME} (system-dropping twin, stand-in generation)",
+    )
+    report = await check_conformance(case)
+    print_report(report)
+    for finding in report.failures:
+        print(f"The twin fails {finding.check}: {finding.detail}\n")
+
+    print("--- The probe: three real calls on the loaded model ---")
+    print_report(await probe_live_adapter(real))
 
 
 if __name__ == "__main__":

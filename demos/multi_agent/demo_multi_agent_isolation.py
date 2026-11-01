@@ -43,6 +43,7 @@ from fairlib import (
     BasicSecurityManager,
     CapabilityAttenuationError,
     CapabilityBag,
+    ChatModel,
     ConfigurationError,
     HuggingFaceAdapter,
     InMemoryCommunicator,
@@ -128,8 +129,8 @@ def print_worker_memory(worker: SimpleAgent) -> None:
 
 async def main() -> None:
     print(f"Loading model {MODEL_NAME!r} ...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
     model_id = llm.describe_config().model_name
 

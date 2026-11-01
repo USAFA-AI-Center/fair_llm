@@ -13,7 +13,6 @@ configured deadline, asserted on elapsed time.
 
 import asyncio
 import contextlib
-import queue
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -360,6 +359,11 @@ class TestLoadBalancerTimeout:
 # ---------------------------------------------------------------------------
 
 
+def _bounded(coroutine):
+    """Run coroutine to its end, or fail the test when it does not end in time."""
+    return asyncio.run(asyncio.wait_for(coroutine, 30))
+
+
 def _hf_adapter(**init_kwargs):
     with (
         patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls,
@@ -401,58 +405,13 @@ def _hf_adapter(**init_kwargs):
 
 
 class TestHuggingFaceTimeout:
-    def test_invoke_v4_generation_args_include_max_time(self):
+    def test_ainvoke_generation_config_includes_max_time(self):
         adapter, mocks = _hf_adapter(timeout=3)
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
-            adapter.invoke([Message.user("hi")])
-        assert mocks["generator"].call_args.kwargs["max_time"] == 3.0
-
-    def test_invoke_v5_generation_config_includes_max_time(self):
-        adapter, mocks = _hf_adapter(timeout=3)
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True):
-            adapter.invoke([Message.user("hi")])
+        _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
         gen_config = mocks["generator"].call_args.kwargs["generation_config"]
         assert gen_config.max_time == 3.0
 
-    def test_stream_streamer_and_generate_get_deadlines(self):
-        adapter, mocks = _hf_adapter(timeout=3)
-        mock_streamer = MagicMock()
-        mock_streamer.__iter__ = MagicMock(return_value=iter(["chunk"]))
-
-        with (
-            patch(
-                "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
-                return_value=mock_streamer,
-            ) as mock_streamer_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.Thread") as mock_thread,
-        ):
-            chunks = list(adapter.stream([Message.user("hi")]))
-
-        # The text chunks, then one closing chunk carrying the usage.
-        assert [c.text for c in chunks] == ["chunk", ""]
-        assert mock_streamer_cls.call_args.kwargs["timeout"] == 3.0
-        assert mock_thread.call_args.kwargs["kwargs"]["max_time"] == 3.0
-
-    def test_stream_stall_raises_typed_timeout(self):
-        adapter, _ = _hf_adapter(timeout=0.2)
-        mock_streamer = MagicMock()
-        mock_streamer.__iter__ = MagicMock(side_effect=queue.Empty)
-
-        with (
-            patch(
-                "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
-                return_value=mock_streamer,
-            ),
-            patch("fairlib.modules.mal.huggingface_adapter.Thread"),
-        ):
-            with pytest.raises(DegradedResponse) as ei:
-                list(adapter.stream([Message.user("hi")]))
-
-        assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
-        assert ei.value.provider == "huggingface"
-
     def test_astream_stall_raises_typed_timeout(self):
-        # Mirror test_stream_stall_raises_typed_timeout for the v5 astream path.
         adapter, _ = _hf_adapter(timeout=0.2)
 
         class _StallingAsyncStreamer:
@@ -460,10 +419,13 @@ class TestHuggingFaceTimeout:
                 return self
 
             async def __anext__(self):
-                raise queue.Empty
+                raise asyncio.TimeoutError()
+
+        async def run():
+            async for chunk in ChatModel(adapter).astream([Message.user("hi")]):
+                return chunk
 
         with (
-            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
             patch(
                 "transformers.AsyncTextIteratorStreamer",
                 return_value=_StallingAsyncStreamer(),
@@ -471,19 +433,12 @@ class TestHuggingFaceTimeout:
             patch("fairlib.modules.mal.huggingface_adapter.Thread"),
         ):
             with pytest.raises(DegradedResponse) as ei:
-
-                async def run():
-                    async for chunk in adapter.astream([Message.user("hi")]):
-                        return chunk
-
-                asyncio.run(run())
+                _bounded(run())
 
         assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
         assert ei.value.provider == "huggingface"
 
-    def test_astream_v5_streamer_and_generate_get_deadlines(self):
-        # The v5 async-streaming path must honor the same wall-clock
-        # contract as the sync path.
+    def test_astream_streamer_and_generate_get_deadlines(self):
         adapter, _ = _hf_adapter(timeout=3)
         captured = {}
 
@@ -497,16 +452,14 @@ class TestHuggingFaceTimeout:
             async def __anext__(self):
                 raise StopAsyncIteration
 
+        async def run():
+            return [c async for c in ChatModel(adapter).astream([Message.user("hi")])]
+
         with (
-            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
             patch("transformers.AsyncTextIteratorStreamer", _FakeAsyncStreamer),
             patch("fairlib.modules.mal.huggingface_adapter.Thread") as mock_thread,
         ):
-
-            async def run():
-                return [c async for c in adapter.astream([Message.user("hi")])]
-
-            chunks = asyncio.run(run())
+            chunks = _bounded(run())
 
         # No text arrived; the one chunk is the closing usage record.
         assert [c.text for c in chunks] == [""]
@@ -517,9 +470,9 @@ class TestHuggingFaceTimeout:
     def test_timeout_off_by_default_and_no_max_time_injected(self):
         adapter, mocks = _hf_adapter()
         assert adapter.timeout is None
-        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
-            adapter.invoke([Message.user("hi")])
-        assert "max_time" not in mocks["generator"].call_args.kwargs
+        _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
+        gen_config = mocks["generator"].call_args.kwargs["generation_config"]
+        assert "max_time" not in gen_config.to_diff_dict()
 
     def test_invalid_timeout_rejected_at_construction(self):
         with pytest.raises(ConfigurationError):

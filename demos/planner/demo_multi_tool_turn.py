@@ -46,6 +46,7 @@ from fairlib import (
     AbstractTool,
     Action,
     AgentEventBus,
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     ScheduledGroup,
@@ -189,8 +190,8 @@ async def main() -> None:
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
     registry = build_lookup_registry()
     # Adjacent read-only calls run at the same time, at most two at once. Both

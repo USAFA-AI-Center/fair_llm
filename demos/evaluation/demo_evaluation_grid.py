@@ -56,6 +56,7 @@ from fairlib import (
     AbstractAgent,
     AbstractChatModel,
     AgentBuilder,
+    ChatModel,
     CheckContext,
     CheckResult,
     HuggingFaceAdapter,
@@ -148,8 +149,8 @@ def arithmetic_agents(llm: AbstractChatModel, with_calculator: bool) -> AgentBui
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     # Two versions of the agent, each run over the same tasks as one cell.

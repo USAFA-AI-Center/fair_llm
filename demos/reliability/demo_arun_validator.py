@@ -46,6 +46,7 @@ import os
 from pydantic import BaseModel, Field, ValidationError
 
 from fairlib import (
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     ResponseRepeatEvent,
@@ -137,8 +138,8 @@ def show_answer(response: str) -> None:
 async def main() -> None:
     print("Assembling the math help desk (schema-checked answers)...\n")
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     tool_registry = ToolRegistry()

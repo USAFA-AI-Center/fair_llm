@@ -37,6 +37,7 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
@@ -60,8 +61,8 @@ def print_history(agent: SimpleAgent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     registry = ToolRegistry()

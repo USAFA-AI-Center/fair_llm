@@ -41,6 +41,7 @@ from fairlib import (
     AbstractTool,
     AdvancedCalculusTool,
     AgentFactory,
+    ChatModel,
     HuggingFaceAdapter,
     MultiAgentConfigDocument,
     PromptBuilder,
@@ -66,7 +67,7 @@ QUESTIONS = [
 OUTPUTS = Path(__file__).parent / "outputs"
 
 
-def build_worker(llm: HuggingFaceAdapter, tool: AbstractTool, role: str) -> SimpleAgent:
+def build_worker(llm: ChatModel, tool: AbstractTool, role: str) -> SimpleAgent:
     """A worker agent with one tool and a one-sentence role."""
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -91,8 +92,8 @@ def on_delegation(event: ToolCallPostEvent) -> None:
 async def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
     path = OUTPUTS / "math_team.yaml"
-    llm = HuggingFaceAdapter(
-        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512}
     )
 
     calculator = build_worker(

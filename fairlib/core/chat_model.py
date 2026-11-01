@@ -81,7 +81,7 @@ from fairlib.core.model_events import (
     ToolCallDelta,
     UsageDelta,
 )
-from fairlib.core.model_invocation import resolve_model_identity
+from fairlib.core.model_invocation import request_digest, resolve_model_identity
 from fairlib.core.tool_declarations import checked_egress_pairs
 from fairlib.core.types import ModelCapabilities, ModelDescription
 
@@ -333,11 +333,10 @@ class ChatModel(AbstractChatModel):
         refused on a model that does not declare tool_calling.
         """
         request = self._request(messages, kwargs)
-        async with self._invocation(messages) as invocation:
+        measured = (request.request_digest, len(request.messages))
+        async with self._invocation(messages, measured) as invocation:
             joined = _Joined()
-            async with aclosing(
-                self._deltas(messages, request, joined, stream=False)
-            ) as deltas:
+            async with aclosing(self._deltas(request, joined, stream=False)) as deltas:
                 async for _ in deltas:
                     pass
             return invocation.completed(joined.reply)
@@ -348,9 +347,7 @@ class ChatModel(AbstractChatModel):
         """Yield the reply as Message chunks; see AbstractChatModel.astream."""
         request = self._request(messages, kwargs)
         joined = _Joined()
-        async with aclosing(
-            self._deltas(messages, request, joined, stream=True)
-        ) as deltas:
+        async with aclosing(self._deltas(request, joined, stream=True)) as deltas:
             async for delta in deltas:
                 if exact_isinstance(delta, TextDelta) and delta.text:
                     yield Message.assistant(delta.text)
@@ -442,6 +439,7 @@ class ChatModel(AbstractChatModel):
             options=merged,
             capture=self.capture_rendered_prompt is True,
             response_schema=schema,
+            request_digest=request_digest(messages),
         )
 
     def _provider(self) -> Optional[str]:
@@ -494,7 +492,6 @@ class ChatModel(AbstractChatModel):
 
     async def _deltas(
         self,
-        messages: List[Message],
         request: ModelRequest,
         joined: _Joined,
         *,
@@ -502,26 +499,33 @@ class ChatModel(AbstractChatModel):
     ) -> AsyncGenerator[_Delta, None]:
         """Drive one call: yield its deltas and leave the reply on joined.
 
-        It publishes the request event once, at the first event or when generate
-        ends without one, and closes the adapter's iterator on every path. The
-        event's digest is of messages, the caller's, so it equals the invocation's.
-        A FairlibEvent the adapter yields goes to the bound buses as it comes, and it
-        is no first event, so a RenderedPrompt may still follow it.
+        It publishes the request event once and closes the adapter's iterator on
+        every path. With capture off no RenderedPrompt may come, so the event goes
+        out before generate runs. Under capture it goes at the first event or when
+        generate ends without one. The event carries request_digest, the call's one
+        digest, as the invocation does. A FairlibEvent the adapter yields goes to the
+        bound buses as it comes, and it is no first event, so a RenderedPrompt may
+        still follow it.
         """
         prepared = self._prepared(request, stream=stream)
         published = False
 
-        def publish(rendered: Optional[str]) -> None:
+        def publish(rendered: Optional[str] = None) -> None:
             nonlocal published
             if not published:
+                if rendered is None:
+                    rendered = self._captured(request, prepared)
                 published = True
                 self._emit_request(
-                    messages,
+                    request.messages,
                     prepared.roles,
                     rendered,
                     response_schema=request.response_schema,
+                    digest=request.request_digest,
                 )
 
+        if not request.capture:
+            publish()
         finished: Optional[ModelFinished] = None
         iterator: Optional[AsyncIterator[Any]] = None
         first = True
@@ -549,7 +553,7 @@ class ChatModel(AbstractChatModel):
                     continue
                 if not exact_isinstance(event, _EVENT_TYPES):
                     raise self._refusal(f"it yielded a {type_name(event)}, no event.")
-                publish(self._captured(request, prepared))
+                publish()
                 first = False
                 if exact_isinstance(event, ModelFinished):
                     finished = event
@@ -565,8 +569,7 @@ class ChatModel(AbstractChatModel):
                 raise
             raise DegradedResponse.classify(exc, provider=self._provider()) from exc
         finally:
-            if not published:
-                publish(self._captured(request, prepared))
+            publish()
             if iterator is not None:
                 await _closed(iterator)
 

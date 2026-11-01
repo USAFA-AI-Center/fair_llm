@@ -1,16 +1,17 @@
 # <NOT_REVIEWED>
 """
-Build HuggingFaceAdapter and chat with it through ainvoke and astream.
+Wrap HuggingFaceAdapter in a ChatModel and chat with it through ainvoke and astream.
 
 Overview:
-    The demo loads a local Hugging Face model, asks it one question with
-    ainvoke, then streams its answer to a follow-up with astream. Both calls
-    belong to AbstractChatModel, the interface every fairlib adapter
-    implements, so they read the same on every model.
+    The demo wraps an adapter for a local Hugging Face model in a ChatModel,
+    asks it one question with ainvoke, then streams its answer to a follow-up
+    with astream. Both calls belong to AbstractChatModel, the interface
+    ChatModel implements over any adapter, so they read the same on every model.
 
 Teaches:
-    - HuggingFaceAdapter(model_name=...): loads the model onto the local
-        GPU; a gated model reads its Hugging Face token from HF_TOKEN
+    - ChatModel(HuggingFaceAdapter(model_name=...)): the first line of an agent.
+        The adapter loads the model onto the local GPU; a gated model reads its
+        Hugging Face token from HF_TOKEN
     - ainvoke(messages): one call, one assistant Message; a conversation is
         the list of Messages you send
     - astream(messages): the reply as Message chunks, printed as they arrive
@@ -31,12 +32,14 @@ Run:
 import asyncio
 import os
 
-from fairlib import HuggingFaceAdapter, Message
+from fairlib import ChatModel, HuggingFaceAdapter, Message
 
 
 async def main() -> None:
-    llm = HuggingFaceAdapter(
-        model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+    llm = ChatModel(
+        HuggingFaceAdapter(
+            model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+        )
     )
 
     messages = [

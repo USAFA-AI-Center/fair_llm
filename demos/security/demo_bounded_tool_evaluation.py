@@ -72,6 +72,7 @@ from fairlib import (
     Bound,
     BoundedDispatch,
     BoundedRunEvent,
+    ChatModel,
     ComputeBounds,
     FairlibError,
     HuggingFaceAdapter,
@@ -236,8 +237,8 @@ async def main() -> None:
         registry.register_tool(calculator)
         executor = ToolExecutor(registry, manager)
 
-        llm = HuggingFaceAdapter(
-            MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+        llm = ChatModel(
+            HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
         )
         planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = ROLE

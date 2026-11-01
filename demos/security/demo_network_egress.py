@@ -45,6 +45,7 @@ from pydantic import BaseModel, Field
 from fairlib import (
     AbstractTool,
     BasicSecurityManager,
+    ChatModel,
     HuggingFaceAdapter,
     NetworkEgressDeniedEvent,
     ReActPlanner,
@@ -127,7 +128,7 @@ class HeadlinesTool(AbstractTool):
         return TextResult(result="Local team wins the cup.")
 
 
-def build_agent(llm: HuggingFaceAdapter, tools: list[AbstractTool]) -> SimpleAgent:
+def build_agent(llm: ChatModel, tools: list[AbstractTool]) -> SimpleAgent:
     """An agent whose executor checks every tool's egress declaration."""
     registry = ToolRegistry()
     for tool in tools:
@@ -156,8 +157,8 @@ def on_egress_denied(event: NetworkEgressDeniedEvent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     tools: list[AbstractTool] = [ExchangeRateTool(), StockQuoteTool(), HeadlinesTool()]

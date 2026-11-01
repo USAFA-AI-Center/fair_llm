@@ -1,210 +1,167 @@
 # <NOT_REVIEWED>
 # test_huggingface_conformance.py
 
-"""The HuggingFaceAdapter through the shared chat-model conformance suite.
+"""The HuggingFaceAdapter through the model adapter suite, on a fake model and tokenizer.
 
-All heavy dependencies are mocked at the transformers boundary, the same
-way the adapter's own unit tests construct it. The case runs on the v4
-astream path (the checked generation runs off the loop and yields one
-complete Message), the adapter's documented behavior when no async streamer
-exists; the v5 async streamer path stays covered by the adapter's own test
-file.
+Only the loading names are replaced; torch, the worker thread and the async streamer
+are the real ones, so a stream runs the path a local model runs.
 """
 
 import asyncio
-import contextlib
-from unittest.mock import MagicMock, patch
+import json
+from typing import Any, Dict, Iterator, List, Mapping
+from unittest.mock import patch
 
 import pytest
 
 pytest.importorskip("transformers", reason="transformers not installed")
+torch = pytest.importorskip("torch", reason="torch not installed")
 
-from fairlib.conformance import (
-    ChatModelConformanceCase,
-    CheckStatus,
-    acheck_chat_model_conformance,
-)
-from fairlib.core.message import (
-    MediaBlock,
-    Message,
-    TextBlock,
-)
-from fairlib.modules.mal.huggingface_adapter import GRAMMAR_INSTALLED
+from fairlib.conformance import check_conformance
+from fairlib.conformance.model_adapters import ModelAdapterCase, ModelScenario
+from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
 _MODULE = "fairlib.modules.mal.huggingface_adapter"
-_REPLY = "Hello from the model"
+_TOKEN = "hf-conformance-token"
+_CONTROL_TEXTS = frozenset({"<|im_start|>", "<|im_end|>"})
+_END_ID = 99
 
 
-class _RecordingCompiler:
-    """A real grammar compiler over a minimal real vocabulary, recording each schema.
+class _Encoded(dict):
+    """What a tokenizer call gives: the model's keywords, and a move to its device."""
 
-    The tokenizer double has no vocabulary the grammar backend can read, so
-    the case gives the adapter a compiler over printable ASCII; the schema
-    text it compiles is the request's evidence that the schema was carried.
-    """
+    def to(self, device: Any) -> "_Encoded":
+        return self
 
-    def __init__(self) -> None:
-        import xgrammar
 
-        vocab = [chr(code) for code in range(32, 127)] + ["<eos>"]
-        info = xgrammar.TokenizerInfo(vocab, stop_token_ids=[len(vocab) - 1])
-        self._compiler = xgrammar.GrammarCompiler(info)
-        self.last = None
+class _Tokenizer:
+    """A templated tokenizer: its template shows every field of every turn as JSON."""
 
-    def compile_json_schema(self, text, **kwargs):
-        self.last = text
-        return self._compiler.compile_json_schema(text, **kwargs)
+    chat_template = "{{ '<|im_start|>' }}{{ content }}{{ '<|im_end|>' }}"
+    all_special_tokens = sorted(_CONTROL_TEXTS)
+    added_tokens_decoder: Dict[int, Any] = {}
+    clean_up_tokenization_spaces = False
+    eos_token_id = _END_ID
+
+    def apply_chat_template(
+        self, messages: List[Mapping[str, Any]], **_keywords: Any
+    ) -> str:
+        return json.dumps(messages)
+
+    def encode(self, text: str, **_keywords: Any) -> List[str]:
+        return text.split()
+
+    def __call__(self, text: str, **_keywords: Any) -> _Encoded:
+        length = len(self.encode(text))
+        return _Encoded(
+            input_ids=torch.ones((1, length), dtype=torch.long), _prompt=text
+        )
+
+
+def _reply_text(prompt: str) -> str:
+    """A reply that names the last turn, so a reply crossing to another call shows."""
+    return f"ready: {json.loads(prompt)[-1]['content']}"
+
+
+def _observe(criteria: Any, prompt_length: int, generated: int, last_id: int) -> None:
+    """Run each stopping criterion once on the finished ids, as generate does per step."""
+    ids = torch.full((1, prompt_length + generated), last_id, dtype=torch.long)
+    for criterion in criteria:
+        criterion(ids, None)
+
+
+class _Model:
+    """A fake model: its generate streams text through the real async streamer."""
+
+    device = "cpu"
+
+    def __init__(self, scenario: ModelScenario) -> None:
+        self._scenario = scenario
+
+    def named_parameters(self) -> Iterator[Any]:
+        return iter(())
+
+    def generate(
+        self, input_ids: Any, _prompt: str, streamer: Any, **keywords: Any
+    ) -> None:
+        text = _reply_text(_prompt)
+        streamer.on_finalized_text(text[:3])
+        streamer.on_finalized_text(text[3:])
+        _observe(keywords["stopping_criteria"], input_ids.shape[-1], 2, _END_ID)
+        streamer.end()
+
+
+class _Pipeline:
+    """A fake text-generation pipeline, one whole reply per call."""
+
+    def __init__(self, model: _Model, tokenizer: _Tokenizer) -> None:
+        self.model = model
+        self._tokenizer = tokenizer
+
+    def __call__(self, prompt: str, **keywords: Any) -> List[Dict[str, str]]:
+        scenario = self.model._scenario
+        if scenario is ModelScenario.CONTEXT_OVERFLOW:
+            # A prompt past what the GPU holds ends here: a local model has no
+            # provider to word the refusal, and the recovery is the same.
+            raise RuntimeError("CUDA out of memory: tried to allocate 40 GiB")
+        length = len(self._tokenizer.encode(prompt))
+        if scenario is ModelScenario.CUT_OFF:
+            config = keywords.get("generation_config")
+            budget = (
+                keywords["max_new_tokens"] if config is None else config.max_new_tokens
+            )
+            _observe(keywords["stopping_criteria"], length, budget, 7)
+            return [{"generated_text": "cut"}]
+        _observe(keywords["stopping_criteria"], length, 2, _END_ID)
+        return [{"generated_text": _reply_text(prompt)}]
+
+
+def _adapter(
+    scenario: ModelScenario, do_sample: bool, timeout: Any
+) -> HuggingFaceAdapter:
+    tokenizer = _Tokenizer()
+    model = _Model(scenario)
+    with (
+        patch(f"{_MODULE}.AutoTokenizer") as tokenizer_class,
+        patch(f"{_MODULE}.AutoModelForCausalLM") as model_class,
+        patch(f"{_MODULE}.pipeline", return_value=_Pipeline(model, tokenizer)),
+    ):
+        tokenizer_class.from_pretrained.return_value = tokenizer
+        model_class.from_pretrained.return_value = model
+        return HuggingFaceAdapter(
+            "fake/conformance",
+            auth_token=_TOKEN,
+            do_sample=do_sample,
+            timeout=timeout,
+            verbose=False,
+        )
 
 
 @pytest.mark.parametrize("do_sample", [True, False], ids=["sampling", "greedy"])
-def test_huggingface_adapter_conforms(do_sample):
-    with contextlib.ExitStack() as stack:
-        mock_tok_cls = stack.enter_context(patch(f"{_MODULE}.AutoTokenizer"))
-        stack.enter_context(patch(f"{_MODULE}.AutoModelForCausalLM"))
-        mock_pipeline = stack.enter_context(patch(f"{_MODULE}.pipeline"))
-        mock_torch = stack.enter_context(patch(f"{_MODULE}.torch"))
-        stack.enter_context(patch(f"{_MODULE}.TORCH_INSTALLED", True))
-        stack.enter_context(patch(f"{_MODULE}.TRANSFORMERS_INSTALLED", True))
-        stack.enter_context(patch(f"{_MODULE}.BitsAndBytesConfig"))
-        stack.enter_context(patch(f"{_MODULE}.TRANSFORMERS_V5", False))
-        mock_streamer_cls = stack.enter_context(
-            patch(f"{_MODULE}.TextIteratorStreamer")
-        )
-        mock_thread_cls = stack.enter_context(patch(f"{_MODULE}.Thread"))
+def test_huggingface_adapter_conforms(do_sample: bool) -> None:
+    def make(scenario: ModelScenario) -> HuggingFaceAdapter:
+        if scenario is ModelScenario.TRANSIENT_FAILURE:
+            # What fails and may pass when sent again on a local model is another
+            # generation holding the model past this call's wait for it.
+            adapter = _adapter(scenario, do_sample, 0.05)
+            adapter._generation_lock.acquire()
+            return adapter
+        return _adapter(scenario, do_sample, None)
 
-        mock_torch.float16 = "float16"
-        tokenizer = MagicMock()
-        tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
-        # The tokenizer's own vocabulary, as a Qwen-style tokenizer states it.
-        tokenizer.all_special_tokens = ["<|im_start|>", "<|im_end|>"]
-        tokenizer.added_tokens_decoder = {}
-        tokenizer.chat_template = "{{ '<|im_start|>' }}{{ content }}{{ '<|im_end|>' }}"
-        tokenizer.encode.side_effect = lambda text, **kwargs: list(text.split())
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        tokenizer.return_value = mock_inputs
-        mock_tok_cls.from_pretrained.return_value = tokenizer
-
-        class _Ids:
-            """Generated ids as a stopping criterion reads them: prompt plus two."""
-
-            shape = (1, 5)
-
-            def __getitem__(self, index):
-                return [7, 7, 7, 7, 7]
-
-        def _observe(criteria) -> None:
-            # A real generate calls every stopping criterion after each step;
-            # one call with the final ids is what the adapter's observer reads.
-            # Only the length observer runs: a stop-string criterion needs a
-            # real tokenizer's vocabulary, which this double does not have.
-            for criterion in criteria or ():
-                if type(criterion).__name__ == "_GeneratedLength":
-                    criterion(input_ids=_Ids())
-
-        held: dict = {"gate": None}
-
-        @contextlib.contextmanager
-        def install_gate(gate):
-            # Every generation waits in the gate while it is installed.
-            held["gate"] = gate
-            try:
-                yield
-            finally:
-                held["gate"] = None
-
-        def _reply(kwargs):
-            _observe(kwargs.get("stopping_criteria"))
-            return [{"generated_text": _REPLY}]
-
-        def _generate(*args, **kwargs):
-            gate = held["gate"]
-            if gate is None:
-                return _reply(kwargs)
-            with gate.hold():
-                return _reply(kwargs)
-
-        generator = MagicMock()
-        generator.side_effect = _generate
-        mock_pipeline.return_value = generator
-
-        streamer = MagicMock()
-        streamer.__iter__ = MagicMock(return_value=iter([_REPLY[:5], _REPLY[5:], ""]))
-        mock_streamer_cls.return_value = streamer
-        # Plain truthiness treats a bare MagicMock as alive; pin False so
-        # _join_stream_worker does not record a stuck worker after stream().
-        mock_thread = MagicMock()
-        mock_thread.is_alive.return_value = False
-
-        def _thread(*args, **kwargs):
-            _observe(kwargs.get("kwargs", {}).get("stopping_criteria"))
-            return mock_thread
-
-        mock_thread_cls.side_effect = _thread
-
-        from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-
-        # A greedy adapter declares the output budget alone, so the option
-        # check sees the sampling names refused typed rather than dropped.
-        adapter = HuggingFaceAdapter(verbose=False, do_sample=do_sample)
-        compiler = _RecordingCompiler() if GRAMMAR_INSTALLED else None
-        if compiler is not None:
-            adapter._grammar_compiler = lambda: compiler
-
-        def recorded_request() -> object:
-            # The prompt and the generation call are two halves of one
-            # request here: the template call carries the messages, the
-            # generator call carries the budget and the sampling options.
-            call = tokenizer.apply_chat_template.call_args
-            prompt = (
-                call.args[0] if call and call.args else call.kwargs if call else None
-            )
-            return {
-                "prompt": prompt,
-                "generation": generator.call_args,
-                "grammar": compiler.last if compiler is not None else None,
+    case = ModelAdapterCase(
+        make=make,
+        credential=_TOKEN,
+        expected_control_texts=_CONTROL_TEXTS,
+        cannot_happen=frozenset(
+            {
+                # The token is read when the model loads, and a call sends it nowhere.
+                ModelScenario.AUTH_FAILURE,
+                # A model in this process bills nothing, for a whole reply or a stream.
+                ModelScenario.BILLED_REFUSAL,
+                ModelScenario.BILLED_STREAM_FAILURE,
             }
-
-        @contextlib.contextmanager
-        def failure_mode():
-            generator.side_effect = RuntimeError("CUDA out of memory")
-            try:
-                yield
-            finally:
-                generator.side_effect = _generate
-
-        case = ChatModelConformanceCase(
-            model=adapter,
-            recorded_request=recorded_request,
-            failure_mode=failure_mode,
-            vision_sample=Message(
-                role="user",
-                content=(
-                    TextBlock("what is in this image?"),
-                    MediaBlock("image/png", b"\xff\xd8\xffconformance-frame"),
-                ),
-            ),
-            timeout_seconds=10,
-            expected_control_texts=frozenset({"<|im_start|>", "<|im_end|>"}),
-            concurrency_gate=install_gate,
-        )
-        report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
-        assert not report.failures, report.render()
-        # The case gives no billed_failure_mode hook: a local transport has no
-        # billed reply to answer with.
-        assert [f.check for f in report.not_observed] == [
-            "billed_refusal_carries_usage"
-        ], report.render()
-        schema = next(
-            f for f in report.findings if f.check == "response_schema_handling"
-        )
-        assert schema.status is CheckStatus.PASSED, report.render()
-        assert ("carries response_schema" in schema.detail) is GRAMMAR_INSTALLED
-        inert = next(
-            f for f in report.findings if f.check == "control_token_texts_complete"
-        )
-        assert inert.status is CheckStatus.PASSED, report.render()
-        concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
-        assert concurrent.status is CheckStatus.PASSED, report.render()
-        # One generation at a time: the declared floor of 1 is the target.
-        assert "1 in flight together" in concurrent.detail, report.render()
+        ),
+    )
+    report = asyncio.run(asyncio.wait_for(check_conformance(case), 120))
+    assert report.ok, report.render()
+    assert report.subject == "HuggingFaceAdapter", report.render()

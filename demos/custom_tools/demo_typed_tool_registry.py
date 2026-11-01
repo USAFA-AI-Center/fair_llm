@@ -45,6 +45,7 @@ from fairlib import (
     AbstractTool,
     AmbiguousToolError,
     CalculatorResult,
+    ChatModel,
     GlobTool,
     GrepTool,
     HuggingFaceAdapter,
@@ -143,8 +144,8 @@ async def main() -> None:
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     with tempfile.TemporaryDirectory() as tmp:

@@ -7,7 +7,7 @@ Overview:
     at the prompt, calling the calculator for the arithmetic. Type exit to quit.
 
 Teaches:
-    - HuggingFaceAdapter: the language model
+    - ChatModel(HuggingFaceAdapter(...)): the language model
     - ToolRegistry, SafeCalculatorTool, ToolExecutor: the tools and what runs them
     - ReActPlanner, WorkingMemory: the reasoning step and the conversation memory
     - SimpleAgent.arun: one user turn through the reason-act loop
@@ -30,6 +30,7 @@ import asyncio
 # --- Step 1: Import the necessary framework components ---
 # We import everything needed to build a single agent from the ground up.
 from fairlib import (
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
@@ -60,7 +61,7 @@ async def main():
     # An agent is composed of several key parts, which we instantiate here.
 
     # a) The "Brain": The Language Model
-    llm = HuggingFaceAdapter("qwen25-7b")
+    llm = ChatModel(HuggingFaceAdapter("qwen25-7b"))
 
     # b) The "Toolbelt": The Tool Registry and Tools
     # The registry holds all the tools the agent can use.

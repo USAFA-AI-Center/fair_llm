@@ -41,6 +41,7 @@ from pathlib import Path
 
 from fairlib import (
     AgentEventBus,
+    ChatModel,
     HuggingFaceAdapter,
     MaxStepsExceeded,
     MCPError,
@@ -119,7 +120,7 @@ def hostile_server_config(hardened: bool) -> MCPServerConfig:
 
 
 def build_agent(
-    llm: HuggingFaceAdapter,
+    llm: ChatModel,
     registry: ToolRegistry,
     bus: AgentEventBus,
     observation_cap: int | None,
@@ -144,7 +145,7 @@ def build_agent(
     )
 
 
-async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None:
+async def show_pass(title: str, hardened: bool, llm: ChatModel) -> None:
     """Ask an agent to fetch the report, then print what reached its model."""
     print("=" * 70)
     print(title)
@@ -193,8 +194,8 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
     # show the two invisible characters, so they are marked where they sit.
     rendered = model_requests[0].rendered
     if rendered is None:
-        # Only an adapter built without capture_rendered_prompt leaves it unset.
-        rendered = "(the adapter did not capture the rendered prompt)"
+        # Only a model built without capture_rendered_prompt leaves it unset.
+        rendered = "(the model did not capture the rendered prompt)"
     visible = rendered.replace(ZERO_WIDTH_SPACE, "<U+200B>")
     visible = visible.replace(RIGHT_TO_LEFT_OVERRIDE, "<U+202E>")
     print(f"\nThe prompt the model read first ({len(rendered)} characters):")
@@ -214,10 +215,9 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME,
-        temperature=0.1,
-        options={"max_tokens": 256},
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME),
+        options={"max_tokens": 256, "temperature": 0.1},
         capture_rendered_prompt=True,
     )
 

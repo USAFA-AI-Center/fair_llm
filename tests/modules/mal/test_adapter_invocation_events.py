@@ -207,7 +207,7 @@ _HF = "fairlib.modules.mal.huggingface_adapter"
 
 
 @contextlib.contextmanager
-def _hf_adapter(max_new_tokens=None):
+def _hf_adapter():
     with contextlib.ExitStack() as stack:
         mock_tok_cls = stack.enter_context(patch(f"{_HF}.AutoTokenizer"))
         stack.enter_context(patch(f"{_HF}.AutoModelForCausalLM"))
@@ -216,7 +216,6 @@ def _hf_adapter(max_new_tokens=None):
         stack.enter_context(patch(f"{_HF}.TORCH_INSTALLED", True))
         stack.enter_context(patch(f"{_HF}.TRANSFORMERS_INSTALLED", True))
         stack.enter_context(patch(f"{_HF}.BitsAndBytesConfig"))
-        stack.enter_context(patch(f"{_HF}.TRANSFORMERS_V5", False))
         mock_torch.float16 = "float16"
         tokenizer = MagicMock()
         tokenizer.apply_chat_template.return_value = "one two three"
@@ -237,18 +236,16 @@ def _hf_adapter(max_new_tokens=None):
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
-        kwargs = {"model_name": "local-test"}
-        if max_new_tokens is not None:
-            kwargs["max_new_tokens"] = max_new_tokens
-        yield HuggingFaceAdapter(**kwargs)
+        yield HuggingFaceAdapter(model_name="local-test")
 
 
 class TestHuggingFace:
     def test_invoke_measures_usage_with_the_tokenizer(self):
         with _hf_adapter() as adapter:
             bus, seen = _bus()
-            adapter.bind_event_bus(bus)
-            reply = adapter.invoke(_MESSAGES)
+            model = ChatModel(adapter)
+            model.bind_event_bus(bus)
+            reply = asyncio.run(asyncio.wait_for(model.ainvoke(_MESSAGES), 30))
         assert reply.usage.prompt_tokens == 3
         assert reply.usage.completion_tokens == 2
         assert reply.usage.done_reason is DoneReason.STOP
@@ -257,15 +254,17 @@ class TestHuggingFace:
         assert seen[0].provider == "huggingface"
 
     def test_a_completion_that_fills_the_budget_is_length(self):
-        with _hf_adapter(max_new_tokens=2) as adapter:
-            reply = adapter.invoke(_MESSAGES)
+        with _hf_adapter() as adapter:
+            model = ChatModel(adapter, options={"max_tokens": 2})
+            reply = asyncio.run(asyncio.wait_for(model.ainvoke(_MESSAGES), 30))
         assert reply.usage.done_reason is DoneReason.LENGTH
 
     def test_the_async_wrapper_emits_one_event_not_two(self):
         with _hf_adapter() as adapter:
             bus, seen = _bus()
-            adapter.bind_event_bus(bus)
-            reply = asyncio.run(adapter.ainvoke(_MESSAGES))
+            model = ChatModel(adapter)
+            model.bind_event_bus(bus)
+            reply = asyncio.run(asyncio.wait_for(model.ainvoke(_MESSAGES), 30))
         assert reply.usage.prompt_tokens == 3
         assert len(seen) == 1
 
