@@ -78,8 +78,8 @@ class AbstractChatModel(abc.ABC):
 
     This is the primary interface for building agents. It operates on a list
     of Message objects carrying conversational history and roles (system,
-    user, assistant, tool). Each contract below names the conformance check
-    (fairlib.conformance.check_chat_model_conformance) that proves it on an
+    user, assistant, tool). A contract below that names a conformance check
+    (fairlib.conformance.check_chat_model_conformance) is proved by it on an
     implementation.
 
     Surface and construction: the call methods, get_model_capabilities,
@@ -96,15 +96,14 @@ class AbstractChatModel(abc.ABC):
     same request (sync_async_parity); stream and astream yield Message chunks that join
     to ainvoke's content (streaming_consistency); ainvoke yields to the event
     loop while it waits (ainvoke_cooperates_with_the_loop) and runs the
-    CostBudget in force's reserve and settle off the event-loop thread
-    (ainvoke_budget_steps_off_loop); identical calls
-    send identical payloads, with no state carried between calls
+    CostBudget in force's reserve and settle off the event-loop thread;
+    identical calls send identical payloads, with no state carried between calls
     (stateless_calls). A provider failure raises a provider-tagged
     AdapterError (typically DegradedResponse), never a raw exception
     (typed_failure). A reply the provider billed that the implementation
     refuses (a refusal, a body with no text) raises a DegradedResponse
-    carrying that reply's usage, so the CostBudget in force is charged for it
-    once (billed_failure_accounting).
+    carrying that reply's usage (billed_refusal_carries_usage), so the
+    CostBudget in force is charged for it once.
 
     Concurrency: one instance serves concurrent calls from several tasks,
     several threads, or both. Each call sends its own request and returns
@@ -127,10 +126,10 @@ class AbstractChatModel(abc.ABC):
     in order (message_order_delivery). A system message after any
     non-system message is refused with ConfigurationError naming its index,
     never moved, merged or sent in place; a role outside the Role vocabulary
-    is refused the same way (non_leading_system_refusal). Only an assistant
-    message carries tool_calls: tool_calls on any other role is refused the
-    same way, whatever the model declares (tool_calls_role_refusal). Every
-    entry checks this through _checked_messages before any transport call.
+    is refused the same way. Only an assistant message carries tool_calls:
+    tool_calls on any other role is refused the same way, whatever the model
+    declares. Every entry checks this through _checked_messages before any
+    transport call.
 
     Control tokens: message text is text. A span of a message's content,
     name or tool_call_id, or of a tool call's id, function name or any
@@ -144,14 +143,12 @@ class AbstractChatModel(abc.ABC):
     that formats a templated prompt passes the messages through
     _neutral_messages, which writes an ASCII space after the first
     character of every declared text it finds, in one pass that leaves
-    none; the suite forges every declared
-    text into those fields and fails a request that carries one verbatim
-    (control_token_text_inert). An adapter that never calls the
-    helper is caught by that check only when it declares a non-empty
-    vocabulary or its case states the model's real one
-    (ChatModelConformanceCase.expected_control_texts); an empty declaration
-    for a templated model with no expected set is the adapter author's
-    word and goes unchecked.
+    none. The declaration covers what the model treats as control tokens,
+    which a case proves by stating the model's real ones
+    (ChatModelConformanceCase.expected_control_texts,
+    control_token_texts_complete); an empty declaration for a templated
+    model with no expected set is the adapter author's word and goes
+    unchecked.
 
     Tool turns: a model whose capabilities declare tool_results True carries
     a role "tool" message only when its tool_call_id equals the id of a
@@ -173,16 +170,18 @@ class AbstractChatModel(abc.ABC):
     provider_option_names; every other name (a transport setting included)
     is refused with ConfigurationError, never dropped or echoed, and the
     options of a run in progress (current_generation_options) are applied
-    under each call's own keywords (generation_option_handling). A stop
-    list longer than the model's declared max_stop_sequences is refused the
-    same way, and one of that length is carried (stop_sequence_limit). A
-    call's stop adds to a stop the model was built with, both reach the
-    request, and the combined list counts against that limit
-    (construction_stop_merge, through _merged_option_layers). A provider
+    under each call's own keywords. An option the model declares reaches
+    its request (declared_option_carried, and for stop and max_tokens the
+    two checks named next). A stop list longer than the model's declared
+    max_stop_sequences is refused the same way, and one of that length is
+    carried (stop_carried). A call's stop adds to a stop the
+    model was built with, both reach the request, and the combined list
+    counts against that limit (through _merged_option_layers). A provider
     name declared in provider_option_aliases as a synonym of a neutral
-    option gets that option's checks, and a call naming both is refused the
-    same way (option_synonym_handling). max_tokens, the output budget,
-    reaches every request (output_budget_accepted). A message carrying
+    option gets that option's checks, one of an option the model does not
+    carry is refused, and a call naming both is refused the same way.
+    max_tokens, the output budget, reaches every request
+    (output_budget_accepted). A message carrying
     images reaches the payload on a model that declares vision and is
     refused typed otherwise (vision_image_handling).
 
@@ -197,7 +196,7 @@ class AbstractChatModel(abc.ABC):
     that carried one states its digest (response_schema_handling).
 
     Every input-side refusal (role, tool turn, the capability gate of
-    _enforce_model_capability (model_capability_gating), the options of
+    _enforce_model_capability, the options of
     _checked_call_options, the images of _refuse_images_without_vision) runs
     on each of invoke, ainvoke, stream and astream, and a refused request
     reaches no transport and publishes no ModelRequestEvent. A request the
@@ -217,17 +216,15 @@ class AbstractChatModel(abc.ABC):
     consume_model_stream charges the last usage seen when the stream ends
     in a DegradedResponse that carries none, so a stream that fails after
     the provider reported usage is charged it once; a cancelled stream is
-    charged nothing (billed_failure_accounting, through
-    billed_stream_failure_mode).
+    charged nothing.
 
     Events: every call an implementation sends is observable on every bound
     bus: one ModelRequestEvent (published through _emit_request, after the
     provider payload is built) carries the role sequence the provider
-    receives (request_event), and one-shot calls also emit one
-    ModelInvocationEvent (through _invocation) carrying the accounting
-    (model_invocation_event); the two share request_digest. bind_event_bus
-    adds a bus and unbind_event_bus removes one binding; each bound bus hears
-    every event once (bus_fan_out). An adapter publishes through these
+    receives, and one-shot calls also emit one ModelInvocationEvent (through
+    _invocation) carrying the accounting; the two share request_digest.
+    bind_event_bus adds a bus and unbind_event_bus removes one binding; each
+    bound bus hears every event once. An adapter publishes through these
     helpers and overrides neither bind method.
     """
 
@@ -610,8 +607,7 @@ class AbstractChatModel(abc.ABC):
         run, so a consumer that wants the events of an agent's model
         subscribes to the agent's bus, and a model call made outside a run
         reaches a bus only if the caller bound it. An adapter publishes
-        through the base class and overrides neither method (conformance
-        check bus_fan_out).
+        through the base class and overrides neither method.
 
         The model identity the events carry is resolved here from
         describe_config, so a call body never touches the adapter's own
@@ -663,9 +659,8 @@ class AbstractChatModel(abc.ABC):
 
         Concrete adapters open it around the body of invoke (with) and
         ainvoke (async with, so the run's CostBudget's day-ledger work runs on
-        the ledger's own thread, never on the event loop; the conformance
-        check ainvoke_budget_steps_off_loop pins it, and a ledger write on
-        an event-loop thread logs a warning) - only the one that actually
+        the ledger's own thread, never on the event loop, and a ledger write
+        on an event-loop thread logs a warning) - only the one that actually
         reaches the provider when one delegates to the other - and pass the
         reply through completed(), so every one-shot call emits exactly one
         ModelInvocationEvent on the bound bus. Streams keep the ModelStream
@@ -751,9 +746,7 @@ class AbstractChatModel(abc.ABC):
                     foreign.append(name)
             if foreign:
                 # The event promises fairlib's vocabulary; an adapter that
-                # passes a provider's own name has a defect of its own. The
-                # conformance check request_event sees no event for the call
-                # and points at this warning.
+                # passes a provider's own name has a defect of its own.
                 logger.warning(
                     "%s published roles outside fairlib's Role vocabulary (%s); "
                     "the ModelRequestEvent was not published",

@@ -31,15 +31,14 @@ _MODULES = "fairlib.modules"
 _REACHES_PAST_THE_CONTRACT = {"getattr", "hasattr", "setattr", "type"}
 _CLASSIFIES = {"isinstance", "issubclass", "exact_isinstance"}
 
-# Concrete owners a suite may drive, and what the tool and chat suites still
-# reach for. This table only shrinks.
+# Concrete owners a suite may drive, and what the tool suite still reaches for.
+# This table only shrinks.
 _SUITE_IMPORTS: Mapping[str, Set[str]] = {
     "tools.py": {
         "fairlib.core.tool_executor",
         "fairlib.core.tool_registry",
         "fairlib.modules.security",
     },
-    "chat_models.py": {"fairlib.modules.security.basic_security_manager"},
 }
 
 

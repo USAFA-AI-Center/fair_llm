@@ -49,8 +49,25 @@ project follows Semantic Versioning 2.0.0 as
   attribute on a model is not read. Migration: a stand-in model states its id in `describe_config`.
 - `declared_egress_for_llm` and `is_local_llm_adapter` read `ChatModel.network_egress()` for a `ChatModel`, so a `GradeEssayFromRubricTool`
   or `GradeCodeFromRubricTool` over one declares the adapter's targets, or `VERIFIED_NO_AGENT_SIDE_EGRESS` when it answers empty.
-- The chat-model conformance rows `ainvoke_budget_steps_off_loop`, `billed_failure_accounting` and `concurrent_calls` open a scope on a
-  budget of their own for the calls they check.
+- The chat-model conformance row `concurrent_calls` opens a scope on a budget of its own for the calls it checks.
+- **Breaking:** The chat-model conformance suite tests what an implementer must do, and a gate is proven once, by fairlib's own tests of
+  `ChatModel` over a fake adapter (`tests/core/test_chat_model_gates.py`, `tests/core/test_chat_model_accounting.py`). The rows
+  `non_leading_system_refusal`, `tool_calls_role_refusal`, `construction_stop_merge`, `option_synonym_handling`,
+  `model_invocation_event`, `request_event`, `bus_fan_out`, `model_capability_gating` and `ainvoke_budget_steps_off_loop` are gone from
+  it. Migration: a custom adapter's case proves none of them, and code that reads a report by those names reads the rows that remain.
+- **Breaking:** Four chat-model conformance rows hold only an adapter's part. `control_token_texts_complete` replaces
+  `control_token_text_inert`: the declared texts cover the ones the case states in `expected_control_texts`, not applicable for an empty
+  declaration with none stated, and not observed for any other. `declared_option_carried` replaces `generation_option_handling`: an option
+  the adapter declares other than `max_tokens` and `stop` reaches its payload, and it is not applicable for a model declaring no other.
+  `stop_carried` replaces `stop_sequence_limit`: as many stop sequences as the model declares it takes reach the payload, or two with no limit
+  declared, and a limit over 256 is not observed. `billed_refusal_carries_usage` replaces `billed_failure_accounting`: a billed
+  refusal's `DegradedResponse` carries its usage. Migration: read a report by the new names, and state `expected_control_texts` in a case
+  over a model that declares control-token texts, or its row is not observed.
+- **Breaking:** `ChatModelConformanceCase.construction_stop_case` and `ChatModelConformanceCase.billed_stream_failure_mode` are removed, since
+  only a removed row read them. Migration: drop both from a case.
+- **Breaking:** A call option or construction option naming a synonym in `provider_option_aliases` of a neutral option the model does not
+  declare is refused with `ConfigurationError`, the way the neutral name is, so one declared synonym cannot carry a value past the model's
+  own declaration. Migration: an adapter declares the neutral option in its capabilities, or drops the synonym.
 
 - **Breaking:** `ModelCapabilities.tool_results` is `Optional[bool]`, where None means the model has not yet stated whether it
   carries tool results. A tool turn is refused under None as it is under False, by a refusal that says the model has not yet stated
@@ -1238,7 +1255,7 @@ project follows Semantic Versioning 2.0.0 as
   `invoke` and the `CostBudget` methods stay synchronous; a ledger write made on an event-loop thread (a plain `with`
   in an async adapter body, or a `CostBudget` method called from async code) logs one warning per ledger path while a
   budget on it is alive, naming it. A custom adapter opens `self._invocation(messages)` with `async with` in its
-  `ainvoke`; the `ainvoke_budget_steps_off_loop` conformance check verifies it.
+  `ainvoke`; `ChatModel` does this for the adapter it drives.
 - The `CostBudget` day ledger is read with `read_json_document`: a ledger that is not valid UTF-8, repeats a day,
   holds a number too long to read or nests too deep is `ConfigurationError`, and the budget fails closed on it as
   on any corrupt ledger; a missing ledger is an empty day.
@@ -1621,10 +1638,9 @@ project follows Semantic Versioning 2.0.0 as
   cannot run tool turns or agent runs on that model); on
   True it sends the assistant's calls with object arguments and the tool turn
   in position. The shared checks are `AbstractChatModel._checked_messages` and
-  `tool_turn_violation`; conformance checks `message_order_delivery`,
-  `non_leading_system_refusal`, `tool_result_handling` and
-  `tool_calls_role_refusal`, and every input-side refusal (role, tool turn,
-  capability gate, image) is checked on `invoke`, `ainvoke`, `stream` and
+  `tool_turn_violation`; conformance checks `message_order_delivery` and
+  `tool_result_handling`, and every input-side refusal (role, tool turn,
+  capability gate, image) runs on `invoke`, `ainvoke`, `stream` and
   `astream`. Control-token text inside a message reaches the HuggingFace and
   Ollama models as text (see the `control_token_texts` bullets; the residual
   is in docs/THREAT_MODEL.md). Migration: a third-party adapter adds
@@ -1661,7 +1677,7 @@ project follows Semantic Versioning 2.0.0 as
   `temperature=`, `top_k=` and `top_p=` keywords, and the
   `LoadBalancerAdapter` keyword defaults) is held to the same option rule at
   construction, so `HuggingFaceAdapter(stop="")` is refused with
-  `ConfigurationError`. Conformance check `option_synonym_handling`.
+  `ConfigurationError`.
   Migration: name one spelling per call; a third-party adapter that accepts a
   provider spelling of a neutral option declares it in
   `provider_option_aliases`.
@@ -1726,7 +1742,7 @@ project follows Semantic Versioning 2.0.0 as
   each `arun`, so the agent's bus receives its model's events during its runs,
   and two runs in progress on one shared model each receive that model's
   events; a model call made outside a run reaches a bus only if the caller
-  bound it. Conformance check `bus_fan_out`. `ModelInvocation`'s first
+  bound it. `ModelInvocation`'s first
   argument is an `emit` callable (the model's delivery to its bound buses),
   and `Resilience` requires a keyword-only `emit` at construction, its one
   path for breaker state changes (`Resilience.bind_event_bus` is removed).
@@ -1789,11 +1805,7 @@ project follows Semantic Versioning 2.0.0 as
   own limit check counts the run's and the call's stops together. Migration: a
   caller that relied on a call's stop replacing the construction stop builds
   the model without it; a third-party adapter that holds construction options
-  merges them through `_merged_option_layers`. Conformance check
-  `construction_stop_merge`, which runs when a `ChatModelConformanceCase`
-  supplies `construction_stop_case` (a factory that builds the model again
-  with one construction stop); every shipped adapter's conformance run
-  supplies it.
+  merges them through `_merged_option_layers`.
 
 - **Breaking:** `ModelCapabilities` requires `max_stop_sequences`, the most
   stop sequences the provider takes in one request (`None` for no limit; a
@@ -1804,7 +1816,7 @@ project follows Semantic Versioning 2.0.0 as
   its action boundary cannot be added, with a `ConfigurationError` naming
   both counts. Declared values: `OpenAIAdapter` 4, `GeminiAdapter` 5;
   `AnthropicAdapter`, `OllamaAdapter`, `HuggingFaceAdapter` and
-  `LoadBalancerAdapter` None. Conformance check `stop_sequence_limit`.
+  `LoadBalancerAdapter` None. Conformance check `stop_carried`.
   Migration: a third-party adapter adds `max_stop_sequences=` to its record;
   a caller of a text planner on OpenAI passes at most 3 stop sequences of its
   own (at most 4 on Gemini).
@@ -1824,14 +1836,9 @@ project follows Semantic Versioning 2.0.0 as
 
 - The `AbstractChatModel` docstring states the surface, reply, role,
   tool-turn, option, usage, event and bind contracts, each with its
-  conformance check; conformance check `construction`. A full chat-model
-  report runs 30 checks and calls the model up to 84 times: 78 outside
-  `response_schema_handling`, of which 41 are refusals that never reach the
-  provider, and six there on a model that declares `response_schema` (each
-  probe schema it refuses is a refusal) or four refusals on one that does
-  not; plus four refusals per provider option synonym the model declares, six
-  more calls per synonym of `response_schema`, and up to five calls (four of
-  them refusals) on the model that `construction_stop_case` builds.
+  conformance check where an implementer has one; conformance check
+  `construction`. `ChatModelConformanceCase` states what a full report calls
+  the model.
 
 - `AnthropicAdapter.invoke` and `.stream` call the provider through the sync
   client.
@@ -2827,9 +2834,8 @@ project follows Semantic Versioning 2.0.0 as
   (the files by name in base64, empty unless found), `refusal` (None unless refused) and `out_of_memory` read it.
   Migration: read `.files` and `.refusal`.
 - **Breaking:** `check_chat_model_conformance` fails an adapter that does not override `control_token_texts`
-  (check `control_token_texts_declared`; an override that still refuses after one request fails too), and checks
-  that each declared text in message content, names, tool-call ids and tool-call arguments never reaches the
-  request verbatim (check `control_token_text_inert`; skipped for an empty declaration with no expected set).
+  (check `control_token_texts_declared`; an override that still refuses after one request fails too), and each
+  declared text in message content, names, tool-call ids and tool-call arguments never reaches the request verbatim.
   Migration: an adapter returns its model's control-token texts, or `frozenset()` when its wire carries roles as
   structure.
 - **Breaking:** integer settings have upper bounds: every integer field of the settings schema (the agent's
@@ -3333,8 +3339,7 @@ project follows Semantic Versioning 2.0.0 as
   interrupt included, so no descriptor is left open.
 - Worker security-manager clones publish `BoundedRunEvent` and `BudgetExceededEvent` on the manager's bus.
 - A model-capability denial publishes one `CapabilityDeniedEvent` on every bus bound to the model, inside or outside
-  an agent run; a registry lookup that raises `CapabilityDeniedError` publishes one too. The chat-model check
-  `model_capability_gating` requires the event.
+  an agent run; a registry lookup that raises `CapabilityDeniedError` publishes one too.
 
 ### Added
 
@@ -3493,14 +3498,12 @@ project follows Semantic Versioning 2.0.0 as
   `fairlib.evaluation.load.GATED_LEVELS`.
 - `demos/multi_agent/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
   `FAIR_LLM_LB_PORT` and `FAIR_LLM_LB_MODEL`.
-- `ConcurrencyGate` (in `fairlib.conformance` and at the top level); `ChatModelConformanceCase.concurrency_gate` and
-  `ChatModelConformanceCase.billed_stream_failure_mode` (a stream arm of `billed_failure_accounting`).
+- `ConcurrencyGate` (in `fairlib.conformance` and at the top level); `ChatModelConformanceCase.concurrency_gate`.
 - `SimpleAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
   not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
   so does a session store of any backend.
 - `ModelInvocation` is an async context manager as well (`async with`).
-- The chat-model conformance check `ainvoke_budget_steps_off_loop`: `ainvoke` runs a bound `CostBudget`'s reserve
-  and settle off the event-loop thread.
+- `ainvoke` runs the `CostBudget` in force's reserve and settle off the event-loop thread.
 - `write_text_atomic(..., sync_directory=False)` leaves the directory fsync to the caller (`fsync_directory`), for
   a writer that renames under a shared lock and syncs the directory after releasing it.
 - `fairlib.core.persistence.is_storage_id`, `fsync_directory` and `shown_file_names`;
@@ -3553,11 +3556,10 @@ project follows Semantic Versioning 2.0.0 as
   `ModelInvocationEvent` (or DEGRADED stream end event) records the usage; any other failure releases its reservation
   uncharged.
   `failure_usage(exc)` (fairlib.core.model_invocation) is the one reading. The chat-model conformance check
-  `model_invocation_event` checks that a failing call's event records the usage its failure carries, and the check
-  `billed_failure_accounting` that an adapter attaches it: under the case's `billed_failure_mode` hook
+  `billed_refusal_carries_usage` checks that an adapter attaches it: under the case's `billed_failure_mode` hook
   (`ChatModelConformanceCase.billed_failure_mode`, a context manager whose transport answers with a billed reply the
-  model refuses and which yields that reply's `Usage`) the call raises a `DegradedResponse` carrying that usage and a
-  `CostBudget` the check binds is charged for it once (SKIPPED without the hook). Every shipped adapter with such a
+  model refuses and which yields that reply's `Usage`) the call raises a `DegradedResponse` carrying that usage
+  (not observed without the hook). Every shipped adapter with such a
   refusal supplies the hook in its conformance case. A malformed-response failure that keeps the reply as
   `raw_output` (load balancer, Anthropic, Gemini) cuts it to 2,000 characters (`RAW_OUTPUT_CHARS`,
   fairlib.modules.mal.schema_dialects).
@@ -3765,12 +3767,7 @@ project follows Semantic Versioning 2.0.0 as
   rendered text is logged once and not asked again; HuggingFaceAdapter
   prepares nothing for the event when no bus is bound; GeminiAdapter reports
   the leading system role whenever it sends a system instruction, an empty
-  one included. Conformance check `request_event` pins one event per
-  one-shot call joined by digest, drives one `astream` when the model
-  declares streaming and requires exactly one event there, fails rendered
-  text published while capture is off, and, when a call publishes no event,
-  says the roles may have been outside the vocabulary `_emit_request` refuses
-  to publish.
+  one included.
 
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host
   programs for the tool's isolated child, not a bound on what it executes; the
@@ -4262,7 +4259,7 @@ project follows Semantic Versioning 2.0.0 as
 - `AbstractChatModel.control_token_texts()` (the default refuses with `ConfigurationError` until an adapter
   declares; the shipped hosted adapters and `LoadBalancerAdapter` declare `frozenset()`, `HuggingFaceAdapter` its
   tokenizer's texts, `OllamaAdapter` the texts of its server's verbose `/api/show` reply, refusing before that read);
-  the chat-model checks `control_token_texts_declared` and `control_token_text_inert`;
+  the chat-model checks `control_token_texts_declared` and `control_token_texts_complete`;
   `ChatModelConformanceCase.expected_control_texts` (an `Optional[frozenset[str]]`; a set, list or tuple of str is
   accepted and read as a frozenset through its base type's iteration, so a subclass's own iteration never runs;
   anything else, a bare str included, is refused with `ConfigurationError` when the case is built).

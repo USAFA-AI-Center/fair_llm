@@ -1135,15 +1135,16 @@ def checked_option_names(model: _Declaring, options: Dict[str, Any]) -> Dict[str
     body, a base URL, a call-time timeout), and any other name are
     refused on the typed channel, so a wiring error surfaces here
     rather than as a raw SDK error, a provider degradation, or a value
-    the provider quietly ignores. A stop value is a non-empty str or a
-    non-empty list of non-empty str, and holds at most the record's
-    max_stop_sequences entries. A response_schema value is a JSON Schema
-    dict whose root type is object (_check_response_schema_value). A
-    provider synonym declared in
-    provider_option_aliases gets its neutral option's value checks, and
-    a neutral option named together with a synonym of it, or two
-    synonyms of one neutral option, are refused. A refusal names the
-    option, never its value.
+    the provider quietly ignores. A synonym of a neutral option the model
+    does not declare is refused the same way, in the neutral option's name.
+    A stop value is a non-empty str or a non-empty list of non-empty str,
+    and holds at most the record's max_stop_sequences entries. A
+    response_schema value is a JSON Schema dict whose root type is object
+    (_check_response_schema_value). A provider synonym declared in
+    provider_option_aliases gets its neutral option's value checks, and a
+    neutral option named together with a synonym of it, or two synonyms of
+    one neutral option, are refused. A refusal names the option, never its
+    value.
 
     Raises:
         ConfigurationError: When a name is not carried, a stop value
@@ -1176,15 +1177,13 @@ def checked_option_names(model: _Declaring, options: Dict[str, Any]) -> Dict[str
             f"{option_name_labels(transport)} as options; a transport setting "
             "is not a generation option (timeout is a constructor argument)."
         )
-    neutral_refused = sorted(
-        name
-        for name in options
-        if name in _CALL_OPTION_NAMES and not forged and name not in carried
-    )
-    if neutral_refused:
+    aliases = provider_option_aliases(model, provider_names)
+    named = {aliases.get(name, name) for name in options} & _CALL_OPTION_NAMES
+    uncarried = set() if forged else named - carried
+    if uncarried:
         raise ConfigurationError(
             f"{adapter} does not carry the generation "
-            f"option(s) {', '.join(neutral_refused)}; it carries "
+            f"option(s) {', '.join(sorted(uncarried))}; it carries "
             f"{', '.join(sorted(carried)) or 'none'}."
         )
     unknown = sorted(
@@ -1199,7 +1198,6 @@ def checked_option_names(model: _Declaring, options: Dict[str, Any]) -> Dict[str
             "it declares and the provider names in its provider_option_names "
             f"({', '.join(sorted(provider_names)) or 'none'})."
         )
-    aliases = provider_option_aliases(model, provider_names)
     spelled: Dict[str, List[str]] = {}
     for name in options:
         target = aliases.get(name, name)

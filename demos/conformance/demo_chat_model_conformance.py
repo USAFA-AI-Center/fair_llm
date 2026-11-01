@@ -28,7 +28,7 @@ Teaches:
 You will see:
     Two reports. The real adapter passes. The twin's header counts its
     failures, every one real: the system-turn checks (system_message_delivery
-    among them) for the dropped turns, the event checks for the bus it does
+    among them) for the dropped turns, concurrent_calls for the bus it does
     not forward, construction because settings cannot build a wrapper, and
     response_schema_handling because it forwards the capabilities that
     declare response_schema but not the schema dialect behind them. Each
@@ -75,8 +75,8 @@ class SystemDroppingTwin(AbstractChatModel):
     twin also leaves bind_event_bus at the base behavior, so the bus lands
     on the twin while the wrapped model keeps emitting on its own; the
     suite reports that on every check that counts the events a call
-    publishes, model_capability_gating among them, whose denial event never
-    reaches the twin's bus.
+    publishes, concurrent_calls among them, whose invocation events never
+    reach the twin's bus.
     """
 
     def __init__(self, inner: AbstractChatModel) -> None:

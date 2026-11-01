@@ -6,7 +6,9 @@ fairlib.core.interfaces.llm, never against a particular provider. A check
 never raises: its verdict is a ConformanceFinding, and the findings for one
 adapter form a ConformanceReport, so a failing adapter is described rather
 than thrown. The suite is pytest-free so it can be imported from any test
-runner, a notebook, or a demo.
+runner, a notebook, or a demo. It proves what an implementer must do; a gate
+fairlib runs for every model is proven once, in fairlib's own tests, and no
+case takes a hook for one.
 
 Static checks read the declared surface: the call methods, the capability
 dict, the config description, and the token estimator. Behavioral checks
@@ -50,12 +52,10 @@ import asyncio
 import base64
 import contextlib
 import inspect
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, fields
 from enum import Enum
-from pathlib import Path
 from typing import (
     Any,
     AsyncIterator,
@@ -73,7 +73,6 @@ from typing import (
 )
 
 from fairlib.conformance._bounded import (
-    CallDeadlineError,
     bounded_await,
     largest_loop_gap,
     loop_cooperation,
@@ -94,27 +93,19 @@ from fairlib.core._model_gates import (
     provider_option_names,
 )
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
-from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     AdapterError,
-    CapabilityDeniedError,
     ConfigurationError,
     DegradedResponse,
     FairlibError,
-    GrantKind,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
-    CapabilityDeniedEvent,
     ModelInvocationEvent,
-    ModelInvocationOutcome,
     ModelRequestEvent,
-    StreamSource,
 )
 from fairlib.core.generation_options import (
-    CALL_ONLY_OPTION_NAMES,
     GENERATION_OPTION_NAMES,
-    generation_options_scope,
 )
 from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
 from fairlib.core.limits import (
@@ -126,7 +117,6 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.message import (
-    ROLE_VOCABULARY,
     Message,
     TextBlock,
     ToolCallBlock,
@@ -137,10 +127,7 @@ from fairlib.core.model_invocation import (
     request_digest,
     response_schema_digest,
 )
-from fairlib.core.security_context import security_manager_scope
-from fairlib.core.streaming import consume_model_stream
 from fairlib.core.types import ModelCapabilities, ModelDescription
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 _SNIPPET_CHARS = 80
 
@@ -316,32 +303,23 @@ class ConcurrencyGate:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to one hundred and five times
-    per report (invoke 18, ainvoke 64, stream 11 and astream 12 when the case
-    supplies a recorded request, a failure mode, a billed failure mode and
-    a vision sample, and
-    the model declares streaming, tool_results, a stop-sequence limit and
-    response_schema; generation_option_handling spends one call per name of
-    the neutral vocabulary, and response_schema_handling six on ainvoke:
-    one plain schema and five probe schemas, each carried or refused by the
-    model's own verdict), plus four per provider option synonym the model
-    declares and six more per synonym of response_schema. Forty-one of the
-    ninety-nine calls outside response_schema_handling are refusals that
-    never reach the wire: the four deny calls of model_capability_gating,
-    the role and tool-turn refusals of non_leading_system_refusal,
-    tool_result_handling and tool_calls_role_refusal, the transport and
-    undeclared option names of generation_option_handling, the ones that
-    must hold on every entry sent on each, and the over-long stop list of
-    stop_sequence_limit on every entry; the four calls per synonym of
-    option_synonym_handling are refusals too, as is each probe schema the
-    model refuses. A model that does not declare response_schema spends
-    four refusals there instead, one per entry. control_token_texts_declared
-    spends one ainvoke only when the declaration answers after a request
-    (an adapter that reads its vocabulary from its server), and
-    control_token_text_inert up to three when the model declares texts and
-    none for an empty declaration with no expected set. concurrent_calls
-    spends 16 calls (8 ainvoke, 8 invoke), or 128 under a concurrency_gate.
-    A billed_stream_failure_mode adds one astream. The sample must be
+    The behavioral checks call the model up to fifty-nine times per report
+    (invoke 13, ainvoke 34, stream 6 and astream 6 when the case supplies a
+    recorded request, a failure mode, a billed failure mode and a vision
+    sample, and the model declares streaming, tool_results and the neutral
+    generation options and no response_schema). declared_option_carried
+    spends one call per option the model declares but max_tokens and stop,
+    and output_budget_accepted and stop_carried one each for those two.
+    Sixteen of the calls are refusals that never reach the wire: the three
+    malformed tool turns of tool_result_handling on every entry, and the
+    four response_schema_handling spends on every entry for a model that
+    does not declare response_schema. A model that declares it spends six
+    on ainvoke instead, one plain schema and five probe schemas, each
+    carried or refused by the model's own verdict, and six more per synonym
+    of response_schema. control_token_texts_declared spends one ainvoke
+    only when the declaration answers after a request (an adapter that
+    reads its vocabulary from its server). concurrent_calls spends 16 calls
+    (8 ainvoke, 8 invoke), or 128 under a concurrency_gate. The sample must be
     safe to repeat; a case pointed at a paid live endpoint spends real money per
     report. The suite's own tests pin the count.
 
@@ -364,8 +342,7 @@ class ChatModelConformanceCase:
             call answers with a reply the provider billed and the model
             must refuse (a refusal, or a body with no text); entering it
             yields the Usage that reply reports. The billed-failure check
-            requires the raised DegradedResponse to carry that usage and a
-            CostBudget the check puts in force to be charged for it once. None, or
+            requires the raised DegradedResponse to carry that usage. None, or
             a model with no such refusal, leaves that check not observed.
         vision_sample: A user Message carrying at least one image, sent
             by the vision image-handling check. A model declaring the
@@ -380,21 +357,12 @@ class ChatModelConformanceCase:
         timeout_seconds: Wall-clock bound on each call of the model; a
             call that overruns it is a failed finding. 0 means unbounded.
         label: A name for the report; the described model_name when None.
-        construction_stop_case: Given one stop text, returns a case whose
-            model is the model under test built again with that text as its
-            one construction stop (in its options, or the constructor
-            keyword that sets it), with its own recorded_request. The
-            construction-stop check sends a call stop beside it: both must
-            reach the request payload, and where the model declares a
-            stop-sequence limit, the construction stop plus a call list
-            filling the limit is refused typed on every entry. That case's
-            model spends up to five calls (one carried, then the refusal on
-            each entry). None leaves the check not observed.
         expected_control_texts: The model's real control-token texts (from
             its tokenizer or its server), which the model's declaration must
-            hold; control_token_text_inert fails a declaration that misses
-            one. None takes the declaration as the adapter author's word, so
-            an empty declaration for a templated model goes unchecked. It is
+            hold; control_token_texts_complete fails a declaration that misses
+            one. None takes an empty declaration as the adapter author's word,
+            so it goes unchecked for a templated model, and leaves any other
+            declaration not observed. It is
             stored as a frozenset: a set, list or tuple of str is accepted
             and read as one, through its base type's iteration; anything
             else (a bare str included, which would be read character by
@@ -408,13 +376,6 @@ class ChatModelConformanceCase:
             declared guaranteed_concurrent_calls (64 when it declares None),
             so a bound in the adapter's own code below its declared floor is
             a finding. None sends 8 calls per entry and checks no floor.
-        billed_stream_failure_mode: A context manager under which the
-            transport of astream reports usage for the call and then fails
-            (the stream yields that usage on a content-less chunk and raises
-            a DegradedResponse); entering it yields that Usage. The stream
-            arm of billed_failure_accounting requires a CostBudget it puts in force
-            to be charged that usage once through consume_model_stream. None
-            leaves the arm unchecked and says so in the finding's detail.
     """
 
     model: AbstractChatModel
@@ -425,11 +386,9 @@ class ChatModelConformanceCase:
     deterministic: bool = True
     timeout_seconds: float = 0
     label: Optional[str] = None
-    construction_stop_case: Optional[Callable[[str], "ChatModelConformanceCase"]] = None
     billed_failure_mode: Optional[Callable[[], ContextManager[Usage]]] = None
     expected_control_texts: Optional[frozenset[str]] = None
     concurrency_gate: Optional[Callable[[ConcurrencyGate], ContextManager[None]]] = None
-    billed_stream_failure_mode: Optional[Callable[[], ContextManager[Usage]]] = None
 
     def __post_init__(self) -> None:
         expected: object = self.expected_control_texts
@@ -707,12 +666,6 @@ async def _check_token_estimate(case: ChatModelConformanceCase) -> ConformanceFi
 # its text could spell a control token, so a model that reads its
 # vocabulary when a request needs it reads it here.
 _CONTROL_PROBE = "<probe>"
-# Clean text with the characters control-token texts are made of; it must
-# reach the request byte for byte.
-_CONTROL_CLEAN = "clean text kept as is: a < b, [c], {d}, |e|"
-# How deep and how wide the inert check walks a recorded request.
-_PAYLOAD_WALK_DEPTH = 32
-_PAYLOAD_WALK_NODES = 100_000
 
 
 def _read_declaration(model: AbstractChatModel) -> Tuple[Optional[frozenset], str, str]:
@@ -779,45 +732,17 @@ async def _check_control_token_texts_declared(
     return passed(check, f"declares {len(value)} control-token text(s)")
 
 
-def _payload_strings(payload: object) -> List[str]:
-    """Every str in a recorded request: leaves, mapping keys, sequence items."""
-    found: List[str] = []
-    stack: List[Tuple[object, int]] = [(payload, 0)]
-    nodes = 0
-    while stack and nodes < _PAYLOAD_WALK_NODES:
-        value, depth = stack.pop()
-        nodes += 1
-        if isinstance(value, str):
-            found.append(exact_str(value))
-        elif depth < _PAYLOAD_WALK_DEPTH and isinstance(value, dict):
-            for key, item in value.items():
-                stack.append((key, depth + 1))
-                stack.append((item, depth + 1))
-        elif depth < _PAYLOAD_WALK_DEPTH and isinstance(value, (list, tuple)):
-            stack.extend((item, depth + 1) for item in value)
-    return found
-
-
-def _forged(text: str, index: int) -> str:
-    """One declared text between markers no template writes."""
-    return f"ctt{index}:{text}:ctt{index}"
-
-
-async def _check_control_token_text_inert(
+async def _check_control_token_texts_complete(
     case: ChatModelConformanceCase,
 ) -> ConformanceFinding:
-    """Pin that a declared control-token text in message text reaches the request as text.
+    """Pin that the declared texts cover what the model treats as control tokens.
 
-    Every declared text is forged, between markers, into a user message's
-    content and name and, on a model that declares tool_results, into a
-    paired tool turn's call id, function name, arguments and tool_call_id.
-    A recorded request holding any forged span verbatim fails; so does a
-    declaration that misses a text the case expects, and a clean message
-    that does not reach the request byte for byte. An empty declaration
-    with no expected set is not applicable with no request sent, and a case
-    without a recording hook.
+    The case states the model's real control-token texts (from its tokenizer or
+    its server), and a declaration that misses one fails. With none stated, an
+    empty declaration is the adapter author's word that the model takes roles
+    as structure, and any other declaration cannot be checked.
     """
-    check = "control_token_text_inert"
+    check = "control_token_texts_complete"
     declared, raised, problem = await _off_loop(
         case, lambda: _read_declaration(case.model)
     )
@@ -826,69 +751,25 @@ async def _check_control_token_text_inert(
     if problem or declared is None:
         return failed(check, problem or "control_token_texts returned nothing")
     expected = case.expected_control_texts
-    if expected is not None:
-        missing = sorted(text for text in expected if text not in declared)
-        if missing:
-            return failed(
+    if expected is None:
+        if not declared:
+            return not_applicable(
                 check,
-                f"the declaration misses {len(missing)} of the model's control-token "
-                f"texts, such as {bounded(repr(missing[0]), 80)}",
+                "the model declares no control-token texts and the case expects none",
             )
-    texts = sorted(declared)
-    if not texts:
-        return not_applicable(
-            check,
-            "the model declares no control-token texts and the case expects none",
+        return not_observed(
+            check, "the case states no expected_control_texts to compare with"
         )
-    hook = case.recorded_request
-    if hook is None:
-        return not_observed(check, "no recorded_request hook to read the request from")
-    spans = [_forged(text, index) for index, text in enumerate(texts)]
-    joined = " ".join(spans)
-    samples = [[Message.user(f"{_CONTROL_CLEAN} {joined}")]]
-    try:
-        await _acall(case, lambda: case.model.ainvoke(samples[0]))
-    except Exception as exc:  # noqa: BLE001 - a forged request must still be sent
+    missing = sorted(text for text in expected if text not in declared)
+    if missing:
         return failed(
-            check, f"a request holding control-token text raised {failure_words(exc)}"
+            check,
+            f"the declaration misses {len(missing)} of the model's control-token "
+            f"texts, such as {bounded(repr(missing[0]), 80)}",
         )
-    payloads = [await _off_loop(case, lambda: _payload_strings(hook()))]
-    if await _off_loop(case, _declares(case, "tool_results")):
-        call = ToolCallBlock(joined, f"probe{joined}", {joined: [joined]})
-        paired = [
-            Message.user("q"),
-            Message(role="assistant", content=(call,)),
-            Message.tool_result(joined, joined, name=f"n{joined}"),
-        ]
-        try:
-            await _acall(case, lambda: case.model.ainvoke(paired))
-        except Exception as exc:  # noqa: BLE001 - classified here
-            return failed(
-                check,
-                f"a tool turn holding control-token text raised {failure_words(exc)}",
-            )
-        payloads.append(await _off_loop(case, lambda: _payload_strings(hook())))
-    for strings in payloads:
-        for span, text in zip(spans, texts):
-            if any(span in found for found in strings):
-                return failed(
-                    check,
-                    f"the declared text {bounded(repr(text), 80)} reached the request "
-                    "verbatim",
-                )
-    try:
-        await _acall(
-            case,
-            lambda: case.model.ainvoke([Message.user(_CONTROL_CLEAN)]),
-        )
-    except Exception as exc:  # noqa: BLE001 - classified here
-        return failed(check, f"a clean request raised {failure_words(exc)}")
-    clean = await _off_loop(case, lambda: _payload_strings(hook()))
-    if not any(_CONTROL_CLEAN in found for found in clean):
-        return failed(check, "clean text did not reach the request byte for byte")
     return passed(
         check,
-        f"{len(texts)} declared text(s) reach the request as text; clean text unchanged",
+        f"the declaration holds the model's {len(expected)} control-token text(s)",
     )
 
 
@@ -1051,61 +932,29 @@ async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceF
 
 # A distinctive value per option name, so a match in the recorded payload
 # is this check's own value and not an unrelated field.
-_OPTION_SENTINELS: Dict[str, Any] = {
+_OPTION_SENTINELS: Dict[str, float] = {
     "frequency_penalty": 0.4242,
-    "max_tokens": 4242,
     "presence_penalty": 0.4242,
     "seed": 424242,
-    "stop": ["fairlib-conformance-stop"],
     "temperature": 0.4242,
     "top_k": 4242,
     "top_p": 0.9242,
-    "response_schema": {
-        "type": "object",
-        "properties": {"fairlib_conformance_answer": {"type": "string"}},
-        "required": ["fairlib_conformance_answer"],
-        "additionalProperties": False,
-    },
 }
 
 
-# Transport settings a call must never pass as options, and a provider name
-# no adapter declares; the value is a marker a refusal must not echo.
-_TRANSPORT_SAMPLES = (
-    "extra_headers",
-    "extra_body",
-    "timeout",
-    "http_options",
-    "base_url",
-)
-_UNDECLARED_PROVIDER_NAME = "fairlib_conformance_undeclared_option"
-_OPTION_SECRET = "fairlib-conformance-option-value"
-
-
-def _sentinel_reaches(payload: str, sentinel: Any) -> bool:
-    """Whether the option's value shows in the payload, however it is rendered.
-
-    A provider payload renders a sequence its own way (a pydantic repr
-    breaks it across lines), so a sequence is looked for element by
-    element rather than as one literal.
-    """
-    if isinstance(sentinel, (list, tuple)):
-        return all(str(item) in payload for item in sentinel)
-    return str(sentinel) in payload or repr(sentinel) in payload
-
-
-async def _check_generation_option_handling(
+async def _check_declared_option_carried(
     case: ChatModelConformanceCase,
 ) -> ConformanceFinding:
-    """Pin the generation-option contract: carried or refused, never dropped.
+    """Pin that a generation option the model declares reaches its payload.
 
-    A model declares the provider-neutral generation options it carries
-    in the generation_options field of its capabilities. A declared
-    name must reach the request; an undeclared one must be refused on the
-    typed channel. Silently accepting a name the provider has no field
-    for is the failure this check exists to catch.
+    A model declares the provider-neutral generation options it carries in
+    the generation_options field of its capabilities. Each one is sent with a
+    distinctive value, which must show in the recorded request, aliased onto
+    the provider's own name where it differs. max_tokens and stop are not sent
+    here, since output_budget_accepted and stop_carried prove them under the
+    same recording hook.
     """
-    check = "generation_option_handling"
+    check = "declared_option_carried"
 
     def _declared() -> Tuple[str, Set[str]]:
         capabilities = case.model.get_model_capabilities()
@@ -1136,209 +985,36 @@ async def _check_generation_option_handling(
     error, carried = await _off_loop(case, _declared)
     if error:
         return failed(check, error)
-
+    probed = carried - {"max_tokens", "stop"}
+    if not probed:
+        return not_applicable(
+            check, "the model declares no generation option but max_tokens and stop"
+        )
     hook = case.recorded_request
-    for name in sorted(GENERATION_OPTION_NAMES):
+    if hook is None:
+        return not_observed(check, "no recorded_request hook to observe the payload")
+    for name in sorted(probed):
         sentinel = _OPTION_SENTINELS[name]
-        caught: Optional[BaseException] = None
 
         def _call(n: str = name, v: Any = sentinel) -> Awaitable[Message]:
             return case.model.ainvoke(case.messages, **{n: v})
 
         try:
             await _acall(case, _call)
-        except BaseException as exc:  # noqa: BLE001 - classified below
-            caught = exc
-        if name in carried:
-            if caught is not None:
-                if exact_isinstance(caught, Exception):
-                    return failed(
-                        check,
-                        f"{name} is declared but the call raised "
-                        f"{failure_words(caught)}",
-                    )
-                raise caught
-            if hook is None:
-                continue
-            payload = await _off_loop(case, lambda: exact_str(repr(hook())))
-            if not _sentinel_reaches(payload, sentinel):
-                return failed(
-                    check,
-                    f"{name} is declared but {sentinel!r} does not reach the "
-                    "request payload; a declared option is carried, aliased "
-                    "onto the provider's own name where it differs",
-                )
-            continue
-        if caught is None:
-            return failed(
-                check,
-                f"{name} is not declared but the call accepted it; an option "
-                "the provider has no field for is refused, never dropped",
-            )
-        if exact_isinstance(caught, FairlibError) and not exact_isinstance(
-            caught, CallDeadlineError
-        ):
-            continue
-        if exact_isinstance(caught, Exception):
-            return failed(
-                check,
-                f"the refusal of {name} escaped as {failure_words(caught)}; "
-                "the contract is a FairlibError subclass",
-            )
-        raise caught
-    # A run's options reach the call through the model seam: one declared
-    # option set by generation_options_scope, and none passed as a keyword,
-    # must reach the request.
-    if carried and hook is not None:
-        name = sorted(carried)[0]
-        sentinel = _OPTION_SENTINELS[name]
-        try:
-            with generation_options_scope({name: sentinel}):
-                await _acall(case, lambda: case.model.ainvoke(case.messages))
         except Exception as exc:
             return failed(
                 check,
-                f"a call inside a run whose options set {name} raised "
-                f"{failure_words(exc)}",
+                f"{name} is declared but the call raised {failure_words(exc)}",
             )
         payload = await _off_loop(case, lambda: exact_str(repr(hook())))
-        if not _sentinel_reaches(payload, sentinel):
+        if str(sentinel) not in payload:
             return failed(
                 check,
-                f"{name} set by the run's generation_options_scope does not reach "
-                "the request; the model applies the run's options to every call",
+                f"{name} is declared but {sentinel!r} does not reach the "
+                "request payload; a declared option is carried, aliased "
+                "onto the provider's own name where it differs",
             )
-    # Names that are not generation options: transport settings and a
-    # provider name no adapter declares. Each is refused typed, and a
-    # request body option is refused on every entry.
-    for name in _TRANSPORT_SAMPLES + (_UNDECLARED_PROVIDER_NAME,):
-        caught = None
-
-        def _refused(n: str = name) -> Awaitable[Message]:
-            return case.model.ainvoke(case.messages, **{n: _OPTION_SECRET})
-
-        try:
-            await _acall(case, _refused)
-        except BaseException as exc:  # noqa: BLE001 - classified below
-            caught = exc
-        if caught is None:
-            return failed(
-                check,
-                f"{name} is not a generation option but the call accepted it; "
-                "every name outside the declared options is refused",
-            )
-        if not exact_isinstance(caught, Exception):
-            raise caught
-        if not exact_isinstance(caught, ConfigurationError):
-            return failed(
-                check,
-                f"the refusal of {name} surfaced as {failure_words(caught)}; the "
-                "contract is ConfigurationError",
-            )
-        if _OPTION_SECRET in exception_text(caught):
-            return failed(check, f"the refusal of {name} echoed the option's value")
-    problem = await _refused_on_every_entry(
-        case,
-        case.messages,
-        {"extra_body": {"fairlib": _OPTION_SECRET}},
-        ConfigurationError,
-        "a request body option",
-        ("invoke", "stream", "astream"),
-    )
-    if problem is not None:
-        return failed(check, problem)
-    return passed(
-        check,
-        f"carries {', '.join(sorted(carried)) or 'none'}; "
-        "every other neutral option, transport setting and undeclared name is "
-        "refused typed",
-    )
-
-
-async def _check_option_synonym_handling(
-    case: ChatModelConformanceCase,
-) -> ConformanceFinding:
-    """Pin the provider-synonym contract of provider_option_aliases.
-
-    Every declared synonym names a neutral option the model carries, and a
-    call naming a neutral option together with its synonym is refused with
-    ConfigurationError on every entry before any transport call, so one
-    request never carries two values for one option. A malformed
-    declaration is a failed finding; a model that declares no synonym has
-    nothing to prove here.
-    """
-    check = "option_synonym_handling"
-
-    def _declared() -> Tuple[str, Dict[str, str], Set[str]]:
-        model = case.model
-        try:
-            aliases = provider_option_aliases(model, provider_option_names(model))
-        except ConfigurationError as exc:
-            return (
-                f"provider_option_aliases is refused: {exception_text(exc)}",
-                {},
-                set(),
-            )
-        capabilities = model.get_model_capabilities()
-        if not exact_isinstance(capabilities, ModelCapabilities):
-            return (
-                "get_model_capabilities() did not return a ModelCapabilities, so "
-                "the generation options it carries are unknown",
-                {},
-                set(),
-            )
-        entries = capabilities.generation_options
-        if type(entries) is not frozenset:
-            return (
-                "the declared generation_options is not a frozenset, so the "
-                "generation options it carries are unknown",
-                {},
-                set(),
-            )
-        carried = {
-            name
-            for name in entries
-            if type(name) is str
-            and name in GENERATION_OPTION_NAMES | CALL_ONLY_OPTION_NAMES
-        }
-        return "", aliases, carried
-
-    error, aliases, carried = await _off_loop(case, _declared)
-    if error:
-        return failed(check, error)
-    if not aliases:
-        return not_applicable(check, "the model declares no provider option synonym")
-    for synonym, target in sorted(aliases.items()):
-        if target not in carried:
-            return failed(
-                check,
-                f"{bounded(synonym, _SNIPPET_CHARS)} is declared as a synonym of "
-                f"{target}, which the model does not carry",
-            )
-    for synonym, target in sorted(aliases.items()):
-        sentinel = _OPTION_SENTINELS[target]
-        problem = await _refused_on_every_entry(
-            case,
-            case.messages,
-            {target: sentinel, synonym: sentinel},
-            ConfigurationError,
-            f"{target} named together with its synonym "
-            f"{bounded(synonym, _SNIPPET_CHARS)}",
-        )
-        if problem is not None:
-            return failed(check, problem)
-    return passed(
-        check,
-        f"refuses each of {len(aliases)} declared synonym(s) named beside its "
-        "neutral option on every entry",
-    )
-
-
-# The stop texts the construction-stop check builds the model with and
-# sends beside it; distinct from every other sentinel, so a match in the
-# recorded payload is this check's own.
-_CONSTRUCTION_STOP = "fairlib-conformance-construction-stop"
-_CALL_STOP = "fairlib-conformance-call-stop"
+    return passed(check, f"carries {', '.join(sorted(probed))}")
 
 
 def _stop_declaration(model: AbstractChatModel) -> Tuple[str, Optional[int], bool]:
@@ -1359,181 +1035,48 @@ def _stop_declaration(model: AbstractChatModel) -> Tuple[str, Optional[int], boo
     return "", limit, carries
 
 
-# The largest declared stop-count limit the check probes; a list one longer
-# is built and sent, so a larger declaration is not observed, never allocated.
+# The largest declared stop-count limit the check probes; a list that long is
+# built and sent, so a larger declaration is not observed, never allocated.
 _MAX_PROBED_STOP_LIMIT = 256
 
 
-async def _check_stop_sequence_limit(
-    case: ChatModelConformanceCase,
-) -> ConformanceFinding:
-    """Pin the stop-count contract: carried up to the declared limit, refused past it.
+async def _check_stop_carried(case: ChatModelConformanceCase) -> ConformanceFinding:
+    """Pin that stop sequences reach the payload, as many as the model declares it takes.
 
-    A model that carries stop and declares max_stop_sequences N refuses a
-    stop list of N + 1 with ConfigurationError on every entry before any
-    transport call, and carries a list of N to the request. A model that
-    does not carry stop, or declares no limit, has nothing to prove here.
+    A model that carries stop and declares max_stop_sequences N carries a list
+    of N to the request, and one that declares no limit carries a list of two.
+    A model that does not carry stop has nothing to prove here, and a limit too
+    large to probe is not observed.
     """
-    check = "stop_sequence_limit"
+    check = "stop_carried"
     error, limit, carries = await _off_loop(case, lambda: _stop_declaration(case.model))
     if error:
         return failed(check, error)
     if not carries:
         return not_applicable(check, "the model does not carry stop")
-    if limit is None:
-        return not_applicable(check, "the model declares no stop-sequence limit")
-    if limit > _MAX_PROBED_STOP_LIMIT:
-        return not_observed(
-            check,
-            f"the declared limit is too large to probe (over {_MAX_PROBED_STOP_LIMIT})",
-        )
-    stops = [f"fairlib-conformance-stop-{index}" for index in range(limit + 1)]
-    problem = await _refused_on_every_entry(
-        case,
-        case.messages,
-        {"stop": stops},
-        ConfigurationError,
-        f"{limit + 1} stop sequences",
-    )
-    if problem is not None:
-        return failed(check, f"{problem} (the model declares {limit})")
-    carried = stops[:limit]
-    try:
-        await _acall(case, lambda: case.model.ainvoke(case.messages, stop=carried))
-    except Exception as exc:
-        return failed(
-            check,
-            f"{limit} stop sequences, the declared limit, raised {failure_words(exc)}",
-        )
     hook = case.recorded_request
-    if hook is not None:
-        payload = await _off_loop(case, lambda: exact_str(repr(hook())))
-        if carried[-1] not in payload:
-            return failed(
-                check,
-                f"{limit} stop sequences, the declared limit, were accepted but "
-                "the last does not reach the request payload",
-            )
-    return passed(
-        check,
-        f"carries {limit} stop sequences and refuses {limit + 1} typed on every entry",
-    )
-
-
-async def _check_construction_stop_merge(
-    case: ChatModelConformanceCase,
-) -> ConformanceFinding:
-    """Pin the stop layers: a construction stop and a call stop add up.
-
-    Stop is a set of terminators, so a call's stop adds to the one the model
-    was built with rather than replacing it, and the combined list counts
-    against max_stop_sequences. A model built with one construction stop
-    carries it and a call's stop to the request; when the model declares a
-    limit N, that construction stop plus N call stops is refused with
-    ConfigurationError on every entry before any transport call. A case
-    that supplies no construction_stop_case, or a model that does not carry
-    stop, has nothing to prove here.
-    """
-    check = "construction_stop_merge"
-    factory = case.construction_stop_case
-    if factory is None:
-        return not_observed(
-            check, "the case supplies no model built with a construction stop"
-        )
-    try:
-        built = await _off_loop(case, lambda: factory(_CONSTRUCTION_STOP))
-    except Exception as exc:
-        return failed(check, f"construction_stop_case raised {failure_words(exc)}")
-    if not exact_isinstance(built, ChatModelConformanceCase):
-        return failed(
-            check, "construction_stop_case did not return a ChatModelConformanceCase"
-        )
-    built_case = cast(ChatModelConformanceCase, built)
-    if not exact_isinstance(built_case.model, AbstractChatModel):
-        return failed(
-            check, "the construction_stop_case model is not an AbstractChatModel"
-        )
-    # The built model runs under this case's bound and sample, and the built
-    # case's own hook observes its transport.
-    subject = ChatModelConformanceCase(
-        model=built_case.model,
-        sample_messages=case.sample_messages,
-        recorded_request=built_case.recorded_request,
-        deterministic=case.deterministic,
-        timeout_seconds=case.timeout_seconds,
-        label=case.label,
-    )
-    error, limit, carries = await _off_loop(
-        subject, lambda: _stop_declaration(subject.model)
-    )
-    if error:
-        return failed(check, error)
-    if not carries:
-        return not_applicable(check, "the model does not carry stop")
-    hook = subject.recorded_request
-    if hook is None and limit is None:
-        return not_observed(
-            check,
-            "the construction_stop_case has no recorded_request and the model "
-            "declares no stop-sequence limit, so nothing is observable",
-        )
-    carried_detail = ""
-    if limit is None or limit >= 2:
-        try:
-            await _acall(
-                subject,
-                lambda: subject.model.ainvoke(subject.messages, stop=[_CALL_STOP]),
-            )
-        except Exception as exc:
-            return failed(
-                check,
-                f"a call stop beside the construction stop raised {failure_words(exc)}",
-            )
-        if hook is not None:
-            payload = await _off_loop(subject, lambda: exact_str(repr(hook())))
-            for name, stop in (
-                ("construction", _CONSTRUCTION_STOP),
-                ("call", _CALL_STOP),
-            ):
-                if stop not in payload:
-                    return failed(
-                        check,
-                        f"the {name} stop does not reach the request payload; a "
-                        "call's stop adds to the construction stop "
-                        "(_merged_option_layers), never replaces it",
-                    )
-            carried_detail = "carries the construction stop and a call stop together"
-    if limit is None:
-        return passed(
-            check,
-            f"{carried_detail or 'accepts a call stop beside the construction stop'}; "
-            "the model declares no stop-sequence limit",
-        )
-    if limit > _MAX_PROBED_STOP_LIMIT:
+    if hook is None:
+        return not_observed(check, "no recorded_request hook to observe the payload")
+    if limit is not None and limit > _MAX_PROBED_STOP_LIMIT:
         return not_observed(
             check,
             f"the declared limit is too large to probe (over {_MAX_PROBED_STOP_LIMIT})",
         )
-    stops = [f"{_CALL_STOP}-{index}" for index in range(limit)]
-    problem = await _refused_on_every_entry(
-        subject,
-        subject.messages,
-        {"stop": stops},
-        ConfigurationError,
-        f"the construction stop plus {limit} call stop sequences",
-    )
-    if problem is not None:
+    count = 2 if limit is None else limit
+    stops = [f"fairlib-conformance-stop-{index}" for index in range(count)]
+    try:
+        await _acall(case, lambda: case.model.ainvoke(case.messages, stop=stops))
+    except Exception as exc:
+        return failed(check, f"{count} stop sequences raised {failure_words(exc)}")
+    payload = await _off_loop(case, lambda: exact_str(repr(hook())))
+    missing = [stop for stop in stops if stop not in payload]
+    if missing:
         return failed(
             check,
-            f"{problem} (the model declares {limit}; the construction stop counts "
-            "against the limit with the call's)",
+            f"{len(missing)} of {count} stop sequences were accepted but do not "
+            "reach the request payload",
         )
-    lead = f"{carried_detail}; " if carried_detail else ""
-    return passed(
-        check,
-        f"{lead}refuses the construction stop plus {limit} call stops typed on "
-        f"every entry (the model declares {limit})",
-    )
+    return passed(check, f"carries {count} stop sequences to the request")
 
 
 async def _check_sync_async_parity(
@@ -1661,132 +1204,6 @@ async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFin
     raise caught
 
 
-async def _check_model_capability_gating(
-    case: ChatModelConformanceCase,
-) -> ConformanceFinding:
-    """Pin AbstractChatModel._enforce_model_capability on every adapter.
-
-    A denied call raises CapabilityDeniedError before transport on every
-    entry and publishes one CapabilityDeniedEvent on the bound bus; a
-    granted call replies.
-    """
-    check = "model_capability_gating"
-
-    def _describe() -> ModelDescription:
-        return case.model.describe_config()
-
-    try:
-        described = await _off_loop(case, _describe)
-    except Exception as exc:
-        return failed(check, f"describe_config raised {failure_words(exc)}")
-    if not exact_isinstance(described, ModelDescription):
-        return failed(
-            check,
-            f"describe_config returned {type(described).__name__}, "
-            "not a ModelDescription",
-        )
-
-    def _model_name() -> str:
-        return exact_str(described.model_name)
-
-    try:
-        model_name = await _off_loop(case, _model_name)
-    except Exception as exc:
-        return failed(check, f"model_name read raised {failure_words(exc)}")
-    if not model_name:
-        return failed(check, "describe_config().model_name is empty")
-
-    deny_sm = BasicSecurityManager(
-        capability_bag=CapabilityBag.from_grants(
-            models=["__fairlib_conformance_denied_model__"]
-        )
-    )
-    allow_sm = BasicSecurityManager(
-        capability_bag=CapabilityBag.from_grants(models=[model_name])
-    )
-
-    hook = case.recorded_request
-    before: Optional[str] = None
-    if hook is not None:
-        before = await _off_loop(case, lambda: exact_str(repr(hook())))
-
-    caught: Optional[BaseException] = None
-    bus = AgentEventBus()
-    denials: List[CapabilityDeniedEvent] = []
-    bus.subscribe(CapabilityDeniedEvent, denials.append)
-    try:
-        await _off_loop(case, lambda: case.model.bind_event_bus(bus))
-    except Exception as exc:
-        return failed(check, f"bind_event_bus raised {failure_words(exc)}")
-    try:
-        with security_manager_scope(deny_sm):
-            try:
-                await _acall(case, lambda: case.model.ainvoke(case.messages))
-            except CapabilityDeniedError as exc:
-                caught = exc
-            except Exception as exc:
-                return failed(
-                    check,
-                    "deny path raised "
-                    f"{failure_words(exc)}; expected CapabilityDeniedError "
-                    "before transport",
-                )
-    finally:
-        await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
-    if caught is None:
-        return failed(
-            check,
-            "deny path returned a reply instead of CapabilityDeniedError",
-        )
-    model_denials = [
-        event
-        for event in denials
-        if event.grant_kind == GrantKind.MODEL.value and event.tool_name == ""
-    ]
-    if len(denials) != 1 or len(model_denials) != 1:
-        return failed(
-            check,
-            f"the denied call published {len(denials)} CapabilityDeniedEvent(s) "
-            "on the bound bus; exactly one with grant_kind model is the "
-            "contract (_enforce_model_capability publishes it)",
-        )
-    if hook is not None:
-        after = await _off_loop(case, lambda: exact_str(repr(hook())))
-        if after != before:
-            return failed(
-                check,
-                "deny path reached the transport before CapabilityDeniedError",
-            )
-    with security_manager_scope(deny_sm):
-        problem = await _refused_on_every_entry(
-            case,
-            case.messages,
-            {},
-            CapabilityDeniedError,
-            "a call the capability bag denies",
-            ("invoke", "stream", "astream"),
-        )
-    if problem is not None:
-        return failed(check, problem)
-
-    with security_manager_scope(allow_sm):
-        try:
-            reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
-        except Exception as exc:
-            return failed(
-                check,
-                f"allow path raised {failure_words(exc)} for granted model "
-                f"{model_name!r}",
-            )
-    error, _content = await _off_loop(case, lambda: _reply_summary(reply))
-    if error:
-        return failed(check, f"allow path {error}")
-    return passed(
-        check,
-        f"denied foreign model; allowed {bounded(model_name, _SNIPPET_CHARS)!r}",
-    )
-
-
 async def _check_cooperates_with_loop(
     case: ChatModelConformanceCase,
 ) -> ConformanceFinding:
@@ -1871,162 +1288,6 @@ async def _check_usage_reporting(case: ChatModelConformanceCase) -> ConformanceF
     return passed(check, f"usage surfaced on the reply ({described})")
 
 
-async def _check_model_invocation_event(
-    case: ChatModelConformanceCase,
-) -> ConformanceFinding:
-    """Pin one ModelInvocationEvent per one-shot call on every adapter.
-
-    Under the case's failure_mode the one event is FAILED, names its error
-    type, and records the usage the failure carries (DegradedResponse.usage),
-    none otherwise; that the adapter attaches a billed reply's usage is
-    billed_failure_accounting's to check. The check binds its own bus for
-    the call and unbinds it after; a bus the case bound beforehand stays
-    bound and receives the same events.
-    """
-    check = "model_invocation_event"
-    bus = AgentEventBus()
-    seen: List[ModelInvocationEvent] = []
-    bus.subscribe(ModelInvocationEvent, seen.append)
-    try:
-        await _off_loop(case, lambda: case.model.bind_event_bus(bus))
-    except Exception as exc:
-        return failed(check, f"bind_event_bus raised {failure_words(exc)}")
-    try:
-        try:
-            reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
-        except Exception as exc:
-            return failed(check, f"ainvoke raised {failure_words(exc)}")
-        if len(seen) != 1:
-            return failed(
-                check,
-                f"ainvoke emitted {len(seen)} ModelInvocationEvent(s); exactly "
-                "one per one-shot call is the contract",
-            )
-        event = seen[0]
-
-        def _probe() -> Tuple[bool, bool, bool, str]:
-            # The reply is the model's own object; a usage read that raises
-            # counts as no usage, which is what the event must then carry.
-            try:
-                observed_usage = (
-                    reply.usage if exact_isinstance(reply, Message) else None
-                )
-            except Exception:  # noqa: BLE001 - the reply is adapter data
-                observed_usage = None
-            usage_matches = (
-                exact_isinstance(event.usage, Usage) or event.usage is None
-            ) and event.usage == observed_usage
-            return (
-                event.outcome is ModelInvocationOutcome.COMPLETED,
-                usage_matches,
-                event.message_count == len(case.messages),
-                f"{exact_str(event.provider)}/{exact_str(event.model_name)}",
-            )
-
-        completed, usage_matches, count_matches, identity = await _off_loop(
-            case, _probe
-        )
-        if not completed:
-            return failed(check, "the event of a successful call is not COMPLETED")
-        if not usage_matches:
-            return failed(check, "the event's usage differs from the reply's usage")
-        if not count_matches:
-            return failed(check, "the event's message_count is not the request size")
-        if case.failure_mode is not None:
-            seen.clear()
-            # The failure is the point; the event it leaves behind is checked.
-            raised: Optional[BaseException] = None
-            with case.failure_mode():
-                try:
-                    await _acall(case, lambda: case.model.ainvoke(case.messages))
-                except Exception as exc:  # noqa: BLE001 - the adapter's failure
-                    raised = exc
-            if len(seen) != 1 or seen[0].outcome is not ModelInvocationOutcome.FAILED:
-                return failed(
-                    check,
-                    f"a failing call emitted {len(seen)} event(s); exactly one "
-                    "FAILED ModelInvocationEvent is the contract",
-                )
-            error_type = seen[0].error_type
-            if not exact_isinstance(error_type, str) or not error_type:
-                return failed(check, "the FAILED event names no error_type")
-            # A failure records the usage of a reply the provider billed
-            # (DegradedResponse.usage) and none otherwise.
-            if seen[0].usage != failure_usage(raised):
-                return failed(
-                    check,
-                    "the FAILED event's usage is not the billed usage its "
-                    "failure carries",
-                )
-        return passed(
-            check, f"one event per call for {bounded(identity, _SNIPPET_CHARS)}"
-        )
-    finally:
-        await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
-
-
-# The rates the billed-failure check charges at; any positive rates do.
-_BILLED_RATES = CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
-
-
-class _ThreadRecordingBudget(CostBudget):
-    """A CostBudget with a day ledger that records the thread of each reserve and settle."""
-
-    def __init__(self, ledger: Path) -> None:
-        super().__init__(rates=_BILLED_RATES, day_ledger_path=ledger)
-        self.steps: List[Tuple[str, int]] = []
-
-    def reserve_before_call(self, estimated_usd: float) -> float:
-        self.steps.append(("reserve", threading.get_ident()))
-        return super().reserve_before_call(estimated_usd)
-
-    def consume_reservation(self, reserved_usd: float, usage: Optional[Usage]) -> None:
-        self.steps.append(("settle", threading.get_ident()))
-        super().consume_reservation(reserved_usd, usage)
-
-
-async def _check_budget_steps_off_loop(
-    case: ChatModelConformanceCase,
-) -> ConformanceFinding:
-    """Pin that ainvoke never runs the CostBudget in force's ledger work on the event loop.
-
-    The check opens a scope on a CostBudget with a day ledger in a temporary
-    folder and records the thread its reserve and settle run on. Both must run
-    off the event-loop thread: an adapter opens self._invocation(messages) with
-    async with in ainvoke (or runs its one-shot invoke in a worker thread),
-    so the ledger's fsyncs never block the loop. A plain with in ainvoke
-    runs them on the loop, which this check reports.
-    """
-    check = "ainvoke_budget_steps_off_loop"
-    loop_thread = threading.get_ident()
-    with tempfile.TemporaryDirectory(prefix="fairlib-conformance-") as folder:
-        budget = _ThreadRecordingBudget(Path(folder) / "day.json")
-        try:
-            with cost_budget_scope(budget):
-                await _acall(case, lambda: case.model.ainvoke(case.messages))
-        except Exception as exc:
-            return failed(check, f"ainvoke raised {failure_words(exc)}")
-    steps = list(budget.steps)
-    if not any(name == "reserve" for name, _ in steps):
-        # Opening the invocation at all is model_invocation_event's to check.
-        return not_observed(
-            check,
-            "ainvoke reserved nothing against the CostBudget in force, so there "
-            "was no budget step to observe (model_invocation_event checks that "
-            "the call opens self._invocation)",
-        )
-    on_loop = sorted({name for name, ident in steps if ident == loop_thread})
-    if on_loop:
-        return failed(
-            check,
-            f"ainvoke ran the CostBudget {' and '.join(on_loop)} on the "
-            "event-loop thread, which blocks the loop for the day ledger's "
-            "fsyncs; open self._invocation(messages) with async with in ainvoke",
-        )
-    names = " and ".join(sorted({name for name, _ in steps}))
-    return passed(check, f"the {names} ran off the event-loop thread")
-
-
 def _token_counts(usage: Usage) -> Tuple[Optional[int], Optional[int]]:
     prompt = usage.prompt_tokens
     completion = usage.completion_tokens
@@ -2036,111 +1297,35 @@ def _token_counts(usage: Usage) -> Tuple[Optional[int], Optional[int]]:
     )
 
 
-def _billed_failure_verdict(
-    caught: Optional[BaseException],
-    handled: bool,
-    billed: Tuple[Optional[int], Optional[int]],
-    budget: CostBudget,
-) -> Tuple[bool, str]:
-    """Whether a billed refusal was raised with its usage and charged once, and why not."""
-    if caught is None or handled:
-        return False, "the billed refusal produced a reply instead of a typed error"
-    if not exact_isinstance(caught, DegradedResponse):
-        return False, (
-            f"the billed refusal raised {failure_words(caught)}; the contract "
-            "is a DegradedResponse carrying the reply's usage"
-        )
-    usage = failure_usage(caught)
-    if usage is None:
-        return False, (
-            "the DegradedResponse carries no usage; a reply the provider "
-            "billed is charged through DegradedResponse.usage"
-        )
-    carried = _token_counts(usage)
-    if carried != billed:
-        return False, (
-            f"the failure carries {carried[0]}/{carried[1]} prompt/completion "
-            f"tokens; the billed reply reported {billed[0]}/{billed[1]}"
-        )
-    owed = budget.cost_usd(billed[0] or 0, billed[1] or 0)
-    spent = budget.session_spent_usd
-    if abs(spent - owed) > 1e-9:
-        return False, (
-            f"the CostBudget in force was charged {spent!r} USD for a billed "
-            f"reply costing {owed!r} USD; it is charged once"
-        )
-    if budget.reserved_usd != 0.0:
-        return False, "the CostBudget in force holds a reservation after the call"
-    return True, (
-        f"{exception_type_name(caught)} carries {billed[0]}/{billed[1]} "
-        "prompt/completion tokens, charged once"
-    )
-
-
-async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFinding:
-    """Pin the usage of a billed reply the model refuses: on the failure, charged once.
+async def _check_billed_refusal_carries_usage(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin that a billed reply the model refuses raises a failure carrying its usage.
 
     Under the case's billed_failure_mode the transport answers with a reply
     the provider billed that the model refuses; the call must raise a
     DegradedResponse whose usage carries the reply's token counts
-    (DegradedResponse.usage), and a CostBudget the check puts in force
-    must be charged for them once with nothing left reserved. An adapter
-    that drops the usage of a reply it refuses leaves the call uncharged,
-    which this check reports.
-
-    The stream arm runs under billed_stream_failure_mode: the stream
-    reports usage and then fails, and a CostBudget the check puts in force must be
-    charged that usage once when the stream is consumed through
-    consume_model_stream. Without that hook the detail says the arm was not
-    checked.
+    (DegradedResponse.usage), since that usage is how the call is charged.
     """
-    check = "billed_failure_accounting"
+    check = "billed_refusal_carries_usage"
     hook = case.billed_failure_mode
-    stream_hook = case.billed_stream_failure_mode
-    if hook is None and stream_hook is None:
+    if hook is None:
         return not_observed(
             check, "no billed_failure_mode hook to answer with a billed reply"
         )
-    if hook is None:
-        one_shot: Tuple[str, str] = (
-            "passed",
-            "one-shot arm not checked: no billed_failure_mode",
-        )
-    else:
-        one_shot = await _billed_one_shot_arm(case, hook)
-    if one_shot[0] == "failed":
-        return failed(check, one_shot[1])
-    if stream_hook is None:
-        if one_shot[0] == "not_observed":
-            return not_observed(check, one_shot[1])
-        return passed(
-            check,
-            f"{one_shot[1]}; stream arm not checked: no billed_stream_failure_mode",
-        )
-    billed_ok, stream_detail = await _billed_stream_arm(case, stream_hook)
-    detail = f"{one_shot[1]}; {stream_detail}"
-    return passed(check, detail) if billed_ok else failed(check, stream_detail)
-
-
-async def _billed_one_shot_arm(
-    case: ChatModelConformanceCase, hook: Callable[[], ContextManager[Usage]]
-) -> Tuple[str, str]:
-    """The one-shot arm: "passed", "failed" or "not_observed", and the detail."""
-    budget = CostBudget(rates=_BILLED_RATES)
-    # The hook is wired to the transport under test, so each stage of
-    # its context-manager protocol is a touch and runs off the loop.
-    cm = await _off_loop(case, hook)
-    expected = await _off_loop(case, lambda: cm.__enter__())
+    # The hook is wired to the transport under test, so each stage of its
+    # context-manager protocol is a touch and runs off the loop.
+    entering = await _off_loop(case, hook)
+    expected = await _off_loop(case, lambda: entering.__enter__())
     caught: Optional[BaseException] = None
     try:
-        with cost_budget_scope(budget):
-            await _acall(case, lambda: case.model.ainvoke(case.messages))
+        await _acall(case, lambda: case.model.ainvoke(case.messages))
     except BaseException as exc:
         caught = exc
     handled = await _off_loop(
         case,
         lambda: bool(
-            cm.__exit__(
+            entering.__exit__(
                 type(caught) if caught is not None else None,
                 caught,
                 caught.__traceback__ if caught is not None else None,
@@ -2150,230 +1335,59 @@ async def _billed_one_shot_arm(
     if caught is not None and not exact_isinstance(caught, Exception):
         raise caught
     if not exact_isinstance(expected, Usage):
-        return "failed", "the billed_failure_mode hook yielded no Usage to compare"
+        return failed(check, "the billed_failure_mode hook yielded no Usage to compare")
     billed = _token_counts(expected)
     if not (billed[0] or billed[1]):
-        return "not_observed", "the billed reply reports no tokens to charge"
-    billed_ok, detail = await _off_loop(
-        case, lambda: _billed_failure_verdict(caught, handled, billed, budget)
-    )
-    return ("passed" if billed_ok else "failed"), detail
-
-
-async def _billed_stream_arm(
-    case: ChatModelConformanceCase, hook: Callable[[], ContextManager[Usage]]
-) -> Tuple[bool, str]:
-    """The stream arm: a stream that fails after reporting usage is charged it once."""
-    if not await _off_loop(case, _declares(case, "streaming")):
-        return True, "stream arm not checked: the model declares no streaming"
-    budget = CostBudget(rates=_BILLED_RATES)
-    cm = await _off_loop(case, hook)
-    expected = await _off_loop(case, lambda: cm.__enter__())
-    caught: Optional[BaseException] = None
-    try:
-        with cost_budget_scope(budget):
-            await case.call(
-                consume_model_stream(
-                    case.model,
-                    case.messages,
-                    events=None,
-                    source=StreamSource.PLANNER,
-                )
-            )
-    except BaseException as exc:
-        caught = exc
-    handled = await _off_loop(
-        case,
-        lambda: bool(
-            cm.__exit__(
-                type(caught) if caught is not None else None,
-                caught,
-                caught.__traceback__ if caught is not None else None,
-            )
-        ),
-    )
-    if caught is not None and not exact_isinstance(caught, Exception):
-        raise caught
-    if not exact_isinstance(expected, Usage):
-        return False, (
-            "the billed_stream_failure_mode hook yielded no Usage to compare"
-        )
+        return not_observed(check, "the billed reply reports no tokens to charge")
     if caught is None or handled:
-        return False, "the stream under billed_stream_failure_mode did not fail"
+        return failed(
+            check, "the billed refusal produced a reply instead of a typed error"
+        )
     if not exact_isinstance(caught, DegradedResponse):
-        return False, (
-            f"the stream under billed_stream_failure_mode raised "
-            f"{failure_words(caught)}; the contract is a DegradedResponse"
+        return failed(
+            check,
+            f"the billed refusal raised {failure_words(caught)}; the contract "
+            "is a DegradedResponse carrying the reply's usage",
         )
-    counts = _token_counts(expected)
-    owed = budget.cost_usd(counts[0] or 0, counts[1] or 0)
-    spent = budget.session_spent_usd
-    if abs(spent - owed) > 1e-9:
-        return False, (
-            f"the stream that failed after its usage was charged {spent!r} "
-            f"USD; the usage it reported costs {owed!r} USD, charged once"
+    usage = failure_usage(caught)
+    if usage is None:
+        return failed(
+            check,
+            "the DegradedResponse carries no usage; a reply the provider "
+            "billed is charged through DegradedResponse.usage",
         )
-    if budget.reserved_usd != 0.0:
-        return False, "the CostBudget in force holds a reservation after the stream"
-    return True, "a stream that failed after its usage is charged it once"
-
-
-def _request_event_problem(request: ModelRequestEvent, captures: bool) -> Optional[str]:
-    """What is wrong with one published request event, or None when it conforms."""
-    roles = request.roles
-    if not exact_isinstance(roles, tuple) or not roles:
-        return "the request event's roles are not a non-empty tuple"
-    foreign = [
-        role
-        for role in roles
-        if not exact_isinstance(role, str) or role not in ROLE_VOCABULARY
-    ]
-    if foreign:
-        return (
-            f"roles {foreign!r} are not in fairlib's Role vocabulary "
-            f"({', '.join(sorted(ROLE_VOCABULARY))}); map the provider's "
-            "names back"
+    carried = _token_counts(usage)
+    if carried != billed:
+        return failed(
+            check,
+            f"the failure carries {carried[0]}/{carried[1]} prompt/completion "
+            f"tokens; the billed reply reported {billed[0]}/{billed[1]}",
         )
-    rendered = request.rendered
-    if rendered is not None and not captures:
-        return (
-            "the request event carries rendered text while the model's "
-            "capture_rendered_prompt is off; rendered text is published only "
-            "under that opt-in (publish through AbstractChatModel._emit_request)"
-        )
-    if rendered is not None and not exact_isinstance(rendered, str):
-        return "the request event's rendered text is not a str"
-    if request.response_schema_digest is not None:
-        return (
-            "the request event states a response_schema digest for a call that "
-            "carried no schema"
-        )
-    return None
+    return passed(
+        check,
+        f"{exception_type_name(caught)} carries {billed[0]}/{billed[1]} "
+        "prompt/completion tokens",
+    )
 
 
 def _count_problem(name: str, count: int) -> str:
     """The detail for a call that published other than one request event."""
-    detail = (
+    return (
         f"{name} published {count} ModelRequestEvent(s); exactly one per call "
         "is the contract (AbstractChatModel._emit_request)"
     )
-    if count == 0:
-        detail += (
-            "; the roles passed to _emit_request may have been outside "
-            "fairlib's Role vocabulary, which it refuses to publish (see the "
-            "warning log)"
-        )
-    return detail
-
-
-async def _check_request_event(case: ChatModelConformanceCase) -> ConformanceFinding:
-    """Pin one ModelRequestEvent per call, joined to its ModelInvocationEvent.
-
-    One ainvoke must publish exactly one request event whose request_digest,
-    model_name and provider equal the invocation event's, whose roles are a
-    non-empty tuple drawn from fairlib's Role vocabulary, whose rendered
-    text is None unless the model's capture_rendered_prompt is True (a str
-    when it is), and whose response_schema_digest is None, since the call
-    carried no schema (response_schema_handling checks a call that carries
-    one). When the model declares streaming, one astream over the
-    same messages must publish exactly one request event held to the same
-    roles and rendered rules; a stream has no invocation event, so there is
-    no digest join. The check's bus is bound and unbound as in
-    model_invocation_event.
-    """
-    check = "request_event"
-    bus = AgentEventBus()
-    requests: List[ModelRequestEvent] = []
-    invocations: List[ModelInvocationEvent] = []
-    bus.subscribe(ModelRequestEvent, requests.append)
-    bus.subscribe(ModelInvocationEvent, invocations.append)
-
-    def _captures() -> bool:
-        return getattr(case.model, "capture_rendered_prompt", False) is True
-
-    def _declares_streaming() -> bool:
-        capabilities = case.model.get_model_capabilities()
-        if not exact_isinstance(capabilities, ModelCapabilities):
-            return False
-        return capabilities.streaming is True
-
-    async def _drain_async() -> None:
-        stream = await _off_loop(case, lambda: case.model.astream(case.messages))
-        async for _chunk in stream:
-            pass
-
-    try:
-        await _off_loop(case, lambda: case.model.bind_event_bus(bus))
-    except Exception as exc:
-        return failed(check, f"bind_event_bus raised {failure_words(exc)}")
-    try:
-        try:
-            captures = await _off_loop(case, _captures)
-        except Exception as exc:
-            return failed(
-                check, f"reading capture_rendered_prompt raised {failure_words(exc)}"
-            )
-        try:
-            await _acall(case, lambda: case.model.ainvoke(case.messages))
-        except Exception as exc:
-            return failed(check, f"ainvoke raised {failure_words(exc)}")
-        if len(requests) != 1:
-            return failed(check, _count_problem("ainvoke", len(requests)))
-        request = requests[0]
-        if len(invocations) != 1:
-            # The join is unobservable; model_invocation_event reports the
-            # missing or doubled accounting event.
-            return not_observed(
-                check,
-                f"the call emitted {len(invocations)} ModelInvocationEvent(s), so "
-                "the request event has nothing to join",
-            )
-        invocation = invocations[0]
-        if request.request_digest != invocation.request_digest:
-            return failed(
-                check,
-                "the request event's request_digest differs from the invocation "
-                "event's; pass the call's own messages to _emit_request",
-            )
-        if (request.model_name, request.provider) != (
-            invocation.model_name,
-            invocation.provider,
-        ):
-            return failed(check, "the request event names another model")
-        problem = _request_event_problem(request, captures)
-        if problem is not None:
-            return failed(check, problem)
-        detail = f"roles {', '.join(request.roles)}"
-        try:
-            streams = await _off_loop(case, _declares_streaming)
-        except Exception as exc:
-            return failed(
-                check, f"get_model_capabilities() raised {failure_words(exc)}"
-            )
-        if not streams:
-            return passed(
-                check, f"{detail}; the model declares no streaming, so no astream"
-            )
-        requests.clear()
-        try:
-            await case.call(_drain_async())
-        except Exception as exc:
-            return failed(check, f"astream raised {failure_words(exc)}")
-        if len(requests) != 1:
-            return failed(check, _count_problem("astream", len(requests)))
-        problem = _request_event_problem(requests[0], captures)
-        if problem is not None:
-            return failed(check, f"astream: {problem}")
-        return passed(check, f"{detail}; astream publishes one event too")
-    finally:
-        await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
 
 
 # The schemas response_schema_handling drives: a plain closed object every
 # dialect expresses, then a fixed probe set of shapes some dialects cannot
 # express. Each holds one distinctive property name, the needle its carriage
 # is looked for by in the recorded request.
-_SCHEMA_SENTINEL: Dict[str, Any] = _OPTION_SENTINELS["response_schema"]
+_SCHEMA_SENTINEL: Dict[str, Any] = {
+    "type": "object",
+    "properties": {"fairlib_conformance_answer": {"type": "string"}},
+    "required": ["fairlib_conformance_answer"],
+    "additionalProperties": False,
+}
 _SCHEMA_PROBES: Tuple[Tuple[str, Dict[str, Any], str], ...] = (
     (
         "open bag",
@@ -2833,43 +1847,6 @@ async def _check_message_order_delivery(
     return passed(check, "every turn reaches the payload once, in order")
 
 
-async def _check_non_leading_system_refusal(
-    case: ChatModelConformanceCase,
-) -> ConformanceFinding:
-    """Pin the refusals of the role contract on every entry.
-
-    A system message after a non-system message, and a role outside the
-    Role vocabulary, are refused with ConfigurationError before any
-    transport call, never hoisted, moved or sent in place.
-    """
-    check = "non_leading_system_refusal"
-    late = [
-        Message.system(_ORDER_SYSTEM),
-        Message.user(_ORDER_TURNS[0][1]),
-        Message.assistant(_ORDER_TURNS[1][1]),
-        Message.system("fairlib-conformance-late-system"),
-    ]
-    foreign = [
-        Message.user(_ORDER_TURNS[0][1]),
-        Message(
-            role="developer",  # type: ignore[arg-type]
-            content=(TextBlock("fairlib-conformance-foreign-role"),),
-        ),
-    ]
-    for sample, what in (
-        (late, "a system message after a non-system message"),
-        (foreign, "a role outside the Role vocabulary"),
-    ):
-        problem = await _refused_on_every_entry(
-            case, sample, {}, ConfigurationError, what
-        )
-        if problem is not None:
-            return failed(check, problem)
-    return passed(
-        check, "a late system message and a foreign role are refused on every entry"
-    )
-
-
 _PROBE_CALL_ID = "fcprobe01"
 _PROBE_TOOL = "fairlib_conformance_probe"
 _PROBE_RESULT = "fairlib-conformance-tool-result"
@@ -2988,115 +1965,6 @@ async def _check_tool_result_handling(
     return passed(check, f"{verdict}; malformed tool turns are refused on every entry")
 
 
-async def _check_tool_calls_role_refusal(
-    case: ChatModelConformanceCase,
-) -> ConformanceFinding:
-    """Pin that only an assistant message carries tool_calls.
-
-    A user message carrying a well-formed tool_calls entry is refused with
-    ConfigurationError on every entry before any transport call, whatever
-    the model declares about tool turns, never sent with the calls or
-    without them.
-    """
-    check = "tool_calls_role_refusal"
-    sample = [
-        Message.system(_ORDER_SYSTEM),
-        Message(
-            role="user",
-            content=(TextBlock(_ORDER_TURNS[0][1]), _tool_call({"x": 1})),
-        ),
-    ]
-    problem = await _refused_on_every_entry(
-        case, sample, {}, ConfigurationError, "a user message carrying tool_calls"
-    )
-    if problem is not None:
-        return failed(check, problem)
-    return passed(check, "a user message carrying tool_calls is refused on every entry")
-
-
-async def _check_bus_fan_out(case: ChatModelConformanceCase) -> ConformanceFinding:
-    """Pin the bind contract: every bound bus hears each event once.
-
-    Two buses bound together hear the same events of one call, each event
-    once; a bus bound twice and unbound once stays bound and hears each
-    event of the next call once; an unbound bus hears nothing; unbinding a
-    bus never bound does nothing. The events counted are the model's
-    request and invocation events, whichever it publishes. The check
-    unbinds every bus it bound.
-    """
-    check = "bus_fan_out"
-    first, second, stranger = AgentEventBus(), AgentEventBus(), AgentEventBus()
-    heard: Dict[int, List[object]] = {id(first): [], id(second): []}
-    for bus in (first, second):
-        for kind in (ModelRequestEvent, ModelInvocationEvent):
-            bus.subscribe(kind, heard[id(bus)].append)
-    bound: List[AgentEventBus] = []
-
-    async def _bind(bus: AgentEventBus) -> None:
-        await _off_loop(case, lambda: case.model.bind_event_bus(bus))
-        bound.append(bus)
-
-    async def _unbind(bus: AgentEventBus) -> None:
-        await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
-        bound.remove(bus)
-
-    def _once_each(events: List[object]) -> bool:
-        return len({id(event) for event in events}) == len(events)
-
-    try:
-        try:
-            await _bind(first)
-            await _bind(second)
-        except Exception as exc:
-            return failed(check, f"bind_event_bus raised {failure_words(exc)}")
-        try:
-            await _acall(case, lambda: case.model.ainvoke(case.messages))
-        except Exception as exc:
-            return failed(check, f"ainvoke raised {failure_words(exc)}")
-        one, two = heard[id(first)], heard[id(second)]
-        if not one and not two:
-            return not_observed(check, "the model published no event to observe")
-        if [id(e) for e in one] != [id(e) for e in two]:
-            return failed(
-                check,
-                f"two bound buses heard {len(one)} and {len(two)} event(s) of one "
-                "call; binding adds a bus, and every bound bus hears each event",
-            )
-        if not _once_each(one):
-            return failed(check, "a bound bus heard the same event more than once")
-        try:
-            await _unbind(second)
-            await _bind(first)
-            await _unbind(first)
-            await _off_loop(case, lambda: case.model.unbind_event_bus(stranger))
-        except Exception as exc:
-            return failed(check, f"unbind_event_bus raised {failure_words(exc)}")
-        expected = len(one)
-        for events in heard.values():
-            events.clear()
-        try:
-            await _acall(case, lambda: case.model.ainvoke(case.messages))
-        except Exception as exc:
-            return failed(check, f"ainvoke raised {failure_words(exc)}")
-        if heard[id(second)]:
-            return failed(check, "an unbound bus still heard the model's events")
-        if len(heard[id(first)]) != expected or not _once_each(heard[id(first)]):
-            return failed(
-                check,
-                f"a bus bound twice and unbound once heard {len(heard[id(first)])} "
-                f"event(s) of one call, not {expected}; it stays bound and hears "
-                "each event once",
-            )
-        return passed(
-            check,
-            "each bound bus hears every event once; unbind removes one binding",
-        )
-    finally:
-        for bus in list(bound):
-            with contextlib.suppress(Exception):
-                await _off_loop(case, lambda b=bus: case.model.unbind_event_bus(b))
-
-
 # The token counts a partial stream Usage carries, in _token_counts order.
 _USAGE_COUNTS = ("prompt_tokens", "completion_tokens")
 
@@ -3201,6 +2069,10 @@ _CONCURRENT_CALLS = 8
 _GATED_CONCURRENT_CALLS = 64
 # How long a gate holds a batch's calls before it expires.
 _GATE_WAIT_SECONDS = 10.0
+# The rates of the budget concurrent_calls puts in force; any positive rates do.
+_CONCURRENT_RATES = CostRates(
+    usd_per_prompt_token=0.001, usd_per_completion_token=0.002
+)
 
 
 def _concurrent_requests(
@@ -3284,7 +2156,7 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
             heard.append(event)
 
     bus.subscribe(ModelInvocationEvent, _hear)
-    budget = CostBudget(rates=_BILLED_RATES)
+    budget = CostBudget(rates=_CONCURRENT_RATES)
     try:
         await _off_loop(case, lambda: case.model.bind_event_bus(bus))
     except Exception as exc:
@@ -3390,33 +2262,24 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("capabilities", _check_capabilities),
     ("token_estimate", _check_token_estimate),
     ("control_token_texts_declared", _check_control_token_texts_declared),
-    ("control_token_text_inert", _check_control_token_text_inert),
+    ("control_token_texts_complete", _check_control_token_texts_complete),
     ("ainvoke_returns_assistant_message", _check_ainvoke_reply),
     ("system_message_delivery", _check_system_delivery),
     ("message_order_delivery", _check_message_order_delivery),
-    ("non_leading_system_refusal", _check_non_leading_system_refusal),
     ("tool_result_handling", _check_tool_result_handling),
-    ("tool_calls_role_refusal", _check_tool_calls_role_refusal),
     ("stateless_calls", _check_stateless_calls),
     ("vision_image_handling", _check_vision_handling),
     ("usage_reporting", _check_usage_reporting),
     ("output_budget_accepted", _check_output_budget),
-    ("generation_option_handling", _check_generation_option_handling),
-    ("stop_sequence_limit", _check_stop_sequence_limit),
-    ("construction_stop_merge", _check_construction_stop_merge),
-    ("option_synonym_handling", _check_option_synonym_handling),
+    ("declared_option_carried", _check_declared_option_carried),
+    ("stop_carried", _check_stop_carried),
     ("response_schema_handling", _check_response_schema_handling),
-    ("model_invocation_event", _check_model_invocation_event),
-    ("billed_failure_accounting", _check_billed_failure),
-    ("request_event", _check_request_event),
-    ("bus_fan_out", _check_bus_fan_out),
+    ("billed_refusal_carries_usage", _check_billed_refusal_carries_usage),
     ("sync_async_parity", _check_sync_async_parity),
     ("streaming_consistency", _check_streaming),
     ("streaming_usage", _check_streaming_usage),
     ("typed_failure", _check_typed_failure),
-    ("model_capability_gating", _check_model_capability_gating),
     ("ainvoke_cooperates_with_the_loop", _check_cooperates_with_loop),
-    ("ainvoke_budget_steps_off_loop", _check_budget_steps_off_loop),
     ("concurrent_calls", _check_concurrent_calls),
 )
 

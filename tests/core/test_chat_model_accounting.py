@@ -1,0 +1,636 @@
+# <NOT_REVIEWED>
+"""What ChatModel publishes and charges for a call, over fake adapters.
+
+An adapter holds no event or budget code, so every event and every charge below
+comes from ChatModel. The refusals themselves are in test_chat_model_gates.py;
+here is what a refusal leaves behind.
+"""
+
+import asyncio
+import contextvars
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, AsyncIterator, Callable, List, Optional, Tuple
+
+import pytest
+
+from fairlib import (
+    AgentEventBus,
+    ChatModel,
+    ConfigurationError,
+    DegradedResponse,
+    Message,
+    ModelCapabilities,
+    ModelEvent,
+    ModelFinished,
+    ModelInvocationEvent,
+    ModelRequest,
+    ModelRequestEvent,
+    PreparedRequest,
+    TextDelta,
+    Usage,
+    UsageDelta,
+)
+from fairlib.conformance.chat_models import ConcurrencyGate
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.errors import CapabilityDeniedError
+from fairlib.core.events import ModelInvocationOutcome, StreamSource
+from fairlib.core.message import DoneReason, MediaBlock, ToolCallBlock
+from fairlib.core.model_invocation import request_digest
+from fairlib.core.security_context import security_manager_scope
+from fairlib.core.streaming import consume_model_stream
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+ENTRIES = ["ainvoke", "astream", "invoke", "stream"]
+HELLO = [Message.system("Be brief."), Message.user("Hello")]
+# A call's bound, so a gate that wedges fails its test rather than the run.
+BOUND_SECONDS = 10
+USAGE = Usage(prompt_tokens=3, completion_tokens=2, done_reason=DoneReason.STOP)
+SO_FAR = Usage(prompt_tokens=3, completion_tokens=1)
+USAGE_USD = 5.0
+RATES = CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0)
+
+
+def _finish() -> ModelFinished:
+    return ModelFinished(Message.assistant("Hello"), USAGE)
+
+
+def _billed() -> DegradedResponse:
+    return DegradedResponse.for_kind(
+        DegradedResponse.Kind.MALFORMED_RESPONSE,
+        "refused",
+        provider="scripted",
+        usage=USAGE,
+    )
+
+
+class _Yields(ScriptedAdapter):
+    """Yields its steps on every call, raises any exception among them, counts the calls."""
+
+    def __init__(self, *steps: Any, **capabilities: Any) -> None:
+        declared = (
+            ModelCapabilities(
+                **{
+                    "streaming": True,
+                    "tool_calling": False,
+                    "vision": False,
+                    "max_context_window": None,
+                    "generation_options": frozenset(),
+                    "tool_results": False,
+                    "max_stop_sequences": None,
+                    "guaranteed_concurrent_calls": None,
+                    **capabilities,
+                }
+            )
+            if capabilities
+            else None
+        )
+        super().__init__([], capabilities=declared)
+        self.steps = steps or (_finish(),)
+        self.generated = 0
+
+    async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        self.generated += 1
+        for step in self.steps:
+            if isinstance(step, BaseException):
+                raise step
+            yield step
+
+
+async def _drain(model: ChatModel, messages: List[Message], **options: Any) -> None:
+    async for _ in model.astream(messages, **options):
+        pass
+
+
+def _call(entry: str, model: ChatModel, messages: List[Message], **options: Any) -> Any:
+    """Run one call to its end through one entry, the async ones under the bound."""
+    if entry == "ainvoke":
+        return asyncio.run(
+            asyncio.wait_for(model.ainvoke(messages, **options), BOUND_SECONDS)
+        )
+    if entry == "astream":
+        return asyncio.run(
+            asyncio.wait_for(_drain(model, messages, **options), BOUND_SECONDS)
+        )
+    if entry == "invoke":
+        return model.invoke(messages, **options)
+    return list(model.stream(messages, **options))
+
+
+def _consume(model: ChatModel, messages: List[Message], **options: Any) -> Any:
+    """Consume a stream the way an agent does, which is what charges it."""
+    return asyncio.run(
+        asyncio.wait_for(
+            consume_model_stream(
+                model,
+                messages,
+                events=None,
+                source=StreamSource.PLANNER,
+                generation_options=options,
+            ),
+            BOUND_SECONDS,
+        )
+    )
+
+
+class _Heard:
+    """A bus bound to a model, with what it heard."""
+
+    def __init__(self, model: ChatModel) -> None:
+        self.bus = AgentEventBus()
+        self.requests: List[ModelRequestEvent] = []
+        self.invocations: List[ModelInvocationEvent] = []
+        self.all: List[Any] = []
+        self.bus.subscribe(ModelRequestEvent, self.requests.append)
+        self.bus.subscribe(ModelInvocationEvent, self.invocations.append)
+        self.bus.subscribe(ModelRequestEvent, self.all.append)
+        self.bus.subscribe(ModelInvocationEvent, self.all.append)
+        model.bind_event_bus(self.bus)
+
+
+class _RecordingBudget(CostBudget):
+    """A budget that notes each step that touches a reservation, and its thread."""
+
+    def __init__(self, ledger: Optional[Path] = None) -> None:
+        super().__init__(rates=RATES, day_ledger_path=ledger)
+        self.steps: List[Tuple[str, int]] = []
+
+    def _note(self, name: str) -> None:
+        self.steps.append((name, threading.get_ident()))
+
+    def reserve_before_call(self, estimated_usd: float) -> float:
+        self._note("reserve")
+        return super().reserve_before_call(estimated_usd)
+
+    def consume_reservation(self, reserved_usd: float, usage: Optional[Usage]) -> None:
+        self._note("settle")
+        super().consume_reservation(reserved_usd, usage)
+
+    def release_reservation(self, estimated_usd: float) -> None:
+        self._note("release")
+        super().release_reservation(estimated_usd)
+
+    def settled_once(self, usd: float) -> bool:
+        return self.session_spent_usd == usd and self.reserved_usd == 0.0
+
+
+class TestOneInvocationEvent:
+    @pytest.mark.parametrize("entry", ["ainvoke", "invoke"])
+    def test_a_reply_publishes_one_with_the_replys_usage(self, entry: str) -> None:
+        model = ChatModel(_Yields())
+        heard = _Heard(model)
+        reply = _call(entry, model, HELLO)
+        (event,) = heard.invocations
+        assert event.outcome is ModelInvocationOutcome.COMPLETED
+        assert event.usage == reply.usage == USAGE
+        assert event.message_count == len(HELLO)
+        assert (event.provider, event.model_name) == ("scripted", "scripted")
+        assert event.error_type is None
+
+    def test_a_reply_with_no_usage_publishes_none(self) -> None:
+        model = ChatModel(_Yields(ModelFinished(Message.assistant("Hello"))))
+        heard = _Heard(model)
+        _call("ainvoke", model, HELLO)
+        (event,) = heard.invocations
+        assert event.outcome is ModelInvocationOutcome.COMPLETED
+        assert event.usage is None
+
+    @pytest.mark.parametrize("entry", ["ainvoke", "invoke"])
+    def test_a_failure_publishes_one_failed_naming_its_type(self, entry: str) -> None:
+        model = ChatModel(_Yields(ConnectionError("down")))
+        heard = _Heard(model)
+        with pytest.raises(DegradedResponse):
+            _call(entry, model, HELLO)
+        (event,) = heard.invocations
+        assert event.outcome is ModelInvocationOutcome.FAILED
+        assert event.error_type == "DegradedResponse"
+        assert event.usage is None
+
+    def test_a_billed_failure_publishes_its_usage(self) -> None:
+        model = ChatModel(_Yields(_billed()))
+        heard = _Heard(model)
+        with pytest.raises(DegradedResponse):
+            _call("ainvoke", model, HELLO)
+        (event,) = heard.invocations
+        assert event.outcome is ModelInvocationOutcome.FAILED
+        assert event.usage == USAGE
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [Message.user("a"), Message.system("late")],
+            [Message.user("a"), Message.tool_result("c1", "out")],
+        ],
+        ids=["a late system message", "a tool turn"],
+    )
+    def test_a_refused_message_publishes_none(
+        self, entry: str, messages: List[Message]
+    ) -> None:
+        adapter = _Yields()
+        model = ChatModel(adapter)
+        heard = _Heard(model)
+        with pytest.raises(ConfigurationError):
+            _call(entry, model, messages)
+        assert heard.invocations == []
+        assert heard.requests == []
+        assert adapter.generated == 0
+
+    def test_a_reply_whose_usage_read_raises_still_publishes_one(self) -> None:
+        class _HostileReply(Message):
+            def __getattribute__(self, name: str) -> Any:
+                if name == "usage":
+                    raise RuntimeError("hostile usage")
+                return super().__getattribute__(name)
+
+        model = ChatModel(_Yields(ModelFinished(_HostileReply.assistant("Hello"))))
+        heard = _Heard(model)
+        with pytest.raises(DegradedResponse):
+            _call("ainvoke", model, HELLO)
+        (event,) = heard.invocations
+        assert event.outcome is ModelInvocationOutcome.FAILED
+
+
+class TestOneRequestEvent:
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_it_states_the_callers_digest_and_the_models_identity(
+        self, entry: str
+    ) -> None:
+        model = ChatModel(_Yields())
+        heard = _Heard(model)
+        _call(entry, model, HELLO)
+        (event,) = heard.requests
+        assert event.request_digest == request_digest(HELLO)
+        assert (event.provider, event.model_name) == ("scripted", "scripted")
+        assert event.rendered is None
+        assert event.response_schema_digest is None
+
+    @pytest.mark.parametrize("entry", ["ainvoke", "invoke"])
+    def test_it_joins_its_invocation_on_a_reply(self, entry: str) -> None:
+        model = ChatModel(_Yields())
+        heard = _Heard(model)
+        _call(entry, model, HELLO)
+        (request,) = heard.requests
+        (invocation,) = heard.invocations
+        assert request.request_digest == invocation.request_digest
+        assert (request.provider, request.model_name) == (
+            invocation.provider,
+            invocation.model_name,
+        )
+
+    @pytest.mark.parametrize("entry", ["ainvoke", "invoke"])
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            (ConnectionError("down"),),
+            (TextDelta("a"), ConnectionError("down")),
+        ],
+        ids=["before its first event", "after its first event"],
+    )
+    def test_it_joins_its_invocation_on_a_failure(
+        self, entry: str, steps: Tuple[Any, ...]
+    ) -> None:
+        model = ChatModel(_Yields(*steps))
+        heard = _Heard(model)
+        with pytest.raises(DegradedResponse):
+            _call(entry, model, HELLO)
+        (request,) = heard.requests
+        (invocation,) = heard.invocations
+        assert invocation.outcome is ModelInvocationOutcome.FAILED
+        assert request.request_digest == invocation.request_digest
+        assert request.request_digest == request_digest(HELLO)
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [
+                Message.system("s"),
+                Message.user("a"),
+                Message.assistant("b"),
+                Message.user("c"),
+            ],
+            [Message.system("s"), Message.system("t"), Message.user("a")],
+            [
+                Message.user("a"),
+                Message(
+                    role="assistant", content=(ToolCallBlock("c1", "t", {"x": 1}),)
+                ),
+                Message.tool_result("c1", "out"),
+                Message.user("b"),
+            ],
+        ],
+        ids=["each turn in place", "a leading run of system", "a paired tool turn"],
+    )
+    def test_its_roles_are_the_requests_in_order(
+        self, entry: str, messages: List[Message]
+    ) -> None:
+        model = ChatModel(_Yields(tool_results=True))
+        heard = _Heard(model)
+        _call(entry, model, messages)
+        (event,) = heard.requests
+        assert event.roles == tuple(message.role for message in messages)
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_roles_outside_the_vocabulary_reach_no_transport_and_no_event(
+        self, entry: str
+    ) -> None:
+        class _ForeignRoles(_Yields):
+            def prepare(
+                self, request: ModelRequest, *, stream: bool
+            ) -> PreparedRequest:
+                return PreparedRequest(request, ("human",))
+
+        adapter = _ForeignRoles()
+        model = ChatModel(adapter)
+        heard = _Heard(model)
+        with pytest.raises(ConfigurationError, match="Role vocabulary"):
+            _call(entry, model, HELLO)
+        assert heard.requests == []
+        assert adapter.generated == 0
+
+    def test_with_capture_on_it_carries_the_rendered_text(self) -> None:
+        model = ChatModel(_Yields(), capture_rendered_prompt=True)
+        heard = _Heard(model)
+        _call("ainvoke", model, HELLO)
+        (event,) = heard.requests
+        assert isinstance(event.rendered, str)
+
+
+class TestEveryBoundBus:
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_each_hears_the_same_events_each_once(self, entry: str) -> None:
+        model = ChatModel(_Yields())
+        first, second = _Heard(model), _Heard(model)
+        _call(entry, model, HELLO)
+        assert first.all
+        assert [id(event) for event in first.all] == [id(e) for e in second.all]
+        assert len({id(event) for event in first.all}) == len(first.all)
+
+    def test_a_bus_bound_twice_hears_each_event_once(self) -> None:
+        model = ChatModel(_Yields())
+        heard = _Heard(model)
+        model.bind_event_bus(heard.bus)
+        _call("ainvoke", model, HELLO)
+        assert len(heard.requests) == 1
+        assert len(heard.invocations) == 1
+
+    def test_a_bus_bound_twice_and_unbound_once_hears_each_event_once(self) -> None:
+        model = ChatModel(_Yields())
+        heard = _Heard(model)
+        model.bind_event_bus(heard.bus)
+        model.unbind_event_bus(heard.bus)
+        _call("ainvoke", model, HELLO)
+        assert len(heard.requests) == 1
+        assert len(heard.invocations) == 1
+
+    def test_a_bus_bound_twice_is_unbound_by_two_unbinds(self) -> None:
+        model = ChatModel(_Yields())
+        heard = _Heard(model)
+        model.bind_event_bus(heard.bus)
+        model.unbind_event_bus(heard.bus)
+        model.unbind_event_bus(heard.bus)
+        _call("ainvoke", model, HELLO)
+        assert heard.all == []
+
+    def test_an_unbound_bus_hears_nothing_and_the_other_still_hears(self) -> None:
+        model = ChatModel(_Yields())
+        kept, left = _Heard(model), _Heard(model)
+        model.unbind_event_bus(left.bus)
+        _call("ainvoke", model, HELLO)
+        assert left.all == []
+        assert len(kept.all) == 2
+
+    def test_a_bus_that_raises_keeps_no_event_from_the_next(self) -> None:
+        class _Raises(AgentEventBus):
+            def emit(self, event: Any) -> None:
+                raise RuntimeError("no delivery today")
+
+        model = ChatModel(_Yields())
+        model.bind_event_bus(_Raises())
+        heard = _Heard(model)
+        _call("ainvoke", model, HELLO)
+        assert len(heard.all) == 2
+
+    def test_unbinding_a_bus_never_bound_does_nothing(self) -> None:
+        model = ChatModel(_Yields())
+        heard = _Heard(model)
+        model.unbind_event_bus(AgentEventBus())
+        _call("ainvoke", model, HELLO)
+        assert len(heard.all) == 2
+
+
+def _denying() -> BasicSecurityManager:
+    return BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(models=["another-model"])
+    )
+
+
+# Each refusal: the messages and the call's options.
+REFUSED = {
+    "a late system message": ([Message.user("a"), Message.system("b")], {}),
+    "a transport setting": (HELLO, {"timeout": 1}),
+    "an option not declared": (HELLO, {"temperature": 0.1}),
+    "a schema not declared": (HELLO, {"response_schema": {"type": "object"}}),
+    "images with no vision": (
+        [Message(role="user", content=(MediaBlock("image/png", b"bytes"),))],
+        {},
+    ),
+}
+
+
+class TestARefusalReservesNothing:
+    @pytest.mark.parametrize("entry", ENTRIES)
+    @pytest.mark.parametrize("name", list(REFUSED))
+    def test_a_gate_refusal(self, entry: str, name: str) -> None:
+        messages, options = REFUSED[name]
+        budget = _RecordingBudget()
+        adapter = _Yields()
+        with cost_budget_scope(budget), pytest.raises(ConfigurationError):
+            _call(entry, ChatModel(adapter), messages, **options)
+        assert budget.steps == []
+        assert budget.settled_once(0.0)
+        assert adapter.generated == 0
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_capability_refusal(self, entry: str) -> None:
+        budget = _RecordingBudget()
+        adapter = _Yields()
+        with cost_budget_scope(budget), security_manager_scope(_denying()):
+            with pytest.raises(CapabilityDeniedError):
+                _call(entry, ChatModel(adapter), HELLO)
+        assert budget.steps == []
+        assert adapter.generated == 0
+
+    @pytest.mark.parametrize("name", list(REFUSED))
+    def test_a_consumed_stream_that_is_refused_releases_what_it_reserved(
+        self, name: str
+    ) -> None:
+        messages, options = REFUSED[name]
+        budget = _RecordingBudget()
+        adapter = _Yields()
+        with cost_budget_scope(budget), pytest.raises(ConfigurationError):
+            _consume(ChatModel(adapter), messages, **options)
+        assert budget.settled_once(0.0)
+        assert adapter.generated == 0
+
+
+class TestABilledRefusalIsChargedOnce:
+    @pytest.mark.parametrize("entry", ["ainvoke", "invoke"])
+    def test_on_a_reply(self, entry: str) -> None:
+        budget = _RecordingBudget()
+        with cost_budget_scope(budget), pytest.raises(DegradedResponse) as caught:
+            _call(entry, ChatModel(_Yields(_billed())), HELLO)
+        assert caught.value.usage == USAGE
+        assert budget.settled_once(USAGE_USD)
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            (_billed(),),
+            (TextDelta("a"), _billed()),
+            (UsageDelta(SO_FAR), _billed()),
+        ],
+        ids=[
+            "before its first chunk",
+            "after a chunk",
+            "over a running total, never added to it",
+        ],
+    )
+    def test_on_a_stream(self, steps: Tuple[Any, ...]) -> None:
+        budget = _RecordingBudget()
+        with cost_budget_scope(budget), pytest.raises(DegradedResponse):
+            _consume(ChatModel(_Yields(*steps)), HELLO)
+        assert budget.settled_once(USAGE_USD)
+
+
+def _on_the_loop(
+    work: Callable[[], Any], budget: _RecordingBudget
+) -> Tuple[int, Optional[BaseException]]:
+    """Run an async call under budget; the loop's thread, and what the call raised."""
+    caught: List[BaseException] = []
+
+    async def main() -> int:
+        with cost_budget_scope(budget):
+            try:
+                await asyncio.wait_for(work(), BOUND_SECONDS)
+            except DegradedResponse as exc:
+                caught.append(exc)
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(main())
+    return loop_thread, caught[0] if caught else None
+
+
+class TestLedgerWorkIsOffTheLoop:
+    @pytest.mark.parametrize(
+        "steps, expected",
+        [
+            ((_finish(),), {"reserve", "settle"}),
+            ((ConnectionError("down"),), {"reserve", "release"}),
+            ((_billed(),), {"reserve", "settle"}),
+        ],
+        ids=["a reply", "a failure", "a billed refusal"],
+    )
+    def test_on_ainvoke(
+        self, tmp_path: Path, steps: Tuple[Any, ...], expected: set
+    ) -> None:
+        budget = _RecordingBudget(tmp_path / "day.json")
+        model = ChatModel(_Yields(*steps))
+        loop_thread, _ = _on_the_loop(lambda: model.ainvoke(HELLO), budget)
+        assert {name for name, _ in budget.steps} >= expected
+        assert loop_thread not in {thread for _, thread in budget.steps}
+
+    @pytest.mark.parametrize(
+        "steps, expected",
+        [
+            ((_finish(),), {"reserve", "settle"}),
+            ((ConnectionError("down"),), {"reserve", "release"}),
+            ((UsageDelta(SO_FAR), ConnectionError("down")), {"reserve", "settle"}),
+        ],
+        ids=["a reply", "a failure", "a failure after a running total"],
+    )
+    def test_on_a_consumed_stream(
+        self, tmp_path: Path, steps: Tuple[Any, ...], expected: set
+    ) -> None:
+        budget = _RecordingBudget(tmp_path / "day.json")
+        model = ChatModel(_Yields(*steps))
+
+        def work() -> Any:
+            return consume_model_stream(
+                model, HELLO, events=None, source=StreamSource.PLANNER
+            )
+
+        loop_thread, _ = _on_the_loop(work, budget)
+        assert {name for name, _ in budget.steps} >= expected
+        assert loop_thread not in {thread for _, thread in budget.steps}
+
+
+class _Held(ScriptedAdapter):
+    """Holds every reply in a gate, then answers with the request's last turn."""
+
+    def __init__(self, gate: ConcurrencyGate) -> None:
+        super().__init__([])
+        self.gate = gate
+
+    async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        assert isinstance(payload, ModelRequest)
+        async with self.gate.ahold():
+            yield ModelFinished(Message.assistant(payload.messages[-1].text), USAGE)
+
+
+class TestConcurrentCalls:
+    COUNT = 16
+
+    def _requests(self) -> List[List[Message]]:
+        return [[Message.user(f"call {index}")] for index in range(self.COUNT)]
+
+    def _check(
+        self,
+        replies: List[Message],
+        requests: List[List[Message]],
+        heard: _Heard,
+        budget: _RecordingBudget,
+        gate: ConcurrencyGate,
+    ) -> None:
+        assert [reply.text for reply in replies] == [r[0].text for r in requests]
+        digests = sorted(request_digest(request) for request in requests)
+        assert sorted(e.request_digest for e in heard.invocations) == digests
+        assert sorted(e.request_digest for e in heard.requests) == digests
+        assert budget.settled_once(self.COUNT * USAGE_USD)
+        assert gate.opened
+
+    def test_on_ainvoke_each_has_its_event_and_its_charge(self) -> None:
+        gate = ConcurrencyGate(self.COUNT, wait_seconds=BOUND_SECONDS)
+        model = ChatModel(_Held(gate))
+        heard = _Heard(model)
+        budget = _RecordingBudget()
+        requests = self._requests()
+
+        async def main() -> List[Message]:
+            calls = [model.ainvoke(request) for request in requests]
+            return list(await asyncio.gather(*calls))
+
+        with cost_budget_scope(budget):
+            replies = asyncio.run(asyncio.wait_for(main(), BOUND_SECONDS * 2))
+        self._check(replies, requests, heard, budget, gate)
+
+    def test_on_invoke_from_threads_each_has_its_event_and_its_charge(self) -> None:
+        gate = ConcurrencyGate(self.COUNT, wait_seconds=BOUND_SECONDS)
+        model = ChatModel(_Held(gate))
+        heard = _Heard(model)
+        budget = _RecordingBudget()
+        requests = self._requests()
+        with cost_budget_scope(budget):
+            with ThreadPoolExecutor(max_workers=self.COUNT) as pool:
+                futures = [
+                    pool.submit(contextvars.copy_context().run, model.invoke, request)
+                    for request in requests
+                ]
+                replies = [
+                    future.result(timeout=BOUND_SECONDS * 2) for future in futures
+                ]
+        self._check(replies, requests, heard, budget, gate)

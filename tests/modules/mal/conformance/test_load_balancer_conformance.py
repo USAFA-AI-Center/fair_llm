@@ -115,23 +115,6 @@ def test_load_balancer_adapter_conforms():
             finally:
                 transport.post = healthy
 
-        def construction_stop_case(stop: str) -> ChatModelConformanceCase:
-            # The default declaration carries no stop, so the adapter built
-            # with a construction stop declares it beside the defaults; it
-            # posts through the same scripted transport the hook reads.
-            built = LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="conformance-model",
-                port=8123,
-                preload_model=False,
-                verbose=False,
-                generation_options={"max_tokens", "temperature", "top_p", "stop"},
-                options={"stop": [stop]},
-            )
-            return ChatModelConformanceCase(
-                model=built, recorded_request=recorded_request
-            )
-
         case = ChatModelConformanceCase(
             model=adapter,
             recorded_request=recorded_request,
@@ -145,7 +128,6 @@ def test_load_balancer_adapter_conforms():
                 ),
             ),
             timeout_seconds=10,
-            construction_stop_case=construction_stop_case,
             concurrency_gate=install_gate,
         )
         # The failure mode's connection error is retried once; the back-off
@@ -155,14 +137,8 @@ def test_load_balancer_adapter_conforms():
                 asyncio.wait_for(acheck_chat_model_conformance(case), 60)
             )
         assert report.ok, report.render()
-        off_loop = next(
-            f for f in report.findings if f.check == "ainvoke_budget_steps_off_loop"
-        )
-        assert off_loop.status is CheckStatus.PASSED, report.render()
-        merge = next(f for f in report.findings if f.check == "construction_stop_merge")
-        assert merge.status is CheckStatus.PASSED, report.render()
         billed = next(
-            f for f in report.findings if f.check == "billed_failure_accounting"
+            f for f in report.findings if f.check == "billed_refusal_carries_usage"
         )
         assert billed.status is CheckStatus.PASSED, report.render()
         concurrent = next(f for f in report.findings if f.check == "concurrent_calls")

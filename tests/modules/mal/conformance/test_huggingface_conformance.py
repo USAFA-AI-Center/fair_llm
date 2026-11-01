@@ -173,17 +173,6 @@ def test_huggingface_adapter_conforms(do_sample):
             finally:
                 generator.side_effect = _generate
 
-        def construction_stop_case(stop: str) -> ChatModelConformanceCase:
-            # The stop= constructor keyword is the construction stop; the
-            # adapter built with it shares the mocked generator, so the same
-            # hook records its requests.
-            built = HuggingFaceAdapter(verbose=False, do_sample=do_sample, stop=[stop])
-            if compiler is not None:
-                built._grammar_compiler = lambda: compiler
-            return ChatModelConformanceCase(
-                model=built, recorded_request=recorded_request
-            )
-
         case = ChatModelConformanceCase(
             model=adapter,
             recorded_request=recorded_request,
@@ -196,7 +185,6 @@ def test_huggingface_adapter_conforms(do_sample):
                 ),
             ),
             timeout_seconds=10,
-            construction_stop_case=construction_stop_case,
             expected_control_texts=frozenset({"<|im_start|>", "<|im_end|>"}),
             concurrency_gate=install_gate,
         )
@@ -205,21 +193,15 @@ def test_huggingface_adapter_conforms(do_sample):
         # The case gives no billed_failure_mode hook: a local transport has no
         # billed reply to answer with.
         assert [f.check for f in report.not_observed] == [
-            "billed_failure_accounting"
+            "billed_refusal_carries_usage"
         ], report.render()
         schema = next(
             f for f in report.findings if f.check == "response_schema_handling"
         )
         assert schema.status is CheckStatus.PASSED, report.render()
         assert ("carries response_schema" in schema.detail) is GRAMMAR_INSTALLED
-        off_loop = next(
-            f for f in report.findings if f.check == "ainvoke_budget_steps_off_loop"
-        )
-        assert off_loop.status is CheckStatus.PASSED, report.render()
-        merge = next(f for f in report.findings if f.check == "construction_stop_merge")
-        assert merge.status is CheckStatus.PASSED, report.render()
         inert = next(
-            f for f in report.findings if f.check == "control_token_text_inert"
+            f for f in report.findings if f.check == "control_token_texts_complete"
         )
         assert inert.status is CheckStatus.PASSED, report.render()
         concurrent = next(f for f in report.findings if f.check == "concurrent_calls")

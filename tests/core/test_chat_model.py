@@ -1540,13 +1540,13 @@ class TestDeclarations:
 
         turn = Message.tool_result("c1", "out")
         with pytest.raises(ConfigurationError, match="has not yet stated") as caught:
-            ChatModel(_Unknown())._checked_messages([Message.user("q"), turn])
+            asyncio.run(ChatModel(_Unknown()).ainvoke([Message.user("q"), turn]))
         assert "does not declare" not in str(caught.value)
 
     def test_a_tool_turn_on_a_declared_false_names_the_declaration(self) -> None:
         turn = Message.tool_result("c1", "out")
         with pytest.raises(ConfigurationError, match="does not declare") as caught:
-            ChatModel(_Yields())._checked_messages([Message.user("q"), turn])
+            asyncio.run(ChatModel(_Yields()).ainvoke([Message.user("q"), turn]))
         assert "has not yet stated" not in str(caught.value)
 
     def _image_gate(self, media: str, **declared: Any) -> None:
@@ -1554,7 +1554,8 @@ class TestDeclarations:
             capabilities = _capabilities(**declared)
 
         turn = Message(role="user", content=(MediaBlock(media, b"bytes"),))
-        ChatModel(_Media())._refuse_images_without_vision([turn])
+        finish = ModelFinished(Message.assistant("seen"))
+        asyncio.run(ChatModel(_Media(finish)).ainvoke([turn]))
 
     def test_the_gate_reads_input_media_first(self) -> None:
         self._image_gate("image/png", input_media=frozenset({"image/png"}))
@@ -1577,7 +1578,8 @@ class TestDeclarations:
         class _Media(_Yields):
             capabilities = _capabilities(input_media=frozenset())
 
-        ChatModel(_Media())._refuse_images_without_vision([Message.user("text")])
+        finish = ModelFinished(Message.assistant("read"))
+        asyncio.run(ChatModel(_Media(finish)).ainvoke([Message.user("text")]))
 
 
 class TestValueTypes:

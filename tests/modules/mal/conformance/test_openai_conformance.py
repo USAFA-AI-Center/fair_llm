@@ -75,15 +75,9 @@ class _AsyncChunks:
             raise StopAsyncIteration
 
 
-def _conforming_case(options=None) -> ChatModelConformanceCase:
-    """The case over a fresh adapter; options are its construction options.
-
-    The case built without options supplies construction_stop_case, which
-    builds this case again with one construction stop.
-    """
-    adapter = OpenAIAdapter(
-        api_key="conformance-key", model_name="gpt-4o", options=options
-    )
+def _conforming_case() -> ChatModelConformanceCase:
+    """The case over a fresh adapter."""
+    adapter = OpenAIAdapter(api_key="conformance-key", model_name="gpt-4o")
 
     held: dict = {"gate": None}
 
@@ -187,9 +181,6 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
             ),
         ),
         timeout_seconds=10,
-        construction_stop_case=(
-            None if options else lambda stop: _conforming_case({"stop": [stop]})
-        ),
         concurrency_gate=install_gate,
     )
 
@@ -199,13 +190,9 @@ def test_openai_adapter_conforms():
         asyncio.wait_for(acheck_chat_model_conformance(_conforming_case()), 60)
     )
     assert report.ok, report.render()
-    off_loop = next(
-        f for f in report.findings if f.check == "ainvoke_budget_steps_off_loop"
+    billed = next(
+        f for f in report.findings if f.check == "billed_refusal_carries_usage"
     )
-    assert off_loop.status is CheckStatus.PASSED, report.render()
-    merge = next(f for f in report.findings if f.check == "construction_stop_merge")
-    assert merge.status is CheckStatus.PASSED, report.render()
-    billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
     assert billed.status is CheckStatus.PASSED, report.render()
     concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
     assert concurrent.status is CheckStatus.PASSED, report.render()

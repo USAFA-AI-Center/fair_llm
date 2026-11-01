@@ -165,11 +165,13 @@ What stays open:
   fails every request that needs the read with `DegradedResponse`
   (refuse, not degrade), so it cannot run tool turns or agent runs on that
   model.
-- An adapter that never calls `_neutral_messages` is caught by the
-  conformance check `control_token_text_inert` only when it declares a
-  non-empty vocabulary or its case states the model's real one
-  (`expected_control_texts`); an empty declaration for a templated model with
-  no expected set is the adapter author's word. OpenAI-compatible servers
+- `ChatModel` neutralizes every text its adapter declares, which fairlib's own
+  tests prove. A declaration is compared with the model's real vocabulary by the
+  conformance check `control_token_texts_complete` only when the case states
+  that vocabulary (`expected_control_texts`); an empty declaration for a
+  templated model with no expected set is the adapter author's word. A class
+  that implements `AbstractChatModel` directly and never calls
+  `_neutral_messages` is caught by no check. OpenAI-compatible servers
   and the load balancer's nodes, which apply a template on their side, are
   the same residual: fairlib sends them structured messages and neutralizes
   nothing.

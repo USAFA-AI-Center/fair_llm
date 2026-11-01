@@ -225,9 +225,11 @@ class ChatModel(AbstractChatModel):
     options and the adapter's declared provider names and synonyms, the response
     schema's value and dialect, the merge with the construction options, the
     message roles and tool turns, the media the capabilities declare, and the
-    control-token neutralizing. A refused request reaches no transport, reserves no
-    budget and publishes no ModelRequestEvent or ModelInvocationEvent, and one the
-    capability gate refuses publishes one CapabilityDeniedEvent on every bound bus.
+    control-token neutralizing. A refused request reaches no transport and publishes
+    no ModelRequestEvent or ModelInvocationEvent, and one the capability gate refuses
+    publishes one CapabilityDeniedEvent on every bound bus. On the four entries it
+    reserves no budget; a stream consumed through consume_model_stream reserves
+    first and releases what it reserved, charging nothing.
     A refusal is a ConfigurationError or CapabilityDeniedError, and a raw failure
     of an adapter's declaration while the gates read it is a ConfigurationError.
 

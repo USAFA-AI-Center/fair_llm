@@ -65,12 +65,8 @@ async def _achunks():
         yield chunk
 
 
-def _conforming_case(options=None) -> ChatModelConformanceCase:
-    """The case over a fresh adapter; options are its construction options.
-
-    The case built without options supplies construction_stop_case, which
-    builds this case again with one construction stop.
-    """
+def _conforming_case() -> ChatModelConformanceCase:
+    """The case over a fresh adapter."""
     with contextlib.ExitStack() as stack:
         from unittest.mock import patch
 
@@ -81,7 +77,6 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         adapter = GeminiAdapter(
             api_key="conformance-key",
             model_name="gemini-conformance",
-            options=options,
         )
     response = _response(_REPLY, genai_types.FinishReason.STOP, True)
     client = adapter.client
@@ -166,9 +161,6 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
             ),
         ),
         timeout_seconds=10,
-        construction_stop_case=(
-            None if options else lambda stop: _conforming_case({"stop": [stop]})
-        ),
         concurrency_gate=install_gate,
     )
 
@@ -180,13 +172,9 @@ def _report(case: ChatModelConformanceCase):
 def test_gemini_adapter_conforms():
     report = _report(_conforming_case())
     assert report.ok, report.render()
-    off_loop = next(
-        f for f in report.findings if f.check == "ainvoke_budget_steps_off_loop"
+    billed = next(
+        f for f in report.findings if f.check == "billed_refusal_carries_usage"
     )
-    assert off_loop.status is CheckStatus.PASSED, report.render()
-    merge = next(f for f in report.findings if f.check == "construction_stop_merge")
-    assert merge.status is CheckStatus.PASSED, report.render()
-    billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
     assert billed.status is CheckStatus.PASSED, report.render()
     concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
     assert concurrent.status is CheckStatus.PASSED, report.render()
