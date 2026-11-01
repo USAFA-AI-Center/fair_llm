@@ -48,6 +48,7 @@ from fairlib.core.errors import (
     InvalidAgentInputError,
 )
 from fairlib.core.events import CapabilityDeniedEvent, ModelInvocationOutcome
+from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     generation_options_scope,
@@ -1017,7 +1018,7 @@ class _RaisesWhenWalked(list):
 def _priced_budget(**ceilings: Any) -> CostBudget:
     """A budget whose reserve for any call is 1.0 USD before a prompt token is counted."""
     rates = CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01)
-    return CostBudget(rates=rates, estimated_completion_tokens=100, **ceilings)
+    return CostBudget(pricing=rates, estimated_completion_tokens=100, **ceilings)
 
 
 class TestSettle:
@@ -1160,7 +1161,7 @@ class TestSettle:
         self, spent: float, tmp_path: Path
     ) -> None:
         ledger = tmp_path / "day.json"
-        budget = _priced_budget(session_usd_ceiling=1.0, day_ledger_path=ledger)
+        budget = _priced_budget(session_usd_ceiling=1.0, ledger=FileCostLedger(ledger))
         asyncio.run(budget.settle_usd(spent))
         written = ledger.read_bytes()
         watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))
@@ -1180,7 +1181,7 @@ class TestSettle:
         assert ledger.read_bytes() == written
 
     def test_a_failed_settle_never_reaches_the_ledger(self, tmp_path: Path) -> None:
-        budget = _priced_budget(day_ledger_path=tmp_path / "day.json")
+        budget = _priced_budget(ledger=FileCostLedger(tmp_path / "day.json"))
         model = ChatModel(_ReadsFirst(ConnectionError("the server is down")))
 
         async def call() -> None:

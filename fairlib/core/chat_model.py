@@ -343,7 +343,7 @@ class ChatModel:
     and the adapter refused is charged the usage its DegradedResponse carries.
     One instance serves concurrent calls from several tasks, several threads, or
     both; each sends its own request, ends in its own outcome and takes its own budget
-    step, and its budget's reserve and settle run off the event loop.
+    step.
 
     timeout is the deadline in seconds, off by default. On ainvoke it bounds the whole
     call, the read of settle, every attempt and every wait included. On astream it

@@ -14,6 +14,7 @@ from fairlib.conformance.callables import CHUNKER_SUITE as _CHUNKERS
 from fairlib.conformance.callables import (
     GROUNDED_CONTEXT_BUILDER_SUITE as _GROUNDED_CONTEXT_BUILDERS,
 )
+from fairlib.conformance.callables import PRICING_SUITE as _PRICINGS
 from fairlib.conformance.callables import SOURCE_LOOKUP_SUITE as _SOURCE_LOOKUPS
 from fairlib.conformance.callables import TEXT_EXTRACTOR_SUITE as _TEXT_EXTRACTORS
 from fairlib.conformance.callables import VALIDATOR_SUITE as _VALIDATORS
@@ -23,12 +24,15 @@ from fairlib.conformance.callables import (
     CheckerCase,
     ChunkerCase,
     GroundedContextBuilderCase,
+    PricingCase,
     SourceLookupCase,
     TextExtractorCase,
     ValidatorCase,
 )
 from fairlib.conformance.communicators import SUITE as _COMMUNICATORS
 from fairlib.conformance.communicators import CommunicatorCase
+from fairlib.conformance.cost_ledgers import SUITE as _COST_LEDGERS
+from fairlib.conformance.cost_ledgers import CostLedgerCase
 from fairlib.conformance.embedders import SUITE as _EMBEDDERS
 from fairlib.conformance.embedders import EmbedderCase
 from fairlib.conformance.model_adapters import SUITE as _MODEL_ADAPTERS
@@ -51,10 +55,12 @@ _SUITES: Dict[type, Suite] = {
     CheckerCase: _CHECKERS,
     ChunkerCase: _CHUNKERS,
     CommunicatorCase: _COMMUNICATORS,
+    CostLedgerCase: _COST_LEDGERS,
     CrossEncoderScorerCase: _SCORERS,
     EmbedderCase: _EMBEDDERS,
     GroundedContextBuilderCase: _GROUNDED_CONTEXT_BUILDERS,
     ModelAdapterCase: _MODEL_ADAPTERS,
+    PricingCase: _PRICINGS,
     RetrieverCase: _RETRIEVERS,
     SecurityManagerCase: _SECURITY_MANAGERS,
     SourceLookupCase: _SOURCE_LOOKUPS,

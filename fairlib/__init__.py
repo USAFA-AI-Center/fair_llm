@@ -210,6 +210,9 @@ _LAZY_LOAD_MAP = {
     "PromptContent": "fairlib.core.prompts.models",
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractModelAdapter": "fairlib.core.interfaces.model_adapter",
+    "AbstractCostLedger": "fairlib.core.interfaces.cost_ledger",
+    "Pricing": "fairlib.core.interfaces.pricing",
+    "FileCostLedger": "fairlib.core.file_cost_ledger",
     "ChatModel": "fairlib.core.chat_model",
     "ModelEvent": "fairlib.core.model_events",
     "ModelFinished": "fairlib.core.model_events",
@@ -387,6 +390,8 @@ _LAZY_LOAD_MAP = {
     "SourceLookupCase": "fairlib.conformance",
     "GroundedContextBuilderCase": "fairlib.conformance",
     "CommunicatorCase": "fairlib.conformance",
+    "CostLedgerCase": "fairlib.conformance",
+    "PricingCase": "fairlib.conformance",
     "ModelAdapterCase": "fairlib.conformance",
     "ModelScenario": "fairlib.conformance",
     "check_conformance": "fairlib.conformance",
@@ -589,6 +594,9 @@ __all__ = [
     "PromptContent",
     # Core Interfaces
     "AbstractModelAdapter",
+    "AbstractCostLedger",
+    "Pricing",
+    "FileCostLedger",
     "ChatModel",
     "ModelEvent",
     "ModelFinished",
@@ -761,6 +769,8 @@ __all__ = [
     "SourceLookupCase",
     "GroundedContextBuilderCase",
     "CommunicatorCase",
+    "CostLedgerCase",
+    "PricingCase",
     "ModelAdapterCase",
     "ModelScenario",
     "check_conformance",
@@ -820,6 +830,9 @@ if TYPE_CHECKING:
     # Core Interfaces
     from fairlib.core.chat_model import ChatModel
     from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
+    from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
+    from fairlib.core.interfaces.pricing import Pricing
+    from fairlib.core.file_cost_ledger import FileCostLedger
     from fairlib.core.model_events import (
         ModelEvent,
         ModelFinished,
@@ -1105,6 +1118,8 @@ if TYPE_CHECKING:
         SourceLookupCase,
         GroundedContextBuilderCase,
         CommunicatorCase,
+        CostLedgerCase,
+        PricingCase,
         ModelAdapterCase,
         ModelScenario,
         check_conformance,

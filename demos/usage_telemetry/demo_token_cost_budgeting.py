@@ -15,12 +15,14 @@ Overview:
     its BudgetScope.
 
 Teaches:
-    - CostBudget(session_usd_ceiling=, day_usd_ceiling=, day_ledger_path=):
-        a session ceiling, and a UTC-day ceiling shared through a ledger file
-        by every budget on it
-    - CostRates: the per-token prices behind every estimate and settle
+    - CostBudget(session_usd_ceiling=, day_usd_ceiling=, pricing=, ledger=):
+        a session ceiling, and a UTC-day ceiling shared through a ledger by
+        every budget on it
+    - FileCostLedger: the shipped ledger, a JSON file on this host
+    - CostRates: the shipped pricing, per-token prices behind every estimate
+        and settle
     - CostBudget.estimate_call_usd: the pre-call estimate of a message list
-    - CostBudget.cost_usd: a call's Usage priced at the budget's rates
+    - CostBudget.cost_usd: a call's Usage priced by the budget's pricing
     - CostBudget.from_settings: a budget built from limits.budget.*, set
         here for one block with settings_overlay
     - BudgetExceededError, BudgetExceededEvent: the typed refusal and its event
@@ -30,7 +32,7 @@ Teaches:
 
 You will see:
     The estimate of the question alone, then the first call's Usage priced
-    at the rates beside the settled session and day totals. The second call
+    by the pricing beside the settled session and day totals. The second call
     refused on scope session, with the estimate of the whole prompt the
     model would have read. The second budget's session and day spend. Then
     the second EXTERNAL tool call refused on scope external_tool.
@@ -62,6 +64,7 @@ from fairlib import (
     ChatModel,
     CostBudget,
     CostRates,
+    FileCostLedger,
     HuggingFaceAdapter,
     Message,
     ModelInvocationEvent,
@@ -149,25 +152,21 @@ async def main() -> None:
         budget = CostBudget(
             session_usd_ceiling=CEILING_USD,
             day_usd_ceiling=CEILING_USD,
-            rates=rates,
+            pricing=rates,
             estimated_completion_tokens=16,
-            day_ledger_path=ledger,
+            ledger=FileCostLedger(ledger),
         )
         agent = build_agent(llm, budget)
         calls: list[ModelInvocationEvent] = []
         agent.events.subscribe(ModelInvocationEvent, calls.append)
 
-        question_only = budget.estimate_call_usd(llm, [Message.user(QUESTION)])
+        question_only = await budget.estimate_call_usd(llm, [Message.user(QUESTION)])
         print(f"estimate of the question alone: {question_only:.4f} USD")
         answer = await agent.arun(QUESTION)
         print(f"first call answered: '{answer}'")
         usage = calls[-1].usage
-        if (
-            usage is not None
-            and usage.prompt_tokens is not None
-            and usage.completion_tokens is not None
-        ):
-            priced = budget.cost_usd(usage.prompt_tokens, usage.completion_tokens)
+        if usage is not None:
+            priced = await budget.cost_usd(usage)
             print(
                 f"  usage: prompt={usage.prompt_tokens} "
                 f"completion={usage.completion_tokens}, priced at {priced:.4f} USD"

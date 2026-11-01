@@ -10,6 +10,23 @@ project follows Semantic Versioning 2.0.0 as
 ## [Unreleased]
 
 ### Added
+- `AbstractCostLedger` is the contract of a shared record of USD spent per day (`spent`, `reserve`, `apply`), `Pricing` is the contract of an async callable that prices a `Usage`, and `FileCostLedger(path)` is the ledger kept in one JSON file under a cross-process flock. All three are exported from `fairlib`.
+- `CostRates` is a `Pricing`, an async callable over a `Usage`, and it refuses with `ConfigurationError` a rate that is negative or not finite, and all-zero rates: a free model has `pricing=None`.
+- `CostRates` refuses with `ConfigurationError` a count it cannot price: one present and not a plain `int` of 0 or more, since `Usage` does not check its fields, and one too large for a float. `None` is 0. A settle over such a usage logs a warning and charges the floor.
+- A `Pricing` ends in bounded time. A settle's pricing runs to its end whatever happens to the caller, so a cancelled settle charges what the call cost, and a pricing that raises `CancelledError` of its own charges the floor.
+- A `CostBudget` step forwards at most one cancel to a ledger call it is waiting on, and none to the undo of a reserve or to a write begun after the step saw a cancel.
+- A `CostBudget` reserve asks the ledger with the day's ceiling less the charges the budget keeps pending or is writing, and refuses without asking when that leaves nothing. A release gives no room until it has landed.
+- A day refusal that lands after the budget rolled to the next UTC day publishes its event and leaves the new day's first crossing to publish its own.
+- `CostLedgerCase` and `PricingCase` name the suites of the two contracts in `check_conformance`, with `MinimalCostLedger` and `minimal_pricing` in `fairlib.conformance.partners`. The ledger rows are `gives_awaitables`, `members_cooperate`, `an_unwritten_day_totals_zero`, `reserve_answers_the_new_total`, `a_total_equal_to_the_ceiling_is_allowed`, `a_reserve_over_the_ceiling_changes_nothing`, `a_ceiling_of_zero_means_none`, `reserves_are_atomic`, `calls_from_two_event_loops_lose_no_update`, `apply_adds_and_answers_the_touched_days`, `a_delta_never_takes_a_day_below_zero`, `days_are_independent`, `an_empty_apply_changes_nothing`, `refuses_what_it_cannot_record`, `a_cancelled_call_took_effect_or_left_no_trace`, `refuses_while_unavailable` and `budgets_on_one_ledger_see_one_total`. `a_cancelled_call_took_effect_or_left_no_trace` cancels after loop turns and after real waits up to 256 ms, and reads again after 250 ms, so an effect that lands after its `CancelledError` fails it. A `CostLedgerCase` gives `make_unavailable`, a ledger whose `reserve` refuses, or sets `never_unavailable`; with neither `refuses_while_unavailable` is not observed, and giving both is `ConfigurationError`. A `PricingCase` runs the callable arm and `answers_a_finite_price_of_zero_or_more`, and its `model` names a model the pricing prices, so one that routes by model passes.
+- **Breaking:** `CostBudget(rates=, day_ledger_path=)` is replaced by `CostBudget(pricing=, ledger=)`. Migration: `rates=CostRates(...)` becomes `pricing=CostRates(...)`, or any async callable over a `Usage`; `day_ledger_path=path` becomes `ledger=FileCostLedger(path)`, or any `AbstractCostLedger`. A ledger that is no `AbstractCostLedger`, a pricing that is not callable, and a ceiling with `pricing=None` are refused with `ConfigurationError` when the budget is built. The setting `limits.budget.day_ledger_path` still builds a `FileCostLedger`.
+- **Breaking:** `CostBudget`'s constructor does no I/O, so a ledger that cannot be trusted is refused at the first step. `day_spent_usd()` reads the ledger each time and adds the charges the budget keeps pending or is writing, a release counting once it has landed, and holds count in its figure with no ledger as with one. `gate_before_call` and `gate_before_model` read the same figure.
+- **Breaking:** `CostBudget.estimate_call_usd` is a coroutine, and the estimate priced carries the model's name from `describe_config`, so a pricing can route by `Usage.model`. On a reserve, a pricing that fails refuses.
+- **Breaking:** `CostBudget.cost_usd(usage, *, floor_usd=0.0)` is a coroutine that answers what a call that has ended is charged: the usage's price, or the floor when the usage has no token count or, logged, cannot be priced. It raises `ConfigurationError` only for a floor that is not finite. `usage` may be `None`. Migration: a caller that read a pricing failure from `cost_usd` calls its pricing itself.
+- A settle whose charge equals its hold, or a pending delta and an undo that net to exactly 0.0, writes nothing to the ledger, so a day crossing is not measured there; the total did not move and the reserve already checked it.
+- A failure out of a `CostBudget`'s ledger or settle pricing that derives from `BaseException` and not `Exception` is a failure like any other: `ConfigurationError` on a reserve or a read, and on a settle or release the ledger is marked unusable, or the floor is charged. It does not reach the caller as itself.
+- **Breaking:** `CostBudget.consume_reservation` and `settle_usage` no longer raise for a usage that cannot be priced: they log a warning, charge the amount reserved, and the reply survives. On a reserve, a pricing that fails refuses before any provider call, a raw failure as `ConfigurationError`.
+- **Breaking:** `CostBudget.mark_ledger_unusable` and `fairlib.core.model_invocation.reserved_usd` are gone: the first is private, the second guarded an answer `CostBudget` now owns.
+- `demos/usage_telemetry/demo_custom_cost_ledger.py` writes a ledger on `sqlite3`, proves it with `check_conformance`, and charges an `ainvoke` and an `astream` to it under a `by_model` pricing, with a second budget on the same ledger refused by the day's ceiling.
 - `ChatModel.get_model_capabilities` refuses a raw failure of the adapter's method with `ConfigurationError` naming the adapter's class, with the exception's type and text; a `FairlibError` keeps its type.
 - `ChatModel` names the adapter's class when an adapter refuses `control_token_texts`, on a call and from `ChatModel.control_token_texts`, which also refuses a raw failure of the declaration with `ConfigurationError`.
 - **Breaking:** `ChatModel` refuses an adapter's capability record that is not a `ModelCapabilities` with `ConfigurationError` naming the adapter's class, when it is built and on every call. A record is frozen and checks its fields when it is built, so no gate reads a value of another type as no declaration.
@@ -98,9 +115,9 @@ project follows Semantic Versioning 2.0.0 as
   model call outside a run.
 
 ### Changed
-- **Breaking:** `CostBudget.reserve_before_call`, `reserve_before_model`, `gate_before_call`, `gate_before_model`, `release_reservation`, `settle_usage`, `consume_reservation` and `settle_usd` are coroutines, with no sync twin. With a day ledger each runs on the ledger's own thread, so the event loop never waits on the ledger, and one budget may be shared by several event loops. Migration: `await` them, or call `asyncio.run` from sync code.
-- **Breaking:** `CostBudget.day_spent_usd` is `async def day_spent_usd()`, which reads the ledger on a UTC day roll. `session_spent_usd` and `reserved_usd` stay properties. Migration: `await budget.day_spent_usd()`.
-- **Breaking:** `CostBudget.settle_usage`, `consume_reservation`, `settle_usd` and `release_reservation` do not raise for a ledger failure: it is logged, and the next reserve refuses with `ConfigurationError` until the ledger reads again. A non-finite amount still raises `ConfigurationError`. `consume_reservation` prices its usage before it touches the ledger, so a usage whose charge is not finite raises `ConfigurationError` with the hold handed back and the ledger left usable. `CostBudget.ledger_fail_soft` is gone. Migration: drop the `with budget.ledger_fail_soft(...)` around a settle or release.
+- **Breaking:** `CostBudget.reserve_before_call`, `reserve_before_model`, `gate_before_call`, `gate_before_model`, `release_reservation`, `settle_usage`, `consume_reservation` and `settle_usd` are coroutines, with no sync twin. A `FileCostLedger` runs its work on its own thread, so the event loop never waits on the file, and one budget may be shared by several event loops. Migration: `await` them, or call `asyncio.run` from sync code.
+- **Breaking:** `CostBudget.day_spent_usd` is `async def day_spent_usd()`. `session_spent_usd` and `reserved_usd` stay properties. Migration: `await budget.day_spent_usd()`.
+- **Breaking:** `CostBudget.settle_usage`, `consume_reservation`, `settle_usd` and `release_reservation` do not raise for a ledger failure. A `DayLedgerBusyError` keeps the deltas with the budget, which writes them before the next reserve, and session spend advances; any other failure is logged, session spend does not advance, and the next reserve refuses with `ConfigurationError` until the ledger reads again. An amount of the caller's own that is not finite still raises `ConfigurationError`. `CostBudget.ledger_fail_soft` is gone. Migration: drop the `with budget.ledger_fail_soft(...)` around a settle or release.
 - **Breaking:** `ChatModel.astream` holds the budget, so `with cost_budget_scope(budget): async for chunk in llm.astream(messages): ...` is charged with no helper. It reads the `CostBudget` in force once, after the gates, so a refused stream holds nothing and a request both over budget and refused is refused for the request. A stream that reaches its end is charged its usage; one cancelled or closed before the end, as by a consumer that breaks out after the last chunk, is charged nothing and hands its reservation back. `consume_model_stream` reads no budget. `ChatModel.astream` is annotated `AsyncGenerator[Message, None]`, so a caller may close it with `aclose()`. Migration: a bare `astream` is charged like any other call under a scope; iterate it to its end to have it charged. A cancellation during a stream's close reaches the caller, and a close error never masks what ended the stream.
 - **Breaking:** `consume_model_stream` publishes `ModelStreamStartEvent` and a DEGRADED `ModelStreamEndEvent` with `chunk_count=0` when the first pull raises a `DegradedResponse`, a failed `settle` included. A gate refusal, a `BudgetExceededError` and any other failure before the first chunk publish no stream event. Migration: a subscriber takes a start with no chunks as a call that went out and failed.
 - **Breaking:** `DegradedResponse.usage` is what a failed call is charged on both entries: `ChatModel` fills it from the call's last `UsageDelta` when the raiser stated none, on `astream` as on `ainvoke`, and the DEGRADED `ModelStreamEndEvent` carries it. Migration: read the failure's `usage`; it is no longer only a billed refusal's record.
@@ -715,7 +732,7 @@ project follows Semantic Versioning 2.0.0 as
   call stopped on LENGTH, and the `limits.agent.length_retry_max_tokens_step` / `length_retry_max_tokens_ceiling`
   policy asking a cut turn again; the run that ended in `PlannerParseError` is gone (that is
   `demo_parse_error_recovery`'s lesson). `demos/usage_telemetry/demo_token_cost_budgeting.py` shows `BudgetScope`,
-  `CostBudget(day_usd_ceiling=, day_ledger_path=)`, `CostBudget.from_settings` reading the same ledger, `cost_usd` and
+  `CostBudget(day_usd_ceiling=, ledger=FileCostLedger(path))`, `CostBudget.from_settings` reading the same ledger, `cost_usd` and
   `estimate_call_usd`, with its taught `arun` calls in `main()`.
 - `demos/custom_tools/demo_response_pool_template_cycling.py` teaches the pool without a loop guard: its tool returns a
   different redirect on every call, so the repeated-call guard never trips there. `demos/events/demo_event_bus.py`,
@@ -1306,32 +1323,27 @@ project follows Semantic Versioning 2.0.0 as
   `history_length` that is not an int or is negative (the message says negative), or a `checkpoint_id` or
   `created_at` that is not a str. One shape rule serves `AgentCheckpoint.from_dict`, a foreign checkpoint's
   rebuild and an `AgentCheckpoint` the store writes as it is.
-- The `CostBudget` day ledger is shared without losing a call or a charge. Each reserve, settle and release is one
-  read-modify-write of the ledger (a model call writes it twice: reserve and settle). Budgets on one ledger in one
-  process run their steps in order on one thread per ledger
-  (`fairlib-day-ledger`); the cross-process lock waits up to 30 s for another process, so `DayLedgerBusyError` means a
-  peer process held it that long. That wait is paid once per queue of steps waiting behind it: the steps queued on the
-  ledger while a wait ran out, on every budget of the ledger, try the lock once each, so a reserve among them is
-  refused at once and a settle or release is kept in process; a step that arrives after the wait ran out waits in
-  full again, so a peer that stays stuck costs each later arrival a whole wait. Each write fsyncs the file under
-  the lock and the directory after the lock is released. A settle or release that a busy lock or an `OSError` keeps
-  from the file is logged, kept in process and written by the next ledger write. The constructor, a day roll and
-  `gate_before_call` read the ledger without a lock, and `session_spent_usd`, `reserved_usd`, `day_spent_usd` and
-  `attach` never wait on a ledger write: they return the figures as of the last completed reserve, settle or release,
-  whose reserved, session and day spend change together once its write lands or is deferred (a step whose write
-  raises hands back only its hold, and session and day spend are not advanced); on a UTC day roll
-  `day_spent_usd` takes a step that reads the new day's figure from the ledger file. One ledger is a
-  serial resource of about one call per two durable writes (about 8 calls/s across processes measured on a local
-  disk).
-- A bound `CostBudget`'s ledger work never blocks the event loop: its reserve, settle and release run on the ledger's
-  thread. A reservation a cancellation keeps from its caller is handed back. A cancelled caller whose reserve, settle or release is waiting
-  for the ledger lock is released within the lock's 20 ms retry: the reserve is refused, so nothing is held, and the
-  settle or release is kept in process for the next write, with a warning; a step not yet started waits for the one
-  ahead of it, at most one lock wait. `BudgetExceededEvent` is published on the event-loop thread, before
-  the `BudgetExceededError` it accompanies.
-- The `CostBudget` day ledger is read with `read_json_document`: a ledger that is not valid UTF-8, repeats a day,
-  holds a number too long to read or nests too deep is `ConfigurationError`, and the budget fails closed on it as
-  on any corrupt ledger; a missing ledger is an empty day.
+- A `FileCostLedger` is shared without losing a call or a charge. Each reserve, settle and release is one
+  read-modify-write of the file (a model call writes it twice: reserve and settle). Ledgers on one path in one
+  process run their writes in order on one thread per path (`fairlib-day-ledger`); the cross-process lock waits up to
+  30 s for another process, so `DayLedgerBusyError` means a peer process held it that long. That wait is paid once per
+  queue of calls waiting behind it: the calls queued on the path while a wait ran out, on every ledger of the path, try
+  the lock once each, so a reserve among them is refused at once and an apply goes to a side file; a call that arrives
+  after the wait ran out waits in full again, so a peer that stays stuck costs each later arrival a whole wait. Each
+  write fsyncs the file under the lock and the directory after the lock is released. An apply that a busy lock or an
+  `OSError` keeps from the file is logged, written to a durable side file and folded once by the next ledger write.
+  Reading a day's total takes no lock. A budget's `session_spent_usd`, `reserved_usd` and `attach` never wait on a
+  ledger write: they return the figures as of the last completed step, whose reserved and session spend change together
+  once its write ends. One ledger is a serial resource of about one call per two durable writes (about 8 calls/s across
+  processes measured on a local disk).
+- A `FileCostLedger`'s work never blocks the event loop: its writes run on the path's thread. A reservation a
+  cancellation keeps from its caller is handed back. A cancelled caller whose call is waiting for the flock is released
+  within the lock's 20 ms retry: a reserve raises `CancelledError` with nothing held, and an apply goes to a side file,
+  with a warning; a step not yet started waits for the one ahead of it, at most one lock wait. `BudgetExceededEvent` is
+  published where the budget's coroutine runs, before the `BudgetExceededError` it accompanies.
+- A `FileCostLedger` is read as a strict JSON document: a ledger that is not valid UTF-8, repeats a day, holds a number
+  too long to read or nests too deep is `ConfigurationError`, and the budget fails closed on it as on any corrupt
+  ledger; a missing ledger is an empty day.
 - A warning, a quarantine reason note or a `JobQuarantinedEvent.job_id` that names a stored file shows the name on
   one visible line, bounded to 255 characters, and a warning naming skipped files names the first 20 and counts the
   rest.
@@ -2905,8 +2917,8 @@ project follows Semantic Versioning 2.0.0 as
   summarizer and the cost budget are exact integers or `ConfigurationError`:
   `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,
   the `read_file` and write-tool byte caps, `ToolExecutor(max_observation_chars=...)`, `SummarizingMemory`'s
-  `observation_snip_chars` and `max_summary_chars`, `CostBudget(estimated_completion_tokens=...)` and
-  `CostBudget.cost_usd` refuse a string, a float or a bool (such as `"2"`, `2.0`, `True`) they converted with
+  `observation_snip_chars` and `max_summary_chars`, and `CostBudget(estimated_completion_tokens=...)`
+  refuse a string, a float or a bool (such as `"2"`, `2.0`, `True`) they converted with
   `int()` before, a negative value they clamped to 0, and an int wider than 64 bits.
 - The test suite runs in parallel: `pytest-xdist` is in the `test` extra, and `make qa` runs the suite on
   `PYTEST_WORKERS` workers (default `auto`) and then, in a serial pass that appends to the same coverage and checks
@@ -3381,7 +3393,6 @@ project follows Semantic Versioning 2.0.0 as
   prefix found there, not how many are declared (a megabyte under a thousand-text vocabulary is neutralized in
   hundredths of a second, prose and text dense in `<` alike), except a declaration whose tree would nest deeper than
   64 branches, which is compiled as one flat alternation whose cost grows with the number of declared texts.
-- `CostBudget.mark_ledger_unusable` returns without waiting on a ledger step.
 - The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
   list, never part of one.
 - Memory exhaustion while collecting artifacts is reported as memory: under a memory bound, a child that runs out
@@ -3557,7 +3568,7 @@ project follows Semantic Versioning 2.0.0 as
   not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
   so does a session store of any backend.
 - `ModelInvocation` is an async context manager as well (`async with`).
-- `ainvoke` runs the `CostBudget` in force's reserve and settle off the event-loop thread.
+- `ainvoke` under a `CostBudget` on a `FileCostLedger` writes the file off the event-loop thread.
 - `write_text_atomic(..., sync_directory=False)` leaves the directory fsync to the caller (`fsync_directory`), for
   a writer that renames under a shared lock and syncs the directory after releasing it.
 - `fairlib.core.persistence.is_storage_id`, `fsync_directory` and `shown_file_names`;
@@ -4607,7 +4618,7 @@ project follows Semantic Versioning 2.0.0 as
   (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py` (requires
   `pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch).
   `CostBudget`, `CostRates` (per-token USD rates) and `BudgetScope` import
-  from `fairlib`; build a `CostBudget(rates=CostRates(...), ...)` or take
+  from `fairlib`; build a `CostBudget(pricing=CostRates(...), ...)` or take
   the settings-driven one `AgentFactory` binds. `limits.budget` in
   `settings.yml` takes `session_usd_ceiling`, `day_usd_ceiling`,
   `usd_per_prompt_token`, `usd_per_completion_token`,
@@ -4887,16 +4898,6 @@ project follows Semantic Versioning 2.0.0 as
   and returns an exact `float`, so a subclass value (a `numpy.float64`
   included) is kept as the plain float it stores, and a subclass cannot
   raise from the conversion or answer with another number.
-- A model call reads what a bound budget's `reserve_before_model` returns
-  through `fairlib.core.model_invocation.reserved_usd`, by its identity and
-  real type alone, never its own truth test or conversion: None and a real
-  zero reserve nothing, a negative amount counts as zero, and anything that
-  is not a finite real number (text, a bool, NaN, an infinity, a `Decimal`,
-  an object that reports itself as false) raises `ConfigurationError` before
-  the model is called, so a reservation is never read as zero. Room a budget
-  took before giving a refused answer stays with that budget, since no
-  amount was stated to hand back. `CostBudget` returns a float and is
-  unaffected.
 - `WorkerAgentTool._compose_task` raises `ToolInputValidationError` for an
   input with no str `subtask`.
 - `GraphingTool` raises `ToolInvocationError` for a column name that appears

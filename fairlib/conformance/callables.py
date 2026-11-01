@@ -45,6 +45,7 @@ from fairlib.conformance._runner import (
     ConformanceCase,
     Suite,
     answered,
+    blew_the_bound,
     body_check,
     failure_text,
     failure_words,
@@ -52,7 +53,7 @@ from fairlib.conformance._runner import (
     touch,
     typed_refusal,
 )
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import Verdict
 from fairlib.core.grounding import (
@@ -63,7 +64,8 @@ from fairlib.core.grounding import (
     extract_citations,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.limits import exact_isinstance, type_name
+from fairlib.core.limits import exact_isinstance, optional_float, type_name
+from fairlib.core.message import Usage
 from fairlib.core.metadata_filter import checked_document_metadata
 from fairlib.core.trace import AgentRunTrace
 from fairlib.core.types import (
@@ -1209,12 +1211,90 @@ TEXT_EXTRACTOR_SUITE = callable_suite(
 )
 
 
+# Pricing
+
+
+@dataclass(frozen=True, kw_only=True)
+class PricingCase(CallableCase):
+    """A Pricing to check.
+
+    model is a model it prices, which the usage it must answer for names. It is also
+    handed a usage with no model and one with nothing on it, which it answers or
+    refuses with a FairlibError. failing_arguments are the Usage it refuses, and
+    never_fails declares it refuses nothing. make takes no arguments.
+
+    Raises:
+        ConfigurationError: When model is not a str with text in it.
+    """
+
+    model: str = "a-sample-model"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if type(self.model) is not str or not self.model:
+            raise ConfigurationError(
+                f"PricingCase.model is a {type_name(self.model)} with no text in it; "
+                "it is the name of a model this pricing prices."
+            )
+
+
+_PRICING = "Pricing"
+
+
+def _priced_usage(case: PricingCase) -> Usage:
+    return Usage(prompt_tokens=1000, completion_tokens=500, model=case.model)
+
+
+async def _price_problem(case: PricingCase, subject: _Subject, usage: Usage) -> str:
+    """What is wrong with the price it answers for usage, or nothing."""
+    answer = await answered(case, lambda: subject(usage))
+    price = optional_float(answer)
+    if price is None or price < 0.0:
+        shown = await touch(case, lambda: type_name(answer))
+        return f"it answered a {shown} that is not a finite price of 0 or more"
+    return ""
+
+
+async def _answers_a_finite_price(case: PricingCase, subject: _Subject) -> str:
+    problem = await _price_problem(case, subject, _priced_usage(case))
+    if problem:
+        return f"for a usage naming {case.model}, {problem}"
+    no_model = Usage(prompt_tokens=1000, completion_tokens=500)
+    for usage, what in ((no_model, "with no model"), (Usage(), "with nothing on it")):
+        try:
+            problem = await _price_problem(case, subject, usage)
+        except FairlibError as exc:
+            if blew_the_bound(exc):
+                raise
+            continue
+        if problem:
+            return f"for a usage {what}, {problem}"
+    return ""
+
+
+PRICING_SUITE = callable_suite(
+    CallableContract(
+        name=_PRICING,
+        arguments=lambda case, scratch: (_priced_usage(case),),
+        returns=float,
+    ),
+    (
+        body_check(
+            "answers_a_finite_price_of_zero_or_more",
+            _PRICING,
+            _answers_a_finite_price,
+        ),
+    ),
+)
+
+
 __all__ = [
     "ACTION_VERIFIER_SUITE",
     "AGENT_BUILDER_SUITE",
     "CHECKER_SUITE",
     "CHUNKER_SUITE",
     "GROUNDED_CONTEXT_BUILDER_SUITE",
+    "PRICING_SUITE",
     "SOURCE_LOOKUP_SUITE",
     "TEXT_EXTRACTOR_SUITE",
     "VALIDATOR_SUITE",
@@ -1225,6 +1305,7 @@ __all__ = [
     "CheckerCase",
     "ChunkerCase",
     "GroundedContextBuilderCase",
+    "PricingCase",
     "SourceLookupCase",
     "TextExtractorCase",
     "ValidatorCase",

@@ -32,7 +32,7 @@ CONVERSATION = [Message.user("hello")]
 
 
 def _budget(usd_per_call: float = 1.0) -> CostBudget:
-    return CostBudget(rates=CostRates(usd_per_prompt_token=usd_per_call))
+    return CostBudget(pricing=CostRates(usd_per_prompt_token=usd_per_call))
 
 
 def _billed(text: str) -> Message:

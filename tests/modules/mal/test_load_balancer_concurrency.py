@@ -315,17 +315,12 @@ def test_the_budget_is_exact_under_concurrent_calls(mode, stubs):
 
     stub = stubs(script=script)
     adapter = _adapter(stub)
-    budget = CostBudget(rates=_RATES)
+    budget = CostBudget(pricing=_RATES)
     with cost_budget_scope(budget):
         call_ids = list(range(32))
         outcomes = within(10, lambda: _call_all(adapter, mode, call_ids))
         charged = [i for i in call_ids if script(i) in ("ok", "refusal")]
-        owed = sum(
-            budget.cost_usd(
-                _usage_of(i)["prompt_tokens"], _usage_of(i)["completion_tokens"]
-            )
-            for i in charged
-        )
+        owed = sum(asyncio.run(budget.cost_usd(Usage(**_usage_of(i)))) for i in charged)
         assert [_kind(o) for o in outcomes].count("server_error") == 8
         assert budget.session_spent_usd == pytest.approx(owed, rel=1e-12)
         assert budget.reserved_usd == 0.0
@@ -335,7 +330,7 @@ def test_a_session_ceiling_refuses_concurrent_calls_typed(stubs):
     stub = stubs()
     adapter = _adapter(stub)
     budget = CostBudget(
-        session_usd_ceiling=0.0015, rates=_RATES, estimated_completion_tokens=200
+        session_usd_ceiling=0.0015, pricing=_RATES, estimated_completion_tokens=200
     )
     with cost_budget_scope(budget):
         outcomes = within(10, lambda: _call_all(adapter, "async", list(range(32))))

@@ -22,11 +22,13 @@ from fairlib.conformance.callables import (
     CheckerCase,
     ChunkerCase,
     GroundedContextBuilderCase,
+    PricingCase,
     SourceLookupCase,
     TextExtractorCase,
     ValidatorCase,
 )
 from fairlib.conformance.communicators import CommunicatorCase
+from fairlib.conformance.cost_ledgers import CostLedgerCase
 from fairlib.conformance.embedders import EmbedderCase
 from fairlib.conformance.model_adapters import (
     ConcurrencyGate,
@@ -55,11 +57,13 @@ __all__ = [
     "ConformanceCase",
     "ConformanceFinding",
     "ConformanceReport",
+    "CostLedgerCase",
     "CrossEncoderScorerCase",
     "EmbedderCase",
     "GroundedContextBuilderCase",
     "ModelAdapterCase",
     "ModelScenario",
+    "PricingCase",
     "RetrieverCase",
     "SecurityManagerCase",
     "SourceLookupCase",

@@ -249,7 +249,7 @@ def test_outcomes_are_counted_by_kind():
 def test_a_fairlib_error_that_is_no_adapter_error_is_counted_under_its_type():
     budget = CostBudget(
         session_usd_ceiling=1e-12,
-        rates=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0),
     )
 
     async def under_a_spent_budget() -> LoadReport:
@@ -524,12 +524,14 @@ def test_no_prompt_text_or_secret_reaches_the_files(fake_route, tmp_path):
 def test_an_already_bound_budget_is_measured_by_its_delta():
     model = ChatModel(_Fake())
     budget = CostBudget(
-        rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=2e-3)
+        pricing=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=2e-3)
     )
     asyncio.run(budget.settle_usd(0.5))
     with cost_budget_scope(budget):
         report = _run(model, concurrency=4, entry="ainvoke")
-        owed = 32 * budget.cost_usd(10, 2)
+        owed = 32 * asyncio.run(
+            budget.cost_usd(Usage(prompt_tokens=10, completion_tokens=2))
+        )
         assert report.spent_usd == pytest.approx(owed, rel=1e-9)
         assert report.owed_usd == pytest.approx(owed, rel=1e-9)
         assert budget.session_spent_usd == pytest.approx(0.5 + owed, rel=1e-9)
@@ -994,7 +996,7 @@ def test_a_failed_call_that_carries_no_usage_owes_nothing():
     model = ChatModel(_Fake(outcome=lambda index: "server_error"))
     budget = CostBudget(
         session_usd_ceiling=100.0,
-        rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=1e-3),
+        pricing=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=1e-3),
         estimated_completion_tokens=50,
     )
     with cost_budget_scope(budget):
@@ -1057,7 +1059,31 @@ def test_a_reply_without_usage_charged_the_reserve_floor_is_owed_what_it_spent()
     model = ChatModel(_Fake(final=None))
     budget = CostBudget(
         session_usd_ceiling=100.0,
-        rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=1e-3),
+        pricing=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=1e-3),
+        estimated_completion_tokens=50,
+    )
+    with cost_budget_scope(budget):
+        report = _run(model, concurrency=2, entry="ainvoke")
+    assert report.spent_usd > 0.0
+    assert report.owed_usd == pytest.approx(report.spent_usd, rel=1e-9)
+    assert report.invariant_breaches == ()
+
+
+@pytest.mark.parametrize(
+    "final",
+    [
+        Usage(prompt_tokens=-3, completion_tokens=5),
+        Usage(prompt_tokens="2", completion_tokens=5),  # type: ignore[arg-type]
+        Usage(prompt_tokens=-3),
+        Usage(prompt_tokens=0, completion_tokens=0),
+    ],
+    ids=["negative-beside-a-good-one", "text-beside-a-good-one", "negative", "zeros"],
+)
+def test_a_reply_whose_usage_cannot_be_priced_is_owed_the_floor_it_was_charged(final):
+    model = ChatModel(_Fake(final=final))
+    budget = CostBudget(
+        session_usd_ceiling=100.0,
+        pricing=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=1e-3),
         estimated_completion_tokens=50,
     )
     with cost_budget_scope(budget):

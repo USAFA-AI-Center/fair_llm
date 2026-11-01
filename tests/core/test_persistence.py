@@ -20,7 +20,8 @@ import pytest
 import fairlib.core.persistence as persistence_module
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.checkpoint import AgentCheckpoint
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, DayLedgerBusyError
+from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.message import Message, ToolCallBlock
 from fairlib.core.persistence import (
     checked_storage_id,
@@ -468,13 +469,13 @@ def test_a_budget_ledger_write_that_fails_mid_write_leaves_the_previous_file(
     ledger = tmp_path / "ledger.json"
     budget = CostBudget(
         day_usd_ceiling=100.0,
-        rates=CostRates(usd_per_prompt_token=0.01),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.01),
+        ledger=FileCostLedger(ledger),
     )
     asyncio.run(budget.reserve_before_call(1.0))
     before = ledger.read_bytes()
 
-    with torn_writes(), pytest.raises(OSError):
+    with torn_writes(), pytest.raises(DayLedgerBusyError):
         asyncio.run(budget.reserve_before_call(2.0))
 
     assert ledger.read_bytes() == before

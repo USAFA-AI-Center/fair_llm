@@ -1348,13 +1348,10 @@ class PromptConfigurationUnsupportedError(ConfigurationError):
 
 
 class DayLedgerBusyError(FairlibError):
-    """The day-ledger lock was not taken; the message says why.
+    """A cost ledger is temporarily unavailable and nothing took effect.
 
-    Another process held it for the whole wait (30 s), or held it at the
-    one try a step makes when a wait on the same ledger ran out while the
-    step was queued, or the step's caller was cancelled while it waited.
-    A reserve refuses with it; a settle or release keeps its spend in
-    process and writes it with the next ledger transaction.
+    The message says why. CostBudget refuses a reserve with it, and on a settle
+    or release keeps the spend and writes it with its next ledger call.
     """
 
 

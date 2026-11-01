@@ -10,6 +10,7 @@ import pytest
 
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.modules.orchestration import FileWorkQueue
 
 pytest.importorskip("fcntl")
@@ -19,8 +20,8 @@ def _ledger_user(root: Path) -> tuple[Path, object]:
     ledger = root / "day.json"
     budget = CostBudget(
         day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=0.001),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.001),
+        ledger=FileCostLedger(ledger),
     )
     return ledger.with_suffix(".json.lock"), lambda: asyncio.run(
         budget.reserve_before_call(0.1)

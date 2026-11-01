@@ -205,7 +205,7 @@ def test_a_cancelled_call_closes_its_request_and_is_not_charged(entry, managers)
     manager = managers(script=lambda call_id: "hold")
     adapter = _adapter(manager)
     budget = CostBudget(
-        rates=CostRates(usd_per_prompt_token=1e-6, usd_per_completion_token=1e-6)
+        pricing=CostRates(usd_per_prompt_token=1e-6, usd_per_completion_token=1e-6)
     )
     with cost_budget_scope(budget):
 

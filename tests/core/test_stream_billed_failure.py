@@ -31,7 +31,9 @@ class _CountingBudget(CostBudget):
     def __init__(self) -> None:
         super().__init__(
             session_usd_ceiling=100.0,
-            rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002),
+            pricing=CostRates(
+                usd_per_prompt_token=0.001, usd_per_completion_token=0.002
+            ),
         )
         self.consumed = 0
 

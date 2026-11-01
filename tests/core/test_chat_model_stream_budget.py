@@ -29,6 +29,7 @@ from fairlib.core.events import (
     StreamFinishReason,
     StreamSource,
 )
+from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_events import ModelFinished, TextDelta, UsageDelta
 from fairlib.core.streaming import consume_model_stream
@@ -67,7 +68,11 @@ class _Counted(CostBudget):
     """A budget that counts each step it takes on a reservation."""
 
     def __init__(self, ledger: Optional[Path] = None, **ceilings: float) -> None:
-        super().__init__(rates=RATES, day_ledger_path=ledger, **ceilings)
+        super().__init__(
+            pricing=RATES,
+            ledger=FileCostLedger(ledger) if ledger is not None else None,
+            **ceilings,
+        )
         self.reserves = 0
         self.charges = 0
         self.releases = 0
@@ -175,7 +180,7 @@ def _consume(
 
 
 def _day_total(ledger: Path) -> float:
-    return asyncio.run(CostBudget(day_ledger_path=ledger).day_spent_usd())
+    return asyncio.run(CostBudget(ledger=FileCostLedger(ledger)).day_spent_usd())
 
 
 class TestABareStreamIsCharged:

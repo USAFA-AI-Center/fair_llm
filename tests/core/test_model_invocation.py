@@ -500,115 +500,6 @@ class _RecordingBudget(CostBudget):
         self.calls.append(("consume", amount))
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "answer",
-    ["1.0", True, float("inf"), float("nan"), object()],
-    ids=["str", "bool", "inf", "nan", "object"],
-)
-async def test_a_reservation_that_is_not_a_finite_number_is_refused(answer):
-    """A budget that cannot say what it reserved stops the call; it is never read as zero."""
-    budget = _RecordingBudget(reserve=answer)
-    with pytest.raises(ConfigurationError, match="reserve_before_model"):
-        async with ModelInvocation(
-            None,
-            identity=None,
-            messages=_messages(),
-            budget=budget,
-            llm=ChatModel(ScriptedAdapter([])),
-        ):
-            pass
-    assert budget.calls == [("reserve", answer)]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "answer", [None, 0, 0.0, -2.5], ids=["none", "0", "0.0", "neg"]
-)
-async def test_a_reservation_of_nothing_reserves_nothing(answer):
-    budget = _RecordingBudget(reserve=answer)
-    async with ModelInvocation(
-        None,
-        identity=None,
-        messages=_messages(),
-        budget=budget,
-        llm=ChatModel(ScriptedAdapter([])),
-    ):
-        pass
-    assert budget.calls == [("reserve", answer)]
-
-
-class _RefusesTruthiness:
-    """An answer whose own truth test cannot be asked."""
-
-    def __bool__(self) -> bool:
-        raise RuntimeError("truth test refused")
-
-
-class _ClaimsToBeNothing:
-    """An answer that is not a number and reports itself as false."""
-
-    def __bool__(self) -> bool:
-        return False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "answer",
-    [_RefusesTruthiness(), _ClaimsToBeNothing(), "", [], False],
-    ids=["truth-test-raises", "claims-false", "empty-str", "empty-list", "false"],
-)
-async def test_a_reservation_is_read_by_its_type_never_by_its_own_truth_test(answer):
-    """Only None and a real zero reserve nothing; a falsy non-number is refused."""
-    budget = _RecordingBudget(reserve=answer)
-    with pytest.raises(ConfigurationError, match="reserve_before_model"):
-        async with ModelInvocation(
-            None,
-            identity=None,
-            messages=_messages(),
-            budget=budget,
-            llm=ChatModel(ScriptedAdapter([])),
-        ):
-            pass
-
-
-class _LiesInFloat(int):
-    def __float__(self) -> float:
-        return -999.0
-
-
-class _ComparisonRefused(float):
-    def __gt__(self, other: object) -> bool:
-        raise RuntimeError("comparison refused")
-
-    __lt__ = __ge__ = __le__ = __gt__
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("answer", "expected"),
-    [(_LiesInFloat(3), 3.0), (_ComparisonRefused(2.5), 2.5)],
-    ids=["int-subclass-lies-in-float", "float-subclass-refuses-comparison"],
-)
-async def test_a_subclass_reservation_is_held_as_the_plain_float_it_stores(
-    answer, expected
-):
-    """The amount fairlib holds and hands back is an exact float of the real value."""
-    budget = _RecordingBudget(reserve=answer)
-    async with ModelInvocation(
-        None,
-        identity=None,
-        messages=_messages(),
-        budget=budget,
-        llm=ChatModel(ScriptedAdapter([])),
-    ):
-        pass
-    kind, amount = budget.calls[-1]
-    assert kind == "consume"
-    assert type(amount) is float
-    assert amount == expected
-
-
 class TestFanOut:
     """bind_event_bus adds a bus; unbind_event_bus removes one binding."""
 
@@ -730,7 +621,7 @@ async def test_an_exit_whose_accounting_raises_still_publishes_its_event():
     from fairlib.core.budget import CostRates
 
     budget = _InterruptingBudget(
-        session_usd_ceiling=10.0, rates=CostRates(usd_per_prompt_token=0.001)
+        session_usd_ceiling=10.0, pricing=CostRates(usd_per_prompt_token=0.001)
     )
     with pytest.raises(_Interrupt):
         async with ModelInvocation(

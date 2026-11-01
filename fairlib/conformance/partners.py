@@ -14,7 +14,9 @@ does as a courtesy. They are public, so an adopter's own test can use them too.
 from __future__ import annotations
 
 import asyncio
+import math
 import re
+import threading
 from collections import deque
 from pathlib import Path
 from typing import (
@@ -47,6 +49,7 @@ from fairlib.core.grounding import (
 )
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.communicator import AbstractCommunicator
+from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
@@ -109,6 +112,43 @@ class MinimalCommunicator(AbstractCommunicator):
         for agent_id, queue in self._queues.items():
             if agent_id != sender_id:
                 queue.append(message)
+
+
+class MinimalCostLedger(AbstractCostLedger):
+    """A dict of day totals under a short lock, in this process's memory."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._days: Dict[str, float] = {}
+
+    async def spent(self, day: str) -> float:
+        with self._lock:
+            return self._days.get(day, 0.0)
+
+    async def reserve(self, day: str, usd: float, ceiling: float) -> Optional[float]:
+        if (
+            not (math.isfinite(usd) and math.isfinite(ceiling))
+            or usd < 0
+            or ceiling < 0
+        ):
+            raise ConfigurationError("MinimalCostLedger: an amount it cannot record.")
+        with self._lock:
+            total = self._days.get(day, 0.0) + usd
+            if ceiling > 0.0 and total > ceiling:
+                return None
+            self._days[day] = total
+            return total
+
+    async def apply(self, deltas: Mapping[str, float]) -> Mapping[str, float]:
+        if not all(math.isfinite(delta) for delta in deltas.values()):
+            raise ConfigurationError("MinimalCostLedger: a delta it cannot record.")
+        with self._lock:
+            totals = {
+                day: max(0.0, self._days.get(day, 0.0) + delta)
+                for day, delta in deltas.items()
+            }
+            self._days.update(totals)
+            return totals
 
 
 class MinimalEmbedder(AbstractEmbedder):
@@ -428,6 +468,11 @@ async def minimal_agent_builder(task: TaskSpec, workspace: Path) -> AbstractAgen
     return _MinimalAgent()
 
 
+async def minimal_pricing(usage: Usage) -> float:
+    """One millionth of a USD per token; a count the usage does not carry is 0."""
+    return ((usage.prompt_tokens or 0) + (usage.completion_tokens or 0)) * 1e-6
+
+
 async def minimal_source_lookup(locator: str) -> SourceLookupResult:
     """Knows two locators, minimal://found and minimal://absent; any other is unavailable."""
     if locator == "minimal://found":
@@ -476,6 +521,7 @@ async def minimal_text_extractor(path: str) -> Sequence[Document]:
 
 __all__ = [
     "MinimalCommunicator",
+    "MinimalCostLedger",
     "MinimalEmbedder",
     "MinimalRetriever",
     "MinimalToolSource",
@@ -486,6 +532,7 @@ __all__ = [
     "minimal_checker",
     "minimal_chunker",
     "minimal_grounded_context_builder",
+    "minimal_pricing",
     "minimal_source_lookup",
     "minimal_text_extractor",
     "minimal_validator",

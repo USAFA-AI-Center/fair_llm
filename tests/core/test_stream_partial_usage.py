@@ -70,7 +70,7 @@ def _scripted(
 def _budget() -> CostBudget:
     return CostBudget(
         session_usd_ceiling=100.0,
-        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002),
+        pricing=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002),
         # A reservation of 0.1 USD, so the reserve floor is a charge of its own.
         estimated_completion_tokens=50,
     )

@@ -1213,7 +1213,7 @@ class TestBudget:
         return CostBudget(
             session_usd_ceiling=0.0,
             day_usd_ceiling=0.0,
-            rates=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0),
+            pricing=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0),
         )
 
     def test_a_reply_is_charged_once_with_one_invocation_event(self) -> None:

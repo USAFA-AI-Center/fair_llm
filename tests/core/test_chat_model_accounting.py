@@ -15,6 +15,7 @@ from typing import Any, AsyncIterator, Callable, List, Optional, Tuple
 
 import pytest
 
+import fairlib.core.file_cost_ledger as ledger_module
 from fairlib import (
     AgentEventBus,
     ChatModel,
@@ -38,6 +39,7 @@ from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import CapabilityDeniedError
 from fairlib.core.events import ModelInvocationOutcome, StreamSource
+from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.message import DoneReason, MediaBlock, ToolCallBlock
 from fairlib.core.model_invocation import request_digest
 from fairlib.core.security_context import security_manager_scope
@@ -148,26 +150,28 @@ class _Heard:
 
 
 class _RecordingBudget(CostBudget):
-    """A budget that notes each ledger step on a reservation, and the thread it ran on."""
+    """A budget that notes each step a call asks of it, over a file or its own ledger."""
 
     def __init__(self, ledger: Optional[Path] = None) -> None:
-        super().__init__(rates=RATES, day_ledger_path=ledger)
-        self.steps: List[Tuple[str, int]] = []
+        super().__init__(
+            pricing=RATES,
+            ledger=None if ledger is None else FileCostLedger(ledger),
+        )
+        self.steps: List[str] = []
 
-    def _note(self, name: str) -> None:
-        self.steps.append((name, threading.get_ident()))
+    async def reserve_before_model(self, *args: Any, **kwargs: Any) -> float:
+        self.steps.append("reserve")
+        return await super().reserve_before_model(*args, **kwargs)
 
-    def _reserve(self, estimated_usd: float) -> float:
-        self._note("reserve")
-        return super()._reserve(estimated_usd)
+    async def consume_reservation(
+        self, reserved_usd: float, usage: Optional[Usage]
+    ) -> None:
+        self.steps.append("settle")
+        await super().consume_reservation(reserved_usd, usage)
 
-    def _consume(self, reserve: float, usage: Optional[Usage]) -> None:
-        self._note("settle")
-        super()._consume(reserve, usage)
-
-    def _release(self, amount: float) -> None:
-        self._note("release")
-        super()._release(amount)
+    async def release_reservation(self, estimated_usd: float) -> None:
+        self.steps.append("release")
+        await super().release_reservation(estimated_usd)
 
     def settled_once(self, usd: float) -> bool:
         return self.session_spent_usd == usd and self.reserved_usd == 0.0
@@ -515,6 +519,19 @@ def _on_the_loop(
     return loop_thread, caught[0] if caught else None
 
 
+def _note_ledger_write_threads(monkeypatch: pytest.MonkeyPatch) -> List[int]:
+    """The thread of every write of a file ledger, in order."""
+    threads: List[int] = []
+    real = ledger_module.write_text_atomic
+
+    def noted(*args: Any, **kwargs: Any) -> Path:
+        threads.append(threading.get_ident())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ledger_module, "write_text_atomic", noted)
+    return threads
+
+
 class TestLedgerWorkIsOffTheLoop:
     @pytest.mark.parametrize(
         "steps, expected",
@@ -526,13 +543,19 @@ class TestLedgerWorkIsOffTheLoop:
         ids=["a reply", "a failure", "a billed refusal"],
     )
     def test_on_ainvoke(
-        self, tmp_path: Path, steps: Tuple[Any, ...], expected: set
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        steps: Tuple[Any, ...],
+        expected: set,
     ) -> None:
+        writes = _note_ledger_write_threads(monkeypatch)
         budget = _RecordingBudget(tmp_path / "day.json")
         model = ChatModel(_Yields(*steps))
         loop_thread, _ = _on_the_loop(lambda: model.ainvoke(HELLO), budget)
-        assert {name for name, _ in budget.steps} >= expected
-        assert loop_thread not in {thread for _, thread in budget.steps}
+        assert set(budget.steps) == expected
+        assert len(writes) == len(expected)
+        assert loop_thread not in writes
 
     @pytest.mark.parametrize(
         "steps, expected",
@@ -544,8 +567,13 @@ class TestLedgerWorkIsOffTheLoop:
         ids=["a reply", "a failure", "a failure after a running total"],
     )
     def test_on_a_consumed_stream(
-        self, tmp_path: Path, steps: Tuple[Any, ...], expected: set
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        steps: Tuple[Any, ...],
+        expected: set,
     ) -> None:
+        writes = _note_ledger_write_threads(monkeypatch)
         budget = _RecordingBudget(tmp_path / "day.json")
         model = ChatModel(_Yields(*steps))
 
@@ -555,8 +583,9 @@ class TestLedgerWorkIsOffTheLoop:
             )
 
         loop_thread, _ = _on_the_loop(work, budget)
-        assert {name for name, _ in budget.steps} >= expected
-        assert loop_thread not in {thread for _, thread in budget.steps}
+        assert set(budget.steps) == expected
+        assert len(writes) == len(expected)
+        assert loop_thread not in writes
 
 
 class _Held(ScriptedAdapter):

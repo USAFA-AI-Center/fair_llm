@@ -578,8 +578,6 @@ def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
             config_mod.settings.limits.budget, "estimated_completion_tokens", value
         )
         CostBudget.from_settings()
-    else:
-        CostBudget().cost_usd(value, 0)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -591,7 +589,6 @@ def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
         "max_summary_chars",
         "budget_estimated_completion_tokens",
         "budget_from_settings",
-        "budget_cost_usd",
     ],
 )
 def test_an_integer_setting_is_read_exactly(site, tmp_path, monkeypatch) -> None:

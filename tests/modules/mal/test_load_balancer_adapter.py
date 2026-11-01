@@ -803,12 +803,12 @@ class TestStreamBudget:
         transport.post.return_value = _success_response("streamed")
         budget = CostBudget(
             session_usd_ceiling=10.0,
-            rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+            pricing=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
             estimated_completion_tokens=0,
         )
         with cost_budget_scope(budget):
             messages = [Message.user("word " * 80)]
-            one_call = budget.estimate_call_usd(adapter, messages)
+            one_call = asyncio.run(budget.estimate_call_usd(adapter, messages))
             result = asyncio.run(
                 consume_model_stream(
                     adapter, messages, events=None, source=StreamSource.PLANNER

@@ -119,7 +119,7 @@ def test_consume_model_stream_settles_bound_cost_budget():
 
     budget = CostBudget(
         session_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+        pricing=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
         estimated_completion_tokens=0,
     )
     llm = _model_with_usage("hello world")
@@ -229,7 +229,7 @@ def _stream_budget(ceiling: float = 10.0):
 
     return CostBudget(
         session_usd_ceiling=ceiling,
-        rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+        pricing=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
         estimated_completion_tokens=0,
     )
 

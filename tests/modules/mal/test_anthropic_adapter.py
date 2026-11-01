@@ -757,7 +757,7 @@ def _consumed_stream(adapter):
     from fairlib.core.streaming import consume_model_stream
 
     budget = CostBudget(
-        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
+        pricing=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
     )
     with cost_budget_scope(budget):
         bus = AgentEventBus()

@@ -726,7 +726,7 @@ class TestEventsAndBudget:
 
     def test_a_budget_is_charged_once(self, quick_backoff: None) -> None:
         budget = CostBudget(
-            rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+            pricing=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
             estimated_completion_tokens=100,
         )
         billed = Message.assistant("the reply", usage=_USAGE)
@@ -755,7 +755,7 @@ class TestEventsAndBudget:
     @staticmethod
     def _budget() -> CostBudget:
         return CostBudget(
-            rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+            pricing=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
             estimated_completion_tokens=100,
         )
 

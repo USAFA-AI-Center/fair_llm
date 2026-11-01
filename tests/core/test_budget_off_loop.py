@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""A budget's steps are coroutines, and the day ledger's file work runs on its own thread."""
+"""A budget's steps are coroutines, and a file ledger's work runs off the event loop."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from typing import Any, Callable
 import pytest
 
 import fairlib.core.budget as budget_module
+import fairlib.core.file_cost_ledger as ledger_module
+from fairlib.conformance.partners import MinimalCostLedger
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import BudgetExceededError, ConfigurationError
@@ -23,6 +25,7 @@ from fairlib.core.events import (
     ModelInvocationEvent,
     StreamSource,
 )
+from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_events import TextDelta
 from fairlib.core.model_invocation import ModelInvocation, resolve_model_identity
@@ -35,6 +38,7 @@ _MESSAGES = [Message.user("hello there")]
 # 10 prompt tokens at 0.001 USD each.
 _USAGE = Usage(prompt_tokens=10, completion_tokens=0)
 _CHARGE = 0.01
+_TWICE_THE_USAGE = Usage(prompt_tokens=20, completion_tokens=0)
 _BOUND_SECONDS = 10
 
 
@@ -51,13 +55,17 @@ class _FourTokens(FakeAdapter):
         return 4
 
 
-def _budget(ledger: Path) -> CostBudget:
+def _budget_on(held: FileCostLedger) -> CostBudget:
     return CostBudget(
         day_usd_ceiling=1000.0,
-        rates=CostRates(usd_per_prompt_token=0.001),
+        pricing=CostRates(usd_per_prompt_token=0.001),
         estimated_completion_tokens=0,
-        day_ledger_path=ledger,
+        ledger=held,
     )
+
+
+def _budget(ledger: Path) -> CostBudget:
+    return _budget_on(FileCostLedger(ledger))
 
 
 def _day_total(ledger: Path) -> float:
@@ -70,13 +78,13 @@ def _day_total(ledger: Path) -> float:
 def ledger_writes(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """Whether each ledger write ran on a thread that runs an event loop."""
     seen: list[bool] = []
-    real = budget_module.write_text_atomic
+    real = ledger_module.write_text_atomic
 
     def recording(*args: Any, **kwargs: Any) -> Path:
         seen.append(_on_a_loop_thread())
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(budget_module, "write_text_atomic", recording)
+    monkeypatch.setattr(ledger_module, "write_text_atomic", recording)
     return seen
 
 
@@ -197,13 +205,13 @@ def _describe() -> ModelDescription:
 def ledger_threads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The name of the thread each ledger write ran on."""
     names: list[str] = []
-    real = budget_module.write_text_atomic
+    real = ledger_module.write_text_atomic
 
     def recording(*args: Any, **kwargs: Any) -> Path:
         names.append(threading.current_thread().name)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(budget_module, "write_text_atomic", recording)
+    monkeypatch.setattr(ledger_module, "write_text_atomic", recording)
     return names
 
 
@@ -237,9 +245,9 @@ def test_a_refused_async_reserve_publishes_its_event_on_the_loop_thread_first(
     bus.subscribe(BudgetExceededEvent, on_exceeded)
     budget = CostBudget(
         day_usd_ceiling=0.003,
-        rates=CostRates(usd_per_prompt_token=0.001),
+        pricing=CostRates(usd_per_prompt_token=0.001),
         estimated_completion_tokens=0,
-        day_ledger_path=tmp_path / "day.json",
+        ledger=FileCostLedger(tmp_path / "day.json"),
         events=bus,
     )
 
@@ -267,9 +275,9 @@ def test_an_async_settle_that_crosses_publishes_its_event_on_the_loop_thread(
     # The estimate (0.004) fits; the settled usage (0.01) crosses.
     budget = CostBudget(
         day_usd_ceiling=0.005,
-        rates=CostRates(usd_per_prompt_token=0.001),
+        pricing=CostRates(usd_per_prompt_token=0.001),
         estimated_completion_tokens=0,
-        day_ledger_path=tmp_path / "day.json",
+        ledger=FileCostLedger(tmp_path / "day.json"),
         events=bus,
     )
 
@@ -290,7 +298,7 @@ def test_a_hand_back_that_fails_still_cancels_warns_and_marks_the_ledger(
     budget = _budget(ledger)
     entered = threading.Event()
     proceed = threading.Event()
-    real = budget_module.write_text_atomic
+    real = ledger_module.write_text_atomic
 
     def corrupting(path: Any, text: str, **kwargs: Any) -> Path:
         entered.set()
@@ -299,7 +307,7 @@ def test_a_hand_back_that_fails_still_cancels_warns_and_marks_the_ledger(
         ledger.write_text("{not json", encoding="utf-8")
         return written
 
-    monkeypatch.setattr(budget_module, "write_text_atomic", corrupting)
+    monkeypatch.setattr(ledger_module, "write_text_atomic", corrupting)
 
     async def _main() -> bool:
         task = asyncio.ensure_future(budget.reserve_before_call(_CHARGE))
@@ -320,16 +328,20 @@ def test_a_hand_back_that_fails_still_cancels_warns_and_marks_the_ledger(
 def test_a_step_that_raises_under_cancellation_is_logged_and_chained(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    budget = _budget(tmp_path / "day.json")
+    held = FileCostLedger(tmp_path / "day.json")
+    budget = _budget_on(held)
     entered = threading.Event()
     proceed = threading.Event()
 
-    def step(estimated_usd: float) -> float:
+    async def step(day: str, usd: float, ceiling: float) -> float:
         entered.set()
-        proceed.wait(_BOUND_SECONDS)
+        try:
+            await asyncio.to_thread(proceed.wait, _BOUND_SECONDS)
+        except asyncio.CancelledError:
+            pass
         raise ConfigurationError("day ledger corrupt")
 
-    monkeypatch.setattr(budget, "_reserve", step)
+    monkeypatch.setattr(held, "reserve", step)
 
     async def _main() -> BaseException:
         task = asyncio.ensure_future(budget.reserve_before_call(_CHARGE))
@@ -356,13 +368,13 @@ def test_a_stream_cancelled_while_its_reserve_runs_hands_the_reservation_back(
     with cost_budget_scope(budget):
         entered, proceed = gated_ledger_write(monkeypatch)
         names: list[str] = []
-        gated = budget_module.write_text_atomic
+        gated = ledger_module.write_text_atomic
 
         def naming(*args: Any, **kwargs: Any) -> Path:
             names.append(threading.current_thread().name)
             return gated(*args, **kwargs)
 
-        monkeypatch.setattr(budget_module, "write_text_atomic", naming)
+        monkeypatch.setattr(ledger_module, "write_text_atomic", naming)
 
         async def _main() -> None:
             task = asyncio.ensure_future(
@@ -438,19 +450,25 @@ def test_a_cancellation_during_exit_still_settles_and_publishes(
     assert len(events) == 1
 
 
-def test_budgets_on_one_ledger_path_share_one_ledger_thread(tmp_path: Path) -> None:
+def test_budgets_on_one_ledger_path_share_one_ledger_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     first = _budget(tmp_path / "day.json")
     second = _budget(tmp_path / "day.json")
     elsewhere = _budget(tmp_path / "other.json")
+    threads: list[int] = []
+    real = ledger_module.write_text_atomic
 
-    async def _threads() -> list[int]:
-        return [
-            await budget._off_loop(threading.get_ident)
-            for budget in (first, second, elsewhere, first)
-        ]
+    def recording(*args: Any, **kwargs: Any) -> Path:
+        threads.append(threading.get_ident())
+        return real(*args, **kwargs)
 
-    on_first, on_second, on_elsewhere, on_first_again = asyncio.run(_threads())
+    monkeypatch.setattr(ledger_module, "write_text_atomic", recording)
 
+    for budget in (first, second, elsewhere, first):
+        asyncio.run(budget.settle_usd(_CHARGE))
+
+    on_first, on_second, on_elsewhere, on_first_again = threads
     assert on_first == on_second == on_first_again
     assert on_elsewhere != on_first
 
@@ -465,13 +483,12 @@ _LEDGER_STEPS = [
     "consume_reservation",
     "settle_usd",
     "day_spent_usd",
+    "cost_usd",
+    "estimate_call_usd",
 ]
 _MEMORY_MEMBERS = [
     "is_unbounded",
     "attach",
-    "cost_usd",
-    "estimate_call_usd",
-    "mark_ledger_unusable",
     "from_settings",
 ]
 
@@ -520,11 +537,11 @@ def _on_two_loops(first: Any, second: Any) -> None:
 
 def _queued_on_the_ledger_thread(
     monkeypatch: pytest.MonkeyPatch,
-    budget: CostBudget,
+    held: FileCostLedger,
     after_each: Callable[[], None] = lambda: None,
 ) -> list[int]:
-    """The thread that queued each step on budget's ledger thread, as they are queued."""
-    executor = budget._ledger_lane().executor
+    """The thread that queued each step on held's ledger thread, as they are queued."""
+    executor = held._ledger_lane().executor
     real = executor.submit
     queued_by: list[int] = []
 
@@ -539,7 +556,7 @@ def _queued_on_the_ledger_thread(
 
 
 def _meet_on_the_ledger_thread(
-    monkeypatch: pytest.MonkeyPatch, budget: CostBudget
+    monkeypatch: pytest.MonkeyPatch, held: FileCostLedger
 ) -> list[bool]:
     """Hold the first ledger write until a second thread has queued a step behind it.
 
@@ -552,8 +569,8 @@ def _meet_on_the_ledger_thread(
         if len(set(queued_by)) == 2:
             both_queued.set()
 
-    queued_by = _queued_on_the_ledger_thread(monkeypatch, budget, on_queued)
-    real = budget_module.write_text_atomic
+    queued_by = _queued_on_the_ledger_thread(monkeypatch, held, on_queued)
+    real = ledger_module.write_text_atomic
     met: list[bool] = []
 
     def held(path: Any, text: str, **kwargs: Any) -> Path:
@@ -561,7 +578,7 @@ def _meet_on_the_ledger_thread(
             met.append(both_queued.wait(_BOUND_SECONDS))
         return real(path, text, **kwargs)
 
-    monkeypatch.setattr(budget_module, "write_text_atomic", held)
+    monkeypatch.setattr(ledger_module, "write_text_atomic", held)
     return met
 
 
@@ -576,7 +593,7 @@ def _meet_inside_a_reserve(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     seen: set[int] = set()
     met: list[bool] = []
 
-    def meeting(self: CostBudget, estimated_usd: float) -> float:
+    async def meeting(self: CostBudget, estimated_usd: float) -> float:
         thread = threading.get_ident()
         if thread not in seen:
             seen.add(thread)
@@ -586,7 +603,7 @@ def _meet_inside_a_reserve(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
                 met.append(False)
             else:
                 met.append(True)
-        return real(self, estimated_usd)
+        return await real(self, estimated_usd)
 
     monkeypatch.setattr(CostBudget, "_reserve", meeting)
     return met
@@ -605,13 +622,14 @@ def test_two_event_loops_charge_one_budget_and_lose_no_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_ledger: bool
 ) -> None:
     ledger = tmp_path / "day.json"
+    held = FileCostLedger(ledger)
     budget = CostBudget(
         day_usd_ceiling=1000.0,
-        rates=CostRates(usd_per_prompt_token=0.001),
-        day_ledger_path=ledger if with_ledger else None,
+        pricing=CostRates(usd_per_prompt_token=0.001),
+        ledger=held if with_ledger else None,
     )
     met = (
-        _meet_on_the_ledger_thread(monkeypatch, budget)
+        _meet_on_the_ledger_thread(monkeypatch, held)
         if with_ledger
         else _meet_inside_a_reserve(monkeypatch)
     )
@@ -630,8 +648,9 @@ def test_two_budgets_on_one_ledger_path_on_two_event_loops_lose_no_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ledger = tmp_path / "day.json"
-    first, second = _budget(ledger), _budget(ledger)
-    met = _meet_on_the_ledger_thread(monkeypatch, first)
+    held = FileCostLedger(ledger)
+    first, second = _budget_on(held), _budget(ledger)
+    met = _meet_on_the_ledger_thread(monkeypatch, held)
 
     _on_two_loops(lambda: _charge_many(first, 12), lambda: _charge_many(second, 12))
 
@@ -652,10 +671,11 @@ def test_a_refusal_on_a_second_loop_publishes_on_that_loops_thread(
     bus.subscribe(
         BudgetExceededEvent, lambda event: published_on.append(threading.get_ident())
     )
+    held = FileCostLedger(tmp_path / "day.json")
     budget = CostBudget(
         day_usd_ceiling=1.0,
-        rates=CostRates(usd_per_prompt_token=0.001),
-        day_ledger_path=tmp_path / "day.json",
+        pricing=CostRates(usd_per_prompt_token=0.001),
+        ledger=held,
         events=bus,
     )
     ahead_held, ahead_may_end = gated_ledger_write(monkeypatch)
@@ -665,7 +685,7 @@ def test_a_refusal_on_a_second_loop_publishes_on_that_loops_thread(
     def on_queued() -> None:
         (refusal_queued if len(queued_by) == 2 else behind_queued).set()
 
-    queued_by = _queued_on_the_ledger_thread(monkeypatch, budget, on_queued)
+    queued_by = _queued_on_the_ledger_thread(monkeypatch, held, on_queued)
     threads: dict[str, int] = {}
 
     async def refused() -> None:
@@ -775,7 +795,7 @@ def test_a_release_cancelled_while_it_writes_hands_its_hold_back(
 @pytest.mark.parametrize(
     "post_call",
     [
-        lambda budget, amount: budget.consume_reservation(amount, None),
+        lambda budget, amount: budget.consume_reservation(amount, _TWICE_THE_USAGE),
         lambda budget, amount: budget.release_reservation(amount),
         lambda budget, amount: budget.settle_usd(amount),
         lambda budget, amount: budget.settle_usage(_USAGE),
@@ -808,32 +828,32 @@ def test_a_bad_amount_is_refused_at_a_post_call_step_and_leaves_the_ledger_usabl
 
 
 @pytest.mark.parametrize("with_ledger", [True, False], ids=["ledger", "no_ledger"])
-def test_a_usage_that_cannot_be_priced_hands_the_hold_back_and_leaves_the_ledger_usable(
+def test_a_usage_that_cannot_be_priced_charges_the_floor_and_leaves_the_ledger_usable(
     tmp_path: Path, with_ledger: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = CostBudget(
         day_usd_ceiling=1000.0,
         # Both finite, and their product is not.
-        rates=CostRates(usd_per_prompt_token=1e300),
-        day_ledger_path=ledger if with_ledger else None,
+        pricing=CostRates(usd_per_prompt_token=1e300),
+        ledger=FileCostLedger(ledger) if with_ledger else None,
     )
     amount = asyncio.run(budget.reserve_before_call(_CHARGE))
 
     with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
-        with pytest.raises(ConfigurationError, match="non-finite"):
-            asyncio.run(budget.consume_reservation(amount, Usage(prompt_tokens=2**62)))
+        asyncio.run(budget.consume_reservation(amount, Usage(prompt_tokens=2**62)))
 
+    assert "charging its floor" in caplog.text
     assert "marking ledger unusable" not in caplog.text
     assert budget.reserved_usd == 0.0
-    assert budget.session_spent_usd == 0.0
-    assert asyncio.run(budget.day_spent_usd()) == 0.0
+    assert budget.session_spent_usd == _CHARGE
+    assert asyncio.run(budget.day_spent_usd()) == _CHARGE
     if with_ledger:
-        assert _day_total(ledger) == 0.0
+        assert _day_total(ledger) == _CHARGE
     assert asyncio.run(budget.reserve_before_call(_CHARGE)) == _CHARGE
 
 
-def test_day_spent_reads_the_ledger_on_its_thread_on_a_day_roll_and_memory_otherwise(
+def test_day_spent_reads_the_ledger_off_the_event_loop_each_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     day = ["2026-01-01"]
@@ -842,29 +862,33 @@ def test_day_spent_reads_the_ledger_on_its_thread_on_a_day_roll_and_memory_other
     budget = _budget(ledger)
     asyncio.run(budget.settle_usd(0.3))
     ledger.write_text(json.dumps({"2026-01-01": 0.3, "2026-01-02": 0.7}))
-    reads: list[str] = []
-    real = budget_module._read_day_spent_unlocked
+    reads: list[bool] = []
+    real = ledger_module._read_day_spent_unlocked
 
     def recording(path: Path, day_key: str) -> float:
-        reads.append(threading.current_thread().name)
+        reads.append(_on_a_loop_thread())
         return real(path, day_key)
 
-    monkeypatch.setattr(budget_module, "_read_day_spent_unlocked", recording)
+    monkeypatch.setattr(ledger_module, "_read_day_spent_unlocked", recording)
 
     assert asyncio.run(budget.day_spent_usd()) == pytest.approx(0.3)
-    assert reads == []
-
     day[0] = "2026-01-02"
     assert asyncio.run(budget.day_spent_usd()) == pytest.approx(0.7)
-    assert _on_the_ledger_thread(reads)
+    assert reads == [False, False]
 
 
-def test_a_budget_with_no_ledger_runs_its_step_on_the_callers_thread() -> None:
-    budget = CostBudget()
+def test_a_budget_calls_its_ledger_on_the_callers_thread() -> None:
+    steps: list[int] = []
 
-    async def _threads() -> tuple[int, int]:
-        return threading.get_ident(), await budget._off_loop(threading.get_ident)
+    class _Recording(MinimalCostLedger):
+        async def apply(self, deltas: Any) -> Any:
+            steps.append(threading.get_ident())
+            return await super().apply(deltas)
 
-    caller, step = asyncio.run(_threads())
+    budget = CostBudget(ledger=_Recording())
 
-    assert step == caller
+    async def _caller() -> int:
+        await budget.settle_usd(_CHARGE)
+        return threading.get_ident()
+
+    assert steps == [] and [asyncio.run(_caller())] == steps

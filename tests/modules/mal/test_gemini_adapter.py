@@ -799,7 +799,7 @@ def _stream_budget():
     from fairlib.core.budget import CostBudget, CostRates
 
     return CostBudget(
-        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
+        pricing=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
     )
 
 

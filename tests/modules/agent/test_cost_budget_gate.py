@@ -57,7 +57,7 @@ def test_cost_budget_does_not_invent_external_ceiling():
     """Attaching a spend CostBudget must not invent an EXTERNAL call ceiling."""
     budget = CostBudget(
         session_usd_ceiling=1.0,
-        rates=CostRates(usd_per_prompt_token=0.01),
+        pricing=CostRates(usd_per_prompt_token=0.01),
     )
     security = BasicSecurityManager()  # ceiling 0 == unlimited
     _agent, _llm, mgr = _build_agent(budget=budget, security=security)
@@ -70,7 +70,7 @@ async def test_simple_agent_bound_ainvoke_refuses_before_transport():
     """A budget in force gates a bare call on the exact transported messages."""
     budget = CostBudget(
         session_usd_ceiling=0.05,
-        rates=CostRates(usd_per_prompt_token=0.001),
+        pricing=CostRates(usd_per_prompt_token=0.001),
         estimated_completion_tokens=0,
     )
     adapter = _GatingAdapter()
@@ -81,8 +81,8 @@ async def test_simple_agent_bound_ainvoke_refuses_before_transport():
         Message.system("x" * 20_000),
         Message.user("hi"),
     ]
-    assert budget.estimate_call_usd(llm, history_only) < 0.05
-    assert budget.estimate_call_usd(llm, prepared) > 0.05
+    assert await budget.estimate_call_usd(llm, history_only) < 0.05
+    assert await budget.estimate_call_usd(llm, prepared) > 0.05
 
     with cost_budget_scope(budget):
         await llm.ainvoke(history_only)
@@ -99,7 +99,7 @@ async def test_simple_agent_arun_refuses_before_transport():
     """SimpleAgent.arun surfaces BudgetExceededError before provider I/O."""
     budget = CostBudget(
         session_usd_ceiling=0.05,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
     agent, adapter, _mgr = _build_agent(budget=budget)
@@ -124,7 +124,7 @@ async def test_simple_agent_caller_budget_bus_receives_exceeded_event():
     caller_bus.subscribe(BudgetExceededEvent, seen.append)
     budget = CostBudget(
         session_usd_ceiling=0.05,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
         events=caller_bus,
     )
@@ -146,7 +146,7 @@ async def test_simple_agent_caller_budget_on_agent_bus_emits_event():
     bus.subscribe(BudgetExceededEvent, seen.append)
     budget = CostBudget(
         session_usd_ceiling=0.05,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
         events=bus,
     )

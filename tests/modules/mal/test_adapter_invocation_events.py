@@ -17,6 +17,7 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
+from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.message import DoneReason, Message
 from tests.fake_adapter import collected
 from tests.modules.mal.adapter_access import use_client
@@ -435,8 +436,8 @@ def _ledger_budget(ledger):
 
     return CostBudget(
         day_usd_ceiling=1000.0,
-        rates=CostRates(usd_per_prompt_token=0.001),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.001),
+        ledger=FileCostLedger(ledger),
     )
 
 
@@ -448,10 +449,10 @@ def _ledger_budget(ledger):
 def test_ainvoke_charges_the_day_ledger_off_the_event_loop(
     factory, tmp_path, monkeypatch
 ):
-    import fairlib.core.budget as budget_module
+    import fairlib.core.file_cost_ledger as ledger_module
 
     on_loop = []
-    real = budget_module.write_text_atomic
+    real = ledger_module.write_text_atomic
 
     def recording(*args, **kwargs):
         try:
@@ -461,7 +462,7 @@ def test_ainvoke_charges_the_day_ledger_off_the_event_loop(
             on_loop.append(False)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(budget_module, "write_text_atomic", recording)
+    monkeypatch.setattr(ledger_module, "write_text_atomic", recording)
     adapter = factory()
     budget = _ledger_budget(tmp_path / "day.json")
     with cost_budget_scope(budget):

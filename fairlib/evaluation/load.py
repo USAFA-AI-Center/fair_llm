@@ -599,20 +599,7 @@ def _percentile(values: Sequence[float], q: int) -> Optional[float]:
     return ordered[max(0, rank - 1)]
 
 
-def _charge(budget: CostBudget, usage: Optional[Usage], floor: float) -> float:
-    """What the budget charges a settled call: its usage's cost, or the reserve floor."""
-    prompt = usage.prompt_tokens if usage is not None else None
-    completion = usage.completion_tokens if usage is not None else None
-    counts = [n for n in (prompt, completion) if type(n) is int and n > 0]
-    if not counts:
-        return max(0.0, floor)
-    return budget.cost_usd(
-        prompt if type(prompt) is int and prompt > 0 else 0,
-        completion if type(completion) is int and completion > 0 else 0,
-    )
-
-
-def _owed(
+async def _owed(
     budget: CostBudget,
     model: ChatModel,
     entry: str,
@@ -621,18 +608,17 @@ def _owed(
 ) -> float:
     """What the run's events owe the budget, by the charge rule of each event.
 
-    A completed call owes its usage's cost, or the reserve floor (the
-    estimate the budget reserved for its request) when that usage holds no
-    token count. A failed call owes the same when its event carries a usage
-    (the usage it was charged on), and nothing when it carries none (it was
-    released uncharged).
+    A completed call owes what CostBudget.cost_usd answers for its usage, over
+    the reserve floor (the estimate the budget reserved for its request). A
+    failed call owes the same when its event carries a usage (the usage it was
+    charged on), and nothing when it carries none (it was released uncharged).
     """
     owed = 0.0
     floors: Dict[str, float] = {}
     for messages in requests:
         digest = request_digest(messages)
         if digest not in floors:
-            floors[digest] = budget.estimate_call_usd(model, messages)
+            floors[digest] = await budget.estimate_call_usd(model, messages)
     if entry != "astream":
         for event in recorder.invocations:
             if (
@@ -640,14 +626,14 @@ def _owed(
                 or event.usage is not None
             ):
                 floor = floors.get(event.request_digest, 0.0)
-                owed += _charge(budget, event.usage, floor)
+                owed += await budget.cost_usd(event.usage, floor_usd=floor)
         return owed
     for end in recorder.stream_ends:
         floor = floors.get(end.request_digest or "", 0.0)
         if end.finish_reason is StreamFinishReason.COMPLETED or (
             end.finish_reason is StreamFinishReason.DEGRADED and end.usage is not None
         ):
-            owed += _charge(budget, end.usage, floor)
+            owed += await budget.cost_usd(end.usage, floor_usd=floor)
     return owed
 
 
@@ -782,7 +768,7 @@ async def run_load(
     if budget is None:
         rate = profile.usd_per_token
         budget = CostBudget(
-            rates=CostRates(usd_per_prompt_token=rate, usd_per_completion_token=rate)
+            pricing=CostRates(usd_per_prompt_token=rate, usd_per_completion_token=rate)
         )
     spent_before = budget.session_spent_usd
     reserved_before = budget.reserved_usd
@@ -794,7 +780,7 @@ async def run_load(
         model.unbind_event_bus(bus)
     spent = budget.session_spent_usd - spent_before
     reserved = budget.reserved_usd - reserved_before
-    owed = _owed(budget, model, profile.entry, recorder, requests)
+    owed = await _owed(budget, model, profile.entry, recorder, requests)
     return _report(
         profile,
         route or str(description.model_name),

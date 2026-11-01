@@ -9,6 +9,8 @@ from typing import List
 
 import pytest
 
+import fairlib.core.file_cost_ledger as ledger_module
+from fairlib.conformance.partners import MinimalCostLedger
 from fairlib.core.budget import (
     CostBudget,
     CostRates,
@@ -18,6 +20,7 @@ from fairlib.core.budget import (
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.events import StreamSource
+from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import ModelInvocation
 from fairlib.core.streaming import consume_model_stream
@@ -29,7 +32,6 @@ _BUDGET_METHODS = frozenset(
         "reserve_before_model",
         "consume_reservation",
         "release_reservation",
-        "mark_ledger_unusable",
         "settle_usage",
     }
 )
@@ -59,15 +61,16 @@ def _rates() -> CostRates:
 def _corrupted_after_reserve(tmp_path: Path, monkeypatch) -> CostBudget:
     """A ledger budget whose ledger turns unreadable once the reserve has landed."""
     ledger = tmp_path / "day.json"
-    budget = CostBudget(day_ledger_path=ledger, rates=_rates(), day_usd_ceiling=100.0)
-    real = CostBudget._reserve
+    file_ledger = FileCostLedger(ledger)
+    budget = CostBudget(ledger=file_ledger, pricing=_rates(), day_usd_ceiling=100.0)
+    real = file_ledger.reserve
 
-    def reserve_then_corrupt(self: CostBudget, estimated_usd: float) -> float:
-        reserved = real(self, estimated_usd)
+    async def reserve_then_corrupt(day: str, usd: float, ceiling: float) -> object:
+        total = await real(day, usd, ceiling)
         ledger.write_text("{not json", encoding="utf-8")
-        return reserved
+        return total
 
-    monkeypatch.setattr(CostBudget, "_reserve", reserve_then_corrupt)
+    monkeypatch.setattr(file_ledger, "reserve", reserve_then_corrupt)
     return budget
 
 
@@ -102,6 +105,8 @@ class _HostileDuckBudget(_DuckBudget):
 
 
 _PAID_USAGE = Usage(prompt_tokens=2, completion_tokens=1)
+# Its charge differs from the hold of a four-token estimate, so a settle writes.
+_PAID_REPLY = Message.assistant("ok", usage=_PAID_USAGE)
 
 
 class TestBudgetAdmission:
@@ -165,9 +170,10 @@ def _invoke(budget: CostBudget, failure: Exception | None = None) -> None:
             messages=_messages(),
             budget=budget,
             llm=ChatModel(_FourTokens("ok")),
-        ):
+        ) as call:
             if failure is not None:
                 raise failure
+            call.completed(_PAID_REPLY)
 
     asyncio.run(_call())
 
@@ -205,7 +211,7 @@ def _stream(budget: CostBudget, llm: ChatModel):
 class TestStreamKeepsItsOutcome:
     def test_a_settle_failure_keeps_the_stream(self, tmp_path, monkeypatch):
         budget = _corrupted_after_reserve(tmp_path, monkeypatch)
-        result = _stream(budget, ChatModel(_FourTokens("ok")))
+        result = _stream(budget, ChatModel(_FourTokens(_PAID_REPLY)))
         assert result.text == "ok"
         assert budget._ledger_unusable
         assert _refuses_next_reserve(budget)
@@ -220,16 +226,18 @@ class TestStreamKeepsItsOutcome:
                 return 0
 
         ledger = tmp_path / "day.json"
+        rates = _rates()
+
+        async def corrupt_then_price(usage: Usage) -> float:
+            if usage.prompt_tokens:
+                ledger.write_text("{not json", encoding="utf-8")
+            return await rates(usage)
+
         budget = CostBudget(
-            day_ledger_path=ledger, rates=_rates(), day_usd_ceiling=100.0
+            ledger=FileCostLedger(ledger),
+            pricing=corrupt_then_price,
+            day_usd_ceiling=100.0,
         )
-        real = budget._charge_usd_for_usage
-
-        def corrupt_then_charge(usage, *, floor_usd):
-            ledger.write_text("{not json", encoding="utf-8")
-            return real(usage, floor_usd=floor_usd)
-
-        budget._charge_usd_for_usage = corrupt_then_charge  # type: ignore[method-assign]
         llm = ChatModel(_NoTokens(Message.assistant("paid stream", usage=_PAID_USAGE)))
         with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
             result = _stream(budget, llm)
@@ -248,10 +256,26 @@ class TestStreamKeepsItsOutcome:
 
 
 def test_cancellation_is_not_absorbed_by_a_post_call_step() -> None:
-    budget = CostBudget()
-    with pytest.raises(asyncio.CancelledError):
-        with budget._fail_soft("settle"):
-            raise asyncio.CancelledError()
+    entered: List[bool] = []
+
+    class _WaitsTheFirstTime(MinimalCostLedger):
+        async def apply(self, deltas):
+            if entered:
+                return await super().apply(deltas)
+            entered.append(True)
+            await asyncio.wait_for(asyncio.Event().wait(), 10)
+
+    budget = CostBudget(ledger=_WaitsTheFirstTime())
+
+    async def _main() -> bool:
+        task = asyncio.ensure_future(budget.settle_usd(1.0))
+        while not entered:
+            await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.wait_for(asyncio.wait({task}), 10)
+        return task.cancelled()
+
+    assert asyncio.run(asyncio.wait_for(_main(), 20))
     assert not _refuses_next_reserve(budget)
 
 
@@ -278,14 +302,15 @@ from pathlib import Path
 
 import asyncio
 
-import fairlib.core.budget as budget_module
+import fairlib.core.file_cost_ledger as ledger_module
 from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.file_cost_ledger import FileCostLedger
 
-budget_module._DayLedgerFileLock._LOCK_TIMEOUT_S = 0.05
+ledger_module._DayLedgerFileLock._LOCK_TIMEOUT_S = 0.05
 budget = CostBudget(
     day_usd_ceiling=100.0,
-    rates=CostRates(usd_per_prompt_token=0.001),
-    day_ledger_path=Path(sys.argv[1]),
+    pricing=CostRates(usd_per_prompt_token=0.001),
+    ledger=FileCostLedger(Path(sys.argv[1])),
 )
 asyncio.run(budget.settle_usd(0.75))
 print("deferred", flush=True)
@@ -296,14 +321,15 @@ time.sleep(120)
 def _ledger_budget(ledger: Path) -> CostBudget:
     return CostBudget(
         day_usd_ceiling=100.0,
-        rates=CostRates(usd_per_prompt_token=0.001),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.001),
+        ledger=FileCostLedger(ledger),
     )
 
 
-def _transact(budget: CostBudget) -> None:
-    with budget._lock:
-        budget._ledger_transaction(lambda data: None)
+def _transact(ledger: FileCostLedger) -> None:
+    from fairlib.core.budget import _utc_day_key
+
+    asyncio.run(ledger.apply({_utc_day_key(): 0.0}))
 
 
 def _day_of(ledger: Path) -> float:
@@ -347,38 +373,36 @@ def test_a_settle_past_the_wait_survives_a_process_exit(tmp_path: Path) -> None:
         fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
         holder.close()
     assert child.returncode == -signal.SIGKILL
-    survivor = _ledger_budget(ledger)
-    assert asyncio.run(survivor.day_spent_usd()) == pytest.approx(0.75)
-    _transact(survivor)
+    assert asyncio.run(_ledger_budget(ledger).day_spent_usd()) == pytest.approx(0.75)
+    _transact(FileCostLedger(ledger))
     assert _day_of(ledger) == pytest.approx(0.75)
 
 
 def test_the_side_file_is_replayed_once(tmp_path: Path) -> None:
-    import fairlib.core.budget as budget_module
     from fairlib.core.budget import _utc_day_key
 
     ledger = tmp_path / "day.json"
-    first = _ledger_budget(ledger)
-    second = _ledger_budget(ledger)
-    asyncio.run(first.settle_usd(1.0))
-    budget_module._write_side_file(ledger, {_utc_day_key(): 0.5})
+    first = FileCostLedger(ledger)
+    second = FileCostLedger(ledger)
+    asyncio.run(CostBudget(ledger=first).settle_usd(1.0))
+    ledger_module._write_side_file(ledger, {_utc_day_key(): 0.5})
     assert asyncio.run(_ledger_budget(ledger).day_spent_usd()) == pytest.approx(1.5)
-    for budget in (first, second, first, second):
-        _transact(budget)
+    for held in (first, second, first, second):
+        _transact(held)
     assert _day_of(ledger) == pytest.approx(1.5)
     assert asyncio.run(_ledger_budget(ledger).day_spent_usd()) == pytest.approx(1.5)
 
 
 def test_a_torn_side_file_is_typed(tmp_path: Path) -> None:
     ledger = tmp_path / "day.json"
-    budget = _ledger_budget(ledger)
-    asyncio.run(budget.settle_usd(1.0))
+    held = FileCostLedger(ledger)
+    asyncio.run(CostBudget(ledger=held).settle_usd(1.0))
     side = tmp_path / "day.json.deferred"
     side.mkdir()
     (side / ("f" * 32 + ".json")).write_text('{"2026-', encoding="utf-8")
     before = ledger.read_text(encoding="utf-8")
     with pytest.raises(ConfigurationError, match="side file"):
-        _transact(budget)
+        _transact(held)
     assert ledger.read_text(encoding="utf-8") == before
     with pytest.raises(ConfigurationError, match="side file"):
-        _ledger_budget(ledger)
+        asyncio.run(_ledger_budget(ledger).day_spent_usd())

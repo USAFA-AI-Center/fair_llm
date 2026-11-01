@@ -130,7 +130,7 @@ async def main() -> None:
 
     budget = CostBudget(
         session_usd_ceiling=1.0,
-        rates=CostRates(
+        pricing=CostRates(
             usd_per_prompt_token=0.000001, usd_per_completion_token=0.000002
         ),
         estimated_completion_tokens=64,
