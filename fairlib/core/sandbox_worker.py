@@ -1,12 +1,32 @@
 # <NOT_REVIEWED>
 """The bounded child process, and the wire protocol it shares with its parent.
 
-A security manager starts this file as a script under an isolated
-interpreter. The child reads one request, confines itself, says what it
-applied, and only then imports and calls the entry point the request names.
+A backend starts this file as a script under an isolated interpreter, or
+starts a launcher of its own that loads it. The child reads one request,
+confines itself, says what it applied, and only then imports and calls the
+entry point the request names.
+
+Modes. The reply travels on a result pipe handed over by number, or, under
+the REPLY_STREAM_ARGUMENT on the command line, on the child's own standard
+output, for a backend that can carry nothing but a command's streams. In that
+mode the child takes standard output for itself before it reads anything and
+points descriptor 1 at descriptor 2, so what the entry point, its libraries
+and its children write lands on standard error and only the frames reach the
+stream. It has no result pipe and no watchdog, since its parent closes standard
+input after the request and the backend that started it owns its group, and it
+confines nothing: the backend reached the required level before it started, so
+the level it states is the backend's word. Bytes on the stream that it did not
+write, from a library at interpreter start or from an entry point that found
+the descriptor, are refused by the reader when the run ends. A request may
+instead name a command, which a launcher runs in the entry point's place: that
+launcher confines itself, attests on its result pipe, and becomes the command.
+This file starts no process, so it answers such a request with not_runnable.
 
 Order. The child clears its dumpable flag, pins numeric libraries to one
-thread, sets its resource limits, reads back the task limit of its cgroup
+thread, writes the settings file a request carries, stops writing bytecode
+files when the request bounds file size (a write past that limit is cut short
+with no error, and a short bytecode file breaks every later import of its
+module), sets its resource limits, reads back the task limit of its cgroup
 when the request bounds tasks, moves the request pipe aside and points
 descriptor 0 at the null device, and drops the variables in
 DROPPED_VARIABLES. It then marks every descriptor above 2 close-on-exec,
@@ -15,13 +35,13 @@ walk of /proc/self/fd. A library may hold a descriptor it opened without
 close-on-exec (libffi before 3.5.2, which Python 3.14 initializes when
 ctypes is imported, keeps the interpreter file open), and no program the
 entry point starts inherits it. A child that can mark them neither way
-refuses the run with the seal_failed status. A run that requires the
-isolated level then loads the confinement module from its file under
-modules/security, checks that it is the only thread, sets no_new_privs,
-restricts itself with Landlock and installs its seccomp filter on every
-thread. Only then does the watchdog thread start and the wall-clock backstop
-arm, so no thread ever runs unconfined. Any step of the isolated level that does not take
-refuses the run with the isolation_failed status. The reason of either
+refuses the run with the seal_failed status. This file confines nothing
+itself: a run that requires the isolated level is refused unless a backend's
+launcher subclasses _Worker and overrides _isolate, which reaches that level
+at this point. Only then does the watchdog thread start and the wall-clock
+backstop arm, so no thread ever runs unconfined. Any step of the isolated
+level that does not take refuses the run with the isolation_failed status.
+The reason of either
 refusal is written to the result frame and to descriptor 2; both statuses
 are the host's answer, so the parent reports seal_failed as a host that
 can reach no level and isolation_failed as a host that cannot reach the
@@ -48,8 +68,8 @@ trace among them, from shadowing the standard library's.
 The parent imports the constants and the pure helpers from here. Importing
 this module does nothing; every action sits under the main guard.
 
-Channels. The parent starts the child with four pipes and nothing else,
-and no socket: descriptors 0, 1 and 2, and the write end of a result pipe
+Channels, with a result pipe. The parent starts the child with four pipes and
+nothing else, and no socket: descriptors 0, 1 and 2, and the write end of a result pipe
 handed over by number. Descriptor 0 carries the request and then stays open
 as the liveness channel: the parent never closes its end while the run is
 wanted, and the end of that stream means the parent is gone. A watchdog
@@ -86,8 +106,8 @@ are refused in both directions.
 
 Request, one frame, every field required and no other field accepted (both
 ends ship in one package, so an unknown field is a defect, not a newer
-peer): protocol, entry_point (package.module:function), arguments (an
-object), bounds (an object of cpu_seconds, memory_bytes, wall_seconds,
+peer): protocol, entry_point (package.module:function, or null when command
+names what runs), arguments (an object, empty for a command), bounds (an object of cpu_seconds, memory_bytes, wall_seconds,
 output_bytes, file_bytes, max_tasks, 0 meaning unlimited),
 kill_grace_seconds, int_max_str_digits, text_chars (the cap on a status text
 and on a raised message, 0 meaning unlimited), origins (an object of three
@@ -101,11 +121,15 @@ dispatch carries: read_dirs and read_files for a tool that does not mutate,
 write_dirs and write_files for one that does; all empty below the isolated
 level and without a bag), required (the isolation level the run requires, by
 its public name: bounded or isolated), collect_artifacts (true when the
-reply carries the files the entry point left, false for a tool dispatch,
-whose output is its value alone), work_dir (the real path of the directory
-the child runs in; an isolated child confines itself only when the object
-there is its working directory) and result_fd (a descriptor number of 3 or
-more). The request is parsed under the interpreter's default integer digit
+reply carries the files the entry point left, false for a tool dispatch or a
+command), work_dir (the real path of the directory the child runs in; an
+isolated child confines itself only when the object there is its working
+directory), result_fd (a descriptor number of 3 or more, and null when the
+reply travels on the stream), command (null, or an object of argv, a list of
+text; cwd, an absolute path; and stdin_fd, a descriptor number of 3 or more
+to read standard input from, or null for an immediate end of file)
+and settings_text (null, or the text the child writes as its settings file
+before any limit and points fairlib's configuration at). The request is parsed under the interpreter's default integer digit
 limit, so a longer integer travels as a string. The parent enforces its
 configured request cap; the child refuses only a length above
 MAX_REQUEST_BYTES.
@@ -127,7 +151,7 @@ to import or load). The second is the result: frame, status, and value when
 the status is ok, raised (type_name and text, with kind when the entry
 point raised a tool failure that has one, and denied, an object of
 grant_kind and resource, when that failure is a capability denial) when it
-is raised, or text for every other status. Under ok and raised it also
+it is raised, or text for every other status. Under ok and raised it also
 carries artifacts when the request asks for them and the entry point left
 any: an object mapping the name of each regular file at the top level of
 the working directory to its bytes in base64, read after the entry point
@@ -150,7 +174,6 @@ import binascii
 import contextvars
 import errno
 import importlib
-import importlib.util
 import json
 import math
 import os
@@ -161,7 +184,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from types import MappingProxyType, ModuleType
+from types import MappingProxyType
 from typing import Callable, Mapping, Optional, Union
 
 __all__ = [
@@ -179,10 +202,15 @@ __all__ = [
     "ORIGIN_FIELDS",
     "PINNED_THREAD_VARIABLES",
     "PROTOCOL_VERSION",
+    "REPLY_STREAM_ARGUMENT",
+    "SETTINGS_DIRECTORY",
+    "SETTINGS_FILE",
+    "SETTINGS_VARIABLE",
     "STATUSES",
     "CollectedArtifacts",
     "FrameDecoder",
     "Reply",
+    "WorkerCommand",
     "WorkerRequest",
     "bounded_text",
     "build_request",
@@ -197,7 +225,17 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 10
+PROTOCOL_VERSION = 11
+
+REPLY_STREAM_ARGUMENT = "--reply=stream"
+"""The argument that makes the reply travel on the child's standard output."""
+
+SETTINGS_VARIABLE = "FAIR_LLM_SETTINGS"
+"""The variable fairlib's configuration reads its settings file from."""
+
+SETTINGS_DIRECTORY = ".fairlib"
+SETTINGS_FILE = "settings.yml"
+"""Where under its working directory a child's key-free settings file lies."""
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -231,8 +269,8 @@ ISOLATION_BOUNDED = "bounded"
 ISOLATION_ISOLATED = "isolated"
 """The level that adds kernel confinement: a Landlock ruleset over the
 filesystem and TCP, and a seccomp filter over sockets, namespaces, tracing
-and signals. The child applies it itself, from the confinement module that
-sits under modules/security, and refuses the run when any step does not take."""
+and signals. The child applies it itself, in a launcher its backend owns, and
+refuses the run when any step does not take."""
 
 ISOLATION_LEVELS: frozenset[str] = frozenset({ISOLATION_BOUNDED, ISOLATION_ISOLATED})
 """Every level a request may require, by the public enum value."""
@@ -248,6 +286,7 @@ STATUS_CONFINEMENT_FAILED = "confinement_failed"
 STATUS_ISOLATION_FAILED = "isolation_failed"
 STATUS_SEAL_FAILED = "seal_failed"
 STATUS_INTERNAL = "internal"
+STATUS_NOT_RUNNABLE = "not_runnable"
 
 EXIT_CODES: Mapping[str, int] = MappingProxyType(
     {
@@ -262,6 +301,7 @@ EXIT_CODES: Mapping[str, int] = MappingProxyType(
         STATUS_INTERNAL: 70,
         STATUS_ISOLATION_FAILED: 71,
         STATUS_SEAL_FAILED: 72,
+        STATUS_NOT_RUNNABLE: 73,
     }
 )
 """The exit code that accompanies each status. The entry point ran to its
@@ -317,6 +357,11 @@ FIELD_DENIED = "denied"
 FIELD_GRANT_KIND = "grant_kind"
 FIELD_RESOURCE = "resource"
 FIELD_ARTIFACTS = "artifacts"
+FIELD_COMMAND = "command"
+FIELD_ARGV = "argv"
+FIELD_CWD = "cwd"
+FIELD_STDIN_FD = "stdin_fd"
+FIELD_SETTINGS_TEXT = "settings_text"
 
 _REQUEST_FIELDS: frozenset[str] = frozenset(
     {
@@ -333,8 +378,12 @@ _REQUEST_FIELDS: frozenset[str] = frozenset(
         FIELD_COLLECT_ARTIFACTS,
         FIELD_RESULT_FD,
         FIELD_WORK_DIR,
+        FIELD_COMMAND,
+        FIELD_SETTINGS_TEXT,
     }
 )
+
+_COMMAND_FIELDS: frozenset[str] = frozenset({FIELD_ARGV, FIELD_CWD, FIELD_STDIN_FD})
 
 ORIGIN_FIELDS: tuple[str, ...] = (FIELD_READ_DIRS, FIELD_READ_FILES, FIELD_LIST_DIRS)
 """The lists an origins object holds, every one required."""
@@ -410,6 +459,8 @@ _CUT_MARKER = "..."
 _MACHINE_WORD = 1 << 63
 _FIRST_FREE_FD = 3
 _MAX_FD = (1 << 31) - 1
+_OWNER_ONLY = 0o700
+_OWNER_READ_WRITE = 0o600
 
 _PR_GET_DUMPABLE = 3
 _PR_SET_DUMPABLE = 4
@@ -438,19 +489,16 @@ _UNIFIED_PREFIX = "0::"
 _PIDS_MAX = "pids.max"
 _READ_LIMIT_BYTES = 4096
 
-_CONFINEMENT_FILE = os.path.join("modules", "security", "confinement.py")
-"""Where the confinement module sits, under the fairlib package directory.
-
-This is the one place this module reaches modules/security, the exception to
-the layer rule here. The child starts under -I, so no sibling is on its path,
-and it cannot import fairlib before it has confined itself, because that
-import loads configuration; so it loads confinement by this path."""
-_CONFINEMENT_MODULE = "_fairlib_bounded_confinement"
 _TASK_DIRECTORY = "/proc/self/task"
 _FAILURE_LINE_CHARS = 400
 
 _CLOSE_RANGE_CLOEXEC = 4
 """The close_range flag that marks the range close-on-exec instead of closing it."""
+
+_CLOSE_RANGE_SYSCALLS: Mapping[str, int] = MappingProxyType(
+    {"x86_64": 436, "aarch64": 436}
+)
+"""The close_range number of each machine the isolated level has a syscall table for."""
 
 _LAST_DESCRIPTOR = 0xFFFFFFFF
 """The highest descriptor number close_range takes: an unsigned int's largest."""
@@ -495,61 +543,43 @@ def _tasks_limit(
     return limit if limit > 0 else None
 
 
-def _confinement_path(worker_file: str) -> str:
-    """Where the worker at worker_file finds the confinement module."""
-    package = os.path.dirname(os.path.dirname(os.path.realpath(worker_file)))
-    return os.path.join(package, _CONFINEMENT_FILE)
+def _libc_call(name: str, *arguments: int) -> tuple[int, int]:
+    """Make one C library call; return its result and the errno it left, 0 on success.
 
-
-def _load_confinement() -> Union[ModuleType, str]:
-    """Load the confinement module from its file in this package, or say why not.
-
-    The module is loaded by its path, never through the fairlib package,
-    whose import reads configuration before the child has confined itself.
-    It is registered under a private name before it runs, as a module
-    defining dataclasses must be.
+    Each argument travels as an unsigned long, which both machines in
+    _CLOSE_RANGE_SYSCALLS read as the int or the unsigned int a call declares.
+    The answer is -1 with ENOSYS off Linux or when ctypes or the C library
+    cannot be reached, so a caller never sees a raise. prctl and close_range
+    are the only calls this file makes: it runs at every level, with no
+    confinement module to lean on.
     """
-    path = _confinement_path(__file__)
-    spec = importlib.util.spec_from_file_location(_CONFINEMENT_MODULE, path)
-    if spec is None or spec.loader is None:
-        return f"The confinement module {path} could not be found."
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[_CONFINEMENT_MODULE] = module
+    if not sys.platform.startswith("linux"):
+        return -1, errno.ENOSYS
     try:
-        spec.loader.exec_module(module)
-    except MemoryError:
-        # Exhaustion under a memory bound is the bound, never a host that
-        # cannot isolate; the run's own handler reports it.
-        sys.modules.pop(_CONFINEMENT_MODULE, None)
-        raise
-    except Exception as exc:  # any failure to load it refuses the run
-        sys.modules.pop(_CONFINEMENT_MODULE, None)
-        name, text = describe_exception(exc, 200)
-        return f"The confinement module {path} did not load: {name}: {text}"
-    return module
+        import ctypes
+
+        call = getattr(ctypes.CDLL(None, use_errno=True), name)
+        ctypes.set_errno(0)
+        result = int(call(*(ctypes.c_ulong(value) for value in arguments)))
+        code = ctypes.get_errno()
+    except (ImportError, OSError, AttributeError):
+        return -1, errno.ENOSYS
+    return result, code if result < 0 else 0
 
 
-def _close_range_from_three(module: Union[ModuleType, str]) -> Optional[str]:
+def _close_range_from_three() -> Optional[str]:
     """Mark descriptors 3 and up close-on-exec in one close_range call; return why not.
 
-    The call goes through the confinement module's syscall wrapper with the
-    number of this machine's table, so a module that did not load, a machine
-    with no table, and a kernel or C library that refuses the call are each
-    a reason, never a raise.
+    A machine with no number here makes no call, since the number may mean
+    another call there; that, and a kernel or C library that refuses the
+    call, are each a reason, never a raise.
     """
-    if isinstance(module, str):
-        return module
     machine = os.uname().machine
-    table = module.table_for_machine(machine)
-    if table is None:
+    number = _CLOSE_RANGE_SYSCALLS.get(machine)
+    if number is None:
         return f"The {machine} architecture has no syscall table."
-    import ctypes
-
-    result, code = module.syscall(
-        table.numbers["close_range"],
-        ctypes.c_uint(3),
-        ctypes.c_uint(_LAST_DESCRIPTOR),
-        ctypes.c_uint(_CLOSE_RANGE_CLOEXEC),
+    result, code = _libc_call(
+        "syscall", number, 3, _LAST_DESCRIPTOR, _CLOSE_RANGE_CLOEXEC
     )
     if result == 0:
         return None
@@ -725,8 +755,20 @@ class FrameDecoder:
 
 
 @dataclass(frozen=True)
+class WorkerCommand:
+    """The command a request names in the entry point's place."""
+
+    argv: tuple[str, ...]
+    cwd: str
+    stdin_fd: Optional[int]
+
+
+@dataclass(frozen=True)
 class WorkerRequest:
-    """A request the child accepted: every field present and in range."""
+    """A request the child accepted: every field present and in range.
+
+    The entry point's three fields are empty when command names what runs.
+    """
 
     entry_point: str
     module: str
@@ -750,13 +792,15 @@ class WorkerRequest:
     grant_write_files: tuple[str, ...]
     required: str
     collect_artifacts: bool
-    result_fd: int
+    result_fd: Optional[int]
     work_dir: str
+    command: Optional[WorkerCommand] = None
+    settings_text: Optional[str] = None
 
 
 def build_request(
     *,
-    entry_point: str,
+    entry_point: Optional[str],
     arguments: Mapping[str, object],
     cpu_seconds: float,
     memory_bytes: int,
@@ -771,8 +815,10 @@ def build_request(
     grants: "Mapping[str, list[str] | tuple[str, ...]]",
     required: str,
     collect_artifacts: bool,
-    result_fd: int,
+    result_fd: Optional[int],
     work_dir: str,
+    command: Optional[Mapping[str, object]] = None,
+    settings_text: Optional[str] = None,
 ) -> dict[str, object]:
     """Return the request message for one run, ready for encode_frame.
 
@@ -800,6 +846,8 @@ def build_request(
         FIELD_COLLECT_ARTIFACTS: collect_artifacts,
         FIELD_RESULT_FD: result_fd,
         FIELD_WORK_DIR: work_dir,
+        FIELD_COMMAND: None if command is None else dict(command),
+        FIELD_SETTINGS_TEXT: settings_text,
     }
 
 
@@ -868,12 +916,41 @@ def _path_lists(
     return tuple(lists)
 
 
-def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
+def _parsed_command(value: object) -> Union[WorkerCommand, str]:
+    """The command a request's command object names, or why it is refused."""
+    if type(value) is not dict or set(value) != _COMMAND_FIELDS:
+        return (
+            "The request's command field is not an object of exactly "
+            f"{', '.join(sorted(_COMMAND_FIELDS))}."
+        )
+    argv = value[FIELD_ARGV]
+    if (
+        type(argv) is not list
+        or not argv
+        or any(type(word) is not str or "\0" in word for word in argv)
+    ):
+        return "The request's command argv is not a list of text with no NUL byte."
+    cwd = value[FIELD_CWD]
+    if type(cwd) is not str or "\0" in cwd or not os.path.isabs(cwd):
+        return "The request's command cwd is not an absolute path."
+    stdin_fd = value[FIELD_STDIN_FD]
+    if stdin_fd is not None and (
+        type(stdin_fd) is not int or not _FIRST_FREE_FD <= stdin_fd <= _MAX_FD
+    ):
+        return "The request's command stdin_fd is not a descriptor number of 3 or more."
+    return WorkerCommand(tuple(argv), cwd, stdin_fd)
+
+
+def parse_request(
+    frame: Mapping[str, object], stream: bool = False
+) -> Union[WorkerRequest, str]:
     """Return the request a frame carries, or the reason it is refused.
 
     Every field is required and no other field is accepted. A bool is not a
     number here, a count is an int and never a float, and a number of
-    seconds is finite.
+    seconds is finite. stream says the reply travels on standard output: the
+    request then names no result descriptor and no command, whose standard
+    output would be its own.
     """
     missing = sorted(_REQUEST_FIELDS.difference(frame))
     if missing:
@@ -884,8 +961,20 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
     version = frame[FIELD_PROTOCOL]
     if type(version) is not int or version != PROTOCOL_VERSION:
         return f"The request's protocol is not version {PROTOCOL_VERSION}."
+    command: Optional[WorkerCommand] = None
+    named = frame[FIELD_COMMAND]
+    if named is not None:
+        parsed = _parsed_command(named)
+        if isinstance(parsed, str):
+            return parsed
+        command = parsed
     entry_point = frame[FIELD_ENTRY_POINT]
-    if type(entry_point) is not str or (
+    if command is not None:
+        if entry_point is not None:
+            return "The request names both an entry_point and a command."
+        if stream:
+            return "A command's standard output is its own, so its reply cannot use it."
+    elif type(entry_point) is not str or (
         ENTRY_POINT_PATTERN.fullmatch(entry_point) is None
     ):
         return "The request's entry_point is not of the form package.module:function."
@@ -944,15 +1033,24 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
     collect = frame[FIELD_COLLECT_ARTIFACTS]
     if type(collect) is not bool:
         return "The request's collect_artifacts is not true or false."
+    if command is not None and (arguments or collect):
+        return "A command takes no arguments and leaves no files to collect."
     result_fd = result_fd_of(frame)
-    if result_fd is None:
+    if stream:
+        if frame[FIELD_RESULT_FD] is not None:
+            return "A request whose reply travels on the stream names no result_fd."
+    elif result_fd is None:
         return "The request's result_fd is not a descriptor number of 3 or more."
     work_dir = frame[FIELD_WORK_DIR]
     if type(work_dir) is not str or not os.path.isabs(work_dir):
         return "The request's work_dir is not an absolute path."
-    module, _, function = entry_point.partition(":")
+    settings_text = frame[FIELD_SETTINGS_TEXT]
+    if settings_text is not None and type(settings_text) is not str:
+        return "The request's settings_text is not text."
+    named_entry = "" if entry_point is None else str(entry_point)
+    module, _, function = named_entry.partition(":")
     return WorkerRequest(
-        entry_point=entry_point,
+        entry_point=named_entry,
         module=module,
         function=function,
         arguments=arguments,
@@ -976,6 +1074,8 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
         collect_artifacts=collect,
         result_fd=result_fd,
         work_dir=work_dir,
+        command=command,
+        settings_text=settings_text,
     )
 
 
@@ -1506,18 +1606,24 @@ def _refusal(status: str, reason: str, text_chars: int) -> Reply:
 class _Worker:
     """One run of the child, from the first descriptor move to the exit code."""
 
-    def __init__(self) -> None:
+    def __init__(self, stream: bool = False) -> None:
+        self._stream = stream
         self._result_fd = -1
         self._owns_group = False
         self._memory_frame: Optional[bytes] = None
         self._attested: dict[str, object] = {}
         self._work_dir = ""
-        self._confinement_module: Union[ModuleType, str, None] = None
         self._library_refusal: Optional[str] = None
+        self._liveness_fd = -1
 
     def run(self) -> int:
         """Serve one request and return the exit code."""
         try:
+            if self._stream:
+                # Before anything is read: from here on only this worker holds
+                # the stream, and what is written to descriptor 1 lands on 2.
+                self._result_fd = os.dup(1)
+                os.dup2(2, 1)
             self._work_dir = os.getcwd()
             request = self._read_request()
             if self._result_fd < 0:
@@ -1530,6 +1636,8 @@ class _Worker:
                 return self._send(refusal)
             if not self._write(self._attested):
                 return EXIT_CODES[STATUS_INTERNAL]
+            if request.command is not None:
+                return self._send(self._exec_command(request, request.command))
             return self._send(self._serve(request))
         except MemoryError:
             return self._send_out_of_memory()
@@ -1580,12 +1688,13 @@ class _Worker:
             )
         if not frames:
             return Reply(STATUS_BAD_REQUEST, "The request pipe closed with no request.")
-        unusable = self._take_result_channel(frames[0])
-        if unusable is not None:
-            return Reply(STATUS_BAD_REQUEST, unusable)
+        if not self._stream:
+            unusable = self._take_result_channel(frames[0])
+            if unusable is not None:
+                return Reply(STATUS_BAD_REQUEST, unusable)
         if len(frames) > 1 or decoder.wanted() != PREFIX_DIGITS:
             return Reply(STATUS_BAD_REQUEST, "Bytes follow the one request frame.")
-        parsed = parse_request(frames[0])
+        parsed = parse_request(frames[0], self._stream)
         if isinstance(parsed, str):
             return Reply(STATUS_BAD_REQUEST, parsed)
         return parsed
@@ -1608,6 +1717,14 @@ class _Worker:
         dumpable = self._clear_dumpable()
         for name in PINNED_THREAD_VARIABLES:
             os.environ[name] = "1"
+        if request.settings_text is not None:
+            unwritten = self._write_settings(request.settings_text)
+            if unwritten is not None:
+                return unwritten
+        if request.file_bytes != 0:
+            # A write past a file size limit is cut short with no error, and a
+            # short bytecode file breaks every later import of its module.
+            sys.dont_write_bytecode = True
         limits = self._apply_limits(request.memory_bytes, request.file_bytes)
         if isinstance(limits, Reply):
             return limits
@@ -1630,7 +1747,7 @@ class _Worker:
         unsealed = self._seal_descriptors()
         if unsealed is not None:
             return _refusal(STATUS_SEAL_FAILED, unsealed, request.text_chars)
-        if request.required == ISOLATION_ISOLATED:
+        if request.required == ISOLATION_ISOLATED and not self._stream:
             failure = self._isolate(request)
             if failure is not None:
                 return _refusal(STATUS_ISOLATION_FAILED, failure, request.text_chars)
@@ -1668,7 +1785,7 @@ class _Worker:
         descriptors and before the kernel confinement, while /proc is still
         readable.
         """
-        closed = _close_range_from_three(self._confinement())
+        closed = _close_range_from_three()
         if closed is None:
             return None
         walked = _mark_listed_descriptors()
@@ -1679,97 +1796,53 @@ class _Worker:
             f"program the entry point starts could inherit them: {closed} {walked}"
         )
 
-    def _isolate(self, request: WorkerRequest) -> Optional[str]:
-        """Confine this process to the isolated level; return why it could not be.
+    def _write_settings(self, text: str) -> Optional[Reply]:
+        """Write the settings a request carries where fairlib's import reads them.
 
-        The ruleset grants the interpreter, its libraries, the fairlib code
-        packages, the origins and the path grants the request names and the
-        work directory it names, which must be the directory this child runs
-        in. The child must lead its own process group, because the
-        signal scope names that group. Every step is checked, and a step
-        that does not take refuses the run: nothing runs half confined. A
-        loader directory the rule set could not grant refuses nothing; its
-        reason is kept for the handshake.
+        It runs before any limit, so a file size bound cuts nothing of it.
         """
-        if not sys.platform.startswith("linux"):
-            return "The isolated level runs on Linux only."
-        if not self._owns_group:
-            return (
-                "The isolated child does not lead its own process group, so "
-                "its signal scope cannot be drawn."
+        directory = os.path.join(self._work_dir, SETTINGS_DIRECTORY)
+        path = os.path.join(directory, SETTINGS_FILE)
+        try:
+            os.mkdir(directory, _OWNER_ONLY)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _OWNER_READ_WRITE)
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(text)
+        except OSError as exc:
+            name, reason = describe_exception(exc, 200)
+            return Reply(
+                STATUS_INTERNAL,
+                f"The settings file could not be written: {name}: {reason}",
             )
-        module = self._confinement()
-        if isinstance(module, str):
-            return module
-        support = module.probe_support()
-        if not support.verified:
-            return f"This host cannot confine the child: {support.reason}"
-        table = module.table_for_machine(support.arch)
-        if table is None:
-            return f"The {support.arch} architecture has no syscall table."
-        refusal = module.work_root_refusal(table, request.work_dir)
-        if refusal is not None:
-            return refusal
-        layout = module.InterpreterLayout.current()
-        rules = module.build_rule_set(
-            request.work_dir,
-            layout,
-            read_dirs=(*request.origin_read_dirs, *request.grant_read_dirs),
-            read_files=(*request.origin_read_files, *request.grant_read_files),
-            list_dirs=request.origin_list_dirs,
-            write_dirs=request.grant_write_dirs,
-            write_files=request.grant_write_files,
-            bag_paths=(
-                *request.grant_read_dirs,
-                *request.grant_read_files,
-                *request.grant_write_dirs,
-                *request.grant_write_files,
-            ),
-        )
-        if isinstance(rules, str):
-            return rules
-        self._library_refusal = module.interpreter_loader_refusal(layout)
-        scope = (
-            module.SignalScope(pid=os.getpid(), pgid=os.getpid())
-            if module.signal_scope_needed(support.landlock_abi)
-            else None
-        )
-        program = module.build_seccomp_program(table, scope, os.getpid())
-        refusal = single_threaded()
-        if refusal is not None:
-            return refusal
-        for step in (
-            lambda: module.set_no_new_privs(table),
-            lambda: module.apply_landlock(table, rules, support.landlock_abi),
-            lambda: module.apply_seccomp(table, program),
-        ):
-            failure = step()
-            if failure is not None:
-                return str(failure)
+        os.environ[SETTINGS_VARIABLE] = path
         return None
 
-    def _confinement(self) -> Union[ModuleType, str]:
-        """The confinement module, loaded once, or why it could not be."""
-        if self._confinement_module is None:
-            self._confinement_module = _load_confinement()
-        return self._confinement_module
+    def _exec_command(self, request: WorkerRequest, command: WorkerCommand) -> Reply:
+        """This worker starts no process; a launcher a backend owns overrides this."""
+        return Reply(
+            STATUS_NOT_RUNNABLE,
+            "This worker starts no command: running one is the backend's, "
+            "through a launcher of its own.",
+        )
+
+    def _isolate(self, request: WorkerRequest) -> Optional[str]:
+        """This worker confines nothing itself; a launcher a backend owns overrides this."""
+        return (
+            "This worker confines nothing itself: the isolated level is the "
+            "backend's to reach, through a launcher of its own."
+        )
 
     def _clear_dumpable(self) -> Optional[int]:
         """Clear the dumpable flag on Linux; return the flag read back, or None.
 
         A process that is not dumpable feeds no core-dump helper when a
         limit kills it and cannot be attached to by another process of the
-        same user. Failing to clear it is reported, not fatal. The call goes
-        through the confinement module's prctl wrapper, the one the
-        isolated level uses.
+        same user. Failing to clear it is reported, not fatal.
         """
         if not sys.platform.startswith("linux"):
             return None
-        module = self._confinement()
-        if isinstance(module, str):
-            return None
-        module.prctl(_PR_SET_DUMPABLE, 0)
-        flag, code = module.prctl(_PR_GET_DUMPABLE)
+        _libc_call("prctl", _PR_SET_DUMPABLE, 0, 0, 0, 0)
+        flag, code = _libc_call("prctl", _PR_GET_DUMPABLE, 0, 0, 0, 0)
         return flag if not code and flag >= 0 else None
 
     def _apply_limits(
@@ -1856,13 +1929,21 @@ class _Worker:
         thread that cannot start is the confinement_failed status, a failed
         child: the interpreter reports a stack it could not map and a
         process limit it met with the same error, so neither is taken for
-        the other.
+        the other. A reply on the stream has no liveness channel, its parent
+        having closed that end after the request, and a command's channel
+        goes to the process its launcher forks to watch it, so neither starts
+        a thread.
         """
         try:
-            watchdog = threading.Thread(
-                target=self._watch, args=(liveness_fd,), daemon=True
-            )
-            watchdog.start()
+            if self._stream:
+                os.close(liveness_fd)
+            elif request.command is not None:
+                self._liveness_fd = liveness_fd
+            else:
+                watchdog = threading.Thread(
+                    target=self._watch, args=(liveness_fd,), daemon=True
+                )
+                watchdog.start()
             if request.wall_seconds == 0:
                 return 0.0
             backstop = request.wall_seconds + request.kill_grace_seconds
@@ -2119,7 +2200,7 @@ class _Worker:
 
 def main() -> int:
     """Serve one request on the process's own descriptors; return the exit code."""
-    return _Worker().run()
+    return _Worker(stream=REPLY_STREAM_ARGUMENT in sys.argv[1:]).run()
 
 
 if __name__ == "__main__":

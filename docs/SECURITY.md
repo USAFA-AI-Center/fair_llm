@@ -219,7 +219,7 @@ child starts from or a declared program's lookup reads (the interpreter and
 its environment and the home it names, its library directories as the
 interpreter reports them and at their real paths, each link at the top of a
 library directory (a linked `.pth` file, `sitecustomize` or package) and what
-it reaches, fairlib's package, the worker,
+it reaches, fairlib's package, the sandbox launcher, the worker,
 the task scope launcher, each declared program and every link on the way)
 is refused before the child starts; grant a scratch copy. A grant binds to
 the object at its real path when the child starts: the parent walks each

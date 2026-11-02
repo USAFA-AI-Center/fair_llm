@@ -38,7 +38,6 @@ from typing import Any, Iterator, Optional
 import pytest
 
 import fairlib.core.config as config_mod
-from fairlib.core import sandbox_worker as protocol
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import (
@@ -52,6 +51,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import StringInput, TextResult
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
 from fairlib.modules.security import bounded_runner, confinement
+from fairlib.modules.security import sandbox_launcher as launcher
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_runner import BoundedRunner
 from tests.dispatching import dispatch_one
@@ -552,7 +552,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Projec
     (root / ".env").write_text(f"OPENAI_API_KEY={SENTINEL_KEY}\n")
     shim = tmp_path / "shim" / "worker_shim.py"
     shim.parent.mkdir()
-    shim.write_text(_SHIM_SOURCE.format(root=str(root), worker=protocol.__file__))
+    shim.write_text(_SHIM_SOURCE.format(root=str(root), worker=launcher.__file__))
     monkeypatch.syspath_prepend(str(root))
     made = _Project(root, shim)
     try:
@@ -1349,7 +1349,7 @@ class TestARefusedLoaderGrantIsNamedOnTheLoadFailure:
             shim = project.root.parent / "shim" / "refused_loader_shim.py"
             shim.write_text(
                 refused_loader_shim_source(
-                    protocol.__file__,
+                    launcher.__file__,
                     "which this host cannot grant",
                     root=str(project.root),
                 )

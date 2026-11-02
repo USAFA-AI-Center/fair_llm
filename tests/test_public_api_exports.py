@@ -471,3 +471,18 @@ def test_a_plumbing_name_is_not_exported_from_the_root(name: str) -> None:
     assert name not in fairlib.__all__
     assert name not in fairlib._LAZY_LOAD_MAP
     assert not hasattr(fairlib, name)
+
+
+def test_the_workspace_seam_is_importable_from_fairlib() -> None:
+    import fairlib
+    from fairlib.core import sandbox
+    from fairlib.core.interfaces.workspace import AbstractWorkspace
+    from fairlib.modules.security.local_workspace import LocalWorkspace
+
+    assert fairlib.AbstractWorkspace is AbstractWorkspace
+    assert fairlib.LocalWorkspace is LocalWorkspace
+    for name in ("Isolation", "ExecConfinement", "ExecResult"):
+        assert name in fairlib.__all__
+        assert getattr(fairlib, name) is getattr(sandbox, name)
+    for name in ("AbstractWorkspace", "LocalWorkspace"):
+        assert name in fairlib.__all__

@@ -7,11 +7,10 @@ This module provides a basic implementation of the AbstractSecurityManager.
 import asyncio
 import contextvars
 import copy
-import os
 import re
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from functools import partial
 from typing import (
@@ -49,41 +48,15 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     JsonValue,
 )
-from fairlib.modules.security.bounded_runner import BoundedRunner
+from fairlib.modules.security.bounded_runner import BoundedRunner, bounded_pool
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractTool
 
 logger = get_logger(__name__)
 
-# The one process-wide pool that runs bounded children for arun_bounded.
-# Managers are created freely, one per worker dispatch, so a pool per
-# manager would multiply threads; and bounded calls never share asyncio's
-# default to_thread executor, so they cannot starve its other users.
-_POOL: Optional[ThreadPoolExecutor] = None
-_POOL_THREADS: Optional[int] = None
-_POOL_LOCK = threading.Lock()
-_POOL_THREAD_PREFIX = "fairlib-bounded"
-
 # Characters of an entry-point name kept in a log line.
 _LOG_ENTRY_POINT_CHARS = 200
-
-
-def _bounded_pool() -> ThreadPoolExecutor:
-    """The process-wide pool, created on first use; its size follows asyncio's default rule."""
-    global _POOL
-    with _POOL_LOCK:
-        if _POOL is None:
-            if _POOL_THREADS is None:
-                cpus = os.cpu_count()
-                threads = min(32, (1 if cpus is None else cpus) + 4)
-            else:
-                threads = _POOL_THREADS
-            _POOL = ThreadPoolExecutor(
-                max_workers=threads, thread_name_prefix=_POOL_THREAD_PREFIX
-            )
-        return _POOL
-
 
 _BoundedFailure = Union[
     ResourceBoundExceededError,
@@ -574,7 +547,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         loop = asyncio.get_running_loop()
         # The run reads the caller's context (the level a bounded child is
         # confined at), so the pool thread runs it in a copy of that context.
-        pending = _bounded_pool().submit(
+        pending = bounded_pool().submit(
             contextvars.copy_context().run,
             self._bounded_report,
             entry_point,

@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from fairlib.core import sandbox_worker
-from fairlib.modules.security import confinement
+from fairlib.modules.security import code_run, confinement
 from fairlib.modules.security.confinement import (
     AUDIT_ARCH_AARCH64,
     AUDIT_ARCH_X86_64,
@@ -45,6 +45,7 @@ from fairlib.modules.security.confinement import (
     probe_support,
 )
 from tests.modules.conftest import host_loader
+from tests.test_no_inprocess_exec import _imported_roots
 
 MODULE_PATH = Path(confinement.__file__).resolve()
 FAIRLIB_ROOT = MODULE_PATH.parents[2]
@@ -919,11 +920,56 @@ class TestSeccompProgram:
         assert verdict("setrlimit", RLIMIT_CORE, pointer, program=program) == EPERM
         assert verdict("setrlimit", RLIMIT_NOFILE, pointer, program=program) == ALLOW
 
-    def test_the_child_cannot_become_dumpable_again(self) -> None:
-        assert verdict("prctl", PR_SET_DUMPABLE, 1) == EPERM
-        assert verdict("prctl", PR_SET_DUMPABLE, 0) == EPERM
-        assert verdict("prctl", PR_GET_DUMPABLE) == ALLOW
-        assert verdict("prctl", PR_GET_SECCOMP) == ALLOW
+    @pytest.mark.parametrize(
+        "program", [SCOPED, UNSCOPED], ids=["signal scope", "no signal scope"]
+    )
+    def test_the_child_can_clear_its_dumpable_flag_and_never_set_it(
+        self, program: bytes
+    ) -> None:
+        assert verdict("prctl", PR_SET_DUMPABLE, 0, program=program) == ALLOW
+        for value in (1, 2, 1 << 32, (1 << 32) | 1, 1 << 63):
+            assert verdict("prctl", PR_SET_DUMPABLE, value, program=program) == EPERM
+        assert verdict("prctl", PR_GET_DUMPABLE, program=program) == ALLOW
+        assert verdict("prctl", PR_GET_SECCOMP, program=program) == ALLOW
+
+    def test_the_option_high_word_is_ignored_as_the_kernel_ignores_it(self) -> None:
+        high = (1 << 32) | PR_SET_DUMPABLE
+        assert verdict("prctl", high, 1) == EPERM
+        assert verdict("prctl", high, 0) == ALLOW
+
+    def test_the_prctl_rule_after_the_dumpable_check_reaches_the_next_rule(
+        self,
+    ) -> None:
+        assert verdict("prctl", 38, 1) == ALLOW
+        assert verdict("socket", 2, 1, 0) == EPERM
+
+    def test_the_arm_filter_judges_the_flag_the_same_way(self) -> None:
+        def arm(*args: int) -> int:
+            return run_bpf(
+                ARM_SCOPED,
+                seccomp_data(ARM.numbers["prctl"], AUDIT_ARCH_AARCH64, *args),
+            )
+
+        assert arm(PR_SET_DUMPABLE, 0) == ALLOW
+        for value in (1, 2, 1 << 32, (1 << 32) | 1):
+            assert arm(PR_SET_DUMPABLE, value) == EPERM
+        assert arm(PR_GET_DUMPABLE) == ALLOW
+
+    @pytest.mark.parametrize("table", [X86, ARM], ids=["x86_64", "aarch64"])
+    @pytest.mark.parametrize(
+        "scope", [None, SignalScope(pid=PID, pgid=PGID)], ids=["unscoped", "scoped"]
+    )
+    def test_the_nine_instruction_block_is_in_each_tables_filter(
+        self, table, scope
+    ) -> None:
+        block = confinement._prctl_block()
+        assert len(block) == 9
+        packed = bytes(
+            (confinement._Instruction * len(block))(
+                *(confinement._Instruction(*op) for op in block)
+            )
+        )
+        assert packed in build_seccomp_program(table, scope, PID)
 
     def test_aarch64_program_scopes_process_calls_too(self) -> None:
         def arm(name: str, *args: int) -> int:
@@ -1710,12 +1756,64 @@ class TestTheSharedPrctl:
         assert code == errno.EINVAL
 
     def test_the_child_modules_load_no_c_library_of_their_own(self) -> None:
-        for path in (
-            MODULE_PATH.parent / "code_run.py",
-            Path(sandbox_worker.__file__),
-        ):
-            source = path.read_text(encoding="utf-8")
-            assert "CDLL" not in source, path.name
+        """The worker's own prctl and close_range are allowed, and nothing else.
+
+        The worker runs at every level with no confinement module to lean on,
+        so it makes those two calls itself, through one function; the launcher
+        and the code-run module import no ctypes, and the code-run module's
+        prctl is the confinement module's.
+        """
+        for name in ("code_run.py", "sandbox_launcher.py"):
+            source = (MODULE_PATH.parent / name).read_text(encoding="utf-8")
+            roots = {root for _, root in _imported_roots(ast.parse(source))}
+            assert "ctypes" not in roots, name
+        assert code_run.prctl is confinement.prctl
+        tree = ast.parse(Path(sandbox_worker.__file__).read_text(encoding="utf-8"))
+        loading = [
+            function.name
+            for function in ast.walk(tree)
+            if isinstance(function, ast.FunctionDef)
+            and any(
+                isinstance(node, ast.Attribute) and node.attr == "CDLL"
+                for node in ast.walk(function)
+            )
+        ]
+        assert loading == ["_libc_call"]
+        assert (
+            sum(
+                isinstance(node, ast.Attribute) and node.attr == "CDLL"
+                for node in ast.walk(tree)
+            )
+            == 1
+        )
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_libc_call"
+        ]
+        made = [(call.args[0].value, ast.unparse(call.args[1])) for call in calls]
+        assert sorted(made) == [
+            ("prctl", "_PR_GET_DUMPABLE"),
+            ("prctl", "_PR_SET_DUMPABLE"),
+            ("syscall", "number"),
+        ]
+        users = {
+            function.name
+            for function in ast.walk(tree)
+            if isinstance(function, ast.FunctionDef)
+            and any(node in calls for node in ast.walk(function))
+        }
+        assert users == {"_clear_dumpable", "_close_range_from_three"}
+
+    def test_the_worker_s_close_range_number_is_the_table_s(self) -> None:
+        """Each machine the table holds, and no other, so a third architecture is caught."""
+        held = sandbox_worker._CLOSE_RANGE_SYSCALLS
+        assert dict(held) == {
+            table.machine: table.numbers["close_range"]
+            for table in confinement.SYSCALL_TABLES.values()
+        }
 
 
 _LINUX_ONLY = pytest.mark.skipif(

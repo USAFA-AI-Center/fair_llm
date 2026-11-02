@@ -13,7 +13,7 @@ import it.
 
 import math
 import os
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from enum import Enum
 from types import FunctionType, MappingProxyType
 from typing import (
@@ -29,7 +29,12 @@ from typing import (
 )
 from weakref import WeakSet
 
-from fairlib.core.errors import ConfigurationError, GrantKind, ToolInvocationError
+from fairlib.core.errors import (
+    ConfigurationError,
+    GrantKind,
+    SandboxWorkerError,
+    ToolInvocationError,
+)
 from fairlib.core.limits import (
     _COUNT_CEILING,
     _SECONDS_CEILING,
@@ -50,11 +55,15 @@ __all__ = [
     "BoundedResult",
     "ComputeBounds",
     "DeniedGrant",
+    "ExecConfinement",
+    "ExecResult",
+    "Isolation",
     "IsolationLevel",
     "JsonValue",
     "PathGrants",
     "RaisedInChild",
     "bounded_entry_point",
+    "code_run_result",
     "is_bounded_entry_point",
     "isolation_satisfies",
 ]
@@ -87,9 +96,10 @@ class IsolationLevel(Enum):
     working directory, changes no file's mode, owner, times or extended
     attributes, opens no network or listening socket
     (only a connected Unix stream pair, which takes no name), reads no
-    /proc, signals nothing outside its own process group, and reaches a
-    host path beyond those only through a capability bag grant. It may
-    still read file metadata, such as whether a path exists and its mode
+    /proc, signals nothing outside its own process group, leaves no process
+    alive once its run has returned, cannot raise its dumpable flag, and
+    reaches a host path beyond those only through a capability bag grant. It
+    may still read file metadata, such as whether a path exists and its mode
     and size. A manager that cannot give a run this guarantee refuses a
     run that requires it, never running it at a weaker level; which hosts
     it can confine on is the manager's to document.
@@ -198,6 +208,8 @@ A string, so the layer that names it never imports the module that
 implements it; the child imports it by this name."""
 
 
+CODE_RUN_VALUE = "value"
+CODE_RUN_STDOUT = "stdout"
 CODE_RUN_ENTRY_POINT = "fairlib.modules.security.code_run:run_code"
 """The entry point that runs model-written code inside an isolated child.
 
@@ -596,6 +608,147 @@ class PathGrants:
         object.__setattr__(self, "write", _granted_paths("write", self.write))
 
 
+_EXEC_STREAMS: frozenset[str] = frozenset({"stdout", "stderr"})
+"""The names ExecResult.truncated may hold."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class Isolation:
+    """What a workspace declares about the runs it can give.
+
+    Attributes:
+        levels: The isolation levels a run there can reach; empty for none.
+        fairlib_inside: True when the workspace shares this host's filesystem,
+            fairlib included, so a tool that reads the host or runs its body in
+            the child can run there.
+    """
+
+    levels: frozenset[IsolationLevel]
+    fairlib_inside: bool
+
+    def __post_init__(self) -> None:
+        if type(self.levels) is not frozenset or any(
+            type(level) is not IsolationLevel for level in self.levels
+        ):
+            raise ConfigurationError(
+                "Isolation.levels must be a frozenset of IsolationLevel, not a "
+                f"{type_name(self.levels)} holding anything else."
+            )
+        if type(self.fairlib_inside) is not bool:
+            raise ConfigurationError(
+                "Isolation.fairlib_inside must be a bool, not a "
+                f"{type_name(self.fairlib_inside)}."
+            )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExecConfinement:
+    """What one exec may reach at IsolationLevel.ISOLATED and how its stdout is capped.
+
+    Attributes:
+        programs: Bare names of the host programs the run may start. An
+            allowlist at the isolated level, not enforced below it.
+        code_modules: Dotted names of the Python modules a Python run imports,
+            whose files it may then read. Empty on a plain exec.
+        stdout_cap: Replaces limits.output_bytes for standard output alone,
+            0 meaning no bound. None leaves limits.output_bytes to bound it.
+        paths: Real paths the driver has walked, each one to grant at the
+            isolated level.
+    """
+
+    programs: tuple[str, ...] = ()
+    code_modules: tuple[str, ...] = ()
+    stdout_cap: Optional[int] = None
+    paths: PathGrants = field(default_factory=PathGrants)
+
+    def __post_init__(self) -> None:
+        for name, names in (
+            ("programs", self.programs),
+            ("code_modules", self.code_modules),
+        ):
+            if type(names) is not tuple or any(
+                type(item) is not str or not item for item in names
+            ):
+                raise ConfigurationError(
+                    f"ExecConfinement.{name} must be a tuple of names that are not "
+                    f"empty, not a {type_name(names)} holding anything else."
+                )
+        cap = self.stdout_cap
+        if cap is not None and (type(cap) is not int or not 0 <= cap <= _COUNT_CEILING):
+            raise ConfigurationError(
+                "ExecConfinement.stdout_cap must be None or a whole number of "
+                f"bytes from 0 to {_COUNT_CEILING}."
+            )
+        if type(self.paths) is not PathGrants:
+            raise ConfigurationError(
+                "ExecConfinement.paths must be a PathGrants, not a "
+                f"{type_name(self.paths)}."
+            )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExecResult:
+    """What one exec produced. A refusal and a tripped output bound raise instead.
+
+    Attributes:
+        exit_code: The command's exit status, negative when a signal ended its
+            leader; None exactly when the wall clock ended the run.
+        stdout: What the run kept of its standard output, byte for byte.
+        stderr: What the run kept of its standard error, byte for byte.
+        timed_out: True when the wall clock ended the run.
+        level: The level the run reached.
+        truncated: The names of the streams, stdout or stderr, whose kept bytes
+            are not all the run wrote; empty when each is whole.
+        duration_seconds: Wall-clock seconds from start to exit.
+    """
+
+    exit_code: Optional[int]
+    stdout: bytes
+    stderr: bytes
+    timed_out: bool
+    level: IsolationLevel
+    truncated: frozenset[str]
+    duration_seconds: float
+
+    def __post_init__(self) -> None:
+        if self.exit_code is not None and type(self.exit_code) is not int:
+            raise ConfigurationError(
+                "ExecResult.exit_code must be an int or None, not a "
+                f"{type_name(self.exit_code)}."
+            )
+        for name, data in (("stdout", self.stdout), ("stderr", self.stderr)):
+            if type(data) is not bytes:
+                raise ConfigurationError(
+                    f"ExecResult.{name} must be bytes, not a {type_name(data)}."
+                )
+        if type(self.timed_out) is not bool:
+            raise ConfigurationError(
+                f"ExecResult.timed_out must be a bool, not a {type_name(self.timed_out)}."
+            )
+        if self.timed_out != (self.exit_code is None):
+            raise ConfigurationError(
+                "ExecResult.exit_code is None exactly when timed_out is True; got "
+                f"exit_code {self.exit_code} and timed_out {self.timed_out}."
+            )
+        if type(self.level) is not IsolationLevel:
+            raise ConfigurationError(
+                "ExecResult.level must be an IsolationLevel, not a "
+                f"{type_name(self.level)}."
+            )
+        if type(self.truncated) is not frozenset or not self.truncated <= _EXEC_STREAMS:
+            raise ConfigurationError(
+                "ExecResult.truncated must be a frozenset of stdout and stderr, not "
+                f"a {type_name(self.truncated)} holding anything else."
+            )
+        seconds = _read_field(_SECONDS, self.duration_seconds)
+        if seconds is None or seconds < 0:
+            raise ConfigurationError(
+                "ExecResult.duration_seconds must be a finite number of seconds "
+                "that is 0 or greater."
+            )
+        object.__setattr__(self, "duration_seconds", seconds)
+
+
 @dataclass(frozen=True, kw_only=True)
 class BoundedDispatch:
     """How one dispatch of a tool runs: under which bounds, at which level.
@@ -763,6 +916,36 @@ class BoundedResult:
     def completed(self) -> bool:
         """True when the entry point returned, False when it raised."""
         return self.raised is None
+
+
+def code_run_result(result: BoundedResult) -> BoundedResult:
+    """The result of a code run with what the code printed moved to stdout.
+
+    The code-run entry point returns the code's value and what it printed
+    together, so this is the one place the two part: value holds the code's
+    value, and stdout what it printed, then whatever reached the child's own
+    standard output. A raise returned nothing and passes through. A reply of
+    any other shape did not come from the entry point and is refused.
+
+    Raises:
+        SandboxWorkerError: The value is not the entry point's two fields.
+    """
+    if result.raised is not None:
+        return result
+    reply = result.value
+    if type(reply) is not dict or set(reply) != {CODE_RUN_VALUE, CODE_RUN_STDOUT}:
+        raise SandboxWorkerError(
+            "The code run's reply does not hold the value and stdout its entry "
+            "point returns.",
+            kind=SandboxWorkerError.Kind.BAD_REPLY,
+        )
+    printed = reply[CODE_RUN_STDOUT]
+    if type(printed) is not str:
+        raise SandboxWorkerError(
+            "The code run's reply holds a stdout that is not text.",
+            kind=SandboxWorkerError.Kind.BAD_REPLY,
+        )
+    return replace(result, value=reply[CODE_RUN_VALUE], stdout=printed + result.stdout)
 
 
 def is_plain_name(name: object) -> bool:

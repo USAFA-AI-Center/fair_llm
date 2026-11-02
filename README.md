@@ -634,7 +634,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `action/`: The `ToolExecutor`, `ToolRegistry` (fed by any `ToolSource`, such as MCP, tool search or per-step filtering), and the tool library - built-in tools (`SafeCalculatorTool`, the rooted file tools `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`, `WriteFileTool` (creates a new file), `EditFileTool` (replaces one exact, unique substring of an existing file) and `ReplaceFileTool` (replaces an existing file's whole text), and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and fed to its registry by an `MCPToolSource`.
       * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
-      * `security/`: The `BasicSecurityManager` and the bounded and isolated child runner behind it (the runner, the child worker, Landlock and seccomp confinement, and the code-run entry point).
+      * `security/`: The `BasicSecurityManager` and the bounded and isolated child runner behind it (the runner, the launcher a child starts on, Landlock and seccomp confinement, and the code-run entry point; the child worker is `core/sandbox_worker.py`).
   * `config/`: Centralized YAML configuration (`settings.yml`).
   * `utils/`: Utility code - `document_processor`, `chunking` and `response_pool`.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
@@ -660,7 +660,8 @@ fair_llm/
 |   |   |   |-- planner.py
 |   |   |   |-- security.py
 |   |   |   |-- tools.py
-|   |   |   `-- validator.py       (Validator)
+|   |   |   |-- validator.py       (Validator)
+|   |   |   `-- workspace.py
 |   |   |-- config.py
 |   |   |-- config_schemas.py      (includes MCPServerConfig)
 |   |   |-- mcp_specs.py           (MCPPromptArgument, MCPPromptSpec, MCPResourceSpec)
@@ -722,7 +723,9 @@ fair_llm/
 |   |       |-- basic_security_manager.py
 |   |       |-- bounded_runner.py        (starts and bounds the child)
 |   |       |-- code_run.py              (runs model-written code, isolated)
-|   |       `-- confinement.py           (Landlock + seccomp)
+|   |       |-- confinement.py           (Landlock + seccomp)
+|   |       |-- local_workspace.py       (LocalWorkspace: runs a command on this host)
+|   |       `-- sandbox_launcher.py      (what the child starts on: confines, then serves)
 |   |-- utils/
 |   |   |-- chunking.py
 |   |   |-- document_processor.py

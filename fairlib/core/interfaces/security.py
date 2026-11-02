@@ -42,6 +42,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     JsonValue,
     PathGrants,
+    code_run_result,
     is_json_value,
     is_plain_name,
     isolation_satisfies,
@@ -199,7 +200,9 @@ class AbstractSecurityManager(abc.ABC):
             bounds=bounds,
             required=IsolationLevel.ISOLATED,
         )
-        return require_reached_level(self, result, IsolationLevel.ISOLATED)
+        return code_run_result(
+            require_reached_level(self, result, IsolationLevel.ISOLATED)
+        )
 
     async def asandbox_code_execution(
         self,
@@ -222,7 +225,9 @@ class AbstractSecurityManager(abc.ABC):
             bounds=bounds,
             required=IsolationLevel.ISOLATED,
         )
-        return require_reached_level(self, result, IsolationLevel.ISOLATED)
+        return code_run_result(
+            require_reached_level(self, result, IsolationLevel.ISOLATED)
+        )
 
     @abc.abstractmethod
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:

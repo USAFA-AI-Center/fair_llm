@@ -13,17 +13,23 @@ caller reaches this entry point through run_bounded at a weaker level.
 
 The code runs as the body of a fresh module whose globals are the
 bindings. What it leaves in a global named result is the value of the run
-and must be plain JSON data; the files it writes at the top level of its
-working directory return to the parent as the result's artifacts.
+and must be plain JSON data; what it prints returns with that value; the
+files it writes at the top level of its working directory return to the
+parent as the result's artifacts.
 """
 
+import contextlib
 import errno
+import io
 import os
+import sys
 from typing import Mapping, Optional
 
 from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
 from fairlib.core.limits import type_name
 from fairlib.core.sandbox import (
+    CODE_RUN_STDOUT,
+    CODE_RUN_VALUE,
     IsolationLevel,
     JsonValue,
     bounded_entry_point,
@@ -73,12 +79,15 @@ def confinement_gap() -> Optional[str]:
 
 @bounded_entry_point
 def run_code(code: str, bindings: Mapping[str, JsonValue]) -> JsonValue:
-    """Run code with bindings as its globals and return its result global.
+    """Run code with bindings as its globals; return its result global and what it printed.
 
     Refused with SandboxUnavailableError, before the code is compiled,
     when this process is not confined at the isolated level. A result that
     is not plain JSON data is refused with ConfigurationError; an exception
-    the code raises is the run's own raise.
+    the code raises is the run's own raise, what it printed first going to
+    this process's standard output. What the code prints through sys.stdout
+    is held in this process, so a print flood meets the memory bound rather
+    than limits.compute.output_bytes.
     """
     gap = confinement_gap()
     if gap is not None:
@@ -94,11 +103,19 @@ def run_code(code: str, bindings: Mapping[str, JsonValue]) -> JsonValue:
         )
     namespace: dict[str, object] = {"__name__": _MODULE_NAME}
     namespace.update(bindings)
-    exec(compile(code, _SOURCE_NAME, "exec"), namespace)
+    printed = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(printed):
+            exec(compile(code, _SOURCE_NAME, "exec"), namespace)
+    except MemoryError:
+        raise
+    except BaseException:
+        sys.stdout.write(printed.getvalue())
+        raise
     value = namespace.get(_RESULT)
     if not is_json_value(value):
         raise ConfigurationError(
             f"The code left a {type_name(value)} in its result global, which is "
             "not plain JSON data."
         )
-    return value
+    return {CODE_RUN_VALUE: value, CODE_RUN_STDOUT: printed.getvalue()}

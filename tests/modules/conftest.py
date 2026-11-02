@@ -240,12 +240,12 @@ def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[int], No
     before = {thread.ident for thread in threading.enumerate()}
 
     def configure(threads: int) -> None:
-        monkeypatch.setattr(manager_mod, "_POOL_THREADS", threads)
-        monkeypatch.setattr(manager_mod, "_POOL", None)
+        monkeypatch.setattr(bounded_runner, "_POOL_THREADS", threads)
+        monkeypatch.setattr(bounded_runner, "_POOL", None)
 
     configure(4)
     yield configure
-    pool = manager_mod._POOL
+    pool = bounded_runner._POOL
     if pool is None:
         return
     pool.shutdown(wait=False, cancel_futures=True)
@@ -253,7 +253,7 @@ def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[int], No
     for thread in threading.enumerate():
         if thread.ident in before:
             continue
-        if not thread.name.startswith(manager_mod._POOL_THREAD_PREFIX):
+        if not thread.name.startswith(bounded_runner._POOL_THREAD_PREFIX):
             continue
         thread.join(max(0.0, deadline - time.monotonic()))
         if thread.is_alive():

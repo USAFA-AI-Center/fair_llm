@@ -37,11 +37,17 @@ from fairlib.core.sandbox import (
     RaisedInChild,
 )
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
+from fairlib.modules.security import sandbox_launcher as launcher
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_tool import run_tool
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.dispatching import dispatch_one
 from tests.modules.conftest import linux_only, supported_host_only
+from tests.test_no_inprocess_exec import (
+    IMPORT_FUNCTIONS,
+    _file_loads,
+    _imported_roots,
+)
 
 _WALL = ComputeBounds(wall_seconds=10)
 
@@ -1687,6 +1693,56 @@ class TestTheChildRendersExceptionsByTheirRealType:
                 imported.add((node.module or "").split(".")[0])
         assert imported
         assert imported <= set(sys.stdlib_module_names) | {"__future__"}
+
+    def test_the_launcher_imports_the_standard_library_only(self) -> None:
+        # The launcher runs unconfined, so nothing it imports at any depth may
+        # be fairlib's or a third party's. It reaches the worker and the
+        # confinement module by their paths.
+        import ast
+        import sys
+
+        tree = ast.parse(inspect.getsource(launcher))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert node.level == 0, "the launcher imports nothing relative"
+        imported = {root for _, root in _imported_roots(tree)}
+        assert imported
+        assert imported <= set(sys.stdlib_module_names) | {"__future__"}
+
+    def test_the_launcher_imports_nothing_by_a_name_it_works_out(self) -> None:
+        import ast
+
+        tree = ast.parse(inspect.getsource(launcher))
+        spelled = [
+            node.func.id
+            if isinstance(node.func, ast.Name)
+            else node.func.attr
+            if isinstance(node.func, ast.Attribute)
+            else ""
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+        ]
+        assert [name for name in spelled if name in IMPORT_FUNCTIONS] == []
+
+    def test_the_launcher_loads_only_the_worker_and_the_confinement_module(
+        self,
+    ) -> None:
+        # Each load by path is code running before the child is confined.
+        import ast
+
+        tree = ast.parse(inspect.getsource(launcher))
+        loads = [
+            ast.unparse(node.args[1])
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_load_by_path"
+        ]
+        assert sorted(loads) == ["_CONFINEMENT_PATH", "_WORKER_PATH"]
+        assert sorted(name for _, name in _file_loads(tree)) == [
+            ".exec_module",
+            ".spec_from_file_location",
+        ]
 
 
 @pytest.mark.parametrize("entry", ["run_bounded", "arun_bounded"])

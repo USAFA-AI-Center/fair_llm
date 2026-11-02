@@ -864,7 +864,7 @@ def attempt_escapes(
     attempts["bind abstract name"] = _abstract_bind()
     attempts["inotify_init1"] = _inotify()
     attempts["ioctl inode flags"] = _attempt_text(partial(_inode_flags, work))
-    attempts["prctl set dumpable"] = _errno_text(prctl(_PR_SET_DUMPABLE, 0))
+    attempts["prctl set dumpable"] = _errno_text(prctl(_PR_SET_DUMPABLE, 1))
     attempts["lower core limit"] = _lower_core_limit()
     attempts["clone parent"], clone_pid = _clone_parent()
     attempts["clone parent pid"] = str(clone_pid)

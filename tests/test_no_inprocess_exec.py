@@ -16,8 +16,9 @@ or core's sandbox, sandbox_worker and bounded_io modules, the code that reads
 what a child sends back, nor in the
 memory package, whose stores read index files from disk. A module is loaded
 from a file path (spec_from_file_location, exec_module, run_path) only by the
-sandbox worker, which loads fairlib's own confinement module, and by the
-script driver's run_path, which runs the model's file after that same check.
+sandbox launcher, which loads fairlib's own worker and confinement module, and
+by the script driver's run_path, which runs the model's file after that same
+check.
 
 Starting a process is held to a fixed set of files: the bounded runner that
 spawns every child, the selftest tool that proves a child's confinement,
@@ -43,7 +44,7 @@ BUILTINS_NAMES = frozenset({"builtins", "__builtins__"})
 ALLOWED_EXEC_FILES = frozenset({Path("modules/security/code_run.py")})
 BANNED_EVERYWHERE = frozenset({"runpy", "code", "pytest", "_pytest"})
 FILE_LOAD_NAMES = frozenset({"spec_from_file_location", "exec_module", "run_path"})
-ALLOWED_FILE_LOAD_FILES = frozenset({Path("core/sandbox_worker.py")})
+ALLOWED_FILE_LOAD_FILES = frozenset({Path("modules/security/sandbox_launcher.py")})
 SANDBOX_CODE_IN_CORE = ("sandbox", "sandbox_worker", "bounded_io")
 DRIVER_FILE = Path("modules/security/code_drivers.py")
 DRIVER_IMPORTS = frozenset({"runpy", "pytest"})
@@ -87,6 +88,7 @@ PROCESS_CALLS = frozenset(
 ALLOWED_PROCESS_FILES = frozenset(
     {
         Path("modules/security/bounded_runner.py"),
+        Path("modules/security/sandbox_launcher.py"),
         Path("modules/security/sandbox_selftest.py"),
         Path("modules/action/tools/builtin_tools/shell_tool.py"),
     }
@@ -348,7 +350,7 @@ def test_the_import_scan_catches_every_spelling(source: str, root: str) -> None:
     assert [name for _, name in _imported_roots(ast.parse(source))] == [root]
 
 
-def test_only_the_sandbox_worker_loads_a_module_from_a_file() -> None:
+def test_only_the_sandbox_launcher_loads_a_module_from_a_file() -> None:
     loading = {
         path.relative_to(FAIRLIB)
         for path in _sources()
@@ -496,6 +498,18 @@ def test_only_the_known_files_start_processes() -> None:
         if _process_sites(ast.parse(path.read_text(), str(path)))
     }
     assert starting == ALLOWED_PROCESS_FILES
+
+
+def test_the_launcher_starts_a_process_only_at_its_two_forks_and_its_exec() -> None:
+    """A new start in the launcher, which runs unconfined, is named here first."""
+    launcher = FAIRLIB / "modules/security/sandbox_launcher.py"
+    sites = [name for _, name in _process_sites(ast.parse(launcher.read_text()))]
+    assert sorted(sites) == [".execvpe", ".fork", ".fork"]
+
+
+def test_the_worker_in_core_starts_no_process() -> None:
+    worker = FAIRLIB / "core/sandbox_worker.py"
+    assert _process_sites(ast.parse(worker.read_text())) == []
 
 
 @pytest.mark.parametrize(

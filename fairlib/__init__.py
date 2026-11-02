@@ -316,6 +316,11 @@ _LAZY_LOAD_MAP = {
     "DeniedGrant": "fairlib.core.sandbox",
     "GrantKind": "fairlib.core.errors",
     "PathGrants": "fairlib.core.sandbox",
+    "ExecConfinement": "fairlib.core.sandbox",
+    "ExecResult": "fairlib.core.sandbox",
+    "Isolation": "fairlib.core.sandbox",
+    "AbstractWorkspace": "fairlib.core.interfaces.workspace",
+    "LocalWorkspace": "fairlib.modules.security.local_workspace",
     "RaisedInChild": "fairlib.core.sandbox",
     "BoundedResult": "fairlib.core.sandbox",
     "bounded_entry_point": "fairlib.core.sandbox",
@@ -695,6 +700,11 @@ __all__ = [
     "DeniedGrant",
     "GrantKind",
     "PathGrants",
+    "ExecConfinement",
+    "ExecResult",
+    "Isolation",
+    "AbstractWorkspace",
+    "LocalWorkspace",
     "RaisedInChild",
     "BoundedResult",
     "bounded_entry_point",
@@ -859,12 +869,17 @@ if TYPE_CHECKING:
         WorkerSummaryResult,
     )
     from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.interfaces.workspace import AbstractWorkspace
+    from fairlib.modules.security.local_workspace import LocalWorkspace
     from fairlib.core.sandbox import (
         Bound,
         BoundedDispatch,
         BoundedResult,
         ComputeBounds,
         DeniedGrant,
+        ExecConfinement,
+        ExecResult,
+        Isolation,
         IsolationLevel,
         JsonValue,
         PathGrants,

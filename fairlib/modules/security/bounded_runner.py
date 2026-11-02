@@ -103,6 +103,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import Enum
 from importlib.machinery import ModuleSpec
@@ -148,6 +149,8 @@ from fairlib.core.sandbox import (
     Bound,
     BoundedResult,
     ComputeBounds,
+    ExecConfinement,
+    ExecResult,
     IsolationLevel,
     JsonValue,
     RaisedInChild,
@@ -162,6 +165,35 @@ from fairlib.modules.security import confinement
 __all__ = ["VERIFIED_PLATFORMS", "BoundedRunner"]
 
 logger = get_logger(__name__)
+
+# The one process-wide pool that runs bounded children off the event loop.
+# Managers are created freely, one per worker dispatch, so a pool per
+# manager would multiply threads; and bounded calls never share asyncio's
+# default to_thread executor, so they cannot starve its other users.
+_POOL: Optional[ThreadPoolExecutor] = None
+_POOL_THREADS: Optional[int] = None
+_POOL_LOCK = threading.Lock()
+_POOL_THREAD_PREFIX = "fairlib-bounded"
+
+
+def bounded_pool() -> ThreadPoolExecutor:
+    """The process-wide pool, created on first use; its size follows asyncio's default rule.
+
+    Private to the security modules, and in no public list.
+    """
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is None:
+            if _POOL_THREADS is None:
+                cpus = os.cpu_count()
+                threads = min(32, (1 if cpus is None else cpus) + 4)
+            else:
+                threads = _POOL_THREADS
+            _POOL = ThreadPoolExecutor(
+                max_workers=threads, thread_name_prefix=_POOL_THREAD_PREFIX
+            )
+        return _POOL
+
 
 VERIFIED_PLATFORMS: tuple[str, ...] = ("linux",)
 """Prefixes of sys.platform on which a bounded run has been verified.
@@ -210,12 +242,6 @@ _SCRATCH_DIRECTORY = ".cache"
 """The subdirectory of the work directory that home, temporary files and
 library caches go to, so they are never taken for the entry point's files."""
 
-_SETTINGS_VARIABLE = "FAIR_LLM_SETTINGS"
-"""The variable fairlib's configuration reads its settings file from; an
-isolated child's names the key-free file the parent wrote."""
-
-_SETTINGS_DIRECTORY = ".fairlib"
-_SETTINGS_FILE = "settings.yml"
 _OWNER_READ_WRITE = 0o600
 
 _INTERPRETER_SCRIPTS = ".bin"
@@ -260,6 +286,26 @@ millisecond there."""
 
 _STDOUT = "stdout"
 _STDERR = "stderr"
+
+_LOADER_CACHE = "/etc/ld.so.cache"
+"""What the system's loader reads to find a library, which a Python run's
+extension modules need; a host with no such file gets no rule for it."""
+
+_COMMAND_HEAD_BYTES = 64 << 20
+"""The most of one output stream a command run with no output bound keeps in
+this process: what follows is read and dropped, and truncated says so. A run
+that fills both streams holds at worst twice this, and the room a buffer keeps
+to grow, an eighth of it, until its result is dropped."""
+
+
+@dataclass(frozen=True)
+class _Command:
+    """What a command run starts in place of an entry point."""
+
+    argv: tuple[str, ...]
+    cwd: Optional[str]
+    stdin: Optional[bytes]
+    stdout_cap: Optional[int]
 
 
 class _Stop(Enum):
@@ -1082,6 +1128,11 @@ def _dependency_refusal(
     return None
 
 
+_SANDBOX_LAUNCHER_FILE = "sandbox_launcher.py"
+"""The script beside this module that a child starts on, by path: importing it
+here would load a second copy of the worker into the agent's process."""
+
+
 def _startup_dependencies(
     worker_path: str, layout: confinement.InterpreterLayout
 ) -> list[_Dependency]:
@@ -1089,7 +1140,8 @@ def _startup_dependencies(
 
     The interpreter as it is started, the environment file it looks for
     beside that path and one directory up and the home that file names, the
-    worker and the confinement module it loads, the interpreter's library
+    script it starts, the worker and the confinement module the sandbox
+    launcher loads, each where its module really sits, the interpreter's library
     directories as it reports them and, as trees, their real paths (whose
     .pth files run at the start) and fairlib's package. Each link at the
     top of a library directory is a tree of its own, looked up as the
@@ -1117,8 +1169,9 @@ def _startup_dependencies(
             for home in _environment_homes(config)
         ]
     found += [
-        _Dependency("the worker", worker_path),
-        _Dependency("the confinement module", protocol._confinement_path(worker_path)),
+        _Dependency("the sandbox launcher", worker_path),
+        _Dependency("the worker", os.path.realpath(protocol.__file__)),
+        _Dependency("the confinement module", os.path.realpath(confinement.__file__)),
     ]
     roots = confinement.library_roots(layout)
     found += [
@@ -1628,7 +1681,12 @@ class _Run:
         label: Optional[str] = None,
         scope: Optional[_TaskScope] = None,
         programs: Optional[_Programs] = None,
+        command: Optional[_Command] = None,
     ) -> None:
+        self._command = command
+        self._stdin_read = -1
+        self._stdin_write = -1
+        self._stdin_pump: Optional[RequestPump] = None
         self._worker_path = worker_path
         self._scope = scope
         self._programs = programs
@@ -1688,6 +1746,9 @@ class _Run:
         try:
             self._result_read, self._result_write = os.pipe()
             os.set_blocking(self._result_read, False)
+            if self._command is not None and self._command.stdin is not None:
+                self._stdin_read, self._stdin_write = os.pipe()
+                os.set_blocking(self._stdin_write, False)
         except OSError as exc:
             raise self._os_failure("The result pipe could not be made", exc) from exc
 
@@ -1707,7 +1768,7 @@ class _Run:
             )
         frame = protocol.encode_frame(
             protocol.build_request(
-                entry_point=self._entry_point,
+                entry_point=None if self._command is not None else self._entry_point,
                 arguments=self._arguments,
                 cpu_seconds=self._bounds.cpu_seconds,
                 memory_bytes=self._bounds.memory_bytes,
@@ -1721,9 +1782,12 @@ class _Run:
                 origins=self._origins,
                 grants=self._grants,
                 required=self._required.value,
-                collect_artifacts=_collects_artifacts(self._entry_point),
+                collect_artifacts=(
+                    self._command is None and _collects_artifacts(self._entry_point)
+                ),
                 result_fd=self._result_write,
                 work_dir=work_dir,
+                command=self._command_field(work_dir),
             )
         )
         if frame is None:
@@ -1748,6 +1812,16 @@ class _Run:
             )
         return frame
 
+    def _command_field(self, work_dir: str) -> Optional[dict[str, object]]:
+        """The request's command field; None for a run of an entry point."""
+        if self._command is None:
+            return None
+        return {
+            protocol.FIELD_ARGV: list(self._command.argv),
+            protocol.FIELD_CWD: self._command.cwd or work_dir,
+            protocol.FIELD_STDIN_FD: None if self._stdin_read < 0 else self._stdin_read,
+        }
+
     def _make_work_dir(self) -> None:
         """Make the work directory, named by its real path.
 
@@ -1769,7 +1843,7 @@ class _Run:
         programs = self._programs
         if programs is not None and programs.script_names:
             self._write_interpreter_scripts(self._work_dir, programs)
-        if self._required is IsolationLevel.ISOLATED:
+        if self._required is IsolationLevel.ISOLATED and self._command is None:
             self._write_settings(self._work_dir)
 
     def _write_interpreter_scripts(self, work_dir: str, programs: _Programs) -> None:
@@ -1821,8 +1895,8 @@ class _Run:
                 f"written as JSON: {exception_text(exc)}",
                 kind=SandboxWorkerError.Kind.INTERNAL,
             ) from exc
-        directory = os.path.join(work_dir, _SETTINGS_DIRECTORY)
-        path = os.path.join(directory, _SETTINGS_FILE)
+        directory = os.path.join(work_dir, protocol.SETTINGS_DIRECTORY)
+        path = os.path.join(directory, protocol.SETTINGS_FILE)
         try:
             os.mkdir(directory, _OWNER_ONLY)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _OWNER_READ_WRITE)
@@ -1861,7 +1935,11 @@ class _Run:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                pass_fds=(self._result_write,),
+                pass_fds=(
+                    (self._result_write,)
+                    if self._stdin_read < 0
+                    else (self._result_write, self._stdin_read)
+                ),
                 close_fds=True,
                 start_new_session=True,
                 cwd=work_dir,
@@ -1873,14 +1951,15 @@ class _Run:
             ) from exc
         finally:
             self._close(self._result_write)
-            self._result_write = -1
+            self._close(self._stdin_read)
+            self._result_write = self._stdin_read = -1
         self._audit.pid = self._proc.pid
 
     def _environment(self, work_dir: str) -> dict[str, str]:
         scratch = os.path.join(work_dir, _SCRATCH_DIRECTORY)
         environment = {name: scratch for name in _SCRATCH_VARIABLES}
         if self._settings_path is not None:
-            environment[_SETTINGS_VARIABLE] = self._settings_path
+            environment[protocol.SETTINGS_VARIABLE] = self._settings_path
         if self._scope is not None:
             environment[_RUNTIME_VARIABLE] = self._scope.runtime_dir
         programs = self._programs
@@ -1889,6 +1968,10 @@ class _Run:
             if programs.script_names:
                 directories.insert(0, os.path.join(work_dir, _INTERPRETER_SCRIPTS))
             environment[_PATH_VARIABLE] = os.pathsep.join(directories)
+        elif self._command is not None and self._required is IsolationLevel.BOUNDED:
+            # Nothing confines the lookup at this level, and it reads the path
+            # the isolated level resolves on, never the agent's.
+            environment[_PATH_VARIABLE] = os.pathsep.join(_search_path())
         return environment
 
     def _watch(self, frame: bytes) -> None:
@@ -1904,7 +1987,6 @@ class _Run:
                 "The bounded child was started without its pipes.",
                 kind=SandboxWorkerError.Kind.INTERNAL,
             )
-        cap = self._bounds.output_bytes
         try:
             self._request_fd = proc.stdin.fileno()
             streams = ((proc.stdout.fileno(), _STDOUT), (proc.stderr.fileno(), _STDERR))
@@ -1918,14 +2000,36 @@ class _Run:
             selector.register(self._result_read, selectors.EVENT_READ)
             self._watched = {self._request_fd, self._result_read}
             for fd, name in streams:
-                self._outputs[fd] = OutputPump(fd, name, cap)
+                self._outputs[fd] = self._output_pump(fd, name)
                 selector.register(fd, selectors.EVENT_READ)
                 self._watched.add(fd)
+            self._watch_stdin(selector)
             self._watch_process(selector, proc.pid)
         except (OSError, ValueError, KeyError) as exc:
             raise self._os_failure(
                 "The bounded child's pipes could not be watched", exc
             ) from exc
+
+    def _output_pump(self, fd: int, name: str) -> OutputPump:
+        """The pump of one output stream; a command run keeps a bounded head."""
+        cap = self._bounds.output_bytes
+        if self._command is None:
+            return OutputPump(fd, name, cap)
+        if name == _STDOUT and self._command.stdout_cap is not None:
+            cap = self._command.stdout_cap
+        return OutputPump(fd, name, cap, head=_COMMAND_HEAD_BYTES)
+
+    def _watch_stdin(self, selector: selectors.BaseSelector) -> None:
+        """Pump the command's standard input, closing the pipe when all is written."""
+        if self._stdin_write < 0 or self._command is None:
+            return
+        self._stdin_pump = RequestPump(self._stdin_write, self._command.stdin or b"")
+        if self._stdin_pump.done:
+            self._close(self._stdin_write)
+            self._stdin_write = -1
+            return
+        selector.register(self._stdin_write, selectors.EVENT_WRITE)
+        self._watched.add(self._stdin_write)
 
     def _watch_process(self, selector: selectors.BaseSelector, pid: int) -> None:
         """Register a process descriptor, which turns readable when the leader exits.
@@ -1980,7 +2084,13 @@ class _Run:
             return
         for key, _ in selector.select(wait):
             fd = key.fd
-            if fd == self._request_fd and self._request is not None:
+            if fd == self._stdin_write and self._stdin_pump is not None:
+                self._stdin_pump.pump()
+                if self._stdin_pump.done:
+                    self._unwatch(fd)
+                    self._close(fd)
+                    self._stdin_write = -1
+            elif fd == self._request_fd and self._request is not None:
                 self._request.pump()
                 if self._request.done:
                     self._unwatch(fd)
@@ -2113,9 +2223,16 @@ class _Run:
                 self._selector.close()
             except OSError:
                 pass
-        for fd in (self._process_fd, self._result_read, self._result_write):
+        for fd in (
+            self._process_fd,
+            self._result_read,
+            self._result_write,
+            self._stdin_read,
+            self._stdin_write,
+        ):
             self._close(fd)
         self._process_fd = self._result_read = self._result_write = -1
+        self._stdin_read = self._stdin_write = -1
         if self._proc is not None:
             for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
                 if stream is not None:
@@ -2224,6 +2341,115 @@ class _Run:
                 kind=SandboxWorkerError.Kind.INTERNAL,
             )
         return self._judge(problem)
+
+    def command_outcome(self) -> ExecResult:
+        """Return what a command run produced, or raise the typed error it amounts to.
+
+        The wall clock is the timed_out field with the output read by then, and
+        it holds the level required when it ended the run before the handshake,
+        since nothing had started. The output bound raises, and so does whatever
+        kept the command from running or the parent from believing the run. The
+        exit status is the program's own, the CPU and file bounds' signals
+        included, and it is reported as a field.
+        """
+        proc, reply = self._proc, self._reply
+        if proc is None or reply is None:
+            raise SandboxWorkerError(
+                "The bounded child was never started.",
+                kind=SandboxWorkerError.Kind.INTERNAL,
+            )
+        status = self._exit_status
+        if self._stop == _Stop.OUTPUT or (
+            self._stop is None and any(p.over_budget for p in self._outputs.values())
+        ):
+            raise self._tripped(Bound.OUTPUT, self._output_cap_tripped(), "bytes")
+        if self._stop == _Stop.CANCEL:
+            raise SandboxWorkerError(
+                f"The bounded run of {self._subject} was cancelled and its "
+                "process group was killed.",
+                kind=SandboxWorkerError.Kind.CANCELLED,
+            )
+        if self._stop == _Stop.STOPPED:
+            raise SandboxWorkerError(
+                f"The command of {self._subject} was stopped by a signal, so it "
+                "could not end on its own; its process group was killed.",
+                kind=SandboxWorkerError.Kind.DIED,
+            )
+        if reply.problem is not None:
+            raise SandboxWorkerError(
+                f"The bounded child's reply to {self._subject} was refused: "
+                f"{reply.problem}. Its process group was killed.",
+                kind=SandboxWorkerError.Kind.BAD_REPLY,
+            )
+        timed_out = (
+            self._stop == _Stop.WALL
+            or self._backstop_ended_it(status)
+            or self._scope_ended_it(status)
+        )
+        if self._status_lost and not timed_out and not self._problems:
+            self._problems.append(
+                "another part of this process reaped it first, so its exit "
+                "status is unknown (a host that ignores SIGCHLD does this)"
+            )
+        if self._problems:
+            raise SandboxWorkerError(
+                f"The bounded run of {self._subject} could not be verified: "
+                + "; ".join(self._problems)
+                + ".",
+                kind=SandboxWorkerError.Kind.INTERNAL,
+            )
+        return self._command_result(self._attested_level(reply, timed_out), timed_out)
+
+    def _output_cap_tripped(self) -> int:
+        """The cap a command's output tripped: standard output's own, when it has one."""
+        command = self._command
+        if command is not None and command.stdout_cap is not None:
+            for pump in self._outputs.values():
+                if pump.name == _STDOUT and pump.over_budget:
+                    return command.stdout_cap
+        return self._bounds.output_bytes
+
+    def _attested_level(self, reply: ReplyPump, timed_out: bool) -> IsolationLevel:
+        """The level the handshake attests, once the frames say the command ran.
+
+        A second frame means the command never ran, and a lone frame other
+        than the handshake that the child stopped before it.
+        """
+        frames = reply.frames
+        if not frames:
+            if timed_out:
+                return self._required
+            launcher = self._launcher_failure(self._exit_status)
+            if launcher is not None:
+                raise launcher
+            raise self._died(f"{_exit_text(self._exit_status)} and wrote no reply")
+        proc = self._proc
+        reader = ReplyReader(
+            self._subject,
+            self._bounds,
+            self._required,
+            self._knobs.text_chars,
+            -1 if proc is None else proc.pid,
+        )
+        if frames[0].get(protocol.FIELD_FRAME) != protocol.FRAME_HANDSHAKE:
+            self._judge_lone(reader, frames[0])
+        level = reader.handshake(frames[0])
+        if len(frames) > 1:
+            raise reader.failure(reader.status(frames[1]), frames[1])
+        return level
+
+    def _command_result(self, level: IsolationLevel, timed_out: bool) -> ExecResult:
+        pumps = {pump.name: pump for pump in self._outputs.values()}
+        ended = self._spawned_at if self._ended_at is None else self._ended_at
+        return ExecResult(
+            exit_code=None if timed_out else self._exit_status,
+            stdout=pumps[_STDOUT].data(),
+            stderr=pumps[_STDERR].data(),
+            timed_out=timed_out,
+            level=level,
+            truncated=frozenset(p.name for p in pumps.values() if p.cut),
+            duration_seconds=max(0.0, ended - self._spawned_at),
+        )
 
     def _backstop_ended_it(self, status: Optional[int]) -> bool:
         """Whether the child's own wall-clock timer ended the leader.
@@ -2461,17 +2687,66 @@ def _refuse_a_nested_run(
     )
 
 
+def _checked_command(
+    argv: Sequence[str],
+    cwd: Optional[str],
+    stdin: Optional[bytes],
+    confinement: ExecConfinement,
+    label: str,
+) -> _Command:
+    """The command a run starts, or the refusal of arguments it could not start with."""
+    if type(argv) not in (list, tuple) or not argv:
+        raise ConfigurationError(
+            f"The command of {label} must be a list of text that is not empty, not "
+            f"a {type_name(argv)}."
+        )
+    if any(type(item) is not str or "\0" in item for item in argv) or not argv[0]:
+        raise ConfigurationError(
+            f"The command of {label} must hold text with no NUL byte, and a program "
+            "name first."
+        )
+    if stdin is not None and type(stdin) is not bytes:
+        raise ConfigurationError(
+            f"The stdin of {label} must be bytes or None, not a {type_name(stdin)}."
+        )
+    if type(confinement) is not ExecConfinement:
+        raise ConfigurationError(
+            f"The confinement of {label} must be an ExecConfinement, not a "
+            f"{type_name(confinement)}."
+        )
+    return _Command(
+        tuple(argv), _real_directory(cwd, label), stdin, confinement.stdout_cap
+    )
+
+
+def _real_directory(cwd: Optional[str], label: str) -> Optional[str]:
+    """The real path of a command's working directory; None for the work directory."""
+    if cwd is None:
+        return None
+    if type(cwd) is not str or "\0" in cwd or not os.path.isabs(cwd):
+        raise ConfigurationError(
+            f"The working directory of {label} must be an absolute path holding no "
+            f"NUL byte, not {bounded(repr(cwd), _LOG_TEXT_CHARS)}."
+        )
+    real = os.path.realpath(cwd)
+    if not os.path.isdir(real):
+        raise ConfigurationError(
+            f"The working directory {cwd} of {label} is not a directory."
+        )
+    return real
+
+
 class BoundedRunner:
-    """Runs a registered entry point in a bounded child process and waits for it.
+    """Runs an entry point or a command in a bounded child process and waits for it.
 
     This is the synchronous core a security manager's bounded run is built
     on. One runner serves any number of runs, from any number of threads at
     once: a run keeps all of its state to itself.
 
     Args:
-        worker_path: The script the child runs. None means the worker
-            fairlib ships; anything else is for tests that need a child
-            that misbehaves.
+        worker_path: The script the child starts on. None means the sandbox
+            launcher fairlib ships; anything else is for tests that need a
+            child that misbehaves.
         isolation_probe: What this host offers the isolated level, asked
             once per runner, the first time the levels are needed. None
             means the confinement module's probe of this kernel; anything
@@ -2494,7 +2769,11 @@ class BoundedRunner:
                 "isolation_probe must be a callable or None, not a "
                 f"{type_name(isolation_probe)}."
             )
-        chosen = protocol.__file__ if worker_path is None else worker_path
+        chosen = (
+            os.path.join(os.path.dirname(__file__), _SANDBOX_LAUNCHER_FILE)
+            if worker_path is None
+            else worker_path
+        )
         self._worker_path = os.path.abspath(chosen)
         self._isolation_probe = (
             confinement.probe_support if isolation_probe is None else isolation_probe
@@ -2614,6 +2893,190 @@ class BoundedRunner:
                 audit.stderr_bytes,
                 time.monotonic() - started,
             )
+
+    def run_command(
+        self,
+        argv: Sequence[str],
+        *,
+        bounds: ComputeBounds,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        cancel: threading.Event,
+        label: str,
+    ) -> ExecResult:
+        """Run a command in a bounded child that confines itself and becomes it.
+
+        The call blocks until the command's leader has exited or the run was
+        stopped, and the whole process group has been killed. Nothing of fairlib
+        is imported in the child unless the command does so itself. At the
+        isolated level the confinement goes through the walks and refusals a
+        tool dispatch's declarations go through; below it the value makes no
+        rule. A bound the host cannot hold and a level it cannot reach are
+        refused, as run refuses them.
+
+        Args:
+            argv: The command, its first item a bare program name or a path.
+            bounds: The effective bounds, already clamped to the settings.
+            cwd: The directory it runs in, or None for the work directory.
+            stdin: What it reads on standard input; None is an immediate end of file.
+            required: The isolation level the caller needs.
+            confinement: What it may reach at the isolated level.
+            cancel: Set it to stop the run: the group is killed and the call raises.
+            label: The name of the run in every text it produces.
+
+        Raises:
+            SandboxUnavailableError: The run is requested inside a bounded child,
+                or a level or a task bound is not reachable here. Nothing runs.
+            ConfigurationError: An argument is not of its type, cwd is not a
+                directory or, at the isolated level, is not granted, or the
+                confinement's paths or programs are refused.
+            ResourceBoundExceededError: The output bound stopped the run.
+            SandboxWorkerError: A cancel, a command that could not start, or a
+                child that died or broke the protocol.
+        """
+        audit = _Audit()
+        started = time.monotonic()
+        try:
+            result = self._run_command(
+                argv,
+                bounds,
+                cwd,
+                stdin,
+                required,
+                confinement,
+                cancel,
+                label,
+                audit,
+            )
+            audit.outcome = "timed_out" if result.timed_out else "completed"
+            return result
+        except ResourceBoundExceededError as exc:
+            audit.outcome = f"bound_tripped:{exc.bound.value}"
+            raise
+        except FairlibError as exc:
+            audit.outcome = exception_type_name(exc)
+            raise
+        finally:
+            logger.info(
+                "Bounded command: label=%s bounds=(%s) pid=%s outcome=%s "
+                "stdout_bytes=%d stderr_bytes=%d seconds=%.3f",
+                bounded(repr(label), _LOG_TEXT_CHARS),
+                self._describe(bounds),
+                audit.pid,
+                audit.outcome,
+                audit.stdout_bytes,
+                audit.stderr_bytes,
+                time.monotonic() - started,
+            )
+
+    def _run_command(
+        self,
+        argv: Sequence[str],
+        bounds: ComputeBounds,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        cancel: threading.Event,
+        label: str,
+        audit: _Audit,
+    ) -> ExecResult:
+        if type(label) is not str or not label:
+            raise ConfigurationError(
+                f"label must be text that is not empty, not a {type_name(label)}."
+            )
+        # A command has no entry point, so its label stands where a run's texts
+        # name one. First, as for an entry point: a bounded child starts no other.
+        _refuse_a_nested_run(label, None, required)
+        self._require(required)
+        command = _checked_command(argv, cwd, stdin, confinement, label)
+        if type(bounds) is not ComputeBounds:
+            raise ConfigurationError(
+                f"bounds must be a ComputeBounds, not a {type_name(bounds)}."
+            )
+        scope = self._scope_for(label, None, bounds, required)
+        if cancel.is_set():
+            raise SandboxWorkerError(
+                f"The bounded run of {bounded(label, _LOG_TEXT_CHARS)} was cancelled "
+                "before it started; no process was started.",
+                kind=SandboxWorkerError.Kind.CANCELLED,
+            )
+        origins = _NO_ORIGINS
+        grants = _NO_GRANTS
+        programs: Optional[_Programs] = None
+        if required is IsolationLevel.ISOLATED:
+            origins, grants, programs = self._command_rules(label, confinement, scope)
+            if command.cwd is not None and (
+                _within_any(
+                    command.cwd,
+                    (
+                        *grants[protocol.FIELD_READ_DIRS],
+                        *grants[protocol.FIELD_WRITE_DIRS],
+                    ),
+                )
+                is None
+            ):
+                raise ConfigurationError(
+                    f"The working directory {command.cwd} of {label} is not granted "
+                    "by its confinement, so a child at the isolated level cannot run "
+                    "there."
+                )
+        if not os.path.isfile(self._worker_path):
+            raise SandboxWorkerError(
+                f"The bounded child's script is not a file: {self._worker_path}",
+                kind=SandboxWorkerError.Kind.INTERNAL,
+            )
+        run = _Run(
+            self._worker_path,
+            label,
+            {},
+            bounds,
+            required,
+            origins,
+            grants,
+            self.available_levels(),
+            _Knobs.read(),
+            cancel,
+            audit,
+            None,
+            scope,
+            programs,
+            command,
+        )
+        try:
+            run.execute()
+        finally:
+            run.end()
+        return run.command_outcome()
+
+    def _command_rules(
+        self, subject: str, value: ExecConfinement, scope: Optional[_TaskScope]
+    ) -> tuple[
+        Mapping[str, tuple[str, ...]],
+        Mapping[str, tuple[str, ...]],
+        Optional[_Programs],
+    ]:
+        """The origin rules, path grants and resolved programs of an isolated command."""
+        declared: JsonValue = {
+            "read": list(value.paths.read),
+            "write": list(value.paths.write),
+        }
+        origins = _origin_rules(value.code_modules, subject)
+        if value.code_modules and os.path.isfile(_LOADER_CACHE):
+            origins[protocol.FIELD_READ_FILES] += (_LOADER_CACHE,)
+        return self._checked_rules(
+            subject,
+            origins,
+            _path_grants({}, declared, subject, None),
+            (),
+            resolve_executables(list(value.programs), subject)
+            if value.programs
+            else None,
+            True,
+            scope,
+        )
 
     @staticmethod
     def _describe(bounds: object) -> str:
@@ -2746,10 +3209,36 @@ class BoundedRunner:
             # Every existing prefix of the bag: a tool that declares no path
             # grants and mutates writes each of them under the same bag.
             bag_paths = tuple(p for p in prefixes or () if os.path.lexists(p))
-        path_grants = grants
         programs: Optional[_Programs] = None
         if declared.carries_programs:
             programs = resolve_executables(declared.programs, subject)
+        return self._checked_rules(
+            subject,
+            origins,
+            grants,
+            bag_paths,
+            programs,
+            declared.paths is not None,
+            scope,
+        )
+
+    def _checked_rules(
+        self,
+        subject: str,
+        origins: Mapping[str, tuple[str, ...]],
+        path_grants: Mapping[str, tuple[str, ...]],
+        bag_paths: tuple[str, ...],
+        programs: Optional[_Programs],
+        declared_paths: bool,
+        scope: Optional[_TaskScope],
+    ) -> tuple[
+        Mapping[str, tuple[str, ...]],
+        Mapping[str, tuple[str, ...]],
+        Optional[_Programs],
+    ]:
+        """Refuse what an isolated run may not be given, and name each path as walked."""
+        grants = path_grants
+        if programs is not None:
             if programs.files:
                 grants = {
                     **grants,
@@ -2792,13 +3281,13 @@ class BoundedRunner:
             for reached in (walks[path].reached for path in bag_paths)
             if reached is not None
         )
-        if declared.paths is not None:
+        if declared_paths:
             _refuse_a_moved_declaration(subject, path_grants, walks)
         # The never-granted refusal comes before the write checks below: a
         # path both refuse (the base prefix, the fairlib configuration) is
         # refused by it on every host.
         _refuse_over_wide_grants(
-            subject, _reached(path_grants, walks), declared=declared.paths is not None
+            subject, _reached(path_grants, walks), declared=declared_paths
         )
         write_grants = (
             *grants[protocol.FIELD_WRITE_DIRS],

@@ -27,7 +27,7 @@ called with arguments, sys.exc_info() and gather(return_exceptions=True)
 results are not sources. The review rule covers those.
 
 tests/raw_exception_exemptions.txt lists what the guard does not analyze: a
-module the bounded child imports before it confines itself (it cannot import
+module the bounded child runs before it confines itself (it cannot import
 fairlib) and a reviewed renderer whose source digest reopens the review on
 any edit. Its contents are pinned here, so the list can only shrink.
 """
@@ -63,6 +63,9 @@ PINNED_EXEMPTIONS = (
     "with traceback.print_exception, as the interpreter would, inside the confined "
     "child the script runs in, where the code that raised it already runs; the text "
     "reaches the parent as the run's captured standard error\n"
+    "fairlib/modules/security/sandbox_launcher.py module  # stdlib-only launcher: it "
+    "runs before the child confines itself, so it cannot import fairlib.core.limits; "
+    "it renders through the worker's own exact-type describe_exception\n"
 )
 
 # Library classes known by more than one import path, read as one class.

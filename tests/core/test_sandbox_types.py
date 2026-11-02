@@ -1198,3 +1198,136 @@ def test_path_grants_refuse_a_relative_or_nul_path_and_resolve_links(
     for wrong in ([str(tmp_path)], (Path(tmp_path),)):
         with pytest.raises(ConfigurationError):
             PathGrants(write=wrong)  # type: ignore[arg-type]
+
+
+def _exec_result(**overrides: Any) -> Any:
+    from fairlib.core.sandbox import ExecResult, IsolationLevel
+
+    fields: dict[str, Any] = {
+        "exit_code": 0,
+        "stdout": b"",
+        "stderr": b"",
+        "timed_out": False,
+        "level": IsolationLevel.BOUNDED,
+        "truncated": frozenset(),
+        "duration_seconds": 0.5,
+    }
+    fields.update(overrides)
+    return ExecResult(**fields)
+
+
+class TestTheExecValues:
+    def test_isolation_holds_levels_and_where_fairlib_is(self) -> None:
+        from fairlib.core.sandbox import Isolation, IsolationLevel
+
+        levels = frozenset({IsolationLevel.BOUNDED})
+        isolation = Isolation(levels=levels, fairlib_inside=True)
+        assert isolation.levels == levels
+        assert isolation.fairlib_inside is True
+        assert Isolation(levels=frozenset(), fairlib_inside=False).levels == frozenset()
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            isolation.fairlib_inside = False  # type: ignore[misc]
+
+    @pytest.mark.parametrize(
+        "levels", [{"bounded"}, frozenset({"bounded"}), ("bounded",), None]
+    )
+    def test_isolation_levels_are_a_frozenset_of_levels(self, levels: Any) -> None:
+        from fairlib.core.sandbox import Isolation
+
+        with pytest.raises(ConfigurationError, match="levels"):
+            Isolation(levels=levels, fairlib_inside=True)
+
+    @pytest.mark.parametrize("inside", [1, None, "yes"])
+    def test_fairlib_inside_is_a_bool(self, inside: Any) -> None:
+        from fairlib.core.sandbox import Isolation
+
+        with pytest.raises(ConfigurationError, match="fairlib_inside"):
+            Isolation(levels=frozenset(), fairlib_inside=inside)
+
+    def test_a_confinement_with_nothing_named_reaches_nothing(self) -> None:
+        from fairlib.core.sandbox import ExecConfinement, PathGrants
+
+        value = ExecConfinement()
+        assert value.programs == ()
+        assert value.code_modules == ()
+        assert value.stdout_cap is None
+        assert value.paths == PathGrants()
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            value.programs = ("sh",)  # type: ignore[misc]
+
+    @pytest.mark.parametrize("field_name", ["programs", "code_modules"])
+    @pytest.mark.parametrize("names", [["sh"], "sh", ("",), (3,), None])
+    def test_its_names_are_a_tuple_of_text(self, field_name: str, names: Any) -> None:
+        from fairlib.core.sandbox import ExecConfinement
+
+        with pytest.raises(ConfigurationError, match=field_name):
+            ExecConfinement(**{field_name: names})
+
+    @pytest.mark.parametrize("cap", [-1, True, 1.5, "1", 1 << 64])
+    def test_stdout_cap_is_none_or_a_count(self, cap: Any) -> None:
+        from fairlib.core.sandbox import ExecConfinement
+
+        with pytest.raises(ConfigurationError, match="stdout_cap"):
+            ExecConfinement(stdout_cap=cap)
+
+    def test_a_stdout_cap_of_zero_is_a_value(self) -> None:
+        from fairlib.core.sandbox import ExecConfinement
+
+        assert ExecConfinement(stdout_cap=0).stdout_cap == 0
+
+    def test_paths_are_path_grants(self) -> None:
+        from fairlib.core.sandbox import ExecConfinement
+
+        with pytest.raises(ConfigurationError, match="paths"):
+            ExecConfinement(paths={"read": ()})  # type: ignore[arg-type]
+
+    def test_a_result_holds_what_was_given(self) -> None:
+        result = _exec_result(
+            exit_code=-15,
+            stdout=b"out",
+            stderr=b"err",
+            truncated=frozenset({"stdout"}),
+            duration_seconds=1,
+        )
+        assert result.stdout == b"out"
+        assert result.truncated == frozenset({"stdout"})
+        assert result.duration_seconds == 1.0
+        assert type(result.duration_seconds) is float
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            result.stdout = b""  # type: ignore[misc]
+
+    def test_a_wall_clock_has_no_exit_code_and_nothing_else_lacks_one(self) -> None:
+        assert _exec_result(exit_code=None, timed_out=True).timed_out is True
+        with pytest.raises(ConfigurationError, match="timed_out"):
+            _exec_result(exit_code=0, timed_out=True)
+        with pytest.raises(ConfigurationError, match="timed_out"):
+            _exec_result(exit_code=None, timed_out=False)
+
+    @pytest.mark.parametrize(
+        "overrides, named",
+        [
+            ({"exit_code": True}, "exit_code"),
+            ({"exit_code": "0"}, "exit_code"),
+            ({"stdout": "text"}, "stdout"),
+            ({"stderr": bytearray(b"x")}, "stderr"),
+            ({"timed_out": 0}, "timed_out"),
+            ({"level": "bounded"}, "level"),
+            ({"truncated": {"stdout"}}, "truncated"),
+            ({"truncated": frozenset({"other"})}, "truncated"),
+            ({"duration_seconds": -1.0}, "duration_seconds"),
+            ({"duration_seconds": float("nan")}, "duration_seconds"),
+            ({"duration_seconds": "1"}, "duration_seconds"),
+        ],
+    )
+    def test_each_field_is_refused_when_it_is_not_its_type(
+        self, overrides: dict[str, Any], named: str
+    ) -> None:
+        with pytest.raises(ConfigurationError, match=named):
+            _exec_result(**overrides)
+
+    def test_the_level_states_the_two_clauses_of_a_process_left_behind(self) -> None:
+        from fairlib.core.sandbox import IsolationLevel
+
+        text = " ".join((IsolationLevel.__doc__ or "").split())
+        assert "leaves no process alive once its run has returned" in text
+        assert "cannot raise its dumpable flag" in text

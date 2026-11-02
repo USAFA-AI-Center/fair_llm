@@ -215,7 +215,8 @@ What stays open:
   and the `home` it names, its library directories as the interpreter
   reports them and at their real paths, each link at the top of a library
   directory (a linked `.pth` file, `sitecustomize` or top-level package) and
-  what it reaches, fairlib's package and the worker, the
+  what it reaches, fairlib's package, the sandbox launcher the child starts
+  on and the worker and confinement module it loads by path, the
   `systemd-run` launcher when a task bound is set (looked up in `/usr/bin`
   and `/bin` only, never the agent's `PATH`), each declared program and
   every link and directory on its way, a script's interpreter and a
@@ -361,7 +362,7 @@ What stays open:
   `CLONE_PARENT`, the fcntl commands that point a file's signals at a process,
   every change of a file's mode, owner, extended attributes or times (by path
   or by descriptor), inotify, the mount listing, the socket address calls (so
-  the child's Unix stream pair takes no abstract name), setting the dumpable
+  the child's Unix stream pair takes no abstract name), raising the dumpable
   flag, and the calls that change the host itself are refused outright. ioctl
   is limited to a few descriptor queries and close-on-exec; every other
   command, the ones that set a file's inode flags included, is answered with
@@ -391,8 +392,11 @@ What stays open:
   attributes and filesystem statistics, and learn from `/proc/<pid>` which
   processes exist and whose they are, though it can read no file there. The
   child runs with the agent's user and privileges, so run the agent
-  unprivileged. The child cannot set its dumpable flag, and a program it
-  executes, which starts dumpable, holds the child's core size limit of 1,
+  unprivileged. The filter lets a process clear its dumpable flag, the one value
+  it accepts with both words of the argument 0, and never set it, so a child
+  cannot set the flag back with `prctl`. `exec` still sets it back: a program
+  the child executes, which starts dumpable, can be read through
+  `/proc/<pid>` by the agent's user, and holds the child's core size limit of 1,
   which no process under the filter may change, lower included: the kernel
   writes no core file below a page and hands no dump to a `core_pattern` pipe
   helper (such as apport) at exactly 1. On a host whose hard core limit is 0
@@ -400,6 +404,49 @@ What stays open:
   program the child executes can reach it; that host's own crash-handler
   policy governs. A host whose crash handling works another way runs outside
   the confinement; on a host that runs model-written code, review it.
+- A child starts on `modules/security/sandbox_launcher.py` under `python -I`,
+  which runs unconfined until it has confined the child, so it imports the
+  standard library only and a test holds it there. It loads
+  `core/sandbox_worker.py` and `modules/security/confinement.py` by path; the
+  worker loads no file by path and starts no process, and refuses the isolated
+  level when no launcher overrides that.
+- A request may name a command, which only the launcher runs: the child
+  confines itself, attests on its result pipe and execs, so the command keeps
+  the leader's pid and its standard output and error are the command's own. A
+  command that cannot start is the `not_runnable` status, and at `ISOLATED` so is
+  a working directory outside the child's rules, since Landlock does not govern
+  a change of directory. No thread survives the exec, so a forked watcher in the
+  group holds the request pipe and kills the group when the parent is gone. It
+  ignores the signals a command sends its group (`kill 0`, the `timeout` program)
+  and stays not dumpable. A process of the group can still end it at `BOUNDED`,
+  and at a Landlock ABI that scopes signals, where the filter does not limit
+  which pid `kill` names; from there the group outlives its agent, as code that
+  disables its own watchdog does. A group stopped whole by `kill -STOP 0` holds
+  the watcher stopped too: its parent finds the stopped leader and ends it, and
+  with the parent gone it stays stopped until something outside ends it.
+- A named run may reply on the worker's standard output instead of a result
+  pipe, for a backend that carries only a command's streams: the worker takes the
+  stream for itself and points descriptor 1 at descriptor 2 before it reads
+  anything. It confines nothing and states the level its request names, so that
+  level is the backend's word, which cannot be checked at run time. Bytes on the
+  stream it did not write refuse the reply when the run ends, not before: a
+  `.pth` file that writes at interpreter start refuses every run, and a run that
+  writes to the stream and then sleeps runs until its wall clock. The worker has
+  no liveness channel in this mode, so its group outlives a dead parent unless
+  the backend kills it, as `LocalWorkspace`'s launcher does.
+- `AbstractWorkspace` declares the levels a backend reaches and runs a command at
+  one. fairlib reads the level a backend reports and cannot check it: a backend
+  that lies cannot be caught at run time, and the conformance suite's escape rows
+  are what hold it. `LocalWorkspace` holds its level by the launcher above, and a
+  command run through it dies with its group when `exec` returns and when `exec`
+  is cancelled. It dies with its agent only if it has not killed its watcher,
+  which sits in its group. A killed agent leaves behind a work directory it made.
+  A Python run through it, one that names its modules, also reads
+  `/etc/ld.so.cache` and those modules' files.
+- A command under a file bound runs with `PYTHONDONTWRITEBYTECODE=1`. A write past
+  the bound is cut short with no error, so a Python program would otherwise leave
+  a short bytecode file, in any directory it can write at `BOUNDED`, that breaks
+  every later import of its module.
 - Before its entry point is imported, and before the isolated level's kernel
   confinement, a bounded or isolated child marks every descriptor above 2
   close-on-exec, closing none, so a program the entry point starts (with
@@ -408,8 +455,8 @@ What stays open:
   close-on-exec: libffi before 3.5.2, which Python 3.14 initializes when ctypes
   is imported, keeps the interpreter's executable open for the life of the
   process. The child marks them with one `close_range` call, or, when the
-  kernel or the C library refuses it or the confinement module did not load,
-  by walking `/proc/self/fd`; a child that can do neither refuses the run with
+  kernel or the C library refuses it or the machine has no number for it, by
+  walking `/proc/self/fd`; a child that can do neither refuses the run with
   `SandboxUnavailableError` and no available level, at `BOUNDED` and at
   `ISOLATED`, and never runs the entry point unsealed. Residual: a descriptor
   opened after the seal - the entry point's own, including one its module's

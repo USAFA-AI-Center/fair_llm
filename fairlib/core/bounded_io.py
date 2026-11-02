@@ -17,6 +17,7 @@ plain bounded text, and every error is built here, never taken from the
 child.
 """
 
+import io
 import os
 from typing import Mapping, Optional
 
@@ -161,14 +162,16 @@ class OutputPump:
     A cap of 0 means unlimited. Each read asks for no more than one byte
     past the cap; that byte is how a stream over its budget is told from
     one that ended exactly at it, and it is dropped, so the bytes kept are
-    never more than the cap.
+    never more than the cap. head, when not 0, is the most a stream with no
+    cap keeps: what follows is read and dropped, and cut says so.
     """
 
-    def __init__(self, fd: int, name: str, cap: int) -> None:
+    def __init__(self, fd: int, name: str, cap: int, head: int = 0) -> None:
         self.fd = fd
         self.name = name
         self._cap = cap
-        self._kept = bytearray()
+        self._head = head
+        self._kept = io.BytesIO()
         self._ended = False
         self._over_budget = False
         self._drain_cut = False
@@ -191,11 +194,23 @@ class OutputPump:
     @property
     def kept_bytes(self) -> int:
         """The number of bytes kept."""
-        return len(self._kept)
+        return self._kept.tell()
+
+    def data(self) -> bytes:
+        """The bytes kept, shared with the buffer rather than copied from it.
+
+        Call it once the stream is finished, since a write after it copies the
+        whole buffer.
+        """
+        return self._kept.getvalue()
 
     def text(self) -> str:
-        """The bytes kept, as text; a byte that is not UTF-8 is replaced."""
-        return bytes(self._kept).decode("utf-8", errors="replace")
+        """The bytes kept, as text; a byte that is not UTF-8 is replaced.
+
+        Call it once the stream is finished, since a write after it copies the
+        whole buffer.
+        """
+        return self._kept.getvalue().decode("utf-8", errors="replace")
 
     def pump(self) -> int:
         """Read once; return the number of bytes that arrived."""
@@ -217,18 +232,25 @@ class OutputPump:
             return 0
         want = most
         if self._cap != 0:
-            want = min(most, self._cap + 1 - len(self._kept))
+            want = min(most, self._cap + 1 - self.kept_bytes)
         chunk = _read_available(self.fd, want, self.name)
         if chunk is None:
             return 0
         if not chunk:
             self._ended = True
             return 0
-        self._kept.extend(chunk)
-        if self._cap != 0 and len(self._kept) > self._cap:
-            del self._kept[self._cap :]
+        self._kept.write(chunk)
+        if self._cap != 0 and self.kept_bytes > self._cap:
+            self._keep_only(self._cap)
             self._over_budget = True
+        elif self._cap == 0 and self._head != 0 and self.kept_bytes > self._head:
+            self._keep_only(self._head)
+            self._drain_cut = True
         return len(chunk)
+
+    def _keep_only(self, size: int) -> None:
+        self._kept.seek(size)
+        self._kept.truncate()
 
 
 class ReplyPump:
@@ -349,6 +371,7 @@ _KIND_OF_STATUS: Mapping[str, SandboxWorkerError.Kind] = {
     protocol.STATUS_NOT_IMPORTABLE: SandboxWorkerError.Kind.ENTRY_POINT,
     protocol.STATUS_NOT_REGISTERED: SandboxWorkerError.Kind.ENTRY_POINT,
     protocol.STATUS_INTERNAL: SandboxWorkerError.Kind.INTERNAL,
+    protocol.STATUS_NOT_RUNNABLE: SandboxWorkerError.Kind.START,
 }
 """The kind of a failure status the child reported, where a kind names it;
 every other failure status is CHILD_STATUS."""

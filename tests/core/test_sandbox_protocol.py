@@ -506,6 +506,7 @@ class TestStatuses:
                 protocol.STATUS_ISOLATION_FAILED,
                 protocol.STATUS_SEAL_FAILED,
                 protocol.STATUS_INTERNAL,
+                protocol.STATUS_NOT_RUNNABLE,
             }
         )
         assert set(protocol.EXIT_CODES) == protocol.STATUSES
@@ -708,8 +709,146 @@ class TestTheRequiredLevel:
     def test_the_protocol_version_counts_the_bound_fields_and_the_artifacts(
         self,
     ) -> None:
-        assert protocol.PROTOCOL_VERSION == 10
-        assert _request()["protocol"] == 10
+        assert protocol.PROTOCOL_VERSION == 11
+        assert _request()["protocol"] == 11
+        assert len(_request()) == 15
+
+
+def _command(**overrides: object) -> dict[str, object]:
+    fields: dict[str, object] = {
+        "argv": ["sh", "-c", "true"],
+        "cwd": "/srv/run",
+        "stdin_fd": None,
+    }
+    fields.update(overrides)
+    return fields
+
+
+class TestACommandOnTheWire:
+    """A request that names a command in the entry point's place."""
+
+    def _parsed(self, **overrides: object) -> "WorkerRequest | str":
+        fields: dict[str, object] = {
+            "entry_point": None,
+            "arguments": {},
+            "collect_artifacts": False,
+        }
+        command = overrides.pop("command", _command())
+        fields.update(overrides)
+        frame = _request(**fields)
+        frame["command"] = command
+        return parse_request(frame)
+
+    def test_a_command_request_parses(self) -> None:
+        parsed = self._parsed(command=_command(stdin_fd=7))
+        assert type(parsed) is WorkerRequest
+        assert parsed.command == protocol.WorkerCommand(
+            ("sh", "-c", "true"), "/srv/run", 7
+        )
+        assert parsed.entry_point == ""
+
+    def test_no_command_is_null_on_the_wire_and_none_when_parsed(self) -> None:
+        assert _request()["command"] is None
+        parsed = parse_request(_request())
+        assert type(parsed) is WorkerRequest
+        assert parsed.command is None
+
+    @pytest.mark.parametrize(
+        "command, word",
+        [
+            ("sh -c true", "command field"),
+            ({"argv": ["true"], "cwd": "/"}, "command field"),
+            (_command(extra=1), "command field"),
+            (_command(argv=[]), "argv"),
+            (_command(argv="true"), "argv"),
+            (_command(argv=["true", 1]), "argv"),
+            (_command(argv=["tr\0ue"]), "argv"),
+            (_command(cwd="relative"), "cwd"),
+            (_command(cwd=None), "cwd"),
+            (_command(cwd="/a\0b"), "cwd"),
+            (_command(stdin_fd=2), "stdin_fd"),
+            (_command(stdin_fd="3"), "stdin_fd"),
+            (_command(stdin_fd=True), "stdin_fd"),
+            (_command(stdin_fd=1 << 31), "stdin_fd"),
+        ],
+    )
+    def test_a_malformed_command_is_refused(self, command: object, word: str) -> None:
+        refused = self._parsed(command=command)
+        assert type(refused) is str
+        assert word in refused
+
+    def test_both_an_entry_point_and_a_command_are_refused(self) -> None:
+        refused = self._parsed(
+            entry_point="fairlib.modules.security.sandbox_selftest:echo"
+        )
+        assert refused == "The request names both an entry_point and a command."
+
+    def test_neither_an_entry_point_nor_a_command_is_refused(self) -> None:
+        refused = self._parsed(command=None)
+        assert type(refused) is str
+        assert "entry_point" in refused
+
+    @pytest.mark.parametrize(
+        "fields", [{"arguments": {"a": 1}}, {"collect_artifacts": True}]
+    )
+    def test_a_command_takes_no_arguments_and_collects_no_files(
+        self, fields: dict[str, object]
+    ) -> None:
+        refused = self._parsed(**fields)
+        assert refused == "A command takes no arguments and leaves no files to collect."
+
+
+class TestAReplyOnTheStreamOnTheWire:
+    def test_a_stream_request_names_no_result_descriptor(self) -> None:
+        parsed = parse_request(_request(result_fd=None), stream=True)
+        assert type(parsed) is WorkerRequest
+        assert parsed.result_fd is None
+
+    def test_a_result_descriptor_in_a_stream_request_is_refused(self) -> None:
+        refused = parse_request(_request(), stream=True)
+        assert type(refused) is str
+        assert "result_fd" in refused
+
+    def test_no_result_descriptor_outside_the_stream_is_refused(self) -> None:
+        refused = parse_request(_request(result_fd=None))
+        assert type(refused) is str
+        assert "result_fd" in refused
+
+    def test_a_stream_request_names_no_command(self) -> None:
+        refused = parse_request(
+            _request(
+                entry_point=None,
+                arguments={},
+                collect_artifacts=False,
+                result_fd=None,
+                command=_command(),
+            ),
+            stream=True,
+        )
+        assert type(refused) is str
+        assert "standard output" in refused
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_another_version_is_refused_on_each_mode(self, stream: bool) -> None:
+        frame = _request(result_fd=None if stream else 5)
+        frame["protocol"] = protocol.PROTOCOL_VERSION - 1
+        refused = parse_request(frame, stream=stream)
+        assert type(refused) is str
+        assert "protocol" in refused
+
+    def test_settings_text_is_text_or_null(self) -> None:
+        frame = _request()
+        frame["settings_text"] = 3
+        assert parse_request(frame) == "The request's settings_text is not text."
+        parsed = parse_request(_request(settings_text="{}"))
+        assert type(parsed) is WorkerRequest
+        assert parsed.settings_text == "{}"
+
+    def test_each_new_field_is_required(self) -> None:
+        for name in ("command", "settings_text"):
+            frame = _request()
+            del frame[name]
+            assert parse_request(frame) == f"The request has no {name} field."
 
 
 class TestArtifacts:
@@ -965,7 +1104,9 @@ class TestTheBagPathsTheWorkerNamesToTheRuleSet:
                 "build_rule_set": staticmethod(build_rule_set),
             },
         )()
-        worker = protocol._Worker()
+        from fairlib.modules.security import sandbox_launcher as launcher
+
+        worker = launcher._Launcher()
         worker._owns_group = True
         worker._confinement = lambda: module  # type: ignore[method-assign]
         assert worker._isolate(parsed) == "stopped by the test"

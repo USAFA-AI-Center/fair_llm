@@ -33,9 +33,9 @@ pid (resource limits, scheduling, priority, memory placement, the robust
 futex list) may name only 0 or the child itself, the fcntl commands that
 point a file's signals at a process are refused, ioctl is limited to a
 short list of descriptor queries and close-on-exec (every other command is
-answered with ENOTTY), and prctl may not set the dumpable flag. A program
-the child executes starts dumpable, because exec sets the flag again; the
-child's core size limit (1 where the host's hard limit allows it, see
+answered with ENOTTY), and prctl may clear the dumpable flag and never set
+it. A program the child executes starts dumpable, because exec sets the flag
+again; the child's core size limit (1 where the host's hard limit allows it, see
 FIXED_LIMITS), which exec keeps and which no process under the filter may
 change, lower included, is what stops its crash reaching the host's crash
 handler.
@@ -593,11 +593,13 @@ kernel checks those against the file's owner, not the descriptor's open
 mode, and Landlock governs ioctl only on devices (from ABI 5), never on a
 regular file."""
 
-PRCTL_REFUSED_OPTIONS: tuple[int, ...] = (4,)  # PR_SET_DUMPABLE
-"""prctl options refused with EPERM. The child clears its dumpable flag
-before the filter is installed, and no process under the filter can set it:
-a dumpable process that crashes feeds the host's core-dump helper, which
-runs outside the confinement. exec makes a program dumpable again, so a
+PR_SET_DUMPABLE = 4
+"""The prctl option the filter judges by its argument: clearing the dumpable
+flag is the one value it lets through. The child clears its flag before the
+filter is installed, a run of fairlib's worker a command starts clears it again
+under the filter, and no process under the filter can set it: a dumpable
+process that crashes feeds the host's core-dump helper, which runs outside the
+confinement. exec makes a program dumpable again, so a
 program the child executes is dumpable; the fixed core size limit (see
 FIXED_LIMITS) keeps that program's crash from the helper, except on a host
 whose hard core limit is 0, where that host's own policy governs."""
@@ -650,6 +652,7 @@ _DATA_NR = 0
 _DATA_ARCH = 4
 _DATA_ARG0 = 16
 _DATA_ARG1 = 24
+_DATA_ARG1_HIGH = 28
 _DATA_ARG2 = 32
 _DATA_ARG2_HIGH = 36
 
@@ -763,6 +766,24 @@ def _prlimit_block(own: int) -> list[tuple[int, int, int, int]]:
     return block
 
 
+def _prctl_block() -> list[tuple[int, int, int, int]]:
+    """Let PR_SET_DUMPABLE through only when both words of its argument are 0, else EPERM.
+
+    Every other option reloads the call number and falls through.
+    """
+    return [
+        _op(_BPF_LD_W_ABS, _DATA_ARG0),
+        _op(_BPF_JEQ_K, PR_SET_DUMPABLE, 0, 6),
+        _op(_BPF_LD_W_ABS, _DATA_ARG1),
+        _op(_BPF_JEQ_K, 0, 0, 3),
+        _op(_BPF_LD_W_ABS, _DATA_ARG1_HIGH),
+        _op(_BPF_JEQ_K, 0, 0, 1),
+        _op(_BPF_RET_K, SECCOMP_RET_ALLOW),
+        _op(_BPF_RET_K, _errno(errno.EPERM)),
+        _op(_BPF_LD_W_ABS, _DATA_NR),
+    ]
+
+
 def build_seccomp_program(
     table: SyscallTable, signal_scope: Optional[SignalScope], own_pid: int
 ) -> bytes:
@@ -832,9 +853,7 @@ def build_seccomp_program(
         numbers["ioctl"],
         _allow_values(_DATA_ARG1, IOCTL_ALLOWED_COMMANDS, errno.ENOTTY),
     )
-    program += _guarded(
-        numbers["prctl"], _refuse_values(_DATA_ARG0, PRCTL_REFUSED_OPTIONS)
-    )
+    program += _guarded(numbers["prctl"], _prctl_block())
     if signal_scope is not None:
         scoped = signal_scope.pid & 0xFFFFFFFF
         group = -signal_scope.pgid & 0xFFFFFFFF
@@ -1702,7 +1721,7 @@ def prctl(option: int, value: int = 0) -> tuple[int, int]:
 
     The remaining arguments are zero. The answer is -1 with ENOSYS off
     Linux or when the C library cannot be reached, so a caller never sees
-    a raise. This is the one prctl wrapper the bounded child uses.
+    a raise.
     """
     if not sys.platform.startswith("linux"):
         return -1, errno.ENOSYS

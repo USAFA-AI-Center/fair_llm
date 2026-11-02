@@ -8,6 +8,7 @@ test ends; nothing here limits or signals the pytest process.
 
 from __future__ import annotations
 
+import ast
 import builtins
 import errno
 import importlib
@@ -32,6 +33,7 @@ from fairlib.core.sandbox_worker import (
     encode_frame,
 )
 from fairlib.modules.security import confinement, sandbox_selftest
+from fairlib.modules.security import sandbox_launcher as launcher
 from tests.modules.conftest import (
     PATIENCE_SECONDS,
     _pid_alive,
@@ -41,7 +43,9 @@ from tests.modules.conftest import (
     without_the_interpreter_file,
 )
 
-WORKER_PATH = Path(protocol.__file__).resolve()
+WORKER_PATH = Path(launcher.__file__).resolve()
+"""What the runner starts: the launcher, which serves the worker's run."""
+CORE_WORKER_PATH = Path(protocol.__file__).resolve()
 SELFTEST = "fairlib.modules.security.sandbox_selftest"
 
 
@@ -296,10 +300,11 @@ class TestImportIsInert:
         assert done.returncode == 0, done.stderr
         assert done.stdout == f"imported {dotted}"
 
-    def test_the_worker_file_imports_the_standard_library_only(self):
+    @pytest.mark.parametrize("path", [CORE_WORKER_PATH, WORKER_PATH])
+    def test_the_worker_file_imports_the_standard_library_only(self, path):
         code = (
             "import importlib.util, sys\n"
-            f"spec = importlib.util.spec_from_file_location('w', {str(WORKER_PATH)!r})\n"
+            f"spec = importlib.util.spec_from_file_location('w', {str(path)!r})\n"
             "module = importlib.util.module_from_spec(spec)\n"
             "sys.modules['w'] = module\n"
             "spec.loader.exec_module(module)\n"
@@ -317,7 +322,7 @@ class TestImportIsInert:
         assert done.returncode == 0, done.stderr
         assert done.stdout == "[]"
 
-    @pytest.mark.parametrize("module", [protocol, sandbox_selftest])
+    @pytest.mark.parametrize("module", [protocol, launcher, sandbox_selftest])
     def test_no_object_serializer_is_named_in_the_source(self, module):
         source = Path(module.__file__).read_text()
         for word in ("pickle", "marshal", "shelve", "eval(", "exec("):
@@ -989,9 +994,9 @@ class TestTheDescriptorSeal:
     """Every descriptor above 2 is close-on-exec before the kernel confinement.
 
     close_range marks them in one call; a kernel or a C library that refuses
-    it, or a confinement module that did not load, leaves the walk of
-    /proc/self/fd; a child that can do neither refuses the run before its
-    handshake.
+    it leaves the walk of /proc/self/fd; a child that can do neither refuses
+    the run before its handshake. The seal is the worker's own, so it holds
+    with no launcher and whatever became of the confinement module.
     """
 
     def test_close_range_seals_without_the_walk(self, spawn, tmp_path):
@@ -1008,19 +1013,70 @@ class TestTheDescriptorSeal:
         _sealed(child)
         assert "close_range_refused" in _shim_events(tmp_path)
 
-    def test_a_confinement_module_that_did_not_load_leaves_the_walk_to_seal(
-        self, spawn, tmp_path
-    ):
-        child = spawn(_shim("library_held,no_confinement", tmp_path))
+    def test_a_c_library_out_of_reach_leaves_the_walk_to_seal(self, spawn, tmp_path):
+        child = spawn(_shim("library_held,no_c_library", tmp_path))
         child.send(_request("report_environment"))
         _sealed(child)
 
-    @pytest.mark.parametrize("required", ["bounded", "isolated"])
-    def test_a_child_that_cannot_seal_refuses_before_its_handshake(
-        self, spawn, tmp_path, required
+    def test_a_machine_with_no_close_range_number_leaves_the_walk_to_seal(
+        self, spawn, tmp_path
+    ):
+        """An unknown machine makes no call at all, since a number may mean another call there."""
+        child = spawn(_shim("library_held,unknown_machine,spy_syscall", tmp_path))
+        child.send(_request("report_environment"))
+        _sealed(child)
+        assert "syscall_made" not in _shim_events(tmp_path)
+
+    def test_the_worker_with_no_launcher_seals_with_close_range(self, spawn, tmp_path):
+        child = spawn(_shim("library_held,no_proc_walk", tmp_path, CORE_WORKER_PATH))
+        child.send(_request("report_environment"))
+        _sealed(child)
+
+    def test_the_worker_with_no_launcher_takes_the_walk_when_close_range_is_refused(
+        self, spawn, tmp_path
+    ):
+        child = spawn(
+            _shim("library_held,close_range_enosys", tmp_path, CORE_WORKER_PATH)
+        )
+        child.send(_request("report_environment"))
+        _sealed(child)
+        assert "close_range_refused" in _shim_events(tmp_path)
+
+    def test_a_confinement_module_that_did_not_load_leaves_a_bounded_run_sealed(
+        self, spawn, tmp_path
+    ):
+        child = spawn(_shim("library_held,no_confinement,no_proc_walk", tmp_path))
+        child.send(_request("report_environment"))
+        _sealed(child)
+
+    def test_a_confinement_module_that_did_not_load_refuses_an_isolated_run(
+        self, spawn, tmp_path
     ):
         child = spawn(
             _shim("library_held,no_confinement,no_proc_walk", tmp_path),
+            _key_free_settings(tmp_path),
+        )
+        child.send(_request("report_environment", required="isolated"))
+        code = child.finish()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED]
+        assert [f["frame"] for f in child.frames] == [protocol.FRAME_RESULT]
+        assert "The confinement module did not load here." in child.frames[0]["text"]
+
+    @pytest.mark.parametrize(
+        "unreached, reason",
+        [
+            ("no_c_library", "close_range failed"),
+            ("close_range_enosys", os.strerror(errno.ENOSYS)),
+            ("close_range_eperm", os.strerror(errno.EPERM)),
+            ("unknown_machine", "no syscall table"),
+        ],
+    )
+    @pytest.mark.parametrize("required", ["bounded", "isolated"])
+    def test_a_child_that_cannot_seal_refuses_before_its_handshake(
+        self, spawn, tmp_path, required, unreached, reason
+    ):
+        child = spawn(
+            _shim(f"library_held,{unreached},no_proc_walk", tmp_path),
             _key_free_settings(tmp_path),
         )
         child.send(_request("report_environment", required=required))
@@ -1030,7 +1086,7 @@ class TestTheDescriptorSeal:
         frame = child.frames[0]
         assert frame["status"] == protocol.STATUS_SEAL_FAILED
         assert "close-on-exec" in frame["text"]
-        assert "The confinement module did not load here." in frame["text"]
+        assert reason in frame["text"]
         assert "close-on-exec" in child.stderr
 
 
@@ -1235,17 +1291,24 @@ def _key_free_settings(home: Path) -> dict[str, str]:
     return {"FAIR_LLM_SETTINGS": str(path)}
 
 
-# Runs as the child process in place of the worker script: it loads the
-# worker by path, does what its mode names, then serves the request with the
-# worker's own main. Nothing here runs in the pytest process.
+# Runs as the child process in place of the script the runner starts: it
+# loads that script by path, does what its mode names, then serves the request
+# with the script's own main. A launcher holds its private load of the worker
+# as _worker, and that load, not the fairlib package's, is what a child reads,
+# so the wire's names are replaced there. Nothing here runs in the pytest
+# process.
 _WORKER_SHIM_SOURCE = """
 import ctypes, errno, importlib.util, json, os, sys, threading
 worker_path, mode, log_path = sys.argv[1], sys.argv[2], sys.argv[3]
 modes = set(mode.split(","))
+if "fresh_bytecode" in modes:
+    # A cache of this child's own, so what it writes reaches no other process.
+    sys.pycache_prefix = os.path.join(os.path.dirname(log_path), "bytecode")
 spec = importlib.util.spec_from_file_location("bounded_worker_under_test", worker_path)
 worker = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = worker
 spec.loader.exec_module(worker)
+wire = getattr(worker, "_worker", worker)
 events = []
 
 def record(name):
@@ -1267,12 +1330,16 @@ if "spy" in modes:
         def load():
             if any(name.split(".")[0] == "fairlib" for name in sys.modules):
                 record("fairlib_imported_before_confinement")
+            record("confinement_load")
             module = real_load()
             if not isinstance(module, str):
                 for name in ("set_no_new_privs", "apply_landlock", "apply_seccomp"):
                     setattr(module, name, spied(name, getattr(module, name)))
             return module
         worker._load_confinement = load
+if "spy_limits" in modes:
+    import resource
+    resource.setrlimit = spied("setrlimit", resource.setrlimit)
 if "python_thread" in modes:
     threading.Thread(target=threading.Event().wait, daemon=True).start()
 if "native_thread" in modes:
@@ -1288,35 +1355,38 @@ if "library_held" in modes:
     os.set_inheritable(held, True)
 for refused, code in (("close_range_enosys", errno.ENOSYS), ("close_range_eperm", errno.EPERM)):
     if refused in modes:
-        def refusing_load(load=worker._load_confinement, code=code):
-            module = load()
-            if not isinstance(module, str):
-                number = module.table_for_machine(os.uname().machine).numbers["close_range"]
-                real = module.syscall
-                def syscall(called, *arguments):
-                    if called == number:
-                        record("close_range_refused")
-                        return -1, code
-                    return real(called, *arguments)
-                module.syscall = syscall
-            return module
-        worker._load_confinement = refusing_load
+        def refusing_call(name, *arguments, call=wire._libc_call, code=code):
+            if name == "syscall" and arguments[0] == wire._CLOSE_RANGE_SYSCALLS[os.uname().machine]:
+                record("close_range_refused")
+                return -1, code
+            return call(name, *arguments)
+        wire._libc_call = refusing_call
+if "no_c_library" in modes:
+    wire._libc_call = lambda name, *arguments: (-1, errno.ENOSYS)
+if "unknown_machine" in modes:
+    wire._CLOSE_RANGE_SYSCALLS = {}
+if "spy_syscall" in modes:
+    def spying_call(name, *arguments, call=wire._libc_call):
+        if name == "syscall":
+            record("syscall_made")
+        return call(name, *arguments)
+    wire._libc_call = spying_call
 if "no_confinement" in modes:
     worker._load_confinement = lambda: "The confinement module did not load here."
 if "no_proc_walk" in modes:
-    worker._PROC_FDS = "/proc/self/no-such-listing"
+    wire._PROC_FDS = "/proc/self/no-such-listing"
 record("serve")
 os._exit(worker.main())
 """
 
 
-def _shim(mode: str, home: Path) -> list[str]:
+def _shim(mode: str, home: Path, script: Path = WORKER_PATH) -> list[str]:
     return [
         sys.executable,
         "-I",
         "-c",
         _WORKER_SHIM_SOURCE,
-        str(WORKER_PATH),
+        str(script),
         mode,
         str(home / "shim_events.json"),
     ]
@@ -1330,7 +1400,7 @@ def _shim_events(home: Path) -> list[str]:
 @linux_only
 @isolation_supported
 class TestTheIsolatedChild:
-    """The worker confines itself when the request requires the isolated level.
+    """The launcher confines the child when the request requires the isolated level.
 
     Each child here is a worker process of its own; the pytest process is
     never confined.
@@ -1352,6 +1422,52 @@ class TestTheIsolatedChild:
         assert code == 0, child.stderr
         assert child.frames[0]["isolation"] == protocol.ISOLATION_ISOLATED
         assert child.frames[1]["value"] == 7
+
+    def test_the_confinement_module_loads_before_any_limit_is_set(
+        self, spawn, tmp_path
+    ):
+        child = spawn(_shim("spy,spy_limits", tmp_path), _key_free_settings(tmp_path))
+        child.send(_request("echo", {"value": 7}, required="isolated"))
+        assert child.finish() == 0, child.stderr
+        events = _shim_events(tmp_path)
+        assert events.index("confinement_load") < events.index("setrlimit"), events
+
+    def test_a_file_bound_truncates_no_bytecode_file_of_the_confinement_module(
+        self, spawn, tmp_path
+    ):
+        """A short bytecode file would break every later import of the module.
+
+        The load is held to before the limits, since a write past a file size
+        limit is cut short and the import system takes the short file for whole.
+        """
+        child = spawn(_shim("fresh_bytecode", tmp_path), _key_free_settings(tmp_path))
+        child.send(_request("echo", {"value": 7}, required="isolated", file_bytes=16))
+        assert child.finish() == 0, child.stderr
+        written = list((tmp_path / "bytecode").rglob("confinement.*.pyc"))
+        assert len(written) == 1
+        assert written[0].stat().st_size > 16
+
+    def test_a_file_bound_truncates_no_bytecode_file_of_a_module_the_run_imports(
+        self, spawn, tmp_path
+    ):
+        """A child under a small file bound writes no bytecode a later run would trip on."""
+        child = spawn(_shim("fresh_bytecode", tmp_path))
+        child.send(_request("echo", {"value": 3}, file_bytes=16))
+        assert child.finish() == 0, child.stderr
+        cache = tmp_path / "bytecode"
+        assert [p for p in cache.rglob("*.pyc") if p.stat().st_size <= 16] == []
+        assert list(cache.rglob("sandbox_selftest.*.pyc")) == []
+
+    def test_a_run_after_one_under_a_file_bound_imports_what_that_run_imported(
+        self, spawn, tmp_path
+    ):
+        first = spawn(_shim("fresh_bytecode", tmp_path))
+        first.send(_request("echo", {"value": 3}, file_bytes=16))
+        assert first.finish() == 0, first.stderr
+        second = spawn(_shim("fresh_bytecode", tmp_path))
+        second.send(_request("echo", {"value": 4}))
+        assert second.finish() == 0, second.stderr
+        assert second.frames[1]["value"] == 4
 
     def test_a_python_thread_started_before_confinement_is_refused(
         self, spawn, tmp_path
@@ -1440,7 +1556,7 @@ class TestTheIsolationRefusalsInProcess:
     process is never touched."""
 
     def test_a_child_that_leads_no_group_is_refused(self):
-        worker = protocol._Worker()
+        worker = launcher._Launcher()
         worker._owns_group = False
         request = protocol.parse_request(
             _request("echo", {"value": 1}, required="isolated")
@@ -1450,14 +1566,108 @@ class TestTheIsolationRefusalsInProcess:
         assert failure is not None and "process group" in failure
 
     def test_the_confinement_module_loads_by_path_under_a_private_name(self):
-        module = protocol._load_confinement()
+        module = launcher._load_confinement()
         try:
             assert not isinstance(module, str)
-            assert module.__name__ == protocol._CONFINEMENT_MODULE
+            assert module.__name__ == launcher._CONFINEMENT_MODULE
             assert module.__file__ == str(Path(confinement.__file__).resolve())
             assert module is not confinement
         finally:
-            sys.modules.pop(protocol._CONFINEMENT_MODULE, None)
+            sys.modules.pop(launcher._CONFINEMENT_MODULE, None)
+
+    def test_the_worker_loads_by_path_under_a_private_name(self):
+        assert launcher._worker.__name__ == launcher._WORKER_MODULE
+        assert launcher._worker.__file__ == str(CORE_WORKER_PATH)
+        assert launcher._worker is not protocol
+        assert sys.modules[launcher._WORKER_MODULE] is launcher._worker
+        assert issubclass(launcher._Launcher, launcher._worker._Worker)
+
+    def test_the_worker_alone_refuses_the_isolated_level(self):
+        request = protocol.parse_request(
+            _request("echo", {"value": 1}, required="isolated")
+        )
+        assert isinstance(request, protocol.WorkerRequest)
+        worker = protocol._Worker()
+        worker._owns_group = True
+        failure = worker._isolate(request)
+        assert failure is not None and "confines nothing" in failure
+
+    def test_the_worker_run_directly_refuses_an_isolated_run_at_its_status(
+        self, spawn, tmp_path
+    ):
+        child = spawn(
+            [sys.executable, "-I", str(CORE_WORKER_PATH)],
+            _key_free_settings(tmp_path),
+        )
+        child.send(_request("echo", {"value": 1}, required="isolated"))
+        code = child.finish()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED]
+        assert [f["frame"] for f in child.frames] == [protocol.FRAME_RESULT]
+        assert "confines nothing" in child.frames[0]["text"]
+
+    def test_a_c_call_off_linux_answers_enosys_without_a_call(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        assert protocol._libc_call("prctl", 3, 0, 0, 0, 0) == (-1, errno.ENOSYS)
+
+    def test_a_c_call_with_no_such_function_answers_enosys(self):
+        assert protocol._libc_call("no_such_c_function") == (-1, errno.ENOSYS)
+
+    def test_a_c_call_with_no_ctypes_answers_enosys(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "ctypes", None)
+        assert protocol._libc_call("prctl", 3, 0, 0, 0, 0) == (-1, errno.ENOSYS)
+
+    def test_a_c_call_reads_this_process_state_and_changes_nothing(self):
+        get_no_new_privs = 39
+        assert protocol._libc_call("prctl", get_no_new_privs, 0, 0, 0, 0) == (0, 0)
+
+    def test_a_c_call_that_fails_returns_its_errno(self):
+        assert protocol._libc_call("prctl", 0x7FFF_FFFF, 0, 0, 0, 0) == (
+            -1,
+            errno.EINVAL,
+        )
+
+    def test_a_machine_with_no_number_makes_no_call_and_says_why(self, monkeypatch):
+        def no_call(*arguments: Any) -> Any:
+            raise AssertionError("a call was made")
+
+        monkeypatch.setattr(protocol, "_libc_call", no_call)
+        monkeypatch.setattr(protocol, "_CLOSE_RANGE_SYSCALLS", {})
+        assert "no syscall table" in (protocol._close_range_from_three() or "")
+
+    def test_a_c_library_out_of_reach_attests_no_dumpable_flag(self, monkeypatch):
+        monkeypatch.setattr(protocol, "_libc_call", lambda *a: (-1, errno.ENOSYS))
+        assert protocol._Worker()._clear_dumpable() is None
+
+    def test_the_worker_holds_no_load_by_path_and_never_names_the_launcher(self):
+        source = CORE_WORKER_PATH.read_text(encoding="utf-8")
+        for word in ("spec_from_file_location", "sandbox_launcher", "confinement.py"):
+            assert word not in source
+        assert not hasattr(protocol, "_confinement_path")
+        assert not hasattr(protocol, "_CONFINEMENT_FILE")
+
+    def test_a_thread_left_running_holds_no_finished_child_open(self, spawn):
+        """The launcher's own guard ends the process, whatever thread still runs."""
+        script = (
+            "import runpy, threading, time\n"
+            f"threading.Thread(target=time.sleep, args=({PATIENCE_SECONDS * 4},)).start()\n"
+            f"runpy.run_path({str(WORKER_PATH)!r}, run_name='__main__')\n"
+        )
+        child = spawn([sys.executable, "-I", "-c", script])
+        child.send(_request("echo", {"value": 7}))
+        started = time.monotonic()
+        assert child.finish() == 0, child.stderr
+        assert time.monotonic() - started < PATIENCE_SECONDS
+        assert child.frames[1]["value"] == 7
+
+    def test_the_launcher_leaves_through_os_exit(self):
+        """A thread the entry point left running holds no finished run open at shutdown."""
+        guard = next(
+            node
+            for node in ast.parse(WORKER_PATH.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.If)
+        )
+        assert ast.unparse(guard.test) == "__name__ == '__main__'"
+        assert [ast.unparse(node) for node in guard.body] == ["os._exit(main())"]
 
     def test_the_guard_names_the_threads_it_counts(self):
         # The pytest process runs helper threads, so the guard refuses it.
@@ -1603,8 +1813,22 @@ class TestFailuresBeforeTheHandshake:
             importlib.machinery.SourceFileLoader, "exec_module", exhausted
         )
         with pytest.raises(MemoryError):
-            protocol._load_confinement()
-        assert protocol._CONFINEMENT_MODULE not in sys.modules
+            launcher._load_confinement()
+        assert launcher._CONFINEMENT_MODULE not in sys.modules
+
+    def test_a_confinement_module_that_fails_to_load_says_why_and_leaves_no_entry(
+        self, monkeypatch
+    ):
+        import importlib.machinery
+
+        def broken(self: Any, module: Any) -> None:
+            raise ValueError("broken here")
+
+        monkeypatch.setattr(importlib.machinery.SourceFileLoader, "exec_module", broken)
+        text = launcher._load_confinement()
+        assert isinstance(text, str)
+        assert "did not load: ValueError: broken here" in text
+        assert launcher._CONFINEMENT_MODULE not in sys.modules
 
 
 def _raising_target(error: BaseException, name: str = "left.txt") -> Any:

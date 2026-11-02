@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 from pathlib import Path
 from typing import Any, Optional
 
@@ -50,7 +51,13 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     RaisedInChild,
 )
-from fairlib.modules.security import bounded_runner, confinement, sandbox_selftest
+from fairlib.modules.security import (
+    bounded_runner,
+    confinement,
+    local_workspace,
+    sandbox_selftest,
+)
+from fairlib.modules.security import sandbox_launcher as launcher
 from fairlib.modules.security.bounded_runner import BoundedRunner
 from tests.modules.conftest import (
     OUTLIVES_THE_TEST,
@@ -625,6 +632,26 @@ class TestOutputBudget:
         finally:
             os.close(read_end)
             os.close(write_end)
+
+    def test_a_pump_hands_over_what_it_kept_without_a_second_copy(self, tmp_path):
+        """The peak over a whole stream stays near one copy of what was kept."""
+        size = 8 << 20
+        stream = tmp_path / "stream"
+        stream.write_bytes(b"x" * size)
+        read_end = os.open(stream, os.O_RDONLY)
+        tracemalloc.start()
+        try:
+            pump = OutputPump(read_end, "stdout", 0, head=size // 2)
+            while not pump.finished:
+                pump.pump()
+            data = pump.data()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+            os.close(read_end)
+        assert data == b"x" * (size // 2)
+        assert pump.cut
+        assert peak < size
 
 
 class TestPumps:
@@ -1646,7 +1673,9 @@ class TestTheSourcesStayClean:
         [
             (bounded_runner, True),
             (bounded_io, True),
+            (local_workspace, True),
             (protocol, False),
+            (launcher, False),
             (sandbox_selftest, False),
         ],
     )
@@ -1657,21 +1686,39 @@ class TestTheSourcesStayClean:
 
 
 class TestWhatTheChildReadsAsItStarts:
-    """The worker sits in core and the confinement module in modules/security."""
+    """The launcher starts the child, and loads the worker and the confinement module."""
 
-    def test_the_startup_dependencies_name_the_confinement_module_the_child_loads(
-        self,
-    ):
+    def test_the_startup_dependencies_name_what_the_launcher_loads(self):
         layout = confinement.InterpreterLayout.current()
-        worker = os.path.abspath(protocol.__file__)
+        started = os.path.abspath(launcher.__file__)
         named = {
             dependency.label: dependency.path
-            for dependency in bounded_runner._startup_dependencies(worker, layout)
+            for dependency in bounded_runner._startup_dependencies(started, layout)
         }
-        assert named["the worker"] == worker
-        loads = os.path.realpath(confinement.__file__)
-        assert named["the confinement module"] == loads
-        assert os.path.isfile(loads)
+        assert named["the sandbox launcher"] == started
+        assert named["the worker"] == launcher._worker.__file__
+        assert named["the confinement module"] == launcher._CONFINEMENT_PATH
+        assert os.path.isfile(started)
+        assert os.path.isfile(named["the worker"])
+        assert os.path.isfile(named["the confinement module"])
+
+    def test_the_runner_starts_the_launcher_it_ships(self):
+        assert BoundedRunner()._worker_path == os.path.abspath(launcher.__file__)
+
+    def test_a_forged_script_still_names_what_the_shipped_launcher_loads(
+        self, tmp_path
+    ):
+        """A script given to the runner is what starts; its sibling files are nothing to it."""
+        forged = tmp_path / "forged.py"
+        named = {
+            dependency.label: dependency.path
+            for dependency in bounded_runner._startup_dependencies(
+                str(forged), confinement.InterpreterLayout.current()
+            )
+        }
+        assert named["the sandbox launcher"] == str(forged)
+        assert named["the worker"] == os.path.realpath(protocol.__file__)
+        assert named["the confinement module"] == os.path.realpath(confinement.__file__)
 
     @linux_only
     def test_the_child_starts_with_core_off_its_path(self, spawned):
@@ -1680,7 +1727,7 @@ class TestWhatTheChildReadsAsItStarts:
         assert spawned[0].args == [
             sys.executable,
             "-I",
-            os.path.abspath(protocol.__file__),
+            os.path.abspath(launcher.__file__),
         ]
 
 
@@ -4114,14 +4161,19 @@ class TestAWriteGrantOnWhatAChildStartsFrom:
         runner = BoundedRunner(str(worker), isolation_probe=_supported)
         _refused_before_the_spawn(spawned, str(worker.parent), str(worker), runner)
 
-    def test_the_confinement_module_the_worker_loads(self, tmp_path, spawned):
-        package = tmp_path.resolve() / "w"
-        worker = _made(package / "core") / "worker.py"
-        worker.write_text("raise SystemExit(0)\n")
-        module = _made(package / "modules" / "security") / "confinement.py"
+    def test_the_confinement_module_the_launcher_loads(
+        self, tmp_path, spawned, monkeypatch
+    ):
+        module = _made(tmp_path.resolve() / "w") / "confinement.py"
         module.write_text("\n")
-        runner = BoundedRunner(str(worker), isolation_probe=_supported)
-        _refused_before_the_spawn(spawned, str(module), str(module), runner)
+        monkeypatch.setattr(confinement, "__file__", str(module))
+        _refused_before_the_spawn(spawned, str(module), str(module))
+
+    def test_the_worker_the_launcher_loads(self, tmp_path, spawned, monkeypatch):
+        module = _made(tmp_path.resolve() / "w") / "sandbox_worker.py"
+        module.write_text("\n")
+        monkeypatch.setattr(protocol, "__file__", str(module))
+        _refused_before_the_spawn(spawned, str(module), str(module))
 
     def test_a_directory_link_on_the_interpreter_s_way(
         self, tmp_path, spawned, monkeypatch
@@ -4332,19 +4384,34 @@ def test_resolve_executables_takes_no_write_grants():
 
 
 def test_the_startup_set_reads_the_names_its_owners_keep(tmp_path, monkeypatch):
-    """The worker's confinement file and the environment file, as their modules name them."""
-    monkeypatch.setattr(protocol, "_CONFINEMENT_FILE", "renamed_confinement.py")
+    """The script started, what it loads and the environment file, as their owners name them.
+
+    The worker and the confinement module are named by the modules themselves,
+    so neither path is written twice; the launcher's own paths are checked
+    against them, so a move of either file reddens here.
+    """
+    moved_worker = tmp_path / "moved" / "wire.py"
+    moved_module = tmp_path / "moved" / "kernel.py"
+    monkeypatch.setattr(protocol, "__file__", str(moved_worker))
+    monkeypatch.setattr(confinement, "__file__", str(moved_module))
     monkeypatch.setattr(confinement, "_VENV_CONFIG", "renamed.cfg")
-    worker = tmp_path / "w" / "worker.py"
+    script = tmp_path / "w" / "script.py"
     found = {
         dependency.path
         for dependency in bounded_runner._startup_dependencies(
-            str(worker), confinement.InterpreterLayout.current()
+            str(script), confinement.InterpreterLayout.current()
         )
     }
-    package = os.path.dirname(os.path.dirname(os.path.realpath(worker)))
-    assert os.path.join(package, "renamed_confinement.py") in found
+    assert str(script) in found
+    assert os.path.realpath(moved_worker) in found
+    assert os.path.realpath(moved_module) in found
     assert os.path.join(os.path.dirname(sys.executable), "renamed.cfg") in found
+
+
+def test_the_launcher_loads_the_files_the_startup_set_names():
+    """The launcher finds its two files by path, and the runner reads the modules' own paths."""
+    assert launcher._worker.__file__ == os.path.realpath(protocol.__file__)
+    assert launcher._CONFINEMENT_PATH == os.path.realpath(confinement.__file__)
 
 
 class TestTheTaskScopeLauncher:
@@ -5177,6 +5244,7 @@ class TestTheKindOfAWorkerError:
             protocol.STATUS_NOT_IMPORTABLE: Kind.ENTRY_POINT,
             protocol.STATUS_NOT_REGISTERED: Kind.ENTRY_POINT,
             protocol.STATUS_INTERNAL: Kind.INTERNAL,
+            protocol.STATUS_NOT_RUNNABLE: Kind.START,
             protocol.STATUS_NOT_SERIALIZABLE: Kind.CHILD_STATUS,
             protocol.STATUS_CONFINEMENT_FAILED: Kind.CHILD_STATUS,
             protocol.STATUS_ISOLATION_FAILED: Kind.CHILD_STATUS,

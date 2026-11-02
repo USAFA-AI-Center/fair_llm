@@ -12,24 +12,35 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
 import pytest
 
 from fairlib.core import sandbox_worker as protocol
-from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
+from fairlib.core.errors import (
+    ConfigurationError,
+    ResourceBoundExceededError,
+    SandboxUnavailableError,
+    SandboxWorkerError,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.sandbox import (
     CODE_RUN_ENTRY_POINT,
+    CODE_RUN_STDOUT,
+    CODE_RUN_VALUE,
+    Bound,
     BoundedResult,
     ComputeBounds,
     IsolationLevel,
     JsonValue,
+    RaisedInChild,
 )
 from fairlib.modules.security import confinement
+from fairlib.modules.security import sandbox_launcher as launcher
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_runner import BoundedRunner
 from tests.modules.conftest import PATIENCE_SECONDS, linux_only, supported_host_only
@@ -83,7 +94,7 @@ class _RecordingManager(_MinimalManager):
 
 def _answer() -> BoundedResult:
     return BoundedResult(
-        value=7,
+        value={CODE_RUN_VALUE: 7, CODE_RUN_STDOUT: "printed"},
         raised=None,
         stdout="",
         stderr="",
@@ -247,6 +258,83 @@ class TestIsolatedRuns:
         assert result.raised.text == "boom"
         assert result.stdout == "before\n"
 
+    def test_what_the_code_prints_comes_back_on_stdout_with_its_value(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        result = manager.sandbox_code_execution(
+            "import sys\nprint('printed')\nprint('warned', file=sys.stderr)\nresult = 7",
+            bounds=BOUNDS,
+        )
+        assert result.value == 7
+        assert result.stdout == "printed\n"
+        assert result.stderr == "warned\n"
+
+    def test_the_async_form_hands_over_the_same_two(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        result = asyncio.run(
+            manager.asandbox_code_execution(
+                "print('printed')\nresult = 7", bounds=BOUNDS
+            )
+        )
+        assert result.value == 7
+        assert result.stdout == "printed\n"
+
+    def test_what_reaches_the_descriptor_itself_follows_what_it_printed(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        result = manager.sandbox_code_execution(
+            "import os\nprint('printed')\nos.write(1, b'written')\nresult = 7",
+            bounds=BOUNDS,
+        )
+        assert result.stdout == "printed\nwritten"
+
+    def test_a_print_flood_past_the_output_bound_is_held_in_the_child(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        """A named run's print is not the output bound's: it comes back with the value."""
+        bounds = ComputeBounds(wall_seconds=PATIENCE_SECONDS, output_bytes=1024)
+        result = manager.sandbox_code_execution(
+            "print('x' * 4096)\nresult = 7", bounds=bounds
+        )
+        assert result.value == 7
+        assert result.stdout == "x" * 4096 + "\n"
+        assert result.truncated == frozenset()
+
+    def test_a_print_flood_meets_the_memory_bound(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        bounds = ComputeBounds(
+            wall_seconds=PATIENCE_SECONDS, memory_bytes=1 << 30, output_bytes=1024
+        )
+        with pytest.raises(ResourceBoundExceededError) as info:
+            manager.sandbox_code_execution(
+                "while True:\n    print('x' * (1 << 20))", bounds=bounds
+            )
+        assert info.value.bound is Bound.MEMORY
+
+    def test_a_memory_error_is_the_memory_bound_whatever_the_code_printed(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        bounds = ComputeBounds(
+            wall_seconds=PATIENCE_SECONDS, memory_bytes=1 << 30, output_bytes=1024
+        )
+        with pytest.raises(ResourceBoundExceededError) as info:
+            manager.sandbox_code_execution(
+                "print('x' * 4096)\nraise MemoryError()", bounds=bounds
+            )
+        assert info.value.bound is Bound.MEMORY
+
+    def test_what_a_raise_printed_past_the_output_bound_is_the_output_bound(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        bounds = ComputeBounds(wall_seconds=PATIENCE_SECONDS, output_bytes=1024)
+        with pytest.raises(ResourceBoundExceededError) as info:
+            manager.sandbox_code_execution(
+                "print('x' * 4096)\nraise ValueError('boom')", bounds=bounds
+            )
+        assert info.value.bound is Bound.OUTPUT
+
     def test_a_hostile_exception_still_comes_back(
         self, manager: BasicSecurityManager
     ) -> None:
@@ -387,7 +475,7 @@ class TestModelCodeNeverRunsUnconfined:
         shim = tmp_path / "seccomp_only_worker.py"
         shim.write_text(
             _SECCOMP_ONLY_SHIM.format(
-                confinement=confinement.__file__, worker=protocol.__file__
+                confinement=confinement.__file__, worker=launcher.__file__
             )
         )
         result = BoundedRunner(str(shim)).run(
@@ -467,7 +555,40 @@ class TestTheLevelTheRunReached:
             asyncio.run(_LyingManager().asandbox_code_execution("result = 7"))
 
     def test_a_result_at_isolated_is_returned(self) -> None:
-        assert _RecordingManager().sandbox_code_execution("result = 7").value == 7
+        result = _RecordingManager().sandbox_code_execution("result = 7")
+        assert result.value == 7
+        assert result.stdout == "printed"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            None,
+            7,
+            [],
+            {CODE_RUN_VALUE: 7},
+            {CODE_RUN_VALUE: 7, CODE_RUN_STDOUT: "x", "other": 1},
+            {CODE_RUN_VALUE: 7, CODE_RUN_STDOUT: 3},
+        ],
+    )
+    def test_a_reply_that_is_not_the_entry_points_is_refused(self, value: Any) -> None:
+        class Other(_RecordingManager):
+            def run_bounded(self, *args: Any, **kwargs: Any) -> BoundedResult:
+                return replace(_answer(), value=value)
+
+        with pytest.raises(SandboxWorkerError) as info:
+            Other().sandbox_code_execution("result = 7")
+        assert info.value.kind is SandboxWorkerError.Kind.BAD_REPLY
+
+    def test_a_raise_passes_through_as_it_came(self) -> None:
+        raised = RaisedInChild(type_name="ValueError", text="boom")
+
+        class Raising(_RecordingManager):
+            def run_bounded(self, *args: Any, **kwargs: Any) -> BoundedResult:
+                return replace(_answer(), value=None, raised=raised, stdout="before")
+
+        result = Raising().sandbox_code_execution("raise ValueError('boom')")
+        assert result.raised == raised
+        assert result.stdout == "before"
 
 
 @linux_only
