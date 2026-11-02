@@ -93,17 +93,14 @@ from fairlib.conformance._report import (
 )
 from fairlib.conformance._runner import failure_words
 from fairlib.conformance.partners import MinimalToolSource
+from fairlib.core.bounded_request import bounded_tool_request, program_names_refusal
 from fairlib.core.errors import (
     ConfigurationError,
     SandboxUnavailableError,
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import (
-    AbstractSecurityManager,
-    _program_names_refusal,
-    bounded_tool_request,
-)
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import (
     bounded,
@@ -758,7 +755,7 @@ def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
     """
     check = "executables"
     declared = getattr(case.tool, "executables", ())
-    refusal = _program_names_refusal(declared)
+    refusal = program_names_refusal(declared)
     if refusal is not None:
         return failed(check, f"executables {refusal}")
     if not declared:

@@ -67,6 +67,19 @@ class _Declared(_Plain):
     isolation = IsolationLevel.BOUNDED
 
 
+class _AnswersOtherwise(TextResult):
+    """An output schema whose own validation answers something that is no ToolOutput."""
+
+    @classmethod
+    def model_validate(cls, obj: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        return {"not": "a ToolOutput"}
+
+
+class _DeclaredAnsweringOtherwise(_Declared):
+    name = "declared_answering_otherwise"
+    output_schema = _AnswersOtherwise
+
+
 class _RecordingManager(AbstractSecurityManager):
     """Applies the shared policy and answers a bounded run with a canned result."""
 
@@ -260,6 +273,15 @@ class TestWhatComesBack:
         manager = _RecordingManager(_result(value={"nope": 1}))
         with pytest.raises(ToolInvocationError, match="output_schema refuses"):
             _run(_executor(_Declared(), manager), "declared_tool", "x")
+
+    def test_a_schema_that_validates_to_something_else_is_a_tool_failure(
+        self, compute
+    ) -> None:
+        compute(wall_seconds=5.0)
+        manager = _RecordingManager(_result())
+        tool = _DeclaredAnsweringOtherwise()
+        with pytest.raises(ToolInvocationError, match="not a ToolOutput"):
+            _run(_executor(tool, manager), tool.name, "x")
 
     def test_the_output_validated_in_the_parent_reaches_the_result_and_the_event(
         self, compute
@@ -564,8 +586,8 @@ class TestTheRegistryKeyIsTheName:
             _run(executor, "sandbox_selftest_tool", "sleep:30")
 
     def test_a_name_that_is_not_an_exact_str_is_refused(self) -> None:
+        from fairlib.core.bounded_dispatch import dispatch_bounds
         from fairlib.core.errors import ConfigurationError
-        from fairlib.core.interfaces.security import dispatch_bounds
 
         class _Odd(str):
             pass

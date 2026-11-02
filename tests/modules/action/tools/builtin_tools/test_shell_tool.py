@@ -31,6 +31,7 @@ import pytest
 
 import fairlib.core.config as config_mod
 from fairlib.core import bounded_io
+from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
@@ -39,10 +40,7 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import (
-    AbstractSecurityManager,
-    bounded_tool_request,
-)
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.sandbox import IsolationLevel
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry

@@ -13,12 +13,12 @@ from pathlib import Path
 
 import pytest
 
+from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.errors import (
     ConfigurationError,
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import bounded_tool_request
 from fairlib.core.sandbox import is_json_value
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry

@@ -42,12 +42,12 @@ from typing import (
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
+from fairlib.core.bounded_request import program_names_refusal
 from fairlib.core.errors import (
     ConfigurationError,
     SandboxUnavailableError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import _program_names_refusal
 from fairlib.core.limits import (
     exception_text,
     exception_type_name,
@@ -262,7 +262,7 @@ def _declared_programs(executables: object) -> Tuple[str, ...]:
     to the child; each entry is a bare program name, never a path. A name
     given twice is declared once, where it first appears.
     """
-    refusal = _program_names_refusal(executables, (tuple, list))
+    refusal = program_names_refusal(executables, (tuple, list))
     if refusal is not None:
         raise ConfigurationError(f"ShellTool executables {refusal}")
     given: Tuple[str, ...] = tuple(executables)  # type: ignore[arg-type]

@@ -106,9 +106,9 @@ from pydantic_core import to_jsonable_python
 from typing_extensions import NotRequired, TypedDict
 
 from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.bounded_request import tool_input_wire
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
-from fairlib.core.interfaces.security import _tool_input_wire
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import (
@@ -1703,7 +1703,7 @@ async def _dispatch(
             raise ToolInputValidationError("refused", tool_name=name)
         return received, ""
     first = validate_tool_input(schema, given, tool_name=name)
-    wire = json.loads(json.dumps(_tool_input_wire(first, name), allow_nan=False))
+    wire = json.loads(json.dumps(tool_input_wire(first, name), allow_nan=False))
     return validate_tool_input(schema, wire, tool_name=name), ""
 
 

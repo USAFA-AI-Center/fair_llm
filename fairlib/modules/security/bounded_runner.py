@@ -127,6 +127,7 @@ from fairlib.core.bounded_io import (
     ReplyReader,
     RequestPump,
 )
+from fairlib.core.bounded_request import program_names_refusal
 from fairlib.core.capability_bag import bag_from_wire, cut_to_prefixes
 from fairlib.core.errors import (
     ConfigurationError,
@@ -135,7 +136,6 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     SandboxWorkerError,
 )
-from fairlib.core.interfaces.security import _program_names_refusal
 from fairlib.core.limits import (
     bounded,
     exception_text,
@@ -1406,7 +1406,7 @@ def resolve_executables(carried: object, subject: str) -> _Programs:
         ConfigurationError: carried is not a list of program names, or a
             name does not resolve to a program the child may be granted.
     """
-    refusal = _program_names_refusal(carried, (list,))
+    refusal = program_names_refusal(carried, (list,))
     if refusal is not None:
         raise ConfigurationError(f"The executables of {subject} {refusal}")
     # The refusal above holds carried to a plain list of plain str.

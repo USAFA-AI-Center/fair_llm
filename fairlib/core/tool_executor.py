@@ -23,6 +23,7 @@ from typing import (
 
 from pydantic import BaseModel, ValidationError
 
+from fairlib.core.bounded_dispatch import dispatch_bounds
 from fairlib.core.errors import (
     BudgetExceededError,
     CapabilityAttenuationError,
@@ -46,7 +47,7 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     defensive_copy,
 )
-from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (

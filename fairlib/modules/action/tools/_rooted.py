@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Dict, List, Mapping, Tuple
 
 from pydantic_core import PydanticCustomError
 
+from fairlib.core.bounded_dispatch import require_reached_level
 from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
@@ -29,7 +30,6 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import require_reached_level
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import (
     exact_int,

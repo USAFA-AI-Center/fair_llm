@@ -12,20 +12,19 @@ import pytest
 from pydantic import BaseModel
 
 from fairlib.core import sandbox_worker as protocol
+from fairlib.core.bounded_dispatch import bounded_tool_output
 from fairlib.core.bounded_io import ReplyReader
+from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
     ResourceBoundExceededError,
     SandboxUnavailableError,
     SandboxWorkerError,
+    ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import (
-    AbstractSecurityManager,
-    bounded_tool_output,
-    bounded_tool_request,
-)
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
@@ -414,7 +413,7 @@ class TestTheOutput:
         assert info.value.raw_output == "SomeError"
         assert str(info.value) == "what happened"
 
-    def test_an_output_schema_that_is_not_a_tool_output_is_a_typed_failure(
+    def test_an_output_schema_that_is_not_a_tool_output_is_a_declaration_defect(
         self,
     ) -> None:
         class _Plain(BaseModel):
@@ -423,7 +422,7 @@ class TestTheOutput:
         class _Odd(_Echo):
             output_schema = _Plain  # type: ignore[assignment]
 
-        with pytest.raises(ToolInvocationError, match="not a ToolOutput"):
+        with pytest.raises(ConfigurationError, match="must be a ToolOutput subclass"):
             bounded_tool_output(_Odd(), _result())
 
 
@@ -2093,3 +2092,68 @@ class TestTheBagCommandReadsTheCeilingStrictly:
             view = _bound_bag_view()
         assert view["manager"] == "_NoCeiling"
         assert view["external_ceiling"] is None
+
+
+# The child rebuilds the tool, so the instance it holds came through no registry.
+
+
+class _ChildWrongInputSchema(_Echo):
+    input_schema = 7  # type: ignore[assignment]
+
+
+class _ChildWrongName(_Echo):
+    name = 7  # type: ignore[assignment]
+
+
+class _ChildLoudName(_Echo):
+    name = _LoudName("child_loud_tool")  # type: ignore[assignment]
+
+
+class _ChildRaisingInputSchema(_Echo):
+    @property
+    def input_schema(self):  # type: ignore[override]
+        raise RuntimeError("the tool's own read failed")
+
+
+class TestTheRebuiltToolIsHeldToItsDeclarations:
+    @pytest.mark.parametrize(
+        ("tool", "fragment"),
+        [
+            ("_ChildWrongInputSchema", "input_schema must be a BaseModel subclass"),
+            ("_ChildWrongName", "name must be a non-empty str"),
+            ("_ChildRaisingInputSchema", "input_schema must be a BaseModel subclass"),
+        ],
+    )
+    def test_a_wrong_declaration_is_refused_typed(
+        self, tool: str, fragment: str
+    ) -> None:
+        with pytest.raises(ConfigurationError, match=fragment):
+            run_tool(f"{__name__}:{tool}", {}, {"input": "x"}, "t", None)
+
+    def test_a_name_that_is_a_str_subclass_is_named_by_its_text(self) -> None:
+        with pytest.raises(ToolInputValidationError, match="child_loud_tool"):
+            run_tool(f"{__name__}:_ChildLoudName", {}, {"wrong": "x"}, "t", None)
+
+
+class _ExecutablesRaisingAttributeError(_Echo):
+    @property
+    def executables(self):  # type: ignore[override]
+        raise AttributeError("the tool's own read failed")
+
+
+def test_executables_whose_read_raises_attribute_error_are_refused() -> None:
+    tool = _ExecutablesRaisingAttributeError()
+    with pytest.raises(ConfigurationError, match="reading its executables raised"):
+        bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
+
+
+class _PathGrantsRaising(_Echo):
+    @property
+    def path_grants(self):  # type: ignore[override]
+        raise RuntimeError("the tool's own read failed")
+
+
+def test_path_grants_whose_read_raises_are_refused() -> None:
+    tool = _PathGrantsRaising()
+    with pytest.raises(ConfigurationError, match="reading its path_grants raised"):
+        bounded_tool_request(tool, StringInput(input="x"), call_context(tool))

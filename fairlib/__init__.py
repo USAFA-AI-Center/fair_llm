@@ -326,7 +326,7 @@ _LAZY_LOAD_MAP = {
     "RaisedInChild": "fairlib.core.sandbox",
     "BoundedResult": "fairlib.core.sandbox",
     "bounded_entry_point": "fairlib.core.sandbox",
-    "require_reached_level": "fairlib.core.interfaces.security",
+    "require_reached_level": "fairlib.core.bounded_dispatch",
     # Built-in Tools
     "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
     "CalculatorResult": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
@@ -927,10 +927,8 @@ if TYPE_CHECKING:
         checked_vector_length,
     )
     from fairlib.core.interfaces.embedder import AbstractEmbedder
-    from fairlib.core.interfaces.security import (
-        AbstractSecurityManager,
-        require_reached_level,
-    )
+    from fairlib.core.bounded_dispatch import require_reached_level
+    from fairlib.core.interfaces.security import AbstractSecurityManager
     from fairlib.core.interfaces.communicator import AbstractCommunicator
     from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
     from fairlib.core.interfaces.session import (

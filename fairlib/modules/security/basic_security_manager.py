@@ -25,6 +25,7 @@ from typing import (
     Union,
 )
 
+from fairlib.core.bounded_dispatch import dispatch_bounds
 from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -37,7 +38,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
-from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.limits import bounded, exact_int, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import (

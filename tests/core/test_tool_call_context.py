@@ -10,6 +10,7 @@ import pytest
 
 import fairlib
 from fairlib.conformance.tools import ToolConformanceCase, acheck_tool_conformance
+from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     ConfigurationError,
@@ -18,10 +19,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent
-from fairlib.core.interfaces.security import (
-    AbstractSecurityManager,
-    bounded_tool_request,
-)
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import Action

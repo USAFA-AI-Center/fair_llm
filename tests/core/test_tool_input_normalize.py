@@ -1432,13 +1432,13 @@ def test_a_str_subclass_key_is_read_as_its_text():
 
 
 def test_a_key_that_is_not_a_json_scalar_is_refused_before_an_isolated_child():
-    from fairlib.core.interfaces.security import _tool_input_wire
+    from fairlib.core.bounded_request import tool_input_wire
 
     model = _validated(_field(Dict[str, int]), {"f": {"k": 1}})
-    assert json.loads(json.dumps(_tool_input_wire(model, "probe"))) == {"f": {"k": 1}}
+    assert json.loads(json.dumps(tool_input_wire(model, "probe"))) == {"f": {"k": 1}}
     holder = _field(Any).model_construct(f={_frozen_bad(): 1})
     with pytest.raises(ToolInputValidationError) as caught:
-        _tool_input_wire(holder, "probe")
+        tool_input_wire(holder, "probe")
     assert "dict key is not a JSON key" in str(caught.value)
 
 

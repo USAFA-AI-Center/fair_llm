@@ -31,8 +31,6 @@ import asyncio
 import importlib
 from typing import TYPE_CHECKING, Any, Coroutine, Mapping, Optional
 
-from pydantic import BaseModel
-
 from fairlib.core.capability_bag import CapabilityBag, bag_from_wire
 from fairlib.core.errors import (
     ConfigurationError,
@@ -40,10 +38,11 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.limits import exception_text, type_name
+from fairlib.core.limits import exact_str, exception_text, type_name
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import JsonValue, bounded_entry_point
 from fairlib.core.security_context import reset_security_manager, set_security_manager
+from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.tool_input_schema import validate_tool_input
 from fairlib.core.types import ToolCallContext, ToolOutput
 
@@ -144,15 +143,13 @@ def run_tool(
             f"{type_name(construction)}."
         )
     instance = cls(**construction)
-    name = getattr(instance, "name", None)
-    tool_name = name if type(name) is str else type_name(instance, "tool")
-    schema = getattr(instance, "input_schema", None)
-    if not (isinstance(schema, type) and issubclass(schema, BaseModel)):
-        raise ConfigurationError(
-            f"Tool {tool_name!r} declares no input_schema the bounded child can validate with."
-        )
+    # This instance came through no registry: its own constructor just built it.
+    validate_tool_declarations(instance)
+    tool_name = exact_str(instance.name)
     try:
-        model = validate_tool_input(schema, tool_input, tool_name=tool_name)
+        model = validate_tool_input(
+            instance.input_schema, tool_input, tool_name=tool_name
+        )
     except ToolInputValidationError as exc:
         raise ToolInputValidationError(
             f"Tool {tool_name!r} refused its input inside the bounded child: "
