@@ -154,7 +154,7 @@ def test_a_failed_stream_that_yielded_no_usage_ends_with_no_usage_on_its_event()
     ]
 
 
-def test_a_cancelled_stream_after_partial_usage_is_released_uncharged():
+def test_a_cancelled_stream_after_partial_usage_is_charged_it():
     llm = _scripted([_text("par"), _partial(_PARTIAL)], "stall", timeout=None)
     budget = _budget()
     with cost_budget_scope(budget):
@@ -174,9 +174,11 @@ def test_a_cancelled_stream_after_partial_usage_is_released_uncharged():
                 await task
 
         asyncio.run(main())
-        assert budget.session_spent_usd == 0.0
+        assert budget.session_spent_usd == pytest.approx(_PARTIAL_USD)
         assert budget.reserved_usd == 0.0
-        assert [e.finish_reason for e in ends] == [StreamFinishReason.CANCELLED]
+        assert [(e.finish_reason, e.usage) for e in ends] == [
+            (StreamFinishReason.CANCELLED, _PARTIAL)
+        ]
 
 
 def test_the_end_event_and_the_failure_both_carry_the_charge():

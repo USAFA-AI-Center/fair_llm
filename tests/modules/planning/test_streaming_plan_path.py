@@ -5,7 +5,8 @@ The streaming path is opt-in: aplan consumes the model via astream,
 emits ModelStream events on the bound bus, and hands the accumulated
 text to the identical guard and parse path the ainvoke branch uses.
 These tests lock the event contract (one start, contiguous chunks,
-exactly one end per start) and every terminal outcome.
+one end after that start on every outcome driven here) and every
+terminal outcome.
 """
 
 import asyncio

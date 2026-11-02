@@ -2,8 +2,8 @@
 """Consume a streaming model call into typed bus events.
 
 consume_model_stream is the one implementation behind every streaming model
-call (planner turns and the validator rewrite), so the event contract of one
-start, contiguous chunk deltas, and exactly one end is written once.
+call (planner turns and the validator rewrite), so the event contract its
+docstring states, a start, contiguous chunk deltas and an end, is written once.
 """
 
 import asyncio
@@ -20,6 +20,7 @@ from typing import (
     Optional,
 )
 
+from fairlib.core.budget import current_cost_budget
 from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
@@ -65,6 +66,18 @@ class StreamResult(NamedTuple):
     usage: Optional[Usage]
 
 
+def _charged(usage: Optional[Usage]) -> Optional[Usage]:
+    """What a stream ended on this side was charged, for its end event.
+
+    The last usage seen; with none, a usage with no token count, which stands for
+    the reserve floor, or None when no budget is in force to charge one. Where the
+    budget's hold was 0 that usage with no token count stands for a charge of 0.
+    """
+    if usage is None and current_cost_budget() is not None:
+        return Usage()
+    return usage
+
+
 async def consume_model_stream(
     llm: ChatModel,
     messages: List[Message],
@@ -90,15 +103,21 @@ async def consume_model_stream(
     which then has its DEGRADED end with a chunk_count of 0. A gate refusal, a
     BudgetExceededError, a cancellation and anything else that is not a
     DegradedResponse before the first chunk publish no stream event, since
-    nothing was sent. After a start, exactly one end event follows on every
-    path. Chunk events carry non-empty text deltas only. The start event can
-    fire on a usage chunk with no content.
+    nothing was sent. After a start, one end event follows unless a BaseException
+    other than CancelledError ends the call, or a subscriber lets any BaseException
+    escape from the end event or from the start of a failed first pull. Chunk
+    events carry non-empty text deltas only. The start event can fire on a usage
+    chunk with no content.
 
     A DegradedResponse emits end(DEGRADED), discards the partial text, and
     propagates; the end event carries its usage, which is what the stream was
     charged, and None when the stream was released uncharged. Cancellation
     emits end(CANCELLED) and re-raises; any other exception emits end(ERROR)
-    and propagates unwrapped. ChatModel.astream does the charging.
+    and propagates unwrapped. A first chunk in hand has reached this caller, so
+    from there a cancel or a failure on this side closes a stream that is charged,
+    and the end event carries what it was charged (ModelStreamEndEvent.usage).
+    ChatModel.astream does the charging, and this reads only whether a budget is
+    in force.
 
     When events is not None, the start and end events carry the model's
     model_name and provider, resolved from describe_config through
@@ -154,7 +173,10 @@ async def consume_model_stream(
 
     parts: List[str] = []
     chunk_count = 0
-    usage = None
+    usage = reply_usage(first_chunk)
+    # An Exception out of the stream's own pull, a DegradedResponse apart, was
+    # released, so its end carries None.
+    pulling = False
     try:
         try:
             _emit(start_event(stream_id=stream_id, source=source, step=step))
@@ -180,10 +202,12 @@ async def consume_model_stream(
                     # a subscriber lets a BaseException escape mid-delivery.
                     chunk_count += 1
                     _emit(event)
+                pulling = True
                 try:
                     chunk = await iterator.__anext__()
                 except StopAsyncIteration:
                     chunk = _STREAM_EXHAUSTED
+                pulling = False
         finally:
             # Close the generator so adapter cleanup runs when a consumer-side
             # failure abandons it between yields; a close error never masks
@@ -202,6 +226,7 @@ async def consume_model_stream(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
+                usage=_charged(usage),
             )
         )
         raise
@@ -227,6 +252,7 @@ async def consume_model_stream(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
+                usage=None if pulling else _charged(usage),
             )
         )
         raise

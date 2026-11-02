@@ -373,8 +373,9 @@ class ChatModel:
     which an agent's run opens), read once after the gates. The model holds no budget,
     so agents sharing it hold budgets of their own. It reserves the call's estimate,
     charges the reply's usage, and on a failure charges the usage its DegradedResponse
-    carries or else hands the reservation back. network_egress states the adapter's
-    transport targets.
+    carries or else hands the reservation back. A stream its caller closes or cancels
+    after a chunk reached that caller is charged the last usage its chunks carried or
+    else the whole reservation. network_egress states the adapter's transport targets.
 
     Raises:
         ConfigurationError: When adapter is not an AbstractModelAdapter,
@@ -657,9 +658,11 @@ class ChatModel:
         those of ainvoke. Since this is an async generator, a failure raises at the
         first chunk, not at this call.
 
-        A stream that is cancelled or closed before it ends, as by a consumer that
-        breaks out after the last chunk, is charged nothing and hands its reservation
-        back.
+        A stream its caller ends by a close or a cancel, a break included, after a
+        chunk reached that caller is charged the last usage its chunks carried, and
+        when they carried none its whole reservation. One ended before any chunk
+        reached the caller hands its reservation back. Nothing reads the provider's
+        stream on after a close.
 
         Raises:
             ConfigurationError: When a gate refuses the request.
@@ -681,9 +684,11 @@ class ChatModel:
                 self._chunks(request, joined, call, stream=True)
             ) as chunks:
                 async for chunk in chunks:
+                    invocation.delivering(chunk)
                     yield chunk
             closing = joined.closing_chunk()
             if closing is not None:
+                invocation.delivering(closing)
                 yield closing
             invocation.completed(joined.reply)
 

@@ -24,6 +24,7 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ModelRequestEvent,
+    ModelStreamChunkEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
     StreamFinishReason,
@@ -106,16 +107,31 @@ class _FailedSettle(FakeAdapter):
 
 
 class _Hangs(FakeAdapter):
-    """Yields one chunk, says so, and waits for ever."""
+    """Yields the events it is given, says so, and waits for ever."""
 
-    def __init__(self) -> None:
+    def __init__(self, *events: Any) -> None:
         super().__init__()
+        self._events = events
         self.yielded = asyncio.Event()
 
     async def generate(self, payload: object) -> AsyncIterator[Any]:
-        yield TextDelta("Hel")
+        for event in self._events:
+            yield event
         self.yielded.set()
         await asyncio.Event().wait()
+
+
+class _CancelsItself(FakeAdapter):
+    """Yields the events it is given and raises a CancelledError of its own."""
+
+    def __init__(self, *events: Any) -> None:
+        super().__init__()
+        self._events = events
+
+    async def generate(self, payload: object) -> AsyncIterator[Any]:
+        for event in self._events:
+            yield event
+        raise asyncio.CancelledError()
 
 
 async def _drain(model: ChatModel, **options: Any) -> List[Message]:
@@ -157,6 +173,15 @@ class _RaisesOnStart(AgentEventBus):
     def emit(self, event: Any) -> None:
         if isinstance(event, ModelStreamStartEvent):
             raise self._raised("the start event was not delivered")
+        super().emit(event)
+
+
+class _RaisesOnAChunk(AgentEventBus):
+    """A bus whose delivery of a chunk event raises."""
+
+    def emit(self, event: Any) -> None:
+        if isinstance(event, ModelStreamChunkEvent):
+            raise ValueError("the chunk event was not delivered")
         super().emit(event)
 
 
@@ -350,69 +375,162 @@ class TestAFailedStream:
         assert (budget.charges, budget.releases) == (0, 1)
 
 
-class TestAStreamThatDoesNotEnd:
-    def test_a_cancellation_hands_its_hold_back_and_charges_nothing(
-        self, tmp_path: Path
-    ) -> None:
-        ledger = tmp_path / "day.json"
-        budget = _Counted(ledger)
-        adapter = _Hangs()
+def _closed_after(budget: CostBudget, steps: Tuple[Any, ...], pulls: int) -> None:
+    """Pull a bare stream pulls times and close it, under the budget's scope."""
 
-        async def run() -> None:
-            with cost_budget_scope(budget):
-                task = asyncio.create_task(_drain(ChatModel(adapter)))
-                await asyncio.wait_for(adapter.yielded.wait(), BOUND_SECONDS)
-                assert budget.reserved_usd == ESTIMATE_USD
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(task, BOUND_SECONDS)
-
-        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
-        assert budget.session_spent_usd == 0.0
-        assert budget.reserved_usd == 0.0
-        assert (budget.charges, budget.releases) == (0, 1)
-        assert _day_total(ledger) == 0.0
-
-    def test_a_close_before_the_end_hands_its_hold_back_and_charges_nothing(
-        self, tmp_path: Path
-    ) -> None:
-        ledger = tmp_path / "day.json"
-        budget = _Counted(ledger)
-
-        async def run() -> None:
-            with cost_budget_scope(budget):
-                stream = ChatModel(FakeAdapter(_reply())).astream(HELLO)
+    async def run() -> None:
+        with cost_budget_scope(budget):
+            stream = ChatModel(FakeAdapter(steps)).astream(HELLO)
+            for _ in range(pulls):
                 await stream.__anext__()
-                assert budget.reserved_usd == ESTIMATE_USD
-                await stream.aclose()
+            await stream.aclose()
 
-        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+    asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+
+
+def _cancelled_while_pulling(adapter: _Hangs, budget: CostBudget) -> None:
+    """Cancel a bare stream while it waits on the adapter."""
+
+    async def run() -> None:
+        with cost_budget_scope(budget):
+            task = asyncio.create_task(_drain(ChatModel(adapter)))
+            await asyncio.wait_for(adapter.yielded.wait(), BOUND_SECONDS)
+            assert budget.reserved_usd == ESTIMATE_USD
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, BOUND_SECONDS)
+
+    asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS * 2))
+
+
+class TestAStreamItsCallerEnds:
+    @pytest.mark.parametrize(
+        "steps, pulls, charged",
+        [
+            (_reply(), 1, ESTIMATE_USD),
+            (_reply(), 2, ESTIMATE_USD),
+            (_reply(), 3, USAGE_USD),
+            ((TextDelta("Hel"), UsageDelta(SO_FAR), TextDelta("lo")), 1, ESTIMATE_USD),
+            ((TextDelta("Hel"), UsageDelta(SO_FAR), TextDelta("lo")), 2, SO_FAR_USD),
+            ((TextDelta("Hel"), UsageDelta(SO_FAR), TextDelta("lo")), 3, SO_FAR_USD),
+            ((UsageDelta(SO_FAR), TextDelta("Hel")), 1, SO_FAR_USD),
+            ((UsageDelta(SO_FAR), UsageDelta(USAGE), TextDelta("Hel")), 2, USAGE_USD),
+            ((UsageDelta(Usage(prompt_tokens=-1)), TextDelta("Hel")), 1, ESTIMATE_USD),
+        ],
+        ids=[
+            "one chunk and no usage takes the hold",
+            "the last word and no usage takes the hold",
+            "the closing chunk takes the finish's usage",
+            "a usage not yet reached takes the hold",
+            "the chunk carrying a usage takes it",
+            "a later chunk keeps the last usage",
+            "a usage chunk first takes it",
+            "the last of two usages",
+            "a usage that cannot be priced takes the hold",
+        ],
+    )
+    def test_by_a_close_is_charged_once(
+        self, steps: Tuple[Any, ...], pulls: int, charged: float, tmp_path: Path
+    ) -> None:
+        ledger = tmp_path / "day.json"
+        budget = _Counted(ledger)
+        _closed_after(budget, steps, pulls)
+        assert budget.session_spent_usd == charged
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (1, 0)
+        assert _day_total(ledger) == charged
+
+    @pytest.mark.parametrize(
+        "events, charged",
+        [
+            ((TextDelta("Hel"),), ESTIMATE_USD),
+            ((TextDelta("Hel"), UsageDelta(SO_FAR)), SO_FAR_USD),
+            ((UsageDelta(SO_FAR),), SO_FAR_USD),
+        ],
+        ids=["no usage takes the hold", "a usage after text", "a usage chunk alone"],
+    )
+    def test_by_a_cancel_while_it_pulls_is_charged_once(
+        self, events: Tuple[Any, ...], charged: float, tmp_path: Path
+    ) -> None:
+        ledger = tmp_path / "day.json"
+        budget = _Counted(ledger)
+        _cancelled_while_pulling(_Hangs(*events), budget)
+        assert budget.session_spent_usd == charged
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (1, 0)
+        assert _day_total(ledger) == charged
+
+    def test_by_a_cancel_during_its_first_pull_hands_its_hold_back(
+        self, tmp_path: Path
+    ) -> None:
+        ledger = tmp_path / "day.json"
+        budget = _Counted(ledger)
+        _cancelled_while_pulling(_Hangs(), budget)
         assert budget.session_spent_usd == 0.0
         assert budget.reserved_usd == 0.0
         assert (budget.charges, budget.releases) == (0, 1)
         assert _day_total(ledger) == 0.0
 
-    def test_a_consumer_that_closes_after_the_last_chunk_is_charged_nothing(
-        self,
+    @pytest.mark.parametrize(
+        "events, charged, steps",
+        [
+            ((TextDelta("Hel"),), ESTIMATE_USD, (1, 0)),
+            ((), 0.0, (0, 1)),
+        ],
+        ids=["after a chunk is charged", "before any chunk is released"],
+    )
+    def test_by_a_cancel_the_adapter_raises_itself_is_taken_as_a_cancel(
+        self, events: Tuple[Any, ...], charged: float, steps: Tuple[int, int]
     ) -> None:
         budget = _Counted()
 
         async def run() -> None:
-            with cost_budget_scope(budget):
-                stream = ChatModel(FakeAdapter(_reply())).astream(HELLO)
-                async for chunk in stream:
-                    if chunk.usage is not None:
-                        break
-                await stream.aclose()
+            with cost_budget_scope(budget), pytest.raises(asyncio.CancelledError):
+                await _drain(ChatModel(_CancelsItself(*events)))
 
         asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert budget.session_spent_usd == charged
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == steps
+
+    @pytest.mark.parametrize(
+        "events, charged, steps",
+        [
+            ((TextDelta("Hel"),), ESTIMATE_USD, (1, 0)),
+            ((), 0.0, (0, 1)),
+        ],
+        ids=["after a chunk is charged", "before any chunk is released"],
+    )
+    def test_by_the_callers_timeout_is_taken_as_a_cancel(
+        self, events: Tuple[Any, ...], charged: float, steps: Tuple[int, int]
+    ) -> None:
+        budget = _Counted()
+        adapter = _Hangs(*events)
+
+        async def expire(deadline: asyncio.Timeout) -> None:
+            await asyncio.wait_for(adapter.yielded.wait(), BOUND_SECONDS)
+            deadline.reschedule(asyncio.get_running_loop().time())
+
+        async def run() -> None:
+            with cost_budget_scope(budget), pytest.raises(TimeoutError):
+                async with asyncio.timeout(None) as deadline:
+                    expiring = asyncio.create_task(expire(deadline))
+                    await _drain(ChatModel(adapter))
+            await expiring
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert budget.session_spent_usd == charged
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == steps
+
+    def test_by_a_close_before_its_first_pull_takes_no_step(self) -> None:
+        budget = _Counted()
+        _closed_after(budget, _reply(), 0)
         assert budget.session_spent_usd == 0.0
         assert budget.reserved_usd == 0.0
-        assert (budget.charges, budget.releases) == (0, 1)
+        assert (budget.reserves, budget.charges, budget.releases) == (0, 0, 0)
 
-    def test_a_break_with_no_close_hands_its_hold_back_once_the_loop_collects_it(
-        self,
-    ) -> None:
+    def test_by_a_break_the_loop_collects_is_charged_once(self) -> None:
         budget = _Counted()
 
         async def run() -> None:
@@ -423,7 +541,92 @@ class TestAStreamThatDoesNotEnd:
                 await asyncio.sleep(0)
 
         asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert budget.session_spent_usd == ESTIMATE_USD
+        assert (budget.charges, budget.releases) == (1, 0)
+
+    def test_by_a_break_the_loops_shutdown_collects_is_charged_once(
+        self, tmp_path: Path
+    ) -> None:
+        ledger = tmp_path / "day.json"
+        budget = _Counted(ledger)
+        held: List[Any] = []
+
+        async def run() -> None:
+            with cost_budget_scope(budget):
+                held.append(ChatModel(FakeAdapter(_reply())).astream(HELLO))
+                async for _ in held[0]:
+                    break
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert budget.session_spent_usd == ESTIMATE_USD
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (1, 0)
+        assert _day_total(ledger) == ESTIMATE_USD
+
+    def test_again_and_again_fills_a_ceiling(self) -> None:
+        budget = _Counted(session_usd_ceiling=50.0)
+        model = ChatModel(FakeAdapter(_reply()))
+        served: List[int] = []
+
+        async def run() -> None:
+            with cost_budget_scope(budget), pytest.raises(BudgetExceededError):
+                for number in range(200):
+                    stream = model.astream(HELLO)
+                    async for chunk in stream:
+                        if chunk.text == "lo":
+                            break
+                    await stream.aclose()
+                    served.append(number)
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert len(served) == 8
+        assert budget.session_spent_usd == 8 * ESTIMATE_USD
+        assert budget.reserved_usd == 0.0
+
+    def test_with_no_budget_in_force_takes_no_step(self) -> None:
+        async def run() -> None:
+            stream = ChatModel(FakeAdapter(_reply())).astream(HELLO)
+            chunk = await stream.__anext__()
+            await stream.aclose()
+            assert chunk.text == "Hel"
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+
+    @pytest.mark.parametrize(
+        "thrown",
+        [ValueError, _Interrupt],
+        ids=["an error", "a BaseException that is no close or cancel"],
+    )
+    def test_is_released_for_anything_else_thrown_into_it(self, thrown: Any) -> None:
+        budget = _Counted()
+
+        async def run() -> None:
+            with cost_budget_scope(budget):
+                stream = ChatModel(FakeAdapter(_reply())).astream(HELLO)
+                await stream.__anext__()
+                with pytest.raises(thrown):
+                    await stream.athrow(thrown("thrown in"))
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
         assert budget.session_spent_usd == 0.0
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (0, 1)
+
+    def test_a_cancelled_ainvoke_hands_its_hold_back_after_a_delta(self) -> None:
+        budget = _Counted()
+        adapter = _Hangs(TextDelta("Hel"), UsageDelta(SO_FAR))
+
+        async def run() -> None:
+            with cost_budget_scope(budget):
+                task = asyncio.create_task(ChatModel(adapter).ainvoke(HELLO))
+                await asyncio.wait_for(adapter.yielded.wait(), BOUND_SECONDS)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, BOUND_SECONDS)
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS * 2))
+        assert budget.session_spent_usd == 0.0
+        assert budget.reserved_usd == 0.0
         assert (budget.charges, budget.releases) == (0, 1)
 
 
@@ -434,10 +637,11 @@ class TestACancellationWhileAStepRuns:
         monkeypatch: pytest.MonkeyPatch,
         at: int,
         close_early: bool = False,
+        steps: Optional[Tuple[Any, ...]] = None,
     ) -> Tuple[_Counted, Path]:
         ledger = tmp_path / "day.json"
         budget = _Counted(ledger)
-        model = ChatModel(FakeAdapter(_reply()))
+        model = ChatModel(FakeAdapter(_reply() if steps is None else steps))
         entered, proceed = gated_ledger_write(monkeypatch, at)
 
         async def consumer() -> None:
@@ -480,10 +684,25 @@ class TestACancellationWhileAStepRuns:
         assert (budget.charges, budget.releases) == (1, 0)
         assert _day_total(ledger) == USAGE_USD
 
+    def test_during_the_charge_of_a_close_is_charged_once_and_releases_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        budget, ledger = self._cancel_at(
+            tmp_path,
+            monkeypatch,
+            2,
+            close_early=True,
+            steps=(UsageDelta(SO_FAR), TextDelta("Hel")),
+        )
+        assert budget.session_spent_usd == SO_FAR_USD
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (1, 0)
+        assert _day_total(ledger) == SO_FAR_USD
+
     def test_during_its_release_hands_the_hold_back_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        budget, ledger = self._cancel_at(tmp_path, monkeypatch, 2, close_early=True)
+        budget, ledger = self._cancel_at(tmp_path, monkeypatch, 2, steps=(_failure(),))
         assert budget.session_spent_usd == 0.0
         assert budget.reserved_usd == 0.0
         assert (budget.charges, budget.releases) == (0, 1)
@@ -548,12 +767,14 @@ class TestWhatAConsumedStreamPublishes:
         assert heard.ends == []
 
     def test_a_close_that_fails_does_not_mask_what_ended_the_stream(self) -> None:
-        class _ReleaseFails(_Counted):
-            async def release_reservation(self, estimated_usd: float) -> None:
-                raise ConfigurationError("the release failed")
+        class _ChargeFails(_Counted):
+            async def consume_reservation(
+                self, reserved_usd: float, usage: Optional[Usage]
+            ) -> None:
+                raise ConfigurationError("the charge failed")
 
         async def run() -> None:
-            with cost_budget_scope(_ReleaseFails()), pytest.raises(ValueError):
+            with cost_budget_scope(_ChargeFails()), pytest.raises(ValueError):
                 await consume_model_stream(
                     ChatModel(FakeAdapter(_reply())),
                     HELLO,
@@ -564,16 +785,18 @@ class TestWhatAConsumedStreamPublishes:
         asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
 
     def test_a_cancel_during_the_close_reaches_the_caller(self) -> None:
-        class _ReleaseWaits(_Counted):
+        class _ChargeWaits(_Counted):
             def __init__(self) -> None:
                 super().__init__()
-                self.releasing = asyncio.Event()
+                self.charging = asyncio.Event()
 
-            async def release_reservation(self, estimated_usd: float) -> None:
-                self.releasing.set()
+            async def consume_reservation(
+                self, reserved_usd: float, usage: Optional[Usage]
+            ) -> None:
+                self.charging.set()
                 await asyncio.Event().wait()
 
-        budget = _ReleaseWaits()
+        budget = _ChargeWaits()
         bus = _RaisesOnStart(ValueError)
         heard: List[ModelStreamEndEvent] = []
         bus.subscribe(ModelStreamEndEvent, heard.append)
@@ -589,7 +812,7 @@ class TestWhatAConsumedStreamPublishes:
 
         async def run() -> asyncio.Task[None]:
             task = asyncio.create_task(stream())
-            await asyncio.wait_for(budget.releasing.wait(), BOUND_SECONDS)
+            await asyncio.wait_for(budget.charging.wait(), BOUND_SECONDS)
             task.cancel()
             await asyncio.wait([task], timeout=BOUND_SECONDS)
             return task
@@ -603,7 +826,7 @@ class TestWhatAConsumedStreamPublishes:
         [(_Interrupt, 0), (ValueError, 1)],
         ids=["an interrupt", "a raw error"],
     )
-    def test_a_start_event_that_raises_closes_the_stream_and_hands_its_hold_back(
+    def test_a_start_event_that_raises_closes_the_stream_and_charges_its_hold(
         self, raised: Any, ends: int
     ) -> None:
         budget = _Counted()
@@ -623,8 +846,222 @@ class TestWhatAConsumedStreamPublishes:
             assert budget.reserved_usd == 0.0
 
         asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
-        assert (budget.charges, budget.releases) == (0, 1)
+        assert (budget.charges, budget.releases) == (1, 0)
+        assert budget.session_spent_usd == ESTIMATE_USD
         assert len(heard) == ends
+
+    @pytest.mark.parametrize(
+        "raised",
+        [_Interrupt, asyncio.CancelledError],
+        ids=["an interrupt", "a cancel"],
+    )
+    def test_a_subscriber_that_lets_it_escape_from_the_end_stops_those_after_it(
+        self, raised: Any
+    ) -> None:
+        def raises(event: ModelStreamEndEvent) -> None:
+            raise raised("from a subscriber")
+
+        before: List[ModelStreamEndEvent] = []
+        after: List[ModelStreamEndEvent] = []
+        bus = AgentEventBus()
+        bus.subscribe(ModelStreamEndEvent, before.append)
+        bus.subscribe(ModelStreamEndEvent, raises)
+        bus.subscribe(ModelStreamEndEvent, after.append)
+
+        async def run() -> None:
+            with pytest.raises(raised):
+                await consume_model_stream(
+                    ChatModel(FakeAdapter(_reply())),
+                    HELLO,
+                    events=bus,
+                    source=StreamSource.PLANNER,
+                )
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert (len(before), len(after)) == (1, 0)
+
+    @pytest.mark.parametrize(
+        "raised",
+        [_Interrupt, asyncio.CancelledError],
+        ids=["an interrupt", "a cancel"],
+    )
+    def test_a_start_that_raises_on_a_failed_first_pull_leaves_no_end(
+        self, raised: Any
+    ) -> None:
+        bus = _RaisesOnStart(raised)
+        heard: List[ModelStreamEndEvent] = []
+        bus.subscribe(ModelStreamEndEvent, heard.append)
+
+        async def run() -> None:
+            with pytest.raises(raised):
+                await consume_model_stream(
+                    ChatModel(FakeAdapter((_failure(),))),
+                    HELLO,
+                    events=bus,
+                    source=StreamSource.PLANNER,
+                )
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert heard == []
+
+    def _cancelled(
+        self, adapter: _Hangs, budget: Optional[CostBudget], heard: _Heard
+    ) -> None:
+        async def run() -> None:
+            with cost_budget_scope(budget):
+                task = asyncio.create_task(
+                    consume_model_stream(
+                        ChatModel(adapter),
+                        HELLO,
+                        events=heard.bus,
+                        source=StreamSource.PLANNER,
+                    )
+                )
+                await asyncio.wait_for(adapter.yielded.wait(), BOUND_SECONDS)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, BOUND_SECONDS)
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS * 2))
+
+    @pytest.mark.parametrize(
+        "events, usage, charged",
+        [
+            ((TextDelta("Hel"),), Usage(), ESTIMATE_USD),
+            ((TextDelta("Hel"), UsageDelta(SO_FAR)), SO_FAR, SO_FAR_USD),
+        ],
+        ids=["a charge at the hold", "a charge at a usage"],
+    )
+    def test_a_cancelled_end_carries_what_it_was_charged(
+        self, events: Tuple[Any, ...], usage: Usage, charged: float
+    ) -> None:
+        heard = _Heard()
+        budget = _Counted()
+        self._cancelled(_Hangs(*events), budget, heard)
+        (end,) = heard.ends
+        assert end.finish_reason is StreamFinishReason.CANCELLED
+        assert end.usage == usage
+        assert budget.session_spent_usd == charged
+        assert (budget.charges, budget.releases) == (1, 0)
+        assert (
+            asyncio.run(budget.cost_usd(end.usage, floor_usd=ESTIMATE_USD)) == charged
+        )
+
+    @pytest.mark.parametrize(
+        "events, usage",
+        [((TextDelta("Hel"),), None), ((TextDelta("Hel"), UsageDelta(SO_FAR)), SO_FAR)],
+        ids=["no usage seen", "a usage seen"],
+    )
+    def test_a_cancelled_end_with_no_budget_in_force_says_no_hold_was_charged(
+        self, events: Tuple[Any, ...], usage: Optional[Usage]
+    ) -> None:
+        heard = _Heard()
+        self._cancelled(_Hangs(*events), None, heard)
+        (end,) = heard.ends
+        assert end.finish_reason is StreamFinishReason.CANCELLED
+        assert end.usage == usage
+
+    def test_a_cancelled_end_where_the_hold_was_0_stands_for_a_charge_of_0(
+        self,
+    ) -> None:
+        budget = CostBudget()
+        heard = _Heard()
+        self._cancelled(_Hangs(TextDelta("Hel")), budget, heard)
+        (end,) = heard.ends
+        assert end.usage == Usage()
+        assert budget.session_spent_usd == 0.0
+
+    def test_a_cancel_during_the_first_pull_publishes_no_stream_event(self) -> None:
+        heard = _Heard()
+        budget = _Counted()
+        self._cancelled(_Hangs(), budget, heard)
+        assert heard.starts == []
+        assert heard.ends == []
+        assert (budget.charges, budget.releases) == (0, 1)
+
+    @pytest.mark.parametrize(
+        "bus, steps, usage, charged",
+        [
+            (
+                lambda: _RaisesOnAChunk(),
+                (TextDelta("Hel"), TextDelta("lo")),
+                Usage(),
+                ESTIMATE_USD,
+            ),
+            (
+                lambda: _RaisesOnAChunk(),
+                (UsageDelta(SO_FAR), TextDelta("Hel")),
+                SO_FAR,
+                SO_FAR_USD,
+            ),
+            (
+                lambda: _RaisesOnStart(ValueError),
+                (TextDelta("Hel"), UsageDelta(SO_FAR)),
+                Usage(),
+                ESTIMATE_USD,
+            ),
+            (
+                lambda: _RaisesOnStart(ValueError),
+                (UsageDelta(SO_FAR), TextDelta("Hel")),
+                SO_FAR,
+                SO_FAR_USD,
+            ),
+            (
+                lambda: _RaisesOnStart(ValueError),
+                (ModelFinished(Message.assistant("")),),
+                Usage(),
+                ESTIMATE_USD,
+            ),
+        ],
+        ids=[
+            "a chunk event at the hold",
+            "a chunk event at a usage",
+            "a start event at the hold",
+            "a start event at a usage",
+            "a start event after a stream with no chunk",
+        ],
+    )
+    def test_an_error_on_the_consumers_side_ends_carrying_what_it_was_charged(
+        self, bus: Any, steps: Tuple[Any, ...], usage: Usage, charged: float
+    ) -> None:
+        budget = _Counted()
+        raising = bus()
+        heard: List[ModelStreamEndEvent] = []
+        raising.subscribe(ModelStreamEndEvent, heard.append)
+
+        async def run() -> None:
+            with cost_budget_scope(budget), pytest.raises(ValueError):
+                await consume_model_stream(
+                    ChatModel(FakeAdapter(steps)),
+                    HELLO,
+                    events=raising,
+                    source=StreamSource.PLANNER,
+                )
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        (end,) = heard
+        assert end.finish_reason is StreamFinishReason.ERROR
+        assert end.usage == usage
+        assert budget.session_spent_usd == charged
+        assert (budget.charges, budget.releases) == (1, 0)
+
+    @pytest.mark.parametrize(
+        "steps",
+        [(TextDelta("Hel"),), (TextDelta("Hel"), UsageDelta(SO_FAR))],
+        ids=["no usage seen", "a usage seen"],
+    )
+    def test_a_contract_break_after_a_chunk_ends_carrying_no_usage_and_is_released(
+        self, steps: Tuple[Any, ...]
+    ) -> None:
+        heard = _Heard()
+        budget = _Counted()
+        with pytest.raises(AdapterError):
+            _consume(ChatModel(FakeAdapter(steps)), budget, heard)
+        (end,) = heard.ends
+        assert end.finish_reason is StreamFinishReason.ERROR
+        assert end.usage is None
+        assert budget.session_spent_usd == 0.0
+        assert (budget.charges, budget.releases) == (0, 1)
 
     def test_a_failure_after_a_usage_delta_ends_carrying_what_it_was_charged(
         self,

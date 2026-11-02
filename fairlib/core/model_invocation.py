@@ -7,13 +7,16 @@ given an emit target, which an ainvoke with a bound bus is and a stream never is
 With no target it costs nothing beyond a clock read and resolves nothing, so a
 model used outside an agent never pays for observability it did not ask for. The
 run's CostBudget reserves against the exact transported messages on enter and
-settles via consume_reservation on exit (failure, cancellation and a close before
-the end release, unless the failure carries a billed reply's usage, which
-settles); the bus event is telemetry after settle.
+settles via consume_reservation on exit. A failure or a cancellation releases,
+unless the failure carries a billed reply's usage, which settles. A stream its
+caller ends, by a close or a cancel, after a chunk reached that caller settles the
+last usage its chunks carried, or its reservation when they carried none, since
+the provider has billed what it sent. The bus event is telemetry after settle.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -185,8 +188,8 @@ def failure_usage(exc: object) -> Optional[Usage]:
     a reply the adapter refused (a strict-mode refusal, a reply with no text), or
     the running total of a call that then failed. ModelInvocation charges it as
     it charges a completed reply. Any other failure, and a usage that is not a
-    Usage, is None: that call is released uncharged. The read never fails
-    the error path it sits on.
+    Usage, is None: it states no charge. The read never fails the error path it
+    sits on.
     """
     if exact_isinstance(exc, DegradedResponse):
         try:
@@ -252,6 +255,7 @@ class ModelInvocation:
         self._digest = DIGEST_UNAVAILABLE
         self._message_count = 0
         self._usage: Optional[Usage] = None
+        self._delivering = False
 
     def _begin(self) -> None:
         self._start = time.monotonic() if self._started is None else self._started
@@ -267,6 +271,16 @@ class ModelInvocation:
         self._usage = reply_usage(reply)
         return reply
 
+    def delivering(self, chunk: Message) -> None:
+        """Record the chunk a stream is about to yield, and any usage it carries.
+
+        From here a close or a cancel charges rather than releases.
+        """
+        self._delivering = True
+        usage = reply_usage(chunk)
+        if usage is not None:
+            self._usage = usage
+
     async def __aenter__(self) -> "ModelInvocation":
         """Open the block and reserve; a cancelled reserve hands its hold back."""
         self._begin()
@@ -276,8 +290,11 @@ class ModelInvocation:
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
         error = exc if isinstance(exc, BaseException) else None
         billed = failure_usage(error) if error is not None else None
+        ended_by_its_caller = self._delivering and exact_isinstance(
+            error, (GeneratorExit, asyncio.CancelledError)
+        )
         try:
-            await self._account(error is not None, billed)
+            await self._account(error is not None and not ended_by_its_caller, billed)
         finally:
             self._publish(error, billed)
 
@@ -285,8 +302,10 @@ class ModelInvocation:
         # Keep the reserve until settle on success so concurrent callers still
         # see the hold. Failure releases without charging, except a failure
         # carrying the usage of a reply the provider billed (failure_usage),
-        # which settles that usage as a completed reply would. Settle here
-        # (not in a bus subscriber) so BudgetExceededError reaches the caller.
+        # which settles that usage as a completed reply would. A stream its
+        # caller ended after a chunk is not failed here: it settles the usage
+        # known so far, or with none the reserve. Settle here (not in a bus
+        # subscriber) so BudgetExceededError reaches the caller.
         budget = self._budget
         reserved = self._reserved_usd
         self._reserved_usd = 0.0

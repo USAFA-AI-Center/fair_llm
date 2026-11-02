@@ -610,8 +610,9 @@ async def _owed(
 
     A completed call owes what CostBudget.cost_usd answers for its usage, over
     the reserve floor (the estimate the budget reserved for its request). A
-    failed call owes the same when its event carries a usage (the usage it was
-    charged on), and nothing when it carries none (it was released uncharged).
+    failed call, or a stream its caller ended, owes the same when its event carries
+    a usage (the usage it was charged on), and nothing when it carries none (it was
+    released uncharged).
     """
     owed = 0.0
     floors: Dict[str, float] = {}
@@ -630,9 +631,7 @@ async def _owed(
         return owed
     for end in recorder.stream_ends:
         floor = floors.get(end.request_digest or "", 0.0)
-        if end.finish_reason is StreamFinishReason.COMPLETED or (
-            end.finish_reason is StreamFinishReason.DEGRADED and end.usage is not None
-        ):
+        if end.finish_reason is StreamFinishReason.COMPLETED or end.usage is not None:
             owed += await budget.cost_usd(end.usage, floor_usd=floor)
     return owed
 

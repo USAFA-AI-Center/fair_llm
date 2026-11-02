@@ -24,7 +24,9 @@ import pytest
 
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import ModelStreamEndEvent, StreamSource
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.model_events import (
     ModelEvent,
@@ -33,6 +35,7 @@ from fairlib.core.model_events import (
     TextDelta,
     UsageDelta,
 )
+from fairlib.core.streaming import consume_model_stream
 from fairlib.core.types import ModelDescription
 from fairlib.evaluation import LoadProfile, LoadReport, run_load
 from fairlib.evaluation import _load_files as files
@@ -1087,3 +1090,80 @@ def test_a_reply_whose_usage_cannot_be_priced_is_owed_the_floor_it_was_charged(f
     assert report.spent_usd > 0.0
     assert report.owed_usd == pytest.approx(report.spent_usd, rel=1e-9)
     assert report.invariant_breaches == ()
+
+
+class _HangsAfterAChunk(FakeAdapter):
+    """Yields the events it is given, says so, and waits for ever."""
+
+    def __init__(self, *events: Any) -> None:
+        super().__init__()
+        self._events = events
+        self.yielded = asyncio.Event()
+
+    async def generate(self, payload: object) -> AsyncIterator[Any]:
+        for event in self._events:
+            yield event
+        self.yielded.set()
+        await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        (TextDelta("Hel"),),
+        (TextDelta("Hel"), UsageDelta(Usage(prompt_tokens=1, completion_tokens=1))),
+    ],
+    ids=["a charge at the hold", "a charge at a usage"],
+)
+def test_a_stream_a_cancel_ended_owes_what_the_budget_charged_it(events):
+    adapter = _HangsAfterAChunk(*events)
+    model = ChatModel(adapter)
+    messages = [Message.user("Hello there, my good friend")]
+    budget = CostBudget(
+        pricing=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0)
+    )
+    recorder = load_module._Recorder(1)
+    bus = AgentEventBus()
+    bus.subscribe(ModelStreamEndEvent, recorder.hear_stream_end)
+
+    async def run() -> float:
+        with cost_budget_scope(budget):
+            task = asyncio.create_task(
+                consume_model_stream(
+                    model,
+                    messages,
+                    events=bus,
+                    source=StreamSource.PLANNER,
+                )
+            )
+            await asyncio.wait_for(adapter.yielded.wait(), 10)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 10)
+        return await load_module._owed(budget, model, "astream", recorder, [messages])
+
+    owed = within(30, lambda: asyncio.run(run()))
+    assert budget.session_spent_usd > 0.0
+    assert owed == pytest.approx(budget.session_spent_usd, rel=1e-9)
+    assert budget.reserved_usd == 0.0
+
+
+def test_a_stream_released_after_a_chunk_owes_nothing():
+    messages = [Message.user("Hello there, my good friend")]
+    model = ChatModel(FakeAdapter((TextDelta("Hel"),)))
+    budget = CostBudget(
+        pricing=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0)
+    )
+    recorder = load_module._Recorder(1)
+    bus = AgentEventBus()
+    bus.subscribe(ModelStreamEndEvent, recorder.hear_stream_end)
+
+    async def run() -> float:
+        with cost_budget_scope(budget), pytest.raises(AdapterError):
+            await consume_model_stream(
+                model, messages, events=bus, source=StreamSource.PLANNER
+            )
+        return await load_module._owed(budget, model, "astream", recorder, [messages])
+
+    assert within(30, lambda: asyncio.run(run())) == 0.0
+    assert budget.session_spent_usd == 0.0
