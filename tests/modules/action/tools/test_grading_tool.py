@@ -28,6 +28,7 @@ from fairlib.modules.action.tools.grading_tool import (
     GradeEssayInput,
 )
 from tests.fake_adapter import FakeAdapter, fake_capabilities
+from tests.tool_context import call_context
 
 _GRADE_JSON = json.dumps(
     {
@@ -99,7 +100,7 @@ def test_essay_tool_passes_message_objects_to_chat(case):
     llm = ChatModel(adapter)
     tool = GradeEssayFromRubricTool(llm, case)
 
-    result = asyncio.run(tool.acall(_essay_input()))
+    result = asyncio.run(tool.acall(_essay_input(), call_context(tool)))
 
     assert result.grade.final_score == 9
     (messages,) = _sent(adapter)
@@ -112,7 +113,7 @@ def test_code_tool_passes_message_objects_to_chat(case):
     llm = ChatModel(adapter)
     tool = GradeCodeFromRubricTool(llm, case)
 
-    result = asyncio.run(tool.acall(_code_input()))
+    result = asyncio.run(tool.acall(_code_input(), call_context(tool)))
 
     assert result.grade.final_score == 9
     (messages,) = _sent(adapter)
@@ -125,7 +126,7 @@ def test_essay_tool_raises_typed_error_after_retry_budget(case):
     tool = GradeEssayFromRubricTool(llm, case)
 
     with pytest.raises(ToolInvocationError):
-        asyncio.run(tool.acall(_essay_input()))
+        asyncio.run(tool.acall(_essay_input(), call_context(tool)))
     assert len(adapter.requests) == 3  # the documented attempt budget
 
 
@@ -169,7 +170,7 @@ def test_grading_tool_regenerates_a_grade_that_breaks_its_invariants(
     llm = ChatModel(adapter)
     tool = tool_cls(llm, case)
 
-    result = asyncio.run(tool.acall(tool_input()))
+    result = asyncio.run(tool.acall(tool_input(), call_context(tool)))
 
     assert len(adapter.requests) == 2
     assert result.grade.final_score == 9
@@ -184,7 +185,7 @@ def test_grading_tool_refuses_a_grade_that_keeps_breaking_its_invariants(case):
     tool = GradeEssayFromRubricTool(llm, case)
 
     with pytest.raises(ToolInvocationError) as caught:
-        asyncio.run(tool.acall(_essay_input()))
+        asyncio.run(tool.acall(_essay_input(), call_context(tool)))
     assert len(adapter.requests) == 3
     assert "No grade was produced" in str(caught.value)
 
@@ -212,7 +213,9 @@ def test_the_prompt_never_asks_the_model_for_the_total(case, tool_cls, tool_inpu
     """The schema shown to the model has no final_score to fill."""
     adapter = FakeAdapter(_GRADE_JSON)
     llm = ChatModel(adapter)
-    asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
 
     prompt = _sent(adapter)[0][0].text
     assert '"final_score"' not in prompt
@@ -234,7 +237,9 @@ def test_a_grade_without_a_total_gets_the_criteria_sum(case, tool_cls, tool_inpu
     adapter = FakeAdapter([response])
     llm = ChatModel(adapter)
 
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
 
     assert len(adapter.requests) == 1
     assert result.grade.final_score == 11
@@ -252,7 +257,9 @@ def test_a_raw_newline_in_a_justification_is_read(case, tool_cls, tool_input):
     adapter = FakeAdapter([literal])
     llm = ChatModel(adapter)
 
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
 
     assert len(adapter.requests) == 1
     assert result.grade.graded_criteria[0].justification.startswith("First")
@@ -268,7 +275,9 @@ def test_a_fenced_grade_with_trailing_prose_is_read(case, tool_cls, tool_input):
     adapter = FakeAdapter([f"```json\n{body}\n```\nI hope this helps."])
     llm = ChatModel(adapter)
 
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
 
     assert len(adapter.requests) == 1
     assert result.grade.final_score == 3
@@ -286,7 +295,9 @@ def test_the_retry_carries_the_refusal_back_to_the_model(case, tool_cls, tool_in
     adapter = FakeAdapter([over, _GRADE_JSON])
     llm = ChatModel(adapter)
 
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
 
     assert result.grade.final_score == 9
     first, second = _sent(adapter)
@@ -305,7 +316,9 @@ def test_the_retry_carries_a_parse_error_back_to_the_model(case, tool_cls, tool_
     adapter = FakeAdapter(["Here is my grade: 9/10", _GRADE_JSON])
     llm = ChatModel(adapter)
 
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
 
     assert result.grade.final_score == 9
     feedback = _sent(adapter)[1][3].text
@@ -323,7 +336,7 @@ def test_a_model_call_that_fails_is_a_typed_failure_without_a_retry(
     tool = tool_cls(llm, case)
 
     with pytest.raises(ToolInvocationError) as caught:
-        asyncio.run(tool.acall(tool_input()))
+        asyncio.run(tool.acall(tool_input(), call_context(tool)))
 
     assert caught.value.tool_name == tool.name
     assert caught.value.raw_output == exception_text(error)
@@ -342,7 +355,9 @@ def test_a_latex_escape_before_trailing_prose_is_read(case, tool_cls, tool_input
     adapter = FakeAdapter([f"{body}\nI hope this helps."])
     llm = ChatModel(adapter)
 
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
 
     assert len(adapter.requests) == 1
     assert result.grade.final_score == 4
@@ -373,7 +388,9 @@ def test_json_the_decoder_refuses_goes_back_to_the_model(
     adapter = FakeAdapter([refused, _GRADE_JSON])
     llm = ChatModel(adapter)
 
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
 
     assert result.grade.final_score == 9
     assert len(adapter.requests) == 2
@@ -387,7 +404,9 @@ def test_a_grade_with_no_criteria_goes_back_to_the_model(case, tool_cls, tool_in
     adapter = FakeAdapter([empty, _GRADE_JSON])
     llm = ChatModel(adapter)
 
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
 
     assert result.grade.final_score == 9
     assert len(adapter.requests) == 2
@@ -405,7 +424,9 @@ def test_a_grade_that_keeps_grading_no_criteria_is_a_typed_failure(
     llm = ChatModel(adapter)
 
     with pytest.raises(ToolInvocationError, match="No grade was produced"):
-        asyncio.run(tool_cls(llm, case).acall(tool_input()))
+        asyncio.run(
+            tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+        )
     assert len(adapter.requests) == 3
 
 
@@ -426,7 +447,9 @@ def test_a_grade_that_repeats_a_criterion_goes_back_to_the_model(
     adapter = FakeAdapter([repeated, _GRADE_JSON])
     llm = ChatModel(adapter)
 
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
 
     assert result.grade.final_score == 9
     feedback = _sent(adapter)[1][3].text
@@ -452,7 +475,7 @@ def test_the_system_turn_holds_only_the_instruction_and_schema(
     given = tool_input()
     adapter = FakeAdapter(_GRADE_JSON)
     llm = ChatModel(adapter)
-    asyncio.run(tool_cls(llm, case).acall(given))
+    asyncio.run(tool_cls(llm, case).acall(given, call_context(tool_cls(llm, case))))
     system, request = _sent(adapter)[0]
     assert (system.role, request.role) == ("system", "user")
     assert system.text == tool_cls.GRADER_INSTRUCTIONS_TEMPLATE.format(
@@ -477,7 +500,11 @@ def test_a_refused_grade_continues_with_an_assistant_turn_and_a_user_correction(
     case, tool_cls, tool_input
 ):
     adapter = FakeAdapter(["not json at all", _GRADE_JSON])
-    asyncio.run(tool_cls(ChatModel(adapter), case).acall(tool_input()))
+    asyncio.run(
+        tool_cls(ChatModel(adapter), case).acall(
+            tool_input(), call_context(tool_cls(ChatModel(adapter), case))
+        )
+    )
     second = _sent(adapter)[1]
     assert [m.role for m in second] == ["system", "user", "assistant", "user"]
     assert second[2].text == "not json at all"
@@ -504,7 +531,11 @@ def test_a_grading_call_sends_no_sampling_option_of_its_own(case):
     adapter = _option_adapter(temperature=True)
     llm = ChatModel(adapter)
 
-    result = asyncio.run(GradeEssayFromRubricTool(llm, case).acall(_essay_input()))
+    result = asyncio.run(
+        GradeEssayFromRubricTool(llm, case).acall(
+            _essay_input(), call_context(GradeEssayFromRubricTool(llm, case))
+        )
+    )
 
     assert result.grade.final_score == 9
     assert [dict(r.options) for r in adapter.requests] == [{}]
@@ -519,7 +550,9 @@ def test_the_run_generation_options_reach_the_grading_call(case):
 
     async def _graded():
         with generation_options_scope({"temperature": 0.2}):
-            return await GradeCodeFromRubricTool(llm, case).acall(_code_input())
+            return await GradeCodeFromRubricTool(llm, case).acall(
+                _code_input(), call_context(GradeCodeFromRubricTool(llm, case))
+            )
 
     asyncio.run(_graded())
 
@@ -531,7 +564,11 @@ def test_a_model_that_carries_no_temperature_grades(case):
     adapter = _option_adapter(temperature=False)
     llm = ChatModel(adapter)
 
-    result = asyncio.run(GradeEssayFromRubricTool(llm, case).acall(_essay_input()))
+    result = asyncio.run(
+        GradeEssayFromRubricTool(llm, case).acall(
+            _essay_input(), call_context(GradeEssayFromRubricTool(llm, case))
+        )
+    )
 
     assert result.grade.final_score == 9
     assert [dict(r.options) for r in adapter.requests] == [{}]
@@ -552,7 +589,7 @@ def test_a_rate_limited_model_call_keeps_its_kind_and_retryability(case):
     tool = GradeEssayFromRubricTool(llm, case)
 
     with pytest.raises(ToolInvocationError) as caught:
-        asyncio.run(tool.acall(_essay_input()))
+        asyncio.run(tool.acall(_essay_input(), call_context(tool)))
 
     assert caught.value.kind is ToolInvocationError.Kind.RATE_LIMIT
     assert caught.value.retryable is True
@@ -594,7 +631,9 @@ def test_every_file_s_text_reaches_the_request(case, tool_cls, tool_input):
     """The request carries the text each named file holds, read from the root."""
     adapter = FakeAdapter(_GRADE_JSON)
     llm = ChatModel(adapter)
-    asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
     _, request = _sent(adapter)[0]
     for path in tool_input().model_dump().values():
         assert _CASE_FILES[path] in request.text
@@ -615,7 +654,7 @@ def test_a_missing_file_is_refused_naming_it_before_any_model_call(
     llm = ChatModel(adapter)
     given = tool_input().model_copy(update={field: "reviews/not_yet.md"})
     with pytest.raises(ToolInvocationError) as caught:
-        asyncio.run(tool_cls(llm, case).acall(given))
+        asyncio.run(tool_cls(llm, case).acall(given, call_context(tool_cls(llm, case))))
     assert "'reviews/not_yet.md' does not exist" in str(caught.value)
     assert caught.value.tool_name == tool_cls.name
     assert adapter.requests == []
@@ -631,7 +670,9 @@ def test_a_path_out_of_the_root_is_refused(case, tool_cls, tool_input, tmp_path)
     for candidate in (str(outside), "../outside.md", "link.md"):
         given = tool_input().model_copy(update={"rubric_file": candidate})
         with pytest.raises(ToolInvocationError, match="outside the tool's permitted"):
-            asyncio.run(tool_cls(llm, case).acall(given))
+            asyncio.run(
+                tool_cls(llm, case).acall(given, call_context(tool_cls(llm, case)))
+            )
     assert adapter.requests == []
 
 
@@ -639,7 +680,11 @@ def test_a_path_out_of_the_root_is_refused(case, tool_cls, tool_input, tmp_path)
 def test_a_directory_is_refused(case, tool_cls, tool_input):
     given = tool_input().model_copy(update={"rubric_file": "reviews"})
     with pytest.raises(ToolInvocationError, match="is not a file"):
-        asyncio.run(tool_cls(ChatModel(FakeAdapter(_GRADE_JSON)), case).acall(given))
+        asyncio.run(
+            tool_cls(ChatModel(FakeAdapter(_GRADE_JSON)), case).acall(
+                given, call_context(tool_cls(ChatModel(FakeAdapter(_GRADE_JSON)), case))
+            )
+        )
 
 
 @_TOOLS
@@ -648,7 +693,9 @@ def test_a_file_that_is_not_utf8_is_refused_never_mangled(case, tool_cls, tool_i
     adapter = FakeAdapter(_GRADE_JSON)
     llm = ChatModel(adapter)
     with pytest.raises(ToolInvocationError, match="'rubric.md' is not UTF-8 text"):
-        asyncio.run(tool_cls(llm, case).acall(tool_input()))
+        asyncio.run(
+            tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+        )
     assert adapter.requests == []
 
 
@@ -657,7 +704,10 @@ def test_a_binary_file_is_refused(case, tool_cls, tool_input):
     (case / "rubric.md").write_bytes(b"rubric\x00\x01")
     with pytest.raises(ToolInvocationError, match="appears to be binary"):
         asyncio.run(
-            tool_cls(ChatModel(FakeAdapter(_GRADE_JSON)), case).acall(tool_input())
+            tool_cls(ChatModel(FakeAdapter(_GRADE_JSON)), case).acall(
+                tool_input(),
+                call_context(tool_cls(ChatModel(FakeAdapter(_GRADE_JSON)), case)),
+            )
         )
 
 
@@ -680,7 +730,9 @@ def test_a_file_past_the_read_limit_is_refused(
     adapter = FakeAdapter(_GRADE_JSON)
     llm = ChatModel(adapter)
     with pytest.raises(ToolInvocationError) as caught:
-        asyncio.run(tool_cls(llm, case).acall(tool_input()))
+        asyncio.run(
+            tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+        )
     assert "'rubric.md'" in str(caught.value)
     assert "limits.files.max_read_bytes" in str(caught.value)
     assert adapter.requests == []
@@ -692,7 +744,9 @@ def test_the_read_limit_bounds_each_file_not_their_total(
 ):
     max_read_bytes(max(len(text) for text in _CASE_FILES.values()))
     llm = ChatModel(FakeAdapter(_GRADE_JSON))
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
     assert result.grade.final_score == 9
 
 
@@ -702,7 +756,9 @@ def test_the_child_request_limit_does_not_bound_the_reads(
 ):
     compute(request_bytes=len("rubric") + 2)
     llm = ChatModel(FakeAdapter(_GRADE_JSON))
-    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    result = asyncio.run(
+        tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
+    )
     assert result.grade.final_score == 9
 
 
@@ -721,7 +777,9 @@ def test_a_path_the_capability_bag_does_not_grant_is_refused(
 
     async def graded():
         with security_manager_scope(BasicSecurityManager().with_capability_bag(bag)):
-            return await tool_cls(llm, case).acall(tool_input())
+            return await tool_cls(llm, case).acall(
+                tool_input(), call_context(tool_cls(llm, case))
+            )
 
     with pytest.raises(ToolInvocationError) as caught:
         asyncio.run(graded())

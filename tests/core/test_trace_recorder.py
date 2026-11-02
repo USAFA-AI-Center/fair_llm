@@ -8,6 +8,7 @@ import pytest
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallRetryEvent
 from fairlib.core.trace import _TRACE_EVENT_TYPES, TraceRecorder
+from fairlib.core.types import ToolCallContext
 
 
 def test_tool_call_retry_event_is_traced():
@@ -311,7 +312,9 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: _Input) -> TextResult:
+        async def acall(
+            self, tool_input: _Input, context: ToolCallContext
+        ) -> TextResult:
             return TextResult(result=tool_input.expression)
 
     def reply(tool_name: str, tool_input: object) -> str:

@@ -44,6 +44,7 @@ from fairlib.core.security_context import is_security_refusal
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.evaluation import Checker
+    from fairlib.core.managed_workspace import ManagedWorkspace
     from fairlib.core.trace import AgentRunTrace
 
 
@@ -187,6 +188,28 @@ class ToolRunContext:
     """
 
     run_id: str
+
+
+@dataclass(frozen=True)
+class ToolCallContext:
+    """What one call of a tool holds; the second argument of AbstractTool.acall.
+
+    One is built per dispatch, so two calls at once hold two and share nothing.
+    Each field is required: a test that calls a tool directly builds one,
+    ToolCallContext("t", None, ManagedWorkspace(None, tool)).
+
+    Attributes:
+        run_id: The id of the run this dispatch happens in, the one
+            ToolRunContext.run_id held when on_run_start was awaited for that run.
+        call_id: The id of the Action this dispatch runs, or None for one that
+            holds none.
+        workspace: The driver a tool runs a program through. It is never None:
+            where no run can start, its members refuse, typed.
+    """
+
+    run_id: str
+    call_id: Optional[str]
+    workspace: "ManagedWorkspace"
 
 
 @dataclass(frozen=True)

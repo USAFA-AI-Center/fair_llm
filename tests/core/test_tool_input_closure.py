@@ -121,7 +121,7 @@ from fairlib.core.tool_input_schema import (
     validate_tool_input,
 )
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext
 from fairlib.modules.mal.schema_dialects import (
     _ANNOTATIONS,
     _CARRIED,
@@ -711,7 +711,9 @@ class _Probe(AbstractTool):
     def __init__(self, schema: type[BaseModel]) -> None:
         self.input_schema = schema
 
-    async def acall(self, tool_input: BaseModel) -> TextResult:
+    async def acall(
+        self, tool_input: BaseModel, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result="ok")
 
 
@@ -1672,7 +1674,9 @@ def _property_tool(schema: type[BaseModel], name: str) -> AbstractTool:
         output_schema = TextResult
         description = "Records what it receives."
 
-        async def acall(self, tool_input: BaseModel) -> TextResult:
+        async def acall(
+            self, tool_input: BaseModel, context: ToolCallContext
+        ) -> TextResult:
             _RECEIVED[name] = tool_input
             return TextResult(result="ok")
 

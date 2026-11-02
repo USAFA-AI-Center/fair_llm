@@ -35,7 +35,7 @@ class _EchoTool(AbstractTool):
     side_effect = SideEffect.READ_ONLY
     required_capability = "echo.cap"
 
-    async def acall(self, tool_input):
+    async def acall(self, tool_input, context: ToolCallContext):
         return TextResult(result=tool_input.input)
 
 
@@ -48,7 +48,7 @@ class _ShellishTool(AbstractTool):
     required_capability = "shell.exec"
     reaches_network = False
 
-    async def acall(self, tool_input):
+    async def acall(self, tool_input, context: ToolCallContext):
         return TextResult(result="ran")
 
 
@@ -473,7 +473,7 @@ def test_model_capability_blocks_grading_tool_ainvoke(tmp_path):
     )
     with security_manager_scope(security):
         with pytest.raises(ToolInvocationError) as exc_info:
-            asyncio.run(tool.acall(payload))
+            asyncio.run(tool.acall(payload, call_context(tool)))
     assert isinstance(exc_info.value.__cause__, CapabilityDeniedError)
     assert "denied-model" in str(exc_info.value.__cause__)
 
@@ -489,7 +489,9 @@ import tempfile
 from typing import Any, Iterator
 
 from fairlib.core.sandbox import BoundedResult, IsolationLevel
+from fairlib.core.types import ToolCallContext
 from tests.dispatching import dispatch_one
+from tests.tool_context import call_context
 
 _bounded_linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
@@ -654,7 +656,7 @@ class _UntaggedTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input):
+    async def acall(self, tool_input, context: ToolCallContext):
         return TextResult(result=tool_input.input)
 
 
@@ -727,7 +729,7 @@ def test_for_tools_refuses_a_tool_with_no_name_typed() -> None:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input):
+        async def acall(self, tool_input, context: ToolCallContext):
             return TextResult(result=tool_input.input)
 
     with pytest.raises(ConfigurationError, match="_NamelessTool name"):

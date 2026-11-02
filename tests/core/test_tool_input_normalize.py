@@ -72,7 +72,7 @@ from fairlib.core.tool_input_schema import (
     validate_tool_input,
 )
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.dispatching import dispatch_one
 
@@ -92,7 +92,9 @@ class _Recorder(AbstractTool):
         self.input_schema = schema
         self.received: list[BaseModel] = []
 
-    async def acall(self, tool_input: BaseModel) -> TextResult:
+    async def acall(
+        self, tool_input: BaseModel, context: ToolCallContext
+    ) -> TextResult:
         self.received.append(tool_input)
         return TextResult(result="ok")
 

@@ -230,6 +230,7 @@ _LAZY_LOAD_MAP = {
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
     "ToolSource": "fairlib.core.interfaces.tools",
+    "ToolCallContext": "fairlib.core.types",
     "ToolRunContext": "fairlib.core.types",
     "ToolSourceContext": "fairlib.core.types",
     "VERIFIED_NO_AGENT_SIDE_EGRESS": "fairlib.core.tool_declarations",
@@ -620,6 +621,7 @@ __all__ = [
     "AbstractStreamFilter",
     "AbstractTool",
     "ToolSource",
+    "ToolCallContext",
     "ToolRunContext",
     "ToolSourceContext",
     "VERIFIED_NO_AGENT_SIDE_EGRESS",
@@ -863,6 +865,7 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractTool, ToolSource
     from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
     from fairlib.core.types import (
+        ToolCallContext,
         ToolRunContext,
         ToolSourceContext,
         StringInput,

@@ -20,6 +20,7 @@ from fairlib.core.types import (
     Document,
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolOutput,
     ToolRunContext,
 )
@@ -67,7 +68,7 @@ class _RunScopedTool(AbstractTool):
     async def on_run_start(self, context: ToolRunContext) -> None:
         self.run_ids.append(context.run_id)
 
-    async def acall(self, tool_input: _Input) -> ToolOutput:
+    async def acall(self, tool_input: _Input, context: ToolCallContext) -> ToolOutput:
         return TextResult(result=tool_input.text)
 
 

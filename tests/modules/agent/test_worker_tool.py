@@ -33,10 +33,11 @@ from fairlib.core.interfaces.tools import ToolSource
 from fairlib.core.message import Action
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, WorkerSummaryResult
+from fairlib.core.types import SideEffect, ToolCallContext, WorkerSummaryResult
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
 from tests.dispatching import dispatch_batch
 from tests.fake_adapter import FakeAdapter, fake_capabilities
+from tests.tool_context import call_context
 
 
 class _EchoWorker(AbstractAgent):
@@ -75,7 +76,9 @@ def test_acall_returns_worker_answer_as_summary_result():
     worker = _EchoWorker()
     tool = _tool(worker)
 
-    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="add 2 and 2")))
+    result = asyncio.run(
+        tool.acall(WorkerSubtaskInput(subtask="add 2 and 2"), call_context(tool))
+    )
 
     assert isinstance(result, WorkerSummaryResult)
     assert result.render() == "echo:add 2 and 2"
@@ -140,7 +143,9 @@ def test_extra_defaulted_field_accepted_with_dropped_fields_warning(caplog):
     # _compose_task drops it - the trap is called out at construction.
     assert any("_compose_task" in record.message for record in caplog.records)
     result = asyncio.run(
-        tool.acall(_WithContext(subtask="summarize", audience="cadets"))
+        tool.acall(
+            _WithContext(subtask="summarize", audience="cadets"), call_context(tool)
+        )
     )
     assert result.render() == "echo:summarize"
 
@@ -163,7 +168,9 @@ def test_compose_task_override_folds_context_fields_without_warning(caplog):
 
     assert not any("_compose_task" in r.message for r in caplog.records)
     result = asyncio.run(
-        tool.acall(_WithContext(subtask="summarize", audience="cadets"))
+        tool.acall(
+            _WithContext(subtask="summarize", audience="cadets"), call_context(tool)
+        )
     )
     assert result.render() == "echo:summarize for cadets"
 
@@ -196,7 +203,11 @@ def test_an_object_that_only_claims_the_agent_class_is_refused(claimant):
 def test_the_summary_names_the_declared_agent_id_or_the_tool(agent_id, shown):
     worker = _EchoWorker()
     worker.agent_id = agent_id
-    result = asyncio.run(_tool(worker).acall(WorkerSubtaskInput(subtask="go")))
+    result = asyncio.run(
+        _tool(worker).acall(
+            WorkerSubtaskInput(subtask="go"), call_context(_tool(worker))
+        )
+    )
     assert result.worker_agent_id == shown
 
 
@@ -208,7 +219,11 @@ def test_a_declared_agent_id_that_fails_to_read_is_not_hidden():
 
     worker = _BrokenId()
     with pytest.raises(AttributeError, match="not there"):
-        asyncio.run(_tool(worker).acall(WorkerSubtaskInput(subtask="go")))
+        asyncio.run(
+            _tool(worker).acall(
+                WorkerSubtaskInput(subtask="go"), call_context(_tool(worker))
+            )
+        )
     assert worker.seen == []
 
 
@@ -232,8 +247,8 @@ def test_same_worker_delegations_serialize():
 
     async def _run():
         return await asyncio.gather(
-            tool.acall(WorkerSubtaskInput(subtask="a")),
-            tool.acall(WorkerSubtaskInput(subtask="b")),
+            tool.acall(WorkerSubtaskInput(subtask="a"), call_context(tool)),
+            tool.acall(WorkerSubtaskInput(subtask="b"), call_context(tool)),
         )
 
     results = asyncio.run(_run())
@@ -250,14 +265,16 @@ def test_delegation_cycle_raises_typed_error():
 
     class _CyclingWorker(AbstractAgent):
         async def arun(self, user_input):
-            result = await holder["tool"].acall(WorkerSubtaskInput(subtask="again"))
+            result = await holder["tool"].acall(
+                WorkerSubtaskInput(subtask="again"), call_context(holder["tool"])
+            )
             return result.render()
 
     tool = _tool(_CyclingWorker(), name="ouroboros")
     holder["tool"] = tool
 
     with pytest.raises(ToolInvocationError, match="cycle"):
-        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="start")))
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="start"), call_context(tool)))
 
 
 def test_sibling_delegations_are_not_flagged_as_cycles():
@@ -267,8 +284,8 @@ def test_sibling_delegations_are_not_flagged_as_cycles():
     tool = _tool(worker)
 
     async def _run():
-        first = await tool.acall(WorkerSubtaskInput(subtask="one"))
-        second = await tool.acall(WorkerSubtaskInput(subtask="two"))
+        first = await tool.acall(WorkerSubtaskInput(subtask="one"), call_context(tool))
+        second = await tool.acall(WorkerSubtaskInput(subtask="two"), call_context(tool))
         return first, second
 
     first, second = asyncio.run(_run())
@@ -285,7 +302,7 @@ def test_non_str_worker_return_raises_contract_error():
     tool = _tool(_NoneWorker(), name="broken")
 
     with pytest.raises(ToolInvocationError, match="a str final answer"):
-        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
 
 
 def test_non_str_return_surfaces_as_failed_result_through_executor():
@@ -316,7 +333,7 @@ def test_empty_worker_answer_raises_contract_error(answer):
     tool = _tool(_EmptyWorker(), name="editor")
 
     with pytest.raises(ToolInvocationError, match="empty final answer"):
-        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
 
 
 def test_empty_worker_answer_surfaces_as_failed_result_through_executor():
@@ -401,8 +418,8 @@ def test_two_adapters_wrapping_one_worker_share_the_delegation_lock():
 
     async def scenario():
         await asyncio.gather(
-            tool_a.acall(WorkerSubtaskInput(subtask="one")),
-            tool_b.acall(WorkerSubtaskInput(subtask="two")),
+            tool_a.acall(WorkerSubtaskInput(subtask="one"), call_context(tool_a)),
+            tool_b.acall(WorkerSubtaskInput(subtask="two"), call_context(tool_b)),
         )
 
     asyncio.run(scenario())
@@ -422,10 +439,14 @@ def test_distinct_workers_do_not_share_the_lock():
     tool_b = _tool(_SlowWorker(), name="worker_b")
 
     async def scenario():
-        task_a = asyncio.create_task(tool_a.acall(WorkerSubtaskInput(subtask="a")))
+        task_a = asyncio.create_task(
+            tool_a.acall(WorkerSubtaskInput(subtask="a"), call_context(tool_a))
+        )
         await asyncio.sleep(0.005)
         # While a is mid-run, b must be able to start.
-        task_b = asyncio.create_task(tool_b.acall(WorkerSubtaskInput(subtask="b")))
+        task_b = asyncio.create_task(
+            tool_b.acall(WorkerSubtaskInput(subtask="b"), call_context(tool_b))
+        )
         await asyncio.sleep(0.005)
         assert _SlowWorker.started == ["a", "b"]
         await asyncio.gather(task_a, task_b)
@@ -446,7 +467,7 @@ def test_rejected_worker_answer_raw_output_is_bounded_by_setting(
 
     tool = _tool(_ListWorker(), name="broken")
     with pytest.raises(ToolInvocationError, match="a str final answer") as exc_info:
-        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
     assert len(exc_info.value.raw_output) == 16
     assert exc_info.value.raw_output.endswith("...")
 
@@ -469,7 +490,9 @@ def test_isolation_clears_worker_memory_between_delegations():
     worker = _MemWorker()
     worker.memory.add_message(Message.user("prior-leak"))
     tool = _tool(worker)
-    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="task-1")))
+    result = asyncio.run(
+        tool.acall(WorkerSubtaskInput(subtask="task-1"), call_context(tool))
+    )
     assert result.summary == "done:task-1"
     assert worker.memory.get_history() == []
 
@@ -482,7 +505,9 @@ def test_communicator_receives_provenance_tagged_summary():
 
     comm = InMemoryCommunicator()
     tool = _wired(_tool(), comm)
-    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="report")))
+    result = asyncio.run(
+        tool.acall(WorkerSubtaskInput(subtask="report"), call_context(tool))
+    )
     msg = asyncio.run(comm.areceive_message("manager"))
     assert msg is not None
     assert msg.text == result.summary == "echo:report"
@@ -500,7 +525,7 @@ def test_attenuation_rejects_widening_worker_bag():
     child = CapabilityBag.from_grants(tools=["safe_calculator", "shell"])
     tool = _tool(parent_bag=parent, worker_bag=child)
     with pytest.raises(CapabilityAttenuationError):
-        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
 
 
 def test_attenuation_installs_child_bag_on_worker_executor():
@@ -518,7 +543,7 @@ def test_attenuation_installs_child_bag_on_worker_executor():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input):
+        async def acall(self, tool_input, context: ToolCallContext):
             return TextResult(result="4")
 
     class _Calc(AbstractAgent):
@@ -546,7 +571,9 @@ def test_attenuation_installs_child_bag_on_worker_executor():
         parent_bag=parent,
         worker_bag=child,
     )
-    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="2+2")))
+    result = asyncio.run(
+        tool.acall(WorkerSubtaskInput(subtask="2+2"), call_context(tool))
+    )
     assert result.summary == "ok"
     assert worker.tool_executor.security_manager.get_capability_bag() is None
 
@@ -568,7 +595,7 @@ def test_attenuation_does_not_mutate_shared_parent_security_manager():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input):
+        async def acall(self, tool_input, context: ToolCallContext):
             return TextResult(result=tool_input.input)
 
     class _Worker(AbstractAgent):
@@ -595,7 +622,9 @@ def test_attenuation_does_not_mutate_shared_parent_security_manager():
     )
     _propagate_security_manager([tool], parent_sm)
     assert worker.tool_executor.security_manager is not parent_sm
-    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    result = asyncio.run(
+        tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool))
+    )
     assert result.summary == "ok"
     assert worker.seen_bag is not None
     assert worker.seen_bag.tools == frozenset({"echo"})
@@ -617,7 +646,7 @@ def test_failed_delegation_still_clears_worker_memory():
     worker = _Boom()
     tool = _tool(worker)
     with pytest.raises(ToolInvocationError, match="boom"):
-        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
     assert worker.memory.get_history() == []
 
 
@@ -641,7 +670,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input):
+        async def acall(self, tool_input, context: ToolCallContext):
             return TextResult(result=tool_input.input)
 
     def _stub_llm() -> ChatModel:
@@ -681,7 +710,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
         description="d",
         parent_bag=parent,
     )
-    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
     assert worker.child is not None
     assert worker.child.path_prefixes == frozenset()
     assert worker.child.hosts == frozenset()
@@ -696,7 +725,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
         description="d",
         parent_bag=parent,
     )
-    asyncio.run(tool2.acall(WorkerSubtaskInput(subtask="x")))
+    asyncio.run(tool2.acall(WorkerSubtaskInput(subtask="x"), call_context(tool2)))
     assert worker2.child is not None
     assert worker2.child.models == frozenset({"worker-model"})
     assert worker2.child.path_prefixes == frozenset()
@@ -712,7 +741,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
         parent_bag=parent_no_model,
     )
     with pytest.raises(CapabilityAttenuationError):
-        asyncio.run(tool3.acall(WorkerSubtaskInput(subtask="x")))
+        asyncio.run(tool3.acall(WorkerSubtaskInput(subtask="x"), call_context(tool3)))
 
 
 def test_summary_post_failure_still_returns_result(caplog):
@@ -735,7 +764,9 @@ def test_summary_post_failure_still_returns_result(caplog):
 
     tool = _wired(_tool(), _BoomComm())
     with caplog.at_level(logging.ERROR):
-        result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+        result = asyncio.run(
+            tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool))
+        )
     assert result.summary == "echo:x"
     assert "summary post failed" in caplog.text
 
@@ -779,7 +810,7 @@ def test_a_delegation_registers_the_delegator_and_the_worker_before_the_worker_r
             return "done"
 
     tool = _wired(_tool(_Sees()), comm)
-    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
     assert seen_by_the_worker == ["manager", "echo_worker"]
 
 
@@ -787,8 +818,8 @@ def test_every_delegation_registers_again_and_a_waiting_summary_survives_it():
     """Registering is idempotent by contract, so the tool holds no flag."""
     comm = _RecordsRegistrations()
     tool = _wired(_tool(), comm)
-    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="one")))
-    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="two")))
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="one"), call_context(tool)))
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="two"), call_context(tool)))
     assert comm.registered == ["manager", "echo_worker"] * 2
     first = asyncio.run(comm.areceive_message("manager"))
     second = asyncio.run(comm.areceive_message("manager"))
@@ -804,7 +835,7 @@ def test_a_reply_to_the_summary_sender_reaches_a_worker_with_a_declared_id():
 
     comm = _RecordsRegistrations()
     tool = _wired(_tool(_Declares()), comm)
-    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
     assert comm.registered == ["manager", "analyst-7"]
 
     summary = asyncio.run(comm.areceive_message("manager"))
@@ -822,7 +853,9 @@ def test_a_failed_registration_never_discards_the_delegation(caplog):
 
     tool = _wired(_tool(), _RegistrationDown())
     with caplog.at_level(logging.ERROR):
-        result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+        result = asyncio.run(
+            tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool))
+        )
     assert result.summary == "echo:x"
     assert "registration failed" in caplog.text
 
@@ -830,7 +863,9 @@ def test_a_failed_registration_never_discards_the_delegation(caplog):
 def test_a_tool_with_no_communicator_registers_nothing_and_answers():
     tool = _tool()
     assert tool.communicator is None
-    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    result = asyncio.run(
+        tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool))
+    )
     assert result.summary == "echo:x"
 
 
@@ -905,7 +940,9 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
     assert tool.effective_child_bag().models == frozenset({"model-A"})
     with security_manager_scope(parent_mgr):
         with pytest.raises(CapabilityDeniedError) as exc_info:
-            asyncio.run(tool.acall(WorkerSubtaskInput(subtask="hi")))
+            asyncio.run(
+                tool.acall(WorkerSubtaskInput(subtask="hi"), call_context(tool))
+            )
     assert exc_info.value.grant_kind == "model"
     assert exc_info.value.resource == "model-B"
 
@@ -928,7 +965,7 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
         output_schema = TextResult
         side_effect = SideEffect.EXTERNAL
 
-        async def acall(self, tool_input):
+        async def acall(self, tool_input, context: ToolCallContext):
             return TextResult(result="ran")
 
     class _InnerWorker(AbstractAgent):
@@ -975,7 +1012,7 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
     assert "shell" not in inner.parent_bag.tools
     inner.worker_bag = CapabilityBag.from_grants(tools=["shell"])
     with pytest.raises(CapabilityAttenuationError):
-        asyncio.run(inner.acall(WorkerSubtaskInput(subtask="x")))
+        asyncio.run(inner.acall(WorkerSubtaskInput(subtask="x"), call_context(inner)))
 
 
 class _NoSubtaskInput(BaseModel):
@@ -1067,7 +1104,9 @@ def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
         description="probes",
         parent_bag=CapabilityBag.from_grants(tools=["prober"]),
     )
-    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="probe")))
+    result = asyncio.run(
+        tool.acall(WorkerSubtaskInput(subtask="probe"), call_context(tool))
+    )
     assert result.summary == "probed"
     assert [event.outcome for event in seen] == [BoundedRunEvent.Outcome.REFUSED]
 
@@ -1115,7 +1154,7 @@ def test_a_worker_bag_with_no_parent_bag_is_refused_at_delegation():
     worker = _EchoWorker()
     tool = _tool(worker, worker_bag=CapabilityBag.from_grants(tools=["x"]))
     with pytest.raises(ConfigurationError, match="echo_worker"):
-        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
     assert worker.seen == []
 
 
@@ -1272,7 +1311,7 @@ def test_a_source_fed_worker_under_a_parent_bag_is_refused_with_no_worker_bag():
     with pytest.raises(ConfigurationError, match="worker_bag"):
         tool.effective_child_bag()
     with pytest.raises(ConfigurationError, match="echo_worker"):
-        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
     assert worker.seen == []
 
 
@@ -1294,7 +1333,7 @@ def test_a_source_fed_worker_under_no_bag_is_not_refused():
     worker = _source_fed_worker()
     tool = _tool(worker)
     assert tool.effective_child_bag() is None
-    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
     assert worker.seen == ["x"]
 
 

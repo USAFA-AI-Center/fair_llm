@@ -28,6 +28,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolCallResult,
     ToolOutput,
 )
@@ -78,7 +79,9 @@ class _InstrumentedTool(AbstractTool):
         self._delay = delay
         self._fail = fail
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self._tracker.enter()
         try:
             await asyncio.sleep(self._delay)
@@ -375,7 +378,9 @@ async def test_events_carry_agent_step_when_passed():
 class _UntypedRaisingTool(_InstrumentedTool):
     """A tool that raises a bare built-in instead of the typed error."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self._tracker.enter()
         try:
             raise KeyError("untyped boom")
@@ -520,7 +525,9 @@ class _RaisingTool(AbstractTool):
         self.name = name
         self._exc = exc
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise self._exc
 
 

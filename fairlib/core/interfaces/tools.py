@@ -6,8 +6,8 @@ A tool is the framework's effector: the unit that lets an agent act on the
 world. The contract is typed end to end. A tool declares a Pydantic input
 schema and output schema, the class of side effect it has, and the
 capability it needs, and implements a single async call method that takes a
-validated input model and returns a typed output. Tools never parse raw
-strings themselves and never hand-format error strings.
+validated input model and the call's context and returns a typed output. Tools
+never parse raw strings themselves and never hand-format error strings.
 """
 
 from abc import ABC, abstractmethod
@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from fairlib.core.sandbox import IsolationLevel, JsonValue, PathGrants
 from fairlib.core.types import (
     SideEffect,
+    ToolCallContext,
     ToolOutput,
     ToolRunContext,
     ToolSourceContext,
@@ -39,12 +40,13 @@ class AbstractTool(ABC):
     attributes (a tool whose schema is fixed) or sets them per instance (a
     tool built dynamically, such as one adapting an MCP server's schema),
     and implements acall. The executor is the only caller of acall in
-    production; it passes a validated instance of input_schema and renders
-    the returned output, so a tool never sees a raw string and never returns
-    one. ToolRegistry refuses a tool that does not hold name, description,
-    input_schema, output_schema and side_effect, or that holds an exec_isolation
-    or a reads_host of another kind (validate_tool_declarations).
-    A class an agent document names is built as cls(), so it requires no argument.
+    production; it passes a validated instance of input_schema and the call's
+    ToolCallContext and renders the returned output, so a tool never sees a raw
+    string and never returns one. ToolRegistry refuses a tool that does not
+    hold name, description, input_schema, output_schema and side_effect, or
+    that holds an exec_isolation or a reads_host of another kind
+    (validate_tool_declarations). A class an agent document names is built as
+    cls(), so it requires no argument.
 
     name is the key the planner dispatches on and the text the model writes
     to call the tool, so every reply format must be able to write it: it is
@@ -200,15 +202,23 @@ class AbstractTool(ABC):
         return None
 
     @abstractmethod
-    async def acall(self, tool_input: Any) -> ToolOutput:
+    async def acall(self, tool_input: Any, context: ToolCallContext) -> ToolOutput:
         """Run the tool's logic over a validated input model.
 
         Args:
             tool_input: An instance of this tool's input_schema, already
                 validated by the executor. The base declares it as Any so a
                 tool annotates its own schema, for example
-                acall(self, tool_input: CalculatorInput), and type checkers
-                accept that as the override.
+                acall(self, tool_input: CalculatorInput, context: ToolCallContext),
+                and type checkers accept that as the override.
+            context: This call's own, which most tools never read. A tool that
+                keeps state per run keys it on context.run_id, and reads
+                context.call_id, which may be None, to name this call. A tool
+                that runs a program awaits context.workspace.exec, which reads
+                what the tool declares and refuses, typed, where nothing can
+                run, so the tool writes no check. A tool keeps none of it past
+                the call. In a bounded child the two ids are the dispatch's and
+                the workspace is one that always refuses.
 
         Returns:
             An instance of this tool's output_schema (or of a subclass of
@@ -233,7 +243,8 @@ class AbstractTool(ABC):
         security manager's input scan and the egress check of the declared
         network_egress targets, and it runs the tool bounded as its isolation
         declaration or its limits.compute.tools entry asks; a direct acall in
-        a unit test sees raw exceptions and none of those checks.
+        a unit test passes a context it builds with public names, and sees raw
+        exceptions and none of those checks.
         """
         ...
 

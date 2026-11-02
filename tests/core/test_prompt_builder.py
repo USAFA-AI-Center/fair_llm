@@ -26,7 +26,13 @@ from fairlib.core.prompts import (
     RoleDefinition,
 )
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 
 
 class _EchoTool(AbstractTool):
@@ -42,7 +48,9 @@ class _EchoTool(AbstractTool):
         self.name = name
         self.description = description
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"echo: {tool_input.input}")
 
 
@@ -101,7 +109,9 @@ def _catalog_for(schema: type) -> str:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input):  # pragma: no cover - not invoked here
+        async def acall(
+            self, tool_input, context: ToolCallContext
+        ):  # pragma: no cover - not invoked here
             return TextResult(result="ok")
 
     registry = ToolRegistry()

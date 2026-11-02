@@ -35,6 +35,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -55,7 +56,9 @@ class _PairTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _PairInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _PairInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"{tool_input.a}|{tool_input.b}")
 
 
@@ -66,7 +69,9 @@ class _EchoTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.MUTATING
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.input)
 
 
@@ -81,7 +86,9 @@ class _ClockTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _ClosedInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _ClosedInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="noon")
 
 
@@ -96,7 +103,9 @@ class _NoteTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.MUTATING
 
-    async def acall(self, tool_input: _OpenInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _OpenInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="noted")
 
 

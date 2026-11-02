@@ -45,6 +45,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
     VerificationContext,
     VerificationResult,
@@ -114,7 +115,9 @@ class _LookupTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"value of {tool_input.input}")
 
 
@@ -130,7 +133,9 @@ class _CounterTool(AbstractTool):
     def __init__(self) -> None:
         self.calls = 0
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.calls += 1
         return TextResult(result=f"call {self.calls}")
 
@@ -144,7 +149,9 @@ class _FailingTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise ToolInvocationError(f"cannot do {tool_input.input}", tool_name=self.name)
 
 

@@ -73,6 +73,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolOutput,
@@ -134,7 +135,7 @@ class OpenTicketTool(AbstractTool):
     def __init__(self) -> None:
         self.tickets: list[str] = []
 
-    async def acall(self, tool_input: Ticket) -> ToolOutput:
+    async def acall(self, tool_input: Ticket, context: ToolCallContext) -> ToolOutput:
         print("  open_ticket body ran")
         self.tickets.append(tool_input.summary)
         return TextResult(result=f"Opened ticket {len(self.tickets)}.")

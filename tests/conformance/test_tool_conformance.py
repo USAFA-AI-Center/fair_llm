@@ -53,7 +53,13 @@ from fairlib.core.tool_declarations import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
     tool_name_refusal,
 )
-from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 from fairlib.modules.security import confinement
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.sandbox_selftest import SelftestTool
@@ -76,7 +82,9 @@ class EchoTool(AbstractTool):
             raise ToolInvocationError("asked to fail", tool_name=self.name)
         return TextResult(result=f"echo: {tool_input.input} " * 4)
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.06)
         return self._reply(tool_input)
 
@@ -219,24 +227,30 @@ def test_optional_only_schema_passes_with_a_note():
 
 
 class _ErrorStringTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             return TextResult(result="Error: asked to fail")
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 class _RawExceptionTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise KeyError("fail")
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 class _WrongToolNameTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("fail", tool_name="somebody_else")
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 @pytest.mark.parametrize(
@@ -254,7 +268,9 @@ def test_failures_must_travel_on_the_typed_channel(tool, fragment):
 
 
 class _DictReturningTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return {"result": tool_input.input}  # type: ignore[return-value]
 
 
@@ -263,12 +279,16 @@ class _OtherOutput(ToolOutput):
 
 
 class _WrongOutputTypeTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return _OtherOutput(value=tool_input.input)
 
 
 class _MissingFragmentTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="something else entirely " * 3)
 
 
@@ -290,7 +310,9 @@ class _NondeterministicReadTool(EchoTool):
     def __init__(self):
         self.calls = 0
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.calls += 1
         return TextResult(result=f"echo: {tool_input.input} call {self.calls} " * 3)
 
@@ -299,10 +321,12 @@ class _WritingReadTool(EchoTool):
     def __init__(self, root):
         self.root = root
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         scratch = self.root / "scratch.txt"
         await asyncio.to_thread(scratch.write_text, tool_input.input)
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 def test_read_only_tool_must_be_idempotent():
@@ -336,13 +360,17 @@ def test_mutating_tool_is_not_held_to_idempotence(tmp_path):
 
 
 class _BlockingTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         time.sleep(0.25)
         return self._reply(tool_input)
 
 
 class _ThreadedTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.to_thread(time.sleep, 0.12)
         return self._reply(tool_input)
 
@@ -356,14 +384,18 @@ def test_blocking_body_is_caught_and_a_threaded_one_passes():
 
 
 class _BlocksThenAwaitsTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         time.sleep(0.2)
         await asyncio.sleep(0.02)
         return self._reply(tool_input)
 
 
 class _AwaitsThenBlocksTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.02)
         time.sleep(0.2)
         return self._reply(tool_input)
@@ -372,9 +404,9 @@ class _AwaitsThenBlocksTool(EchoTool):
 class _SyncDefBlocksTool(EchoTool):
     """A plain def that blocks before it hands back its awaitable."""
 
-    def acall(self, tool_input: StringInput) -> Any:  # type: ignore[override]
+    def acall(self, tool_input: StringInput, context: ToolCallContext) -> Any:  # type: ignore[override]
         time.sleep(0.2)
-        return super().acall(tool_input)
+        return super().acall(tool_input, context)
 
 
 @pytest.mark.parametrize(
@@ -391,7 +423,9 @@ def test_a_body_that_stalls_the_loop_fails_even_with_ticks_around_the_stall(tool
 
 
 class _RefusesAfterTheBoundTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             time.sleep(0.2)
             raise ToolInvocationError("asked to fail, late", tool_name=self.name)
@@ -446,7 +480,9 @@ class _ConsumingEditTool(EchoTool):
     def __init__(self):
         self.armed = True
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
         if not self.armed:
@@ -515,8 +551,10 @@ class _LyingStr(str):
 
 
 class _LyingRenderTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
-        result = await super().acall(tool_input)
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        result = await super().acall(tool_input, context)
         result.result = _LyingStr("not the expected text " * 200)
         return result
 
@@ -530,7 +568,9 @@ def test_rendered_text_is_measured_as_an_exact_str():
 
 
 class _FastBlockingTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         time.sleep(0.005)
         return self._reply(tool_input)
 
@@ -543,7 +583,9 @@ def test_a_call_inside_the_budget_passes_and_states_its_largest_gap():
 
 
 class _HangingTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.Event().wait()
         return self._reply(tool_input)
 
@@ -659,7 +701,9 @@ class _NoneRenderOutput(ToolOutput):
 class _NoneRenderTool(EchoTool):
     output_schema = _NoneRenderOutput
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return _NoneRenderOutput()
 
 
@@ -686,7 +730,9 @@ def test_a_case_that_hands_the_wrong_model_is_blamed_not_the_tool():
 
 
 class _InstantTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return self._reply(tool_input)
 
 
@@ -725,10 +771,12 @@ class _HangsUnderTheExecutorTool(EchoTool):
     """Hangs only on the input the executor path is made to carry, so a direct
     acall in the suite returns and only the executor awaits can time out."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "via-executor":
             await asyncio.Event().wait()
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 def test_timeout_seconds_bounds_the_executor_path_too(monkeypatch):
@@ -809,7 +857,9 @@ class _NeStr(str):
 
 
 class _WrongNameNeTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("fail", tool_name=_NeStr("somebody_else"))
         return self._reply(tool_input)
@@ -821,7 +871,9 @@ def test_typed_failure_compares_tool_names_as_exact_strs():
 
 
 class _RefusesCancellationTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         try:
             await asyncio.sleep(0.6)
         except asyncio.CancelledError:
@@ -836,7 +888,9 @@ def test_a_call_that_swallows_cancellation_is_still_over_the_deadline():
 
 
 class _EscapesCancellationTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise asyncio.CancelledError()
 
 
@@ -862,7 +916,9 @@ def test_cancelling_the_suites_own_task_propagates_out_of_it():
 
 
 class _BaseExceptionTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise BaseException("not an Exception")
 
 
@@ -899,7 +955,9 @@ class _SpoofedRenderOutput(TextResult):
 class _SpoofedRenderTool(EchoTool):
     output_schema = _SpoofedRenderOutput
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return _SpoofedRenderOutput(result="x")
 
 
@@ -1063,7 +1121,9 @@ class _WhenInput(BaseModel):
 class _WhenTool(EchoTool):
     input_schema = _WhenInput
 
-    async def acall(self, tool_input: _WhenInput) -> ToolOutput:  # type: ignore[override]
+    async def acall(
+        self, tool_input: _WhenInput, context: ToolCallContext
+    ) -> ToolOutput:  # type: ignore[override]
         await asyncio.sleep(0.06)
         if tool_input.text == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
@@ -1082,7 +1142,9 @@ class _SpeedInput(BaseModel):
 class _SpeedTool(EchoTool):
     input_schema = _SpeedInput
 
-    async def acall(self, tool_input: _SpeedInput) -> ToolOutput:  # type: ignore[override]
+    async def acall(
+        self, tool_input: _SpeedInput, context: ToolCallContext
+    ) -> ToolOutput:  # type: ignore[override]
         await asyncio.sleep(0.06)
         if tool_input.speed is _Speed.FAIL:
             raise ToolInvocationError("asked to fail", tool_name=self.name)
@@ -1555,7 +1617,9 @@ def test_a_bounded_tool_with_a_manager_is_checked_through_the_executor():
 class _ManagerShowingTool(EchoTool):
     """Shows the security manager bound where its acall runs, or none."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
         manager = current_security_manager()
@@ -1571,10 +1635,12 @@ class _ManagerReportingTool(_ManagerShowingTool):
     a call that meets no manager fails the check that made it.
     """
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if current_security_manager() is None:
             raise ToolInvocationError("no security manager", tool_name=self.name)
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 def test_an_in_process_tool_meets_the_case_manager_in_its_acall():
@@ -1706,7 +1772,9 @@ class _ManagerComputeTool(EchoTool):
 
     name = "manager_compute"
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
         manager = current_security_manager()
@@ -1742,7 +1810,9 @@ _RAN_IN_PROCESS: list = []
 class _RecordingIsolatedTool(_IsolatedEchoTool):
     """Records every acall that runs in this process."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         _RAN_IN_PROCESS.append(tool_input.input)
         return self._reply(tool_input)
 
@@ -2151,7 +2221,9 @@ class _WireKeyInput(BaseModel):
 class _WireKeyEchoTool(EchoTool):
     input_schema = _WireKeyInput
 
-    async def acall(self, tool_input: _WireKeyInput) -> ToolOutput:  # type: ignore[override]
+    async def acall(
+        self, tool_input: _WireKeyInput, context: ToolCallContext
+    ) -> ToolOutput:  # type: ignore[override]
         await asyncio.sleep(0.06)
         if tool_input.query == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)

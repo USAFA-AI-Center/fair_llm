@@ -20,6 +20,7 @@ from fairlib.core.tool_input_schema import UnlistedKeysInput, input_json_schema
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 from tests.dispatching import dispatch_one
+from tests.tool_context import call_context
 
 
 def _adapter(schema: dict) -> tuple[MCPToolAdapter, MagicMock]:
@@ -183,7 +184,7 @@ def test_an_open_bag_refusal_hint_lists_the_keys_the_server_declares(monkeypatch
     assert adapter.input_schema.model_fields == {}
     tool_input = adapter.input_schema.model_validate({"path": "x", "colour": "red"})
     with pytest.raises(ToolInputValidationError, match="'colour'") as caught:
-        asyncio.run(adapter.acall(tool_input))
+        asyncio.run(adapter.acall(tool_input, call_context(adapter)))
     hint = caught.value.schema_hint
     assert NO_FIELDS_CLOSED_LINE not in hint
     for key in ("path", "mode", "depth"):
@@ -284,7 +285,7 @@ def test_a_permissive_tool_says_declared_in_its_catalog_and_its_refusal(
     assert entry.render() == f"- odd: An odd tool.\n{NO_FIELDS_UNLISTED_LINE}"
     tool_input = adapter.input_schema.model_validate({"path": "x", "colour": "red"})
     with pytest.raises(ToolInputValidationError, match="'colour'") as caught:
-        asyncio.run(adapter.acall(tool_input))
+        asyncio.run(adapter.acall(tool_input, call_context(adapter)))
     hint = caught.value.schema_hint
     for key in ("path", "mode", "depth"):
         assert f"    {key} (declared by the server)" in hint
@@ -298,7 +299,7 @@ def test_a_permissive_tool_refusal_quotes_a_long_key_bounded(monkeypatch):
     long_key = "k" * 500
     tool_input = adapter.input_schema.model_validate({long_key: 1})
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(adapter.acall(tool_input))
+        asyncio.run(adapter.acall(tool_input, call_context(adapter)))
     message = str(caught.value)
     assert "k" * (MAX_QUOTED_KEY_CHARS + 1) not in message
     assert "k" * (MAX_QUOTED_KEY_CHARS // 2) in message

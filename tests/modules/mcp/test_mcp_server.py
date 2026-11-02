@@ -28,7 +28,7 @@ from fairlib.core.mcp_specs import MCPPromptArgument, MCPPromptSpec, MCPResource
 from fairlib.core.sandbox import IsolationLevel
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult, ToolRunContext
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolRunContext
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
@@ -204,7 +204,9 @@ class _ScoresTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _ScoresInput) -> TextResult:
+    async def acall(
+        self, tool_input: _ScoresInput, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result=repr(sorted(tool_input.scores.items())))
 
 
@@ -407,7 +409,9 @@ class _ExternalTool(AbstractTool):
         super().__init__()
         self.reached = 0
 
-    async def acall(self, tool_input: _ExternalInput) -> TextResult:
+    async def acall(
+        self, tool_input: _ExternalInput, context: ToolCallContext
+    ) -> TextResult:
         self.reached += 1
         return TextResult(result=tool_input.text)
 
@@ -517,7 +521,9 @@ class _FetchTool(AbstractTool):
     side_effect = SideEffect.EXTERNAL_READ
     network_egress = (("blocked.example", 443),)
 
-    async def acall(self, tool_input: _ScoresInput) -> TextResult:
+    async def acall(
+        self, tool_input: _ScoresInput, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result="fetched")
 
 

@@ -29,7 +29,13 @@ from fairlib.core.security_context import (
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult, ToolOutput, ToolRunContext
+from fairlib.core.types import (
+    SideEffect,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+    ToolRunContext,
+)
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -57,7 +63,7 @@ class _Tool(AbstractTool):
     async def on_run_start(self, context: ToolRunContext) -> None:
         self.run_ids.append(context.run_id)
 
-    async def acall(self, tool_input: _Input) -> ToolOutput:
+    async def acall(self, tool_input: _Input, context: ToolCallContext) -> ToolOutput:
         self.calls += 1
         self.manager_seen = current_security_manager()
         return TextResult(result=tool_input.text)
@@ -451,7 +457,9 @@ def test_a_nested_run_on_a_shared_model_and_bus_leaves_the_outer_run_bound() -> 
     inner = _agent(model, _executor(_Tool()), events=bus)
 
     class _Nest(_Tool):
-        async def acall(self, tool_input: _Input) -> ToolOutput:
+        async def acall(
+            self, tool_input: _Input, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result=await inner.arun("inner task"))
 
     outer = _agent(model, _executor(_Nest("nest")), events=bus)

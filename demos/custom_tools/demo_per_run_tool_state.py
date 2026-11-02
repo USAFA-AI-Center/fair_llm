@@ -1,23 +1,26 @@
 # <NOT_REVIEWED>
 """
-Keep a tool's state for one agent run and start it again at the next with on_run_start.
+Keep a tool's state per agent run, keyed by the run's id.
 
 Overview:
-    An expense tool of your own keeps the expenses of the current run and
-    answers each call with the run's running total. The executor awaits the
-    tool's on_run_start once per run id, before the run's first model call,
-    with a ToolRunContext that carries the run's id. The
-    tool clears its list there, so a new run's total starts from zero. The
-    demo runs the agent twice: the first run records two expenses, the
-    second records one. After each run it prints the run id the tool was
-    given and the expenses the tool holds, which stay readable until the
-    next run starts.
+    An expense tool of your own keeps one list of expenses per run and answers
+    each call with its own run's running total. The executor awaits the tool's
+    on_run_start once per run id, before the run's first model call, with a
+    ToolRunContext that carries the run's id, and the tool opens the run's list
+    there. Each call then gets a ToolCallContext carrying the same id, and acall
+    records under it, so no run touches another's list and a new run's total
+    starts from zero. The demo runs the agent twice: the first run records two
+    expenses, the second records one. After each run it prints what the tool
+    holds under each run id. The tool keeps every run's list for as long as it
+    lives.
 
 Teaches:
-    - AbstractTool.on_run_start: the hook where a tool starts its per-run
-        state again; async, returns None
+    - AbstractTool.on_run_start: the hook where a tool opens its per-run state;
+        async, returns None
     - ToolRunContext.run_id: an id unique to the run, the same for every tool
         of that run
+    - ToolCallContext.run_id: the same id on each call of that run, the key a
+        tool's acall reads its state by
     - SideEffect.MUTATING: the declaration of a tool that changes state it
         holds
     - SimpleAgent(stateless=True): unrelated runs start from empty memory as
@@ -27,10 +30,10 @@ Teaches:
         model
 
 You will see:
-    Each tool call with the observation the model read, then the run id the
-    tool was given, the expenses it holds and the agent's answer. The second
-    run's id differs from the first and its total counts only its own
-    expense.
+    Each tool call with the observation the model read, then the expenses the
+    tool holds under each run id and the agent's answer. The second run's id
+    differs from the first, the first run's expenses stay under their own id,
+    and the second run's total counts only its own expense.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -43,7 +46,7 @@ Run:
 
 import asyncio
 import os
-from typing import List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -54,6 +57,7 @@ from fairlib import (
     ReActPlanner,
     SideEffect,
     SimpleAgent,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolOutput,
     ToolRegistry,
@@ -87,7 +91,7 @@ class ExpenseRecorded(ToolOutput):
 
 
 class ExpenseLogTool(AbstractTool):
-    """Records expenses and keeps the running total of the current run."""
+    """Records expenses and keeps each run's list under that run's id."""
 
     name = "record_expense"
     description = (
@@ -99,21 +103,22 @@ class ExpenseLogTool(AbstractTool):
     side_effect = SideEffect.MUTATING
 
     def __init__(self) -> None:
-        self.run_id: Optional[str] = None
-        self.expenses: List[Tuple[str, float]] = []
+        self.expenses_by_run: Dict[str, List[Tuple[str, float]]] = {}
 
     async def on_run_start(self, context: ToolRunContext) -> None:
-        """Start a new expense list for the run that is starting."""
-        self.run_id = context.run_id
-        self.expenses = []
+        """Open the expense list of the run that is starting."""
+        self.expenses_by_run.setdefault(context.run_id, [])
 
-    async def acall(self, tool_input: ExpenseInput) -> ToolOutput:
-        self.expenses.append((tool_input.item, tool_input.amount))
+    async def acall(
+        self, tool_input: ExpenseInput, context: ToolCallContext
+    ) -> ToolOutput:
+        expenses = self.expenses_by_run[context.run_id]
+        expenses.append((tool_input.item, tool_input.amount))
         total = 0.0
-        for _, amount in self.expenses:
+        for _, amount in expenses:
             total += amount
         return ExpenseRecorded(
-            entry=len(self.expenses),
+            entry=len(expenses),
             item=tool_input.item,
             amount=tool_input.amount,
             run_total=total,
@@ -156,12 +161,11 @@ async def main() -> None:
         print(f"Question: {question}")
         answer = await agent.arun(question)
 
-        # What the run left in the tool stays readable until the next run
-        # calls on_run_start.
-        print(f"The run id on_run_start gave the tool: {tool.run_id}")
-        print("The expenses the tool holds:")
-        for item, amount in tool.expenses:
-            print(f"  {item}: {amount}")
+        print("The expenses the tool holds, by run id:")
+        for run_id, expenses in tool.expenses_by_run.items():
+            print(f"  {run_id}:")
+            for item, amount in expenses:
+                print(f"    {item}: {amount}")
         print(f"Answer: {answer}")
 
 

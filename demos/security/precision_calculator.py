@@ -36,6 +36,7 @@ from fairlib import (
     PathGrants,
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolInvocationError,
     ToolOutput,
 )
@@ -76,7 +77,9 @@ class PrecisionCalculatorTool(AbstractTool):
         """Return the library directory, the one argument that rebuilds this tool."""
         return {"library_dir": self.library_dir}
 
-    async def acall(self, tool_input: PrecisionInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: PrecisionInput, context: ToolCallContext
+    ) -> ToolOutput:
         bc = shutil.which("bc")
         if bc is None:
             raise ToolInvocationError(

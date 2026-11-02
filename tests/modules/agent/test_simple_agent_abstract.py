@@ -29,6 +29,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -128,7 +129,9 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
             output_schema = TextResult
             side_effect = SideEffect.READ_ONLY
 
-            async def acall(self, tool_input: StringInput) -> ToolOutput:
+            async def acall(
+                self, tool_input: StringInput, context: ToolCallContext
+            ) -> ToolOutput:
                 return TextResult(result=f"echoed:{tool_input.input}")
 
         registry.register_tool(_EchoTool())
@@ -182,7 +185,9 @@ class _RecordingTool:
             def __init__(self) -> None:
                 self.received: List[BaseModel] = []
 
-            async def acall(self, tool_input: _In) -> TextResult:
+            async def acall(
+                self, tool_input: _In, context: ToolCallContext
+            ) -> TextResult:
                 self.received.append(tool_input)
                 return TextResult(result="written")
 
@@ -719,7 +724,9 @@ def _echo_registry():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: StringInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result=f"echoed:{tool_input.input}")
 
     registry = ToolRegistry()

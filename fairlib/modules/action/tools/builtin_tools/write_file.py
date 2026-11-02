@@ -17,7 +17,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.types import ToolOutput
+from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedWriteTool,
     checked_relative_path,
@@ -60,7 +60,9 @@ class WriteFileTool(RootedWriteTool):
     input_schema = WriteFileInput
     output_schema = WriteResult
 
-    async def acall(self, tool_input: WriteFileInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: WriteFileInput, context: ToolCallContext
+    ) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if target.is_dir():
             raise ToolInvocationError(

@@ -18,7 +18,7 @@ from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.limits import exception_text
-from fairlib.core.types import ToolOutput
+from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedFileTool,
     checked_relative_path,
@@ -100,7 +100,9 @@ class GrepTool(RootedFileTool):
     input_schema = GrepInput
     output_schema = GrepResult
 
-    async def acall(self, tool_input: GrepInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: GrepInput, context: ToolCallContext
+    ) -> ToolOutput:
         flags = re.IGNORECASE if tool_input.ignore_case else 0
         try:
             regex = re.compile(tool_input.pattern, flags)

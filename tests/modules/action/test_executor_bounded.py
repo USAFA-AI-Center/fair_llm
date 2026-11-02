@@ -32,7 +32,13 @@ from fairlib.core.sandbox import (
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.dispatching import dispatch_batch, dispatch_one
@@ -49,7 +55,9 @@ class _Plain(AbstractTool):
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.calls.append(tool_input.input)
         return TextResult(result=f"in-process {tool_input.input}")
 
@@ -153,7 +161,13 @@ class TestThePolicyAtDispatch:
         compute(wall_seconds=5.0)
         tool = _Declared()
         manager = _RecordingManager(_result())
-        assert _run(_executor(tool, manager), "declared_tool", "x") == "from the child"
+        executor = _executor(tool, manager)
+
+        async def dispatch() -> str:
+            async with executor.run(run_id="the-run"):
+                return await executor.aexecute("declared_tool", {"input": "x"})
+
+        assert asyncio.run(dispatch()) == "from the child"
         assert tool.calls == []
         assert manager.requests == [
             (
@@ -162,6 +176,8 @@ class TestThePolicyAtDispatch:
                     "tool": f"{__name__}:_Declared",
                     "construction": {},
                     "tool_input": {"input": "x"},
+                    "run_id": "the-run",
+                    "call_id": None,
                 },
                 ComputeBounds(wall_seconds=5),
             )

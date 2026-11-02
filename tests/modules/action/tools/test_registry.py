@@ -29,6 +29,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
     ToolSourceContext,
 )
@@ -49,7 +50,9 @@ class _NamedTool(AbstractTool):
     def __init__(self, name: str) -> None:
         self.name = name
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.input)
 
 
@@ -328,7 +331,9 @@ class _DeclaresEverything(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.input)
 
 

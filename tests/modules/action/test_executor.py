@@ -23,7 +23,13 @@ from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 from tests.dispatching import dispatch_batch, dispatch_one
 
 
@@ -53,7 +59,9 @@ class _PairTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _PairInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _PairInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"{tool_input.a}|{tool_input.b}")
 
 
@@ -64,7 +72,9 @@ class _EchoTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.input)
 
 
@@ -79,7 +89,9 @@ class _PingTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _NoArgsInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _NoArgsInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="pong")
 
 
@@ -186,7 +198,9 @@ def test_all_optional_tool_still_accepts_empty_input() -> None:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: _OptionalPathInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _OptionalPathInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result=f"path={tool_input.path!r}")
 
     ex = _executor(_ListLikeTool())
@@ -233,7 +247,9 @@ class _BigTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="x" * 1_000_000)
 
 
@@ -244,7 +260,9 @@ class _LoudFailTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise ToolInvocationError("boom " + "y" * 1_000_000, tool_name=self.name)
 
 
@@ -330,7 +348,9 @@ class _LyingLengthTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return _LyingResult(result="unused")
 
 
@@ -395,7 +415,9 @@ def _tool_rendering(value):
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: StringInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
             return _Result(result="unused")
 
     return _Tool()
@@ -442,7 +464,9 @@ class _HostileMessageTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise ToolInvocationError(_RaisingStr("boom"), tool_name=self.name)
 
 
@@ -635,7 +659,9 @@ class _ClaimingReturnTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return _ClaimsToBeTextResult()  # type: ignore[return-value]
 
 
@@ -675,7 +701,9 @@ def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: StringInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
             with security_manager_scope(
                 BasicSecurityManager(capability_bag=CapabilityBag())
             ):
@@ -711,7 +739,9 @@ class _ReturnsTool(AbstractTool):
     def __init__(self, result: object) -> None:
         self.result = result
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return self.result  # type: ignore[return-value]
 
 
@@ -808,7 +838,9 @@ class _BareRaiseTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise ValueError(tool_input.input)
 
 

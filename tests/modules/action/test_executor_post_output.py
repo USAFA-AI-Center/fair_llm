@@ -19,7 +19,7 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
 from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, ToolCallResult, ToolOutput
+from fairlib.core.types import SideEffect, ToolCallContext, ToolCallResult, ToolOutput
 from tests.dispatching import dispatch_batch, dispatch_one
 
 
@@ -48,7 +48,9 @@ class _CountTool(AbstractTool):
     def __init__(self) -> None:
         self.returned: List[_CountResult] = []
 
-    async def acall(self, tool_input: _CountInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _CountInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.n < 0:
             raise ToolInvocationError("n must not be negative", tool_name=self.name)
         output = _CountResult(

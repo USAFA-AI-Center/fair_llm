@@ -61,6 +61,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPreEvent,
     ToolExecutor,
     ToolOutput,
@@ -95,7 +96,9 @@ class ConvertTemperatureTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: ConvertTemperatureInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ConvertTemperatureInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.unit == "fahrenheit":
             converted = (tool_input.value - 32) * 5 / 9
             return TextResult(result=f"{tool_input.value} F is {converted:.1f} C.")

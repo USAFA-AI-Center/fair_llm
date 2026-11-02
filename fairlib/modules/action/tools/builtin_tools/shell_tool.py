@@ -56,7 +56,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.sandbox import IsolationLevel, JsonValue
 from fairlib.core.security_context import current_isolation
-from fairlib.core.types import SideEffect, ToolOutput
+from fairlib.core.types import SideEffect, ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import _RootedTool
 
 DEFAULT_SHELL_EXECUTABLES: Tuple[str, ...] = (
@@ -578,7 +578,9 @@ class ShellTool(_RootedTool):
             "executables": list(self.executables),
         }
 
-    async def acall(self, tool_input: ShellInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ShellInput, context: ToolCallContext
+    ) -> ToolOutput:
         """Run the command in this isolated child, or refuse outside one.
 
         Raises:

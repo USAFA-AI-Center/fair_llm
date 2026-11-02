@@ -23,6 +23,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolCallResult,
     ToolOutput,
 )
@@ -64,7 +65,9 @@ class _NoneRenderTool(AbstractTool):
     output_schema = _NoneRenderOutput
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return _NoneRenderOutput()
 
 

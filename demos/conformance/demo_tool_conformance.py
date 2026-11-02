@@ -48,6 +48,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolConformanceCase,
     ToolExecutor,
     ToolInvocationError,
@@ -100,7 +101,9 @@ class UnitConverterTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: ConvertInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ConvertInput, context: ToolCallContext
+    ) -> ToolOutput:
         try:
             meters = tool_input.value * _FACTORS_TO_METERS[tool_input.from_unit]
             converted = meters / _FACTORS_TO_METERS[tool_input.to_unit]
@@ -123,10 +126,12 @@ class ErrorStringConverterTool(UnitConverterTool):
 
     name = "convert_length_broken"
 
-    async def acall(self, tool_input: ConvertInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ConvertInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.from_unit not in _FACTORS_TO_METERS:
             return TextResult(result=f"Error: unknown unit {tool_input.from_unit}")
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 def build_case(tool: AbstractTool, watched: Path, label: str) -> ToolConformanceCase:

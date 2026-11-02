@@ -53,12 +53,12 @@ from fairlib import (
     SimpleAgent,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolExecutor,
     ToolInvocationError,
     ToolOutput,
     ToolRegistry,
     WorkerAgentTool,
-    WorkerSubtaskInput,
     WorkingMemory,
     build_worker_manager,
 )
@@ -76,7 +76,9 @@ class _ShellTool(AbstractTool):
     side_effect = SideEffect.EXTERNAL
     required_capability = "shell.exec"
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="should-not-run")
 
 
@@ -100,9 +102,11 @@ class _ShellProbeWorker(SimpleAgent):
         try:
             async with self.tool_executor.run():
                 await self.tool_executor.aexecute("shell", {"command": "echo pwn"})
-            return "shell-leaked"
+            outcome = "shell-leaked"
         except ToolInvocationError as exc:
-            return f"denied:{exc.kind.value}"
+            outcome = f"denied:{exc.kind.value}"
+        print("shell probe:", outcome)
+        return outcome
 
 
 def _shell_probe_worker(llm: ChatModel) -> _ShellProbeWorker:
@@ -134,7 +138,7 @@ async def main() -> None:
     model_id = llm.describe_config().model_name
 
     parent_bag = CapabilityBag.from_grants(
-        tools=["safe_calculator", "researcher"],
+        tools=["safe_calculator", "researcher", "probe", "bad_worker"],
         models=[model_id],
     )
 
@@ -198,12 +202,15 @@ async def main() -> None:
     probe = WorkerAgentTool(
         _shell_probe_worker(llm),
         name="probe",
-        description="Probe worker.",
-        parent_bag=parent_bag,
+        description="Probe worker: tries its shell tool and reports the outcome.",
     )
-    # render() is the observation a manager would read from this delegation.
-    result = await probe.acall(WorkerSubtaskInput(subtask="probe"))
-    print("shell probe:", result.render())
+    probe_manager = build_worker_manager(
+        llm, [probe], capability_bag=parent_bag, max_steps=6
+    )
+    answer = await probe_manager.arun(
+        "Use the probe worker with the subtask 'probe'. Reply with what it returned."
+    )
+    print("manager answer:", answer)
 
     print("\n--- Widen attempt must fail at spawn ---")
     widen = CapabilityBag.from_grants(
@@ -213,13 +220,17 @@ async def main() -> None:
     bad = WorkerAgentTool(
         create_worker(llm),
         name="bad_worker",
-        description="Tries to widen.",
-        parent_bag=parent_bag,
+        description="Worker with a calculator. Use for arithmetic subtasks only.",
         worker_bag=widen,
     )
+    widening_manager = build_worker_manager(
+        llm, [bad], capability_bag=parent_bag, max_steps=6
+    )
     try:
-        widened = await bad.acall(WorkerSubtaskInput(subtask="nope"))
-        print("widen ran:", widened.render())
+        answer = await widening_manager.arun(
+            "Use the bad_worker worker to compute 2+2. Reply with only the number."
+        )
+        print("no delegation, manager answer:", answer)
     except CapabilityAttenuationError as exc:
         print(f"widen blocked: {type(exc).__name__}: {exc}")
 

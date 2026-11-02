@@ -59,6 +59,7 @@ from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.code_drivers import REPORT_CAP_CHARS, TRUNCATED
 from tests.dispatching import dispatch_one
 from tests.modules.conftest import linux_only, supported_host_only
+from tests.tool_context import call_context
 
 WALL = 60
 
@@ -145,7 +146,7 @@ def _call(
     async def run() -> PythonRunResult:
         tool = RunPythonTool(case, wall_seconds=wall_seconds)
         with security_manager_scope(manager):
-            result = await tool.acall(RunPythonInput(file=file))
+            result = await tool.acall(RunPythonInput(file=file), call_context(tool))
         assert isinstance(result, PythonRunResult)
         return result
 

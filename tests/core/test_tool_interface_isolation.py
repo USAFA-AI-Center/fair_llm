@@ -5,7 +5,7 @@ import pytest
 
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel
-from fairlib.core.types import SideEffect, StringInput, TextResult
+from fairlib.core.types import SideEffect, StringInput, TextResult, ToolCallContext
 
 
 class _PlainTool(AbstractTool):
@@ -15,7 +15,9 @@ class _PlainTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> TextResult:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result=tool_input.input)
 
 

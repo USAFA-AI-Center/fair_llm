@@ -39,7 +39,7 @@ from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import action_json_schema
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat, SideEffect, TextResult
+from fairlib.core.types import ReplyFormat, SideEffect, TextResult, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning import react_planner
@@ -70,7 +70,9 @@ class _Calc(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _CalcInput) -> TextResult:
+    async def acall(
+        self, tool_input: _CalcInput, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result=tool_input.expression)
 
 
@@ -85,7 +87,7 @@ class _Clock(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _NoInput) -> TextResult:
+    async def acall(self, tool_input: _NoInput, context: ToolCallContext) -> TextResult:
         return TextResult(result="noon")
 
 
@@ -559,7 +561,9 @@ class _Echo(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _CalcInput) -> TextResult:
+    async def acall(
+        self, tool_input: _CalcInput, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result=tool_input.expression)
 
 
@@ -613,7 +617,9 @@ class _OpenBag(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _OpenBagInput) -> TextResult:
+    async def acall(
+        self, tool_input: _OpenBagInput, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result="ok")
 
 

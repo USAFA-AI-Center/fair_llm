@@ -36,7 +36,7 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
-from fairlib.core.types import SideEffect, ToolOutput
+from fairlib.core.types import SideEffect, ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedContentTool,
     checked_relative_path,
@@ -315,7 +315,9 @@ class GradeEssayFromRubricTool(_RubricGradingTool):
     )
     input_schema = GradeEssayInput
 
-    async def acall(self, tool_input: GradeEssayInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: GradeEssayInput, context: ToolCallContext
+    ) -> ToolOutput:
         """
         Generate the structured grade from the case files, sending each
         refusal back to the model.
@@ -379,7 +381,9 @@ class GradeCodeFromRubricTool(_RubricGradingTool):
     )
     input_schema = GradeCodeInput
 
-    async def acall(self, tool_input: GradeCodeInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: GradeCodeInput, context: ToolCallContext
+    ) -> ToolOutput:
         """
         Generate the structured grade from the case files, sending each
         refusal back to the model.

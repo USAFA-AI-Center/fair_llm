@@ -55,6 +55,7 @@ from fairlib import (
     StringInput,
     TextResult,
     ToolBatchScheduledEvent,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolInvocationError,
@@ -107,7 +108,9 @@ class _SlowLookupTool(AbstractTool):
             )
         return self._table[named[0]]
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         _in_flight["now"] += 1
         _in_flight["max"] = max(_in_flight["max"], _in_flight["now"])
         try:
@@ -132,7 +135,9 @@ class _ReportWriterTool(AbstractTool):
     def __init__(self, log: list) -> None:
         self._log = log
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         # A mutating barrier never overlaps a read; record how many were in
         # flight when the write started so the closing pass can show it.
         _in_flight["reads_during_write"] = _in_flight["now"]

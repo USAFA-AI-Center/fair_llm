@@ -19,6 +19,7 @@ from fairlib.core.types import (
     ModelDescription,
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -42,7 +43,7 @@ def _make_tool(tool_name: str) -> AbstractTool:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input) -> ToolOutput:
+        async def acall(self, tool_input, context: ToolCallContext) -> ToolOutput:
             return TextResult(result=tool_name)
 
     return _Tool()

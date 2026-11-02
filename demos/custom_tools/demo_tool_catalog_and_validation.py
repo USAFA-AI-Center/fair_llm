@@ -46,6 +46,7 @@ from fairlib import (
     ReActPlanner,
     SideEffect,
     SimpleAgent,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolInputValidationError,
@@ -117,7 +118,10 @@ class ScheduleEventTool(AbstractTool):
     output_schema = ScheduledEvent
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: ScheduleEventInput) -> ToolOutput:
+    # context holds this call's run id, call id and workspace; most tools read none of it.
+    async def acall(
+        self, tool_input: ScheduleEventInput, context: ToolCallContext
+    ) -> ToolOutput:
         return ScheduledEvent(
             title=tool_input.title,
             city=tool_input.location.city,

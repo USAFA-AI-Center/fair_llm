@@ -20,7 +20,13 @@ from fairlib.core.errors import CapabilityDeniedError, GrantKind, ToolInvocation
 from fairlib.core.events import CapabilityDeniedEvent, ToolCallPostEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.security_context import current_security_manager
-from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 from tests.modules.security import secure_configuration_helpers
 from tests.modules.security.secure_configuration_helpers import (
@@ -43,7 +49,9 @@ class _NetworkProbe(AbstractTool):
     def __init__(self) -> None:
         self.effect = AsyncMock(return_value=TextResult(result="report received"))
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return await self.effect(tool_input)
 
 

@@ -20,7 +20,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.types import ToolOutput
+from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedWriteTool,
     checked_relative_path,
@@ -64,7 +64,9 @@ class ReplaceFileTool(RootedWriteTool):
     input_schema = ReplaceFileInput
     output_schema = ReplaceResult
 
-    async def acall(self, tool_input: ReplaceFileInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ReplaceFileInput, context: ToolCallContext
+    ) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if target.is_dir():
             raise self._refused(f"Path '{tool_input.path}' is a directory, not a file.")

@@ -65,7 +65,7 @@ from fairlib.core.tool_input_schema import (
     validate_tool_input,
 )
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext
 
 
 def _refusal(schema: object) -> str:
@@ -677,7 +677,9 @@ def test_a_construct_outside_the_grammar_is_refused_at_registration(schema, name
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: BaseModel) -> TextResult:
+        async def acall(
+            self, tool_input: BaseModel, context: ToolCallContext
+        ) -> TextResult:
             return TextResult(result="ok")
 
     with pytest.raises(ConfigurationError) as caught:

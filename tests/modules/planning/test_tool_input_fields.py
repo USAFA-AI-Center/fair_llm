@@ -20,6 +20,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileInput
@@ -43,7 +44,9 @@ def _tool(tool_name: str, schema: type[BaseModel]) -> AbstractTool:
         def __init__(self) -> None:
             self.received: list[BaseModel] = []
 
-        async def acall(self, tool_input: BaseModel) -> ToolOutput:
+        async def acall(
+            self, tool_input: BaseModel, context: ToolCallContext
+        ) -> ToolOutput:
             self.received.append(tool_input)
             return TextResult(result="ok")
 

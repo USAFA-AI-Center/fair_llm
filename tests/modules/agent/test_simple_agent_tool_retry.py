@@ -18,6 +18,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolCallResult,
     ToolOutput,
 )
@@ -33,7 +34,9 @@ def _make_flaky_tool(tool_name: str, attempts: dict[str, int]) -> AbstractTool:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: StringInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
             attempts[tool_name] = attempts.get(tool_name, 0) + 1
             if attempts[tool_name] == 1:
                 raise ToolInvocationError(
@@ -54,7 +57,9 @@ def _make_ok_tool(tool_name: str) -> AbstractTool:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: StringInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result=f"ok-{tool_name}")
 
     return _OkTool()

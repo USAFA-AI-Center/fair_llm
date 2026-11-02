@@ -45,6 +45,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolOutput,
@@ -86,7 +87,9 @@ class TutorRedirectTool(AbstractTool):
     def __init__(self, pool: ResponsePool) -> None:
         self.pool = pool
 
-    async def acall(self, tool_input: HintInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: HintInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=self.pool.render(hint=tool_input.hint))
 
 

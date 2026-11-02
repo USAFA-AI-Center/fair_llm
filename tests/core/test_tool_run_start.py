@@ -10,7 +10,13 @@ from pydantic import BaseModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult, ToolOutput, ToolRunContext
+from fairlib.core.types import (
+    SideEffect,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+    ToolRunContext,
+)
 
 
 class _Input(BaseModel):
@@ -27,7 +33,7 @@ class _PlainTool(AbstractTool):
     def __init__(self) -> None:
         self.calls = 0
 
-    async def acall(self, tool_input: _Input) -> ToolOutput:
+    async def acall(self, tool_input: _Input, context: ToolCallContext) -> ToolOutput:
         self.calls += 1
         return TextResult(result=tool_input.text)
 

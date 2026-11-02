@@ -72,6 +72,7 @@ from fairlib.modules.security.code_drivers import (
 )
 from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.conftest import linux_only, supported_host_only
+from tests.tool_context import call_context
 
 TESTS_ADD = "from solution import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
 GOOD_ADD = "def add(a, b):\n    return a + b\n"
@@ -202,7 +203,7 @@ def _acall(
 ) -> CodeTestReport:
     async def run() -> CodeTestReport:
         with security_manager_scope(manager):
-            result = await tool.acall(submission)
+            result = await tool.acall(submission, call_context(tool))
         assert isinstance(result, CodeTestReport)
         return result
 

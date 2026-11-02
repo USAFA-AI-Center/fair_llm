@@ -72,6 +72,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolOutput,
@@ -97,7 +98,9 @@ class OrderStatusTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: OrderStatusInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: OrderStatusInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(
             result=f"Order {tool_input.order_id}: processing, no ship date yet."
         )

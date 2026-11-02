@@ -11,7 +11,7 @@ from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
@@ -26,7 +26,9 @@ class _ExternalTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
 
-    async def acall(self, tool_input: _EmptyInput) -> TextResult:
+    async def acall(
+        self, tool_input: _EmptyInput, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result="ok")
 
 
@@ -37,7 +39,9 @@ class _ReadTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL_READ
 
-    async def acall(self, tool_input: _EmptyInput) -> TextResult:
+    async def acall(
+        self, tool_input: _EmptyInput, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result="ok")
 
 
@@ -100,7 +104,9 @@ class _ExternalTextTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
 
-    async def acall(self, tool_input: _TextInput) -> TextResult:
+    async def acall(
+        self, tool_input: _TextInput, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result=tool_input.text)
 
 

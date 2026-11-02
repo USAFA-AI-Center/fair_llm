@@ -24,6 +24,7 @@ from fairlib.core.types import (
     ReplyFormat,
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -136,7 +137,7 @@ def test_cache_invalidates_on_tool_registry_assignment():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input) -> ToolOutput:
+        async def acall(self, tool_input, context: ToolCallContext) -> ToolOutput:
             return TextResult(result="replaced")
 
     replacement = ToolRegistry()
@@ -218,7 +219,7 @@ def test_cache_invalidates_on_same_name_replacement_after_gc():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input) -> ToolOutput:
+        async def acall(self, tool_input, context: ToolCallContext) -> ToolOutput:
             return TextResult(result="replaced")
 
     # Mirror MCPToolSource re-discovery ordering: remove first, then build

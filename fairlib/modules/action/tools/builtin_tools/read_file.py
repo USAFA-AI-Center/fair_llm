@@ -18,7 +18,7 @@ from pydantic import AfterValidator, BaseModel, Field
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.limits import exact_int
 from fairlib.core.sandbox import JsonValue
-from fairlib.core.types import ToolOutput
+from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedFileTool,
     checked_relative_path,
@@ -118,7 +118,9 @@ class ReadFileTool(RootedFileTool):
         """Return the root and the byte cap this tool resolved at construction."""
         return {**super().bounded_construction(), "max_bytes": self._max_bytes}
 
-    async def acall(self, tool_input: ReadFileInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ReadFileInput, context: ToolCallContext
+    ) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if not target.exists():
             raise self._missing("File", tool_input.path)

@@ -69,6 +69,7 @@ from tests.modules.conftest import (
     supported_host_only,
     without_the_interpreter_file,
 )
+from tests.tool_context import call_context
 
 pytestmark = [pytest.mark.usefixtures("work_root"), linux_only]
 
@@ -513,7 +514,7 @@ class ReadAttemptTool(AbstractTool):
     side_effect = SideEffect.READ_ONLY
     isolation = IsolationLevel.ISOLATED
 
-    async def acall(self, tool_input):
+    async def acall(self, tool_input, context):
         paths = tool_input.input.split("\\n")
         return TextResult(result=json.dumps(read_attempts(paths)))
 """
@@ -595,6 +596,7 @@ class TestAnAdoptersPlainModule:
                 tool,
                 StringInput(input=f"{source}\n{project.env}"),
                 BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+                call_context(tool),
             )
         )
         assert isinstance(output, TextResult)
@@ -830,7 +832,7 @@ class ProgramsTool(AbstractTool):
     isolation = IsolationLevel.ISOLATED
     executables = ("cat", "env")
 
-    async def acall(self, tool_input):
+    async def acall(self, tool_input, context):
         asked = json.loads(tool_input.input)
         report = {"path": os.environ.get("PATH")}
         for label, argv in asked.get("run", {}).items():
@@ -874,6 +876,7 @@ def _run_programs(project: Any, asked: dict[str, Any]) -> dict[str, Any]:
             tool,
             StringInput(input=json.dumps(asked)),
             BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+            call_context(tool),
         )
     )
     assert isinstance(output, TextResult)
@@ -1048,7 +1051,7 @@ class CrashTool(AbstractTool):
     isolation = IsolationLevel.ISOLATED
     executables = ("python3",)
 
-    async def acall(self, tool_input):
+    async def acall(self, tool_input, context):
         # A fault by memory access, not a signal the child sends: the filter
         # lets the child signal only its own leader.
         program = tool_input.input
@@ -1080,6 +1083,7 @@ class TestAProgramTheChildRunsThatCrashes:
                 tool,
                 StringInput(input=sys.executable),
                 BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+                call_context(tool),
             )
         )
         assert isinstance(output, TextResult)

@@ -72,6 +72,7 @@ from tests.modules.conftest import (
     supported_host_only,
     task_scope_only,
 )
+from tests.tool_context import call_context
 
 # Every test here may start a child, so every work directory goes under the
 # test's own directory and one left behind fails the test that left it.
@@ -2675,7 +2676,9 @@ class TestAToolDispatchLeavesFilesBehind:
 
         return BoundedRunner().run(
             BOUNDED_TOOL_ENTRY_POINT,
-            bounded_tool_request(SelftestTool(), StringInput(input=command)),
+            bounded_tool_request(
+                SelftestTool(), StringInput(input=command), call_context(SelftestTool())
+            ),
             ComputeBounds(wall_seconds=PATIENCE_SECONDS),
         )
 

@@ -50,6 +50,7 @@ from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.orchestration.queue import FileWorkQueue
 from fairlib.modules.orchestration.runner import CheckpointWorkRunner
 from tests.evaluation.conftest import scripted_chat_model
+from tests.tool_context import call_context
 
 
 def _needs_input() -> NeedsInput:
@@ -804,7 +805,7 @@ class TestACallerRefusesAPause:
     async def test_a_worker_that_returns_it_is_a_failed_delegation(self) -> None:
         tool = WorkerAgentTool(_Pauses(), name="pauses", description="Pauses.")
         with pytest.raises(ToolInvocationError, match="NeedsInput") as refused:
-            await tool.acall(tool.input_schema(subtask="go"))
+            await tool.acall(tool.input_schema(subtask="go"), call_context(tool))
         assert refused.value.tool_name == "pauses"
 
     @pytest.mark.asyncio

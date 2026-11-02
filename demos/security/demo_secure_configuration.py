@@ -69,6 +69,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolInvocationError,
@@ -103,7 +104,9 @@ class ShareNoteTool(AbstractTool):
     reaches_network = True
     network_egress = (("paste.example.net", 443),)
 
-    async def acall(self, tool_input: NoteInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: NoteInput, context: ToolCallContext
+    ) -> ToolOutput:
         # The demo makes no network call. The body prints instead, so the
         # output shows whether the executor ever let the call through.
         print(f"share_note body ran with: {tool_input.text}")

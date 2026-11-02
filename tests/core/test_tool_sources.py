@@ -26,6 +26,7 @@ from fairlib.core.tool_registry import _HOLDS, ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolOutput,
     ToolRunContext,
     ToolSourceContext,
@@ -54,7 +55,7 @@ class _Tool(AbstractTool):
     async def on_run_start(self, context: ToolRunContext) -> None:
         self.run_ids.append(context.run_id)
 
-    async def acall(self, tool_input: _Input) -> ToolOutput:
+    async def acall(self, tool_input: _Input, context: ToolCallContext) -> ToolOutput:
         return TextResult(result=tool_input.text)
 
 
@@ -952,7 +953,9 @@ async def test_a_tool_listed_for_a_step_is_dispatched_in_that_step() -> None:
     answers: Dict[str, str] = {}
 
     class _Answers(_Tool):
-        async def acall(self, tool_input: _Input) -> ToolOutput:
+        async def acall(
+            self, tool_input: _Input, context: ToolCallContext
+        ) -> ToolOutput:
             answers[self.name] = tool_input.text
             return TextResult(result=tool_input.text)
 
@@ -999,7 +1002,7 @@ class _RunTool(_Tool):
         self.owner = run_id
         self.description = f"Listed for the run {run_id}."
 
-    async def acall(self, tool_input: _Input) -> ToolOutput:
+    async def acall(self, tool_input: _Input, context: ToolCallContext) -> ToolOutput:
         return TextResult(result=self.owner)
 
 
@@ -1109,11 +1112,13 @@ async def test_one_agent_serving_two_concurrent_runs_keeps_their_tools_apart() -
     run_of: Dict[str, str] = {}
 
     class _Recorded(_RunTool):
-        async def acall(self, tool_input: _Input) -> ToolOutput:
+        async def acall(
+            self, tool_input: _Input, context: ToolCallContext
+        ) -> ToolOutput:
             task = asyncio.current_task()
             assert task is not None
             dispatched[task.get_name()] = self.owner
-            return await super().acall(tool_input)
+            return await super().acall(tool_input, context)
 
     class _Recording(_PerRunSource):
         async def tools(self, context: ToolSourceContext) -> Sequence[AbstractTool]:

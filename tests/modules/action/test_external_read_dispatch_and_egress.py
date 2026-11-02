@@ -32,7 +32,7 @@ from fairlib.core.security_context import current_security_manager
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult, ToolOutput
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
 from fairlib.modules.action.tools.grading_tool import (
     GradeCodeFromRubricTool,
     GradeEssayFromRubricTool,
@@ -54,7 +54,9 @@ class _ExternalReadTool(AbstractTool):
     reaches_network = True
     network_egress = (("plc.local", 502),)
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.host)
 
 
@@ -95,7 +97,9 @@ def test_external_read_calls_group_in_parallel() -> None:
 class _SlowReadA(_ExternalReadTool):
     name = "slow_a"
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.2)
         return TextResult(result="a")
 
@@ -103,7 +107,9 @@ class _SlowReadA(_ExternalReadTool):
 class _SlowReadB(_ExternalReadTool):
     name = "slow_b"
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.2)
         return TextResult(result="b")
 
@@ -166,7 +172,9 @@ def test_egress_skipped_when_manager_does_not_require_declarations() -> None:
         side_effect = SideEffect.EXTERNAL
         reaches_network = True
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry.register_tool(_PlainExternal())
@@ -185,7 +193,9 @@ def test_undeclared_external_denied_when_allowlist_configured() -> None:
         side_effect = SideEffect.EXTERNAL
         reaches_network = True
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry.register_tool(_PlainExternal())
@@ -204,7 +214,9 @@ class _MutatingNetworkTool(AbstractTool):
     reaches_network = True
     network_egress = (("plc.local", 502),)
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="written")
 
 
@@ -251,7 +263,9 @@ class _MutatingNoDecl(AbstractTool):
     side_effect = SideEffect.MUTATING
     reaches_network = False
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="ok")
 
 
@@ -263,7 +277,9 @@ class _NetworkMutatingNoDecl(AbstractTool):
     side_effect = SideEffect.MUTATING
     reaches_network = True
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="ok")
 
 
@@ -293,7 +309,9 @@ class _MalformedEgressTool(AbstractTool):
     side_effect = SideEffect.EXTERNAL
     network_egress = ("plc.local", 502)  # type: ignore[assignment]
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="ok")
 
 
@@ -316,7 +334,9 @@ def test_malformed_declared_egress_host_is_egress_denied_with_event() -> None:
         side_effect = SideEffect.EXTERNAL
         network_egress = (("plc.local", 502),)
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry = ToolRegistry()
@@ -350,7 +370,9 @@ def test_malformed_network_egress_raises_typed_error_on_dispatch() -> None:
         side_effect = SideEffect.EXTERNAL
         network_egress = (("plc.local", 502),)
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry = ToolRegistry()
@@ -373,7 +395,9 @@ def test_malformed_network_egress_batch_path() -> None:
         side_effect = SideEffect.EXTERNAL
         network_egress = (("plc.local", 502),)
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry = ToolRegistry()
@@ -399,7 +423,9 @@ class _HttpsReadTool(AbstractTool):
     reaches_network = True
     network_egress = (("api.example.com", 443),)
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.host)
 
 
@@ -436,7 +462,9 @@ def test_empty_network_egress_rejected_at_registration() -> None:
         reaches_network = True
         network_egress = ()
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     with pytest.raises(ConfigurationError, match="must not be empty"):
@@ -455,7 +483,9 @@ def test_verified_no_agent_side_egress_allowed_under_allowlist() -> None:
         reaches_network = False
         network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry.register_tool(_NoTcpExternal())
@@ -476,7 +506,9 @@ def test_the_verified_no_egress_log_names_no_transport(caplog) -> None:
         side_effect = SideEffect.READ_ONLY
         network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry.register_tool(_NoTcpTool())
@@ -497,7 +529,9 @@ def test_string_side_effect_rejected_at_registration() -> None:
         output_schema = TextResult
         side_effect = "external"  # type: ignore[assignment]
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     with pytest.raises(ConfigurationError, match="side_effect must be a SideEffect"):
@@ -546,7 +580,9 @@ def test_duck_typed_restrictive_manager_warns_and_allows_undeclared(
         side_effect = SideEffect.EXTERNAL
         reaches_network = True
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry.register_tool(_PlainExternal())
@@ -685,7 +721,9 @@ class _RuntimeHostCheckingTool(AbstractTool):
     reaches_network = True
     network_egress = (("allowed.host", 443),)
 
-    async def acall(self, tool_input: _UrlInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _UrlInput, context: ToolCallContext
+    ) -> ToolOutput:
         host = urlparse(tool_input.url).hostname or ""
         manager = current_security_manager()
         assert manager is not None

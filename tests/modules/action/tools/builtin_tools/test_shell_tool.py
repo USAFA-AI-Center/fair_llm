@@ -64,6 +64,7 @@ from tests.modules.conftest import (
     linux_only,
     supported_host_only,
 )
+from tests.tool_context import call_context
 
 
 class RejectAllSecurity(AbstractSecurityManager):
@@ -250,7 +251,9 @@ def test_the_construction_rebuilds_the_tool_in_the_child(root):
 
 def test_the_dispatch_request_carries_the_programs(root):
     tool = ShellTool(root)
-    request = bounded_tool_request(tool, ShellInput(command="echo hi"))
+    request = bounded_tool_request(
+        tool, ShellInput(command="echo hi"), call_context(tool)
+    )
     assert request["construction"] == {
         "root": str(root),
         "executables": list(DEFAULT_SHELL_EXECUTABLES),
@@ -323,7 +326,10 @@ def test_a_direct_call_outside_an_isolated_child_refuses(root):
     marker = root / "should_not_exist.txt"
     with pytest.raises(SandboxUnavailableError) as caught:
         asyncio.run(
-            ShellTool(root).acall(ShellInput(command=f"echo x > {marker.name}"))
+            ShellTool(root).acall(
+                ShellInput(command=f"echo x > {marker.name}"),
+                call_context(ShellTool(root)),
+            )
         )
     assert caught.value.required is IsolationLevel.ISOLATED
     assert not marker.exists()
@@ -352,7 +358,9 @@ def test_a_bounded_binding_refuses_naming_the_level(root):
 
     async def scenario() -> None:
         _bind_isolation(IsolationLevel.BOUNDED)
-        await ShellTool(root).acall(ShellInput(command="echo hi"))
+        await ShellTool(root).acall(
+            ShellInput(command="echo hi"), call_context(ShellTool(root))
+        )
 
     with pytest.raises(SandboxUnavailableError, match="bounded"):
         contextvars.copy_context().run(asyncio.run, scenario())
@@ -374,7 +382,9 @@ def test_a_child_without_sh_on_its_path_refuses_naming_it(root, monkeypatch):
 
     async def scenario() -> None:
         _bind_isolation(IsolationLevel.ISOLATED)
-        await ShellTool(root).acall(ShellInput(command=f"echo x > {marker.name}"))
+        await ShellTool(root).acall(
+            ShellInput(command=f"echo x > {marker.name}"), call_context(ShellTool(root))
+        )
 
     with pytest.raises(ToolInvocationError, match="sh could not be found") as caught:
         contextvars.copy_context().run(asyncio.run, scenario())
@@ -994,7 +1004,13 @@ class _DispatchRecorder(BasicSecurityManager):
         self.dispatched: list[str] = []
 
     async def arun_tool_bounded(
-        self, tool: Any, tool_input: Any, dispatch: Any, *, tool_name: Any = None
+        self,
+        tool: Any,
+        tool_input: Any,
+        dispatch: Any,
+        context: Any,
+        *,
+        tool_name: Any = None,
     ) -> Any:
         self.dispatched.append(tool.name)
         raise SandboxWorkerError("the recorder starts no child")

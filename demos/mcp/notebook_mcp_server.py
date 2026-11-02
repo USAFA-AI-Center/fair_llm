@@ -23,6 +23,7 @@ from fairlib import (
     MCPServer,
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
@@ -43,7 +44,7 @@ class SaveNoteTool(AbstractTool):
     def __init__(self) -> None:
         self.saved: list[str] = []
 
-    async def acall(self, tool_input: Note) -> ToolOutput:
+    async def acall(self, tool_input: Note, context: ToolCallContext) -> ToolOutput:
         self.saved.append(tool_input.text)
         return TextResult(result=f"Saved note {len(self.saved)}: {tool_input.text}")
 

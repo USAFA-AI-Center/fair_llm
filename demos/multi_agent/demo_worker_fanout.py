@@ -62,6 +62,7 @@ from fairlib import (
     StringInput,
     TextResult,
     ToolBatchScheduledEvent,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolExecutor,
@@ -100,7 +101,9 @@ class _CountryFactsTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         key = tool_input.input.strip().lower()
         return TextResult(
             result=_FACTS.get(key, "No facts on record for that country.")

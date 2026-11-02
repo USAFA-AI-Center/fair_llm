@@ -46,6 +46,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolOutput,
@@ -77,7 +78,7 @@ class SaveNoteTool(AbstractTool):
     def __init__(self) -> None:
         self.saved: list[str] = []
 
-    async def acall(self, tool_input: Note) -> ToolOutput:
+    async def acall(self, tool_input: Note, context: ToolCallContext) -> ToolOutput:
         print("  save_note body ran")
         self.saved.append(tool_input.text)
         return TextResult(result=f"Saved note {len(self.saved)}.")

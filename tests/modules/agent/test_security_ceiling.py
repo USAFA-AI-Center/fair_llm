@@ -39,6 +39,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolCallResult,
     ToolOutput,
 )
@@ -101,7 +102,9 @@ class _Recorded(AbstractTool):
         self.reply = reply
         self.runs: List[str] = []
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.runs.append(tool_input.input)
         return TextResult(result=self.reply)
 
@@ -109,9 +112,11 @@ class _Recorded(AbstractTool):
 class _Slow(_Recorded):
     """Sleeps, then records its side effect."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.3)
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 class _Mutating(_Recorded):
@@ -126,7 +131,9 @@ class _External(_Recorded):
 class _Flaky(_Recorded):
     """Fails retryably on every call."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.runs.append(tool_input.input)
         raise ToolInvocationError("try again", tool_name=self.name, retryable=True)
 
@@ -134,7 +141,9 @@ class _Flaky(_Recorded):
 class _RefusedOnRetry(_Recorded):
     """Fails retryably once, then is refused on its retry."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.runs.append(tool_input.input)
         if len(self.runs) == 1:
             raise ToolInvocationError("try again", tool_name=self.name, retryable=True)
@@ -352,7 +361,9 @@ def _nested_refusal_executor() -> ToolExecutor:
     wide = CapabilityBag.from_grants(tools=["spawn", "other"], models=[MODEL])
 
     class _Spawn(_Recorded):
-        async def acall(self, tool_input: StringInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
             inner_llm = gated_script_model(
                 _react("final_answer", {"text": "inner"}), model_name=MODEL
             )
@@ -581,7 +592,9 @@ def test_a_nested_agent_without_a_manager_leaves_the_outer_external_count() -> N
     ext = _External("ext")
 
     class _Nested(_Recorded):
-        async def acall(self, tool_input: StringInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
             inner_llm = gated_script_model(
                 _react("final_answer", {"text": "inner"}), model_name=MODEL
             )
@@ -942,7 +955,9 @@ def test_a_tools_own_configuration_error_reaches_the_model_as_an_observation() -
     """Only a refused bag answer or an attenuation refusal ends the run; a tool's ConfigurationError does not."""
 
     class _Misconfigured(_Recorded):
-        async def acall(self, tool_input: StringInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
             self.runs.append(tool_input.input)
             raise ConfigurationError("the tool's own setting is missing")
 

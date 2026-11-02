@@ -37,6 +37,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
 from fairlib.modules.agent.factory import AgentFactory
@@ -47,6 +48,7 @@ from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.fake_adapter import FakeAdapter, fake_capabilities
+from tests.tool_context import call_context
 
 MODEL_ID = "fake-team-model"
 
@@ -295,7 +297,9 @@ class _BoundedProbeTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         manager = current_security_manager()
         assert manager is not None
         try:
@@ -320,7 +324,9 @@ class _ExternalProbeTool(AbstractTool):
     side_effect = SideEffect.EXTERNAL
     network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="reached")
 
 
@@ -843,7 +849,9 @@ class _AdopterDelegate(AbstractTool):
         self.worker = worker
         self.child_bag = child_bag
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         from fairlib.core.security_context import security_manager_scope
 
         child = BasicSecurityManager(capability_bag=self.child_bag)
@@ -976,7 +984,7 @@ def test_a_worker_that_raises_leaves_the_binding_it_found_on_a_direct_call() -> 
     async def delegate() -> tuple:
         with security_manager_scope(outer):
             with pytest.raises(RuntimeError, match="worker failed"):
-                await tool.acall(tool.input_schema(subtask="go"))
+                await tool.acall(tool.input_schema(subtask="go"), call_context(tool))
             inside = current_security_manager()
         return inside, current_security_manager()
 

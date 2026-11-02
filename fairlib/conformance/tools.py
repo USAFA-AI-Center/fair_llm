@@ -113,6 +113,7 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
+from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
 from fairlib.core.prompts.schema_render import (
@@ -144,11 +145,16 @@ from fairlib.core.tool_input_schema import (
     validate_tool_input,
 )
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, ToolOutput, ToolRunContext
+from fairlib.core.types import SideEffect, ToolCallContext, ToolOutput, ToolRunContext
 
 _SNIPPET_CHARS = 80
 
 _R = TypeVar("_R")
+
+
+def _direct_call_context(tool: AbstractTool) -> ToolCallContext:
+    """What a call of the tool outside any dispatch holds, built as an adopter's test builds it."""
+    return ToolCallContext(uuid.uuid4().hex, None, ManagedWorkspace(None, tool))
 
 
 @dataclass(frozen=True)
@@ -256,10 +262,11 @@ class ToolConformanceCase:
         CapabilityAttenuationError.
         """
         await self.prepare()
+        context = _direct_call_context(self.tool)
         if self.security_manager is None:
-            return await self.bounded(self.tool.acall(tool_input))
+            return await self.bounded(self.tool.acall(tool_input, context))
         with security_manager_scope(self.security_manager):
-            return await self.bounded(self.tool.acall(tool_input))
+            return await self.bounded(self.tool.acall(tool_input, context))
 
     def _executor_manager(self) -> Optional[AbstractSecurityManager]:
         """The manager an executor the suite builds carries.
@@ -854,7 +861,9 @@ def _check_child_construction(case: ToolConformanceCase) -> ConformanceFinding:
                 "whether the tool runs in a child is unknown",
             )
     try:
-        request = bounded_tool_request(case.tool, _NoInput())
+        request = bounded_tool_request(
+            case.tool, _NoInput(), _direct_call_context(case.tool)
+        )
     except ConfigurationError as exc:
         return failed(check, exception_text(exc))
     except Exception as exc:
@@ -1243,10 +1252,12 @@ async def _check_cooperates_with_loop(case: ToolConformanceCase) -> ConformanceF
         if route.through_executor:
             await case._dispatch(sample, reset=False)
         elif case.security_manager is None:
-            await case.bounded(case.tool.acall(sample))
+            await case.bounded(case.tool.acall(sample, _direct_call_context(case.tool)))
         else:
             with security_manager_scope(case.security_manager):
-                await case.bounded(case.tool.acall(sample))
+                await case.bounded(
+                    case.tool.acall(sample, _direct_call_context(case.tool))
+                )
 
     try:
         await case.prepare()

@@ -16,6 +16,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolCallResult,
     ToolOutput,
 )
@@ -33,7 +34,9 @@ class _DeclaringTool(AbstractTool):
         self.description = f"declares {side_effect!r}"
         self.side_effect = side_effect  # type: ignore[assignment]
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"{self.name}:{tool_input.input}")
 
 

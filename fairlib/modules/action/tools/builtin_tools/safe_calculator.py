@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exception_text
-from fairlib.core.types import SideEffect, ToolOutput
+from fairlib.core.types import SideEffect, ToolCallContext, ToolOutput
 
 
 class CalculatorInput(BaseModel):
@@ -59,7 +59,9 @@ class SafeCalculatorTool(AbstractTool):
             ast.UAdd: op.pos,
         }
 
-    async def acall(self, tool_input: CalculatorInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: CalculatorInput, context: ToolCallContext
+    ) -> ToolOutput:
         """Evaluate the expression and return its value as a CalculatorResult."""
         expression = tool_input.expression
         try:

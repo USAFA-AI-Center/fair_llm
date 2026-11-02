@@ -48,7 +48,7 @@ from fairlib.core.sandbox import (
 )
 from fairlib.core.security_context import _bind_isolation
 from fairlib.core.tool_declarations import validate_tool_declarations
-from fairlib.core.types import SideEffect, ToolOutput
+from fairlib.core.types import SideEffect, ToolCallContext, ToolOutput
 from tests.modules.conftest import linux_only, supported_host_only
 
 BOUNDED = IsolationLevel.BOUNDED
@@ -80,7 +80,7 @@ class _Tool(AbstractTool):
     def __init__(self, paths: Optional[PathGrants] = None) -> None:
         self.path_grants = paths
 
-    async def acall(self, tool_input: Any) -> ToolOutput:
+    async def acall(self, tool_input: Any, context: ToolCallContext) -> ToolOutput:
         return _Output()
 
 

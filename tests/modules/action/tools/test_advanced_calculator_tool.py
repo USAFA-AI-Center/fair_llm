@@ -43,7 +43,9 @@ def _integral(
 
 def _result(request: CalculusInput) -> CalculusResult:
     """Run the tool over the typed contract and return its typed output."""
-    output = asyncio.run(AdvancedCalculusTool().acall(request))
+    output = asyncio.run(
+        AdvancedCalculusTool().acall(request, call_context(AdvancedCalculusTool()))
+    )
     assert type(output) is CalculusResult
     return output
 
@@ -424,7 +426,7 @@ class TestExpressionAllowlist:
     def _refusal(self, request: CalculusInput) -> str:
         """The message of the validation error the tool raises for request."""
         with pytest.raises(ToolInputValidationError) as info:
-            asyncio.run(self.tool.acall(request))
+            asyncio.run(self.tool.acall(request, call_context(self.tool)))
         assert info.value.tool_name == self.tool.name
         return str(info.value)
 
@@ -594,7 +596,7 @@ class TestExpressionAllowlist:
 
         monkeypatch.setattr(module, "diff", broken)
         with pytest.raises(ToolInvocationError) as info:
-            asyncio.run(self.tool.acall(_derivative("x")))
+            asyncio.run(self.tool.acall(_derivative("x"), call_context(self.tool)))
         assert type(info.value) is ToolInvocationError
         assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
         assert str(info.value).endswith("Details: RuntimeError")
@@ -630,6 +632,7 @@ from fairlib.modules.agent.factory import AgentFactory
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.conftest import _wait_group_gone, linux_only
+from tests.tool_context import call_context
 
 # One input of each outcome the tool has: a derivative, an indefinite and a
 # definite integral it answers; an unsupported function and a syntax error
@@ -685,7 +688,9 @@ class TestUnboundedDefaults:
 
             beat = asyncio.create_task(heartbeat())
             try:
-                output = await AdvancedCalculusTool().acall(_SIMPLE)
+                output = await AdvancedCalculusTool().acall(
+                    _SIMPLE, call_context(AdvancedCalculusTool())
+                )
             finally:
                 beat.cancel()
                 with suppress(asyncio.CancelledError):
@@ -719,7 +724,8 @@ class TestUnboundedDefaults:
         async def run():
             tool = AdvancedCalculusTool()
             return await asyncio.gather(
-                tool.acall(_derivative("a")), tool.acall(_derivative("b"))
+                tool.acall(_derivative("a"), call_context(tool)),
+                tool.acall(_derivative("b"), call_context(tool)),
             )
 
         outputs = asyncio.run(run())

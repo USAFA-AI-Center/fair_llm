@@ -30,6 +30,7 @@ from fairlib.core.types import (
     ReplyFormat,
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
 from fairlib.modules.agent.factory import (
@@ -81,7 +82,7 @@ def _fixed_output_tool(tool_name, schema, output):
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input) -> ToolOutput:
+        async def acall(self, tool_input, context: ToolCallContext) -> ToolOutput:
             return TextResult(result=output)
 
     return _Tool()
@@ -1924,7 +1925,7 @@ def test_the_registry_rejects_the_final_answer_name():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input) -> ToolOutput:
+        async def acall(self, tool_input, context: ToolCallContext) -> ToolOutput:
             return TextResult(result="x")
 
     tool = _NamedTool()

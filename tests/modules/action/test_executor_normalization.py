@@ -19,7 +19,13 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import CalculatorInput
@@ -47,7 +53,9 @@ def _recording_tool(tool_name: str, schema: type[BaseModel]) -> Any:
         def __init__(self) -> None:
             self.received: list[BaseModel] = []
 
-        async def acall(self, tool_input: BaseModel) -> ToolOutput:
+        async def acall(
+            self, tool_input: BaseModel, context: ToolCallContext
+        ) -> ToolOutput:
             self.received.append(tool_input)
             return TextResult(result="ran")
 

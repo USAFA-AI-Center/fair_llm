@@ -49,6 +49,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolCallRetryEvent,
     ToolExecutor,
@@ -78,7 +79,9 @@ class OrderStatusTool(AbstractTool):
     def __init__(self) -> None:
         self.calls = 0
 
-    async def acall(self, tool_input: OrderStatusInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: OrderStatusInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.calls += 1
         if self.calls <= BUSY_CALLS:
             raise ToolInvocationError(

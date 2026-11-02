@@ -20,7 +20,13 @@ from fairlib.conformance import (
 from fairlib.conformance.partners import MinimalToolSource
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
-from fairlib.core.types import SideEffect, TextResult, ToolOutput, ToolSourceContext
+from fairlib.core.types import (
+    SideEffect,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+    ToolSourceContext,
+)
 
 _ROWS = (
     "declares_an_id",
@@ -48,7 +54,7 @@ class _Tool(AbstractTool):
     def __init__(self, name: str) -> None:
         self.name = name
 
-    async def acall(self, tool_input: _Input) -> ToolOutput:
+    async def acall(self, tool_input: _Input, context: ToolCallContext) -> ToolOutput:
         return TextResult(result=tool_input.text)
 
 

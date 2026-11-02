@@ -24,6 +24,7 @@ from fairlib.core.types import (
     ReplyFormat,
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
@@ -46,7 +47,9 @@ class _RecordingShell(AbstractTool):
     def __init__(self) -> None:
         self.received: List[BaseModel] = []
 
-    async def acall(self, tool_input: ShellInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ShellInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.received.append(tool_input)
         return TextResult(result="ran")
 

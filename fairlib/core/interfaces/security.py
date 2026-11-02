@@ -51,7 +51,7 @@ from fairlib.core.sandbox import (
 from fairlib.core.security_context import _bag_of
 from fairlib.core.tool_declarations import declares_network_reach
 from fairlib.core.tool_input_schema import input_wire_dump
-from fairlib.core.types import ToolOutput
+from fairlib.core.types import ToolCallContext, ToolOutput
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
@@ -457,6 +457,7 @@ class AbstractSecurityManager(abc.ABC):
         tool: "AbstractTool",
         tool_input: BaseModel,
         dispatch: BoundedDispatch,
+        context: ToolCallContext,
         *,
         tool_name: Optional[str] = None,
     ) -> "ToolOutput":
@@ -467,7 +468,8 @@ class AbstractSecurityManager(abc.ABC):
         run is held to its bounds and must reach its required level, and a
         result that reports a weaker level is refused. The tool
         is rebuilt in the child from its class and bounded_construction(),
-        the validated input crosses as JSON, and what comes back is
+        the validated input and context's run_id and call_id cross as JSON, so
+        the tool's body reads the ids this dispatch holds, and what comes back is
         validated through the tool's own output_schema and returned as the
         ToolOutput the executor renders like any other. It is built on
         arun_bounded, so a manager whose arun_bounded is the default here
@@ -552,7 +554,7 @@ class AbstractSecurityManager(abc.ABC):
         name = _tool_name_of(tool, tool_name)
         bag = _bag_of(self)
         request = bounded_tool_request(
-            tool, tool_input, tool_name=name, capability_bag=bag
+            tool, tool_input, context, tool_name=name, capability_bag=bag
         )
         result = await self.arun_bounded(
             BOUNDED_TOOL_ENTRY_POINT,
@@ -858,6 +860,7 @@ def dispatch_bounds(
 def bounded_tool_request(
     tool: "AbstractTool",
     tool_input: BaseModel,
+    context: ToolCallContext,
     *,
     tool_name: Optional[str] = None,
     capability_bag: Optional["CapabilityBag"] = None,
@@ -893,8 +896,24 @@ def bounded_tool_request(
     sys.get_int_max_str_digits() digits, bytes that are not UTF-8 text) is
     refused with ToolInputValidationError naming its field before any
     child starts.
+
+    The request's run_id and call_id are context's, beside tool_input and never
+    inside it, so an input field of either name stays the tool's. The child
+    builds its own context around them. A run id that is not a str and a call
+    id that is neither a str nor None are refused here.
     """
     tool_name = _tool_name_of(tool, tool_name)
+    run_id, call_id = context.run_id, context.call_id
+    if type(run_id) is not str:
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: a bounded run's run id is a str, not a "
+            f"{type_name(run_id)}."
+        )
+    if call_id is not None and type(call_id) is not str:
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: a bounded run's call id is a str or None, not a "
+            f"{type_name(call_id)}."
+        )
     cls = type(tool)
     try:
         module = getattr(cls, "__module__", None)
@@ -993,6 +1012,8 @@ def bounded_tool_request(
         "tool": f"{module}:{qualname}",
         "construction": arguments,
         "tool_input": _tool_input_wire(tool_input, tool_name),
+        "run_id": run_id,
+        "call_id": call_id,
     }
     if capability_bag is not None:
         request["capability_bag"] = bag_to_wire(capability_bag)

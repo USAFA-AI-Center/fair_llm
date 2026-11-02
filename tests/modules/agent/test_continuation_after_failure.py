@@ -22,6 +22,7 @@ from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -45,7 +46,9 @@ def _tool(tool_name: str, *, fails: bool) -> AbstractTool:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: StringInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
             if fails:
                 raise ToolInvocationError("the check failed", tool_name=tool_name)
             return TextResult(result="looked fine")

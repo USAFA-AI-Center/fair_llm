@@ -25,6 +25,7 @@ from fairlib.modules.action.tools.builtin_tools.edit_file import (
     EditFileInput,
     EditFileTool,
 )
+from tests.tool_context import call_context
 
 _REPLAY = json.loads(
     (Path(__file__).parent / "fixtures" / "edit_replay.json").read_text(
@@ -52,7 +53,9 @@ def test_the_replay_holds_every_recorded_refused_call():
 async def test_a_recorded_refused_call_applies_at_its_shifted_place(tmp_path, call):
     before = _REPLAY["before"][call["run"]]
     (tmp_path / "solution.py").write_text(before, encoding="utf-8")
-    out = await EditFileTool(tmp_path).acall(EditFileInput(**call["input"]))
+    out = await EditFileTool(tmp_path).acall(
+        EditFileInput(**call["input"]), call_context(EditFileTool(tmp_path))
+    )
     assert (tmp_path / "solution.py").read_text(encoding="utf-8") == (
         _REPLAY["after"][call["run"]]
     )
@@ -69,7 +72,9 @@ async def _recorded_refusal(tmp_path: Path, name: str) -> str:
     call = _RULES[name]
     (tmp_path / "solution.py").write_text(call["before"], encoding="utf-8")
     with pytest.raises(ToolInvocationError) as caught:
-        await EditFileTool(tmp_path).acall(EditFileInput(**call["input"]))
+        await EditFileTool(tmp_path).acall(
+            EditFileInput(**call["input"]), call_context(EditFileTool(tmp_path))
+        )
     assert (tmp_path / "solution.py").read_text(encoding="utf-8") == call["before"]
     return str(caught.value)
 
@@ -78,7 +83,9 @@ async def _recorded_edit(tmp_path: Path, name: str) -> str:
     """The rendered result of the recorded call name, which leaves its recorded file."""
     call = _RULES[name]
     (tmp_path / "solution.py").write_text(call["before"], encoding="utf-8")
-    out = await EditFileTool(tmp_path).acall(EditFileInput(**call["input"]))
+    out = await EditFileTool(tmp_path).acall(
+        EditFileInput(**call["input"]), call_context(EditFileTool(tmp_path))
+    )
     assert (tmp_path / "solution.py").read_text(encoding="utf-8") == call["after"]
     return out.render()
 

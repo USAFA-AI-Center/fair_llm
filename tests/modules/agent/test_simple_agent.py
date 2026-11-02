@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+from fairlib.core.types import ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 
@@ -329,7 +330,7 @@ def test_a_tool_calling_the_agents_bound_model_publishes_one_denial():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input):
+        async def acall(self, tool_input, context: ToolCallContext):
             with security_manager_scope(
                 BasicSecurityManager(capability_bag=CapabilityBag())
             ):
@@ -540,7 +541,7 @@ def test_a_tool_that_needs_a_security_manager_is_refused_under_the_default_execu
         side_effect = SideEffect.READ_ONLY
         isolation = IsolationLevel.ISOLATED
 
-        async def acall(self, tool_input):
+        async def acall(self, tool_input, context: ToolCallContext):
             ran.append(tool_input)
             return TextResult(result="ran")
 

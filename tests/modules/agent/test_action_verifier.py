@@ -32,6 +32,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolCallResult,
     ToolOutput,
     VerificationContext,
@@ -723,7 +724,9 @@ class _ReportTool(AbstractTool):
     def __init__(self) -> None:
         self.returned: List[_ReportResult] = []
 
-    async def acall(self, tool_input: _ReportInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _ReportInput, context: ToolCallContext
+    ) -> ToolOutput:
         output = _ReportResult(lines=[f"line {i}" for i in range(tool_input.lines)])
         self.returned.append(output)
         return output

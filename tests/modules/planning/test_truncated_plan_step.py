@@ -27,6 +27,7 @@ from fairlib.core.types import (
     ReplyFormat,
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
@@ -59,7 +60,9 @@ class _RecordingWriteFile(AbstractTool):
     def __init__(self) -> None:
         self.received: List[BaseModel] = []
 
-    async def acall(self, tool_input: WriteFileInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: WriteFileInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.received.append(tool_input)
         return TextResult(result="written")
 

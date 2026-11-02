@@ -61,7 +61,13 @@ from fairlib.core.security_context import (
     current_isolation,
     current_security_manager,
 )
-from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 from fairlib.modules.security.confinement import prctl, syscall, table_for_machine
 
 _PIPE_ATOMIC_BYTES = 4096
@@ -938,6 +944,15 @@ def _bound_bag_view() -> dict[str, JsonValue]:
     return view
 
 
+def _context_view(context: ToolCallContext) -> dict[str, JsonValue]:
+    """What a call's context holds, for the context command and the input report."""
+    return {
+        "run_id": context.run_id,
+        "call_id": context.call_id,
+        "workspace": type(context.workspace).__name__,
+    }
+
+
 class SelftestTool(AbstractTool):
     """A tool that runs bounded and does what its input names, for proving the seam.
 
@@ -952,13 +967,15 @@ class SelftestTool(AbstractTool):
     whether a security manager is bound inside the child; isolation reports
     the level current_isolation reads where the tool runs; bag reports, as
     JSON, the bound manager's type and bag, its external-call ceiling and
-    the child's home directory. The grant probes take an absolute path:
-    check_path asks the bound manager for it, so a bag that does not grant
-    it raises the manager's CapabilityDeniedError; deny raises that error
-    for the path without asking anyone, the forged denial a hostile child
-    could send; read_raw and write_raw open the path directly, past every
-    manager, and return "ok" or the errno name the kernel answered. The
-    prefix given at construction is echoed ahead of the text, so a child
+    the child's home directory; context reports, as JSON, the run id, the call
+    id and the type of the workspace this call holds; exec and
+    workspace_isolation call those members of the workspace. The grant probes
+    take an absolute path: check_path asks the bound manager for it, so a bag
+    that does not grant it raises the manager's CapabilityDeniedError; deny
+    raises that error for the path without asking anyone, the forged denial a
+    hostile child could send; read_raw and write_raw open the path directly,
+    past every manager, and return "ok" or the errno name the kernel answered.
+    The prefix given at construction is echoed ahead of the text, so a child
     built from bounded_construction() shows the arguments reached it.
     """
 
@@ -979,7 +996,9 @@ class SelftestTool(AbstractTool):
     def bounded_construction(self) -> dict[str, JsonValue]:
         return {"prefix": self.prefix}
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         command, _, argument = tool_input.input.partition(":")
         if command == "echo":
             return TextResult(result=self.prefix + argument)
@@ -1021,6 +1040,13 @@ class SelftestTool(AbstractTool):
             return TextResult(result=f"isolation: {shown}")
         if command == "bag":
             return TextResult(result=json.dumps(_bound_bag_view()))
+        if command == "context":
+            return TextResult(result=json.dumps(_context_view(context)))
+        if command == "exec":
+            run_command = context.workspace.exec
+            return TextResult(result=repr(await run_command(["true"])))
+        if command == "workspace_isolation":
+            return TextResult(result=repr(context.workspace.isolation))
         if command == "check_path":
             manager = current_security_manager()
             if manager is not None:
@@ -1051,6 +1077,16 @@ class SelftestTool(AbstractTool):
                 f"got {argument!r}",
                 tool_name=self.name,
             ) from exc
+
+
+class _ExecSelftestTool(SelftestTool):
+    """The selftest tool with a level for each command it runs.
+
+    Its exec reaches the driver's refusal of a bounded child.
+    """
+
+    name = "exec_selftest_tool"
+    exec_isolation = IsolationLevel.BOUNDED
 
 
 # The input shapes _InputSelftestTool is built with: each a field kind whose
@@ -1150,6 +1186,17 @@ class _Anything(BaseModel):
     f: Any = None
 
 
+class _FrameNames(BaseModel):
+    """An input whose fields are named as the request's own arguments are."""
+
+    run_id: str
+    call_id: str
+    tool: str
+    construction: str
+    tool_input: str
+    capability_bag: str
+
+
 _INPUT_SHAPES: dict[str, type[BaseModel]] = {
     "alias_required": _AliasRequired,
     "alias_defaulted": _AliasDefaulted,
@@ -1168,6 +1215,7 @@ _INPUT_SHAPES: dict[str, type[BaseModel]] = {
     "number": _Number,
     "integer": _Integer,
     "anything": _Anything,
+    "frame_names": _FrameNames,
 }
 
 
@@ -1219,7 +1267,9 @@ class _InputSelftestTool(AbstractTool):
     input_schema and crosses to the child in bounded_construction(). acall
     returns each field's value as JSON that names its kind (a secret as
     its value, an enum member by name, a nested list by its depth) and the
-    fields set, so a test reads what the child's validation handed it. A
+    fields set, so a test reads what the child's validation handed it. The
+    frame_names shape also returns its context's two ids, since a run id differs
+    per dispatch and every other shape answers the same input the same way. A
     field holding the text "selftest:fail" raises ToolInvocationError, the
     typed failure a dispatch reports.
     """
@@ -1240,11 +1290,15 @@ class _InputSelftestTool(AbstractTool):
     def bounded_construction(self) -> dict[str, JsonValue]:
         return {"shape": self.shape}
 
-    async def acall(self, tool_input: BaseModel) -> ToolOutput:
+    async def acall(
+        self, tool_input: BaseModel, context: ToolCallContext
+    ) -> ToolOutput:
         if _FAIL in tool_input.__dict__.values():
             raise ToolInvocationError(f"a field holds {_FAIL!r}", tool_name=self.name)
         report = {
             "fields": _received(tool_input),
             "fields_set": sorted(tool_input.model_fields_set),
         }
+        if self.shape == "frame_names":
+            report.update(_context_view(context))
         return TextResult(result=json.dumps(report))

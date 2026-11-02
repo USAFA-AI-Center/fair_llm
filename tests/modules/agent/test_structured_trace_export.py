@@ -22,7 +22,7 @@ from fairlib.core.message import (
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
-from fairlib.core.types import SideEffect, TextResult, ToolOutput
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from tests.evaluation.conftest import scripted_chat_model
 
@@ -35,7 +35,7 @@ def _fixed_output_tool(tool_name, schema, output):
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input) -> ToolOutput:
+        async def acall(self, tool_input, context: ToolCallContext) -> ToolOutput:
             return TextResult(result=output)
 
     return _Tool()

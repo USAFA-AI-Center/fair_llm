@@ -532,7 +532,7 @@ def _no_backend(required: IsolationLevel) -> SandboxUnavailableError:
     """The refusal of a driver with no backend, which says where this call is running."""
     level = current_isolation()
     where = (
-        "no workspace is bound to this call: a security manager supplies one"
+        "no workspace is bound to this call"
         if level is None
         else f"this call is inside a bounded child (confined at the {level.value} "
         "level), and a bounded child does not start another"

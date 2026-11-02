@@ -29,7 +29,7 @@ from fairlib.core.prompts import render_schema_example, render_schema_hint
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import FinalAnswerInput
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat, SideEffect, TextResult
+from fairlib.core.types import ReplyFormat, SideEffect, TextResult, ToolCallContext
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.dispatching import dispatch_one
 from tests.modules.planning.scripted_model import reply_adapter, schema_reply_model
@@ -61,7 +61,7 @@ def _tool(tool_name: str, summary: str, schema: type) -> AbstractTool:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: Any) -> TextResult:
+        async def acall(self, tool_input: Any, context: ToolCallContext) -> TextResult:
             return TextResult(result=tool_name)
 
     return _Tool()

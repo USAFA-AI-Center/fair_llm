@@ -21,7 +21,7 @@ from pydantic_core import PydanticCustomError
 from fairlib.core.errors import ResourceBoundExceededError
 from fairlib.core.limits import bounded
 from fairlib.core.sandbox import Bound, BoundedResult
-from fairlib.core.types import ToolOutput
+from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedCodeTool,
     checked_relative_path,
@@ -193,7 +193,9 @@ class RunPythonTool(RootedCodeTool):
     input_schema = RunPythonInput
     output_schema = PythonRunResult
 
-    async def acall(self, tool_input: RunPythonInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: RunPythonInput, context: ToolCallContext
+    ) -> ToolOutput:
         """Run the file as a script in an isolated child on copies of the root.
 
         Raises:

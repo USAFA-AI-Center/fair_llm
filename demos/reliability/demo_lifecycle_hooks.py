@@ -73,6 +73,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
@@ -126,7 +127,9 @@ class WeatherLookupTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: CityInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: CityInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"Sunny and 21 C in {tool_input.city}.")
 
 
@@ -147,7 +150,9 @@ class RecentTicketsTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: TicketsInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: TicketsInput, context: ToolCallContext
+    ) -> ToolOutput:
         newest = TICKETS[: tool_input.limit]
         return TextResult(result="\n".join(newest))
 

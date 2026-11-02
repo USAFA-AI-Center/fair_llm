@@ -76,7 +76,11 @@ from fairlib.modules.action.tools.run_python_tool import RunPythonInput, RunPyth
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from fairlib.modules.security.sandbox_selftest import SelftestTool, _InputSelftestTool
+from fairlib.modules.security.sandbox_selftest import (
+    SelftestTool,
+    _ExecSelftestTool,
+    _InputSelftestTool,
+)
 from tests.fake_adapter import FakeAdapter
 from tests.modules.conftest import _HOST_SUPPORT
 
@@ -377,6 +381,12 @@ CASES: Dict[str, Callable] = {
         "conformance suite output",
         failing_input=StringInput(input="raise_tool:asked to fail"),
     ),
+    "exec_selftest": lambda tmp: ToolConformanceCase(
+        _ExecSelftestTool(),
+        StringInput(input="echo:conformance suite output"),
+        "conformance suite output",
+        failing_input=StringInput(input="raise_tool:asked to fail"),
+    ),
     "input_selftest": lambda tmp: ToolConformanceCase(
         _InputSelftestTool(),
         _InputSelftestTool().input_schema(f="conformance suite output"),
@@ -443,7 +453,10 @@ ISOLATED_CHILD_CALLERS = {"code_execution", "run_python"}
 
 # What a sample cannot show: its observation can be too short to cut with a
 # marker.
-CANNOT_SHOW = {"sandbox_selftest": {"observation_backstop"}}
+CANNOT_SHOW = {
+    "sandbox_selftest": {"observation_backstop"},
+    "exec_selftest": {"observation_backstop"},
+}
 
 
 @pytest.mark.parametrize("key", sorted(CASES))

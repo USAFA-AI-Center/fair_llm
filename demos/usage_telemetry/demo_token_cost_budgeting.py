@@ -72,6 +72,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
@@ -99,7 +100,7 @@ class PingTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
 
-    async def acall(self, tool_input: NoInput) -> ToolOutput:
+    async def acall(self, tool_input: NoInput, context: ToolCallContext) -> ToolOutput:
         return TextResult(result="pong")
 
 

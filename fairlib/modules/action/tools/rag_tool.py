@@ -40,6 +40,7 @@ from fairlib.core.types import (
     Document,
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolOutput,
     ToolRunContext,
 )
@@ -148,7 +149,9 @@ class RAGQueryTool(AbstractTool):
             bounded(text or "", limit("limits", "observation", "max_result_chars"))
         )
 
-    async def acall(self, tool_input: RAGQueryInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: RAGQueryInput, context: ToolCallContext
+    ) -> ToolOutput:
         """
         Run the RAG query against the knowledge base.
 
@@ -210,12 +213,12 @@ class RAGQueryTool(AbstractTool):
         with self._session_lock:
             start = self._next_index
             self._next_index += len(cleaned)
-        context = await self._grounded(cleaned, start)
+        grounded = await self._grounded(cleaned, start)
         with self._session_lock:
-            self._session_sources.extend(context.sources)
-        self._emit(context)
+            self._session_sources.extend(grounded.sources)
+        self._emit(grounded)
         return TextResult(
-            result="The following information was found:\n" + context.prompt_block
+            result="The following information was found:\n" + grounded.prompt_block
         )
 
     async def _grounded(self, documents: list[Document], start: int) -> GroundedContext:

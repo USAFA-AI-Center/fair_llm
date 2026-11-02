@@ -69,7 +69,12 @@ from fairlib.core.security_context import (
     set_security_manager,
 )
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, ToolOutput, WorkerSummaryResult
+from fairlib.core.types import (
+    SideEffect,
+    ToolCallContext,
+    ToolOutput,
+    WorkerSummaryResult,
+)
 
 logger = get_logger(__name__)
 
@@ -555,7 +560,9 @@ class WorkerAgentTool(AbstractTool):
         )
         await self.communicator.asend_message(self.parent_agent_id, message)
 
-    async def acall(self, tool_input: BaseModel) -> ToolOutput:
+    async def acall(
+        self, tool_input: BaseModel, context: ToolCallContext
+    ) -> ToolOutput:
         """Run the wrapped worker on the delegated subtask.
 
         Clears worker memory, applies capability attenuation when a parent
@@ -569,6 +576,10 @@ class WorkerAgentTool(AbstractTool):
         CapabilityAttenuationError before the worker runs, and a worker's
         own security refusal propagates unchanged; either ends the
         manager's run (ToolCallResult.security_refusal).
+
+        context is not read. A delegation is a whole run of the worker: its
+        executor opens a run of its own, so each tool of that worker holds that
+        run's id and a context its own executor built.
         """
         chain = _DELEGATION_CHAIN.get()
         if id(self) in chain:

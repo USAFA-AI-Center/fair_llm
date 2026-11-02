@@ -40,7 +40,7 @@ from fairlib.core.tool_declarations import (
     is_verified_no_agent_side_egress,
 )
 from fairlib.core.tool_input_schema import UnlistedKeysInput
-from fairlib.core.types import SideEffect, TextResult, ToolOutput
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
 from fairlib.modules.mcp.client.mcp_client import render_server_text
 
 if TYPE_CHECKING:
@@ -382,7 +382,9 @@ class MCPToolAdapter(AbstractTool):
             else ""
         ) or "No description available."
 
-    async def acall(self, tool_input: BaseModel) -> ToolOutput:
+    async def acall(
+        self, tool_input: BaseModel, context: ToolCallContext
+    ) -> ToolOutput:
         """
         Call the MCP tool with the validated input model and return its result
         as a TextResult.

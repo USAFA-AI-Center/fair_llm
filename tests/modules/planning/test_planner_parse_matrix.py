@@ -20,7 +20,7 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import ToolCallBatch
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult, ToolOutput
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
 from fairlib.modules.planning.key_value_reply import match_key_value_reply
 from fairlib.modules.planning.react_planner import ReActPlanner
 
@@ -38,7 +38,9 @@ class _ProbeTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
 
-    async def acall(self, tool_input: _ProbeInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _ProbeInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"{tool_input.host}:{tool_input.port}")
 
 

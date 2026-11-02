@@ -55,6 +55,7 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolOutput,
@@ -87,7 +88,9 @@ class MultiplyTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: MultiplyInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: MultiplyInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"{tool_input.a * tool_input.b:g}")
 
 

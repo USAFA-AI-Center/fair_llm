@@ -7,8 +7,11 @@ dispatched by the executor through the security manager's bounded run, and
 this module is what the child calls. It rebuilds
 the tool from its class and its construction arguments, validates the input
 against the tool's own input_schema with validate_tool_input (the one
-validation every dispatch runs), runs acall on a loop of its own, and
-returns the output_schema value as JSON. The tool writes none of this.
+validation every dispatch runs), runs acall on a loop of its own with a
+ToolCallContext holding the dispatch's run id and call id, and returns the
+output_schema value as JSON. The tool writes none of this. That context's
+workspace has no backend, since a bounded child does not start another, so its
+members refuse.
 
 The child is a clean interpreter. When the dispatching manager holds a
 capability bag, the bag crosses with the request and the child binds a
@@ -38,10 +41,11 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exception_text, type_name
+from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import JsonValue, bounded_entry_point
 from fairlib.core.security_context import reset_security_manager, set_security_manager
 from fairlib.core.tool_input_schema import validate_tool_input
-from fairlib.core.types import ToolOutput
+from fairlib.core.types import ToolCallContext, ToolOutput
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.security import AbstractSecurityManager
@@ -97,6 +101,8 @@ def run_tool(
     tool: str,
     construction: Mapping[str, JsonValue],
     tool_input: Mapping[str, JsonValue],
+    run_id: str,
+    call_id: Optional[str],
     capability_bag: Optional[Mapping[str, JsonValue]] = None,
 ) -> JsonValue:
     """Rebuild the named tool, run it over the validated input, return its output.
@@ -108,6 +114,8 @@ def run_tool(
         tool_input: The validated input's wire form as JSON data;
             validate_tool_input validates it again here against the tool's
             own input_schema, so the child trusts nothing it was sent.
+        run_id: The id of the run the parent's dispatch happens in.
+        call_id: The id of the Action it runs, or None for one that holds none.
         capability_bag: The dispatching manager's bag as four sorted lists,
             or None when it holds none. A manager built from it alone is
             bound around acall.
@@ -116,6 +124,14 @@ def run_tool(
         The output_schema value as JSON data, for the parent to validate
         through the same schema and render as it renders every tool.
     """
+    if type(run_id) is not str:
+        raise ConfigurationError(
+            f"A bounded tool's run id is a str, not a {type_name(run_id)}."
+        )
+    if call_id is not None and type(call_id) is not str:
+        raise ConfigurationError(
+            f"A bounded tool's call id is a str or None, not a {type_name(call_id)}."
+        )
     cls = _tool_class(tool)
     manager = (
         None
@@ -143,9 +159,10 @@ def run_tool(
             f"{exception_text(exc)}",
             tool_name=tool_name,
         ) from exc
+    context = ToolCallContext(run_id, call_id, ManagedWorkspace(None, instance))
     token = set_security_manager(manager)
     try:
-        output = _run_on_a_private_loop(instance.acall(model))
+        output = _run_on_a_private_loop(instance.acall(model, context))
     finally:
         reset_security_manager(token)
     if not isinstance(output, ToolOutput):

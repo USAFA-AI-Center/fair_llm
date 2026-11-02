@@ -59,6 +59,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
+from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
@@ -85,6 +86,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     StringInput,
+    ToolCallContext,
     ToolCallResult,
     ToolOutput,
     ToolRunContext,
@@ -759,8 +761,13 @@ class ToolExecutor:
         security_token = set_security_manager(manager)
         try:
             dispatch = self._dispatch_for(tool, tool_name, manager)
+            context = ToolCallContext(
+                self._current_run_id(),
+                action.call_id,
+                ManagedWorkspace(None, tool, events=self._events),
+            )
             if dispatch is None:
-                result = await tool.acall(model)
+                result = await tool.acall(model, context)
             elif manager is None:
                 # _dispatch_for refuses this case itself; the guard keeps the
                 # invariant typed rather than assumed.
@@ -776,7 +783,7 @@ class ToolExecutor:
                 # output_schema value comes back as the ToolOutput rendered
                 # below like any other. The tool itself knows nothing of this.
                 result = await manager.arun_tool_bounded(
-                    tool, model, dispatch, tool_name=tool_name
+                    tool, model, dispatch, context, tool_name=tool_name
                 )
         except CapabilityDeniedError as exc:
             # Path (and other in-tool) capability denials bubble as typed

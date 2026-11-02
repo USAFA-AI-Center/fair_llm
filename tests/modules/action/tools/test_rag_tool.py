@@ -17,11 +17,12 @@ from fairlib.modules.action.tools.rag_tool import (
 )
 from fairlib.modules.memory.citation_verifier import CitationVerifier
 from tests.conftest import marked_block
+from tests.tool_context import call_context
 
 
 def _use(tool, query: str) -> str:
     """Run the tool over the typed contract and return the rendered observation."""
-    output = asyncio.run(tool.acall(RAGQueryInput(query=query)))
+    output = asyncio.run(tool.acall(RAGQueryInput(query=query), call_context(tool)))
     return output.render()
 
 
@@ -121,7 +122,7 @@ class TestRAGQueryToolTopK:
         # The error seam: a retriever failure surfaces as a typed
         # ToolInvocationError, not a stringified "Error: ..." observation.
         with pytest.raises(ToolInvocationError):
-            asyncio.run(tool.acall(RAGQueryInput(query="q")))
+            asyncio.run(tool.acall(RAGQueryInput(query="q"), call_context(tool)))
 
 
 class TestRAGQueryToolSessionGrounding:
@@ -178,8 +179,8 @@ class TestRAGQueryToolSessionGrounding:
 
         async def _both():
             first, second = await asyncio.gather(
-                tool.acall(RAGQueryInput(query="a")),
-                tool.acall(RAGQueryInput(query="b")),
+                tool.acall(RAGQueryInput(query="a"), call_context(tool)),
+                tool.acall(RAGQueryInput(query="b"), call_context(tool)),
             )
             return first.render(), second.render()
 
@@ -257,7 +258,7 @@ def test_a_typed_retriever_failure_keeps_its_kind():
 
     tool = RAGQueryTool(_FakeRetriever(answer=degraded))
     with pytest.raises(ToolInvocationError) as caught:
-        asyncio.run(tool.acall(RAGQueryInput(query="q")))
+        asyncio.run(tool.acall(RAGQueryInput(query="q"), call_context(tool)))
 
     assert caught.value.kind is ToolInvocationError.Kind.CONNECTION
     assert caught.value.retryable is True
@@ -394,7 +395,10 @@ class TestParallelCallsShareTheNumbering:
 
         async def parallel():
             await asyncio.gather(
-                *(tool.acall(RAGQueryInput(query="q")) for _ in range(4))
+                *(
+                    tool.acall(RAGQueryInput(query="q"), call_context(tool))
+                    for _ in range(4)
+                )
             )
 
         asyncio.run(parallel())
@@ -418,7 +422,10 @@ class TestParallelCallsShareTheNumbering:
 
             tool = RAGQueryTool(_FakeRetriever(), grounder=waits_for_the_other)
             await asyncio.gather(
-                *(tool.acall(RAGQueryInput(query="q")) for _ in range(2))
+                *(
+                    tool.acall(RAGQueryInput(query="q"), call_context(tool))
+                    for _ in range(2)
+                )
             )
             return tool.grounded_context
 
@@ -438,7 +445,10 @@ class TestParallelCallsShareTheNumbering:
         async def parallel():
             await tool.on_run_start(_run_context())
             await asyncio.gather(
-                *(tool.acall(RAGQueryInput(query="q")) for _ in range(3))
+                *(
+                    tool.acall(RAGQueryInput(query="q"), call_context(tool))
+                    for _ in range(3)
+                )
             )
 
         for _ in range(3):
