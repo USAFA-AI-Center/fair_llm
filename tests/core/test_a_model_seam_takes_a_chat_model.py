@@ -18,10 +18,14 @@ from typing import Any, Callable
 import pytest
 
 from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.budget import CostBudget
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import StreamSource
 from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.message import Message
+from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
 from fairlib.evaluation.composition import grid_builder
@@ -101,6 +105,7 @@ def _traced(value: object) -> Any:
 
 
 _PROFILE = LoadProfile(concurrency=1, calls_per_client=1, min_calls=1)
+_MESSAGES = [Message.user("ask")]
 
 
 @dataclass(frozen=True)
@@ -190,6 +195,33 @@ _SEAMS = {
         lambda value, _: _traced(value),
         lambda llm, _: _traced(llm),
         takes_none=True,
+    ),
+    "CostBudget.estimate_call_usd": _Seam(
+        "CostBudget",
+        lambda value, _: CostBudget().estimate_call_usd(value, _MESSAGES),  # type: ignore[arg-type]
+        lambda llm, _: CostBudget().estimate_call_usd(llm, _MESSAGES),
+    ),
+    "CostBudget.gate_before_model": _Seam(
+        "CostBudget",
+        lambda value, _: CostBudget().gate_before_model(value, _MESSAGES),  # type: ignore[arg-type]
+        lambda llm, _: CostBudget().gate_before_model(llm, _MESSAGES),
+    ),
+    "CostBudget.reserve_before_model": _Seam(
+        "CostBudget",
+        lambda value, _: CostBudget().reserve_before_model(value, _MESSAGES),  # type: ignore[arg-type]
+        lambda llm, _: CostBudget().reserve_before_model(llm, _MESSAGES),
+    ),
+    "consume_model_stream": _Seam(
+        "consume_model_stream",
+        lambda value, _: consume_model_stream(
+            value,  # type: ignore[arg-type]
+            _MESSAGES,
+            events=None,
+            source=StreamSource.PLANNER,
+        ),
+        lambda llm, _: consume_model_stream(
+            llm, _MESSAGES, events=None, source=StreamSource.PLANNER
+        ),
     ),
 }
 

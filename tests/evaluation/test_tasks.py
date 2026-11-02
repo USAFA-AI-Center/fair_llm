@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import threading
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -29,6 +31,15 @@ def _passed(task: TaskSpec, answer: str, root: Path) -> bool:
         run_id="r", status="ok", started_at="s", ended_at="e", input="i", output=answer
     )
     return asyncio.run(task.check(CheckContext(answer, root, trace))).passed
+
+
+def _read(root: Path, relative: object) -> Optional[str]:
+    """What CheckContext.read_text answers for relative under root."""
+    trace = AgentRunTrace(
+        run_id="r", status="ok", started_at="s", ended_at="e", input="i", output="a"
+    )
+    context = CheckContext("a", root, trace)
+    return asyncio.run(asyncio.wait_for(context.read_text(relative), 30))  # type: ignore[arg-type]
 
 
 async def _passes(context: CheckContext) -> CheckResult:
@@ -282,10 +293,6 @@ def test_the_grep_count_task_still_needs_the_files_and_a_count(tmp_path: Path) -
 def test_a_file_swapped_for_a_link_after_the_path_check_is_a_miss(
     tmp_path: Path, monkeypatch
 ) -> None:
-    import os
-
-    from fairlib.evaluation import tasks as tasks_mod
-
     root = _workspace(tmp_path)
     (root / "out").mkdir(exist_ok=True)
     target = root / "out" / "hello.txt"
@@ -299,58 +306,45 @@ def test_a_file_swapped_for_a_link_after_the_path_check_is_a_miss(
         target.symlink_to(outside)
         return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(tasks_mod.os, "open", swap_then_open)
-    assert tasks_mod._read_regular(root, "out/hello.txt") is None
+    monkeypatch.setattr(os, "open", swap_then_open)
+    assert _read(root, "out/hello.txt") is None
 
 
 def test_a_pipe_in_place_of_a_checked_file_is_a_miss_without_blocking(
     tmp_path: Path,
 ) -> None:
-    import os
-
-    from fairlib.evaluation import tasks as tasks_mod
-
     root = _workspace(tmp_path)
     (root / "out").mkdir(exist_ok=True)
     os.mkfifo(root / "out" / "hello.txt")
-    assert tasks_mod._read_regular(root, "out/hello.txt") is None
+    assert _read(root, "out/hello.txt") is None
 
 
 def test_a_checker_reads_where_the_platform_lacks_the_posix_open_flags(
     tmp_path: Path, monkeypatch
 ) -> None:
-    import os
-
-    from fairlib.evaluation import tasks as tasks_mod
-
     root = _workspace(tmp_path)
     (root / "out").mkdir(exist_ok=True)
     (root / "out" / "hello.txt").write_text("hello agent\n")
     monkeypatch.delattr(os, "O_NOFOLLOW")
     monkeypatch.delattr(os, "O_NONBLOCK")
-    assert tasks_mod._read_regular(root, "out/hello.txt") == "hello agent\n"
+    assert _read(root, "out/hello.txt") == "hello agent\n"
 
 
 @pytest.mark.parametrize("escape", ["absolute", "dotdot"])
 def test_a_checked_path_that_leaves_the_root_is_a_miss(
     tmp_path: Path, escape: str
 ) -> None:
-    from fairlib.evaluation import tasks as tasks_mod
-
     root = _workspace(tmp_path)
     outside = tmp_path / "outside.txt"
     outside.write_text("hello agent\n")
     relative = str(outside) if escape == "absolute" else "../outside.txt"
-    assert tasks_mod._read_regular(root, relative) is None
+    assert _read(root, relative) is None
 
 
 def test_a_directory_swapped_for_a_link_during_the_read_is_a_miss(
     tmp_path: Path, monkeypatch
 ) -> None:
-    import os
     import shutil
-
-    from fairlib.evaluation import tasks as tasks_mod
 
     root = _workspace(tmp_path)
     (root / "out").mkdir(exist_ok=True)
@@ -368,18 +362,14 @@ def test_a_directory_swapped_for_a_link_during_the_read_is_a_miss(
             (root / "out").symlink_to(elsewhere, target_is_directory=True)
         return real_open(path, flags, *args, **kwargs)
 
-    monkeypatch.setattr(tasks_mod.os, "open", swap_directory_then_open)
-    assert tasks_mod._read_regular(root, "out/hello.txt") is None
+    monkeypatch.setattr(os, "open", swap_directory_then_open)
+    assert _read(root, "out/hello.txt") is None
 
 
 @pytest.mark.parametrize("link", ["directory", "file"])
 def test_the_fallback_read_refuses_a_link_out_of_the_root(
     tmp_path: Path, monkeypatch, link: str
 ) -> None:
-    import os
-
-    from fairlib.evaluation import tasks as tasks_mod
-
     root = _workspace(tmp_path)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -396,4 +386,92 @@ def test_the_fallback_read_refuses_a_link_out_of_the_root(
         (out / "hello.txt").symlink_to(elsewhere / "hello.txt")
     monkeypatch.delattr(os, "O_NOFOLLOW")
     monkeypatch.delattr(os, "O_NONBLOCK")
-    assert tasks_mod._read_regular(root, "out/hello.txt") is None
+    assert _read(root, "out/hello.txt") is None
+
+
+def test_read_text_answers_the_text_of_a_regular_file(tmp_path: Path) -> None:
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "hello.txt").write_text("hello agent\n", encoding="utf-8")
+    assert _read(tmp_path, "out/hello.txt") == "hello agent\n"
+
+
+def _plant_nothing(target: Path, elsewhere: Path) -> None:
+    pass
+
+
+def _plant_a_link(target: Path, elsewhere: Path) -> None:
+    target.symlink_to(elsewhere)
+
+
+def _plant_a_directory(target: Path, elsewhere: Path) -> None:
+    target.mkdir()
+
+
+def _plant_a_pipe(target: Path, elsewhere: Path) -> None:
+    os.mkfifo(target)
+
+
+def _plant_too_much(target: Path, elsewhere: Path) -> None:
+    target.write_bytes(b"x" * ((1 << 20) + 1))
+
+
+def _plant_bytes_that_are_not_utf8(target: Path, elsewhere: Path) -> None:
+    target.write_bytes(b"\xff\xfe not text")
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        _plant_nothing,
+        _plant_a_link,
+        _plant_a_directory,
+        _plant_a_pipe,
+        _plant_too_much,
+        _plant_bytes_that_are_not_utf8,
+    ],
+    ids=lambda plant: plant.__name__,
+)
+def test_read_text_answers_none_for_what_is_not_a_small_regular_text_file(
+    tmp_path: Path, plant: Callable[[Path, Path], None]
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    elsewhere = tmp_path / "outside.txt"
+    elsewhere.write_text("hello agent\n", encoding="utf-8")
+    plant(root / "fix.py", elsewhere)
+    assert _read(root, "fix.py") is None
+
+
+@pytest.mark.parametrize("relative", ["nul\x00byte.txt", "lone\ud800.txt"])
+def test_read_text_answers_none_for_a_path_the_platform_cannot_name(
+    tmp_path: Path, relative: str
+) -> None:
+    assert _read(tmp_path, relative) is None
+
+
+def test_read_text_refuses_a_path_that_is_not_a_str(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="read_text"):
+        _read(tmp_path, Path("fix.py"))
+
+
+def test_read_text_opens_the_file_off_the_loop(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "fix.py").write_text("x = 1\n", encoding="utf-8")
+    real_open = os.open
+    threads = []
+
+    def noting_open(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return real_open(*args, **kwargs)
+
+    trace = AgentRunTrace(
+        run_id="r", status="ok", started_at="s", ended_at="e", input="i", output="a"
+    )
+    context = CheckContext("a", tmp_path, trace)
+
+    async def scenario() -> Tuple[Optional[str], int]:
+        return await context.read_text("fix.py"), threading.get_ident()
+
+    monkeypatch.setattr(os, "open", noting_open)
+    text, loop_thread = asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert text == "x = 1\n"
+    assert threads and loop_thread not in threads

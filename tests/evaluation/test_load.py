@@ -264,30 +264,26 @@ def test_a_fairlib_error_that_is_no_adapter_error_is_counted_under_its_type():
     assert report.typed_errors == report.calls
 
 
-def test_a_raw_error_out_of_the_model_ends_the_run_and_cancels_its_siblings():
+def test_a_client_that_ends_on_a_cancellation_ends_the_run_and_cancels_its_siblings():
     ended: List[str] = []
     entered = threading.Event()
 
-    class _Leaks(ChatModel):
-        """Holds the first client and lets a raw error out of the next.
-
-        ChatModel never lets one out for its adapter's.
-        """
-
-        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-            if entered.is_set():
-                raise ValueError("raw")
-            entered.set()
-            try:
-                await asyncio.wait_for(asyncio.Event().wait(), 25)
-            except asyncio.CancelledError:
-                ended.append("cancelled")
-                raise
-            return Message.assistant("never reached while cancelled")
+    async def first_holds_the_next_ends_on_a_cancellation() -> None:
+        if entered.is_set():
+            raise asyncio.CancelledError()
+        entered.set()
+        try:
+            await asyncio.wait_for(asyncio.Event().wait(), 25)
+        except asyncio.CancelledError:
+            ended.append("cancelled")
+            raise
 
     async def scenario() -> List[str]:
-        with pytest.raises(ValueError, match="raw"):
-            await run_load(_Leaks(_Fake()), LoadProfile(concurrency=2, entry="ainvoke"))
+        with pytest.raises(asyncio.CancelledError):
+            await run_load(
+                ChatModel(_Fake(hold=first_holds_the_next_ends_on_a_cancellation)),
+                LoadProfile(concurrency=2, entry="ainvoke"),
+            )
         return list(ended)
 
     assert within(30, lambda: asyncio.run(scenario())) == ["cancelled"]

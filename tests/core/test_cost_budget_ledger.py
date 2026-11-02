@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import threading
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -42,19 +43,8 @@ _RATES = CostRates(usd_per_prompt_token=1.0)
 _MESSAGES = [Message.user("hello")]
 
 
-class _Honors:
-    """A call that takes no effect and waits, so that a cancel ends it."""
-
-
-class _AnswersUnderACancel:
-    """A call that takes effect, waits for a cancel, and gives its answer anyway."""
-
-
 class _Held:
-    """A call that waits to be released, then takes effect, or raises then if it is given.
-
-    A cancel while it waits ends it with nothing taken effect.
-    """
+    """A call that waits to be released, then takes effect, or raises then if it is given."""
 
     def __init__(self, then: Optional[BaseException] = None) -> None:
         self.then = then
@@ -65,8 +55,8 @@ class _Held:
 class _Ledger(AbstractCostLedger):
     """A ledger in a dict that records what it is asked, whose next calls are scripted.
 
-    A script entry is an exception to raise with nothing taken effect, one of the
-    two classes above, or a _Held. A call with no entry takes effect and answers.
+    A script entry is an exception to raise with nothing taken effect, or a _Held. A
+    call with no entry takes effect and answers.
     """
 
     def __init__(self) -> None:
@@ -77,8 +67,6 @@ class _Ledger(AbstractCostLedger):
             "reserve": [],
             "apply": [],
         }
-        self.entered = asyncio.Event()
-        self.cancels_seen = 0
 
     def script(self, member: str, *entries: object) -> None:
         self.scripts[member].extend(entries)
@@ -99,17 +87,6 @@ class _Ledger(AbstractCostLedger):
             if entry.then is not None:
                 raise entry.then
             return effect()
-        if entry is _Honors:
-            self.entered.set()
-            await asyncio.wait_for(asyncio.Event().wait(), _BOUND_S)
-        if entry is _AnswersUnderACancel:
-            answer = effect()
-            self.entered.set()
-            try:
-                await asyncio.wait_for(asyncio.Event().wait(), _BOUND_S)
-            except asyncio.CancelledError:
-                self.cancels_seen += 1
-            return answer
         assert isinstance(entry, BaseException)
         raise entry
 
@@ -142,7 +119,7 @@ class _Ledger(AbstractCostLedger):
 
 @pytest.fixture(autouse=True)
 def _one_day(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(budget_module, "_utc_day_key", lambda: _DAY)
+    monkeypatch.setattr(budget_module, "utc_day_key", lambda: _DAY)
 
 
 def _budget(ledger: AbstractCostLedger, **kwargs: Any) -> CostBudget:
@@ -154,12 +131,15 @@ async def _bounded(call: Awaitable[Any]) -> Any:
     return await asyncio.wait_for(call, _BOUND_S)
 
 
-async def _cancel_inside(ledger: _Ledger, call: Awaitable[Any]) -> BaseException | None:
-    """Run call, cancel it once the ledger call is under way, and return what it raised."""
-    ledger.entered.clear()
+async def _cancel_while_held(held: _Held, call: Awaitable[Any]) -> BaseException | None:
+    """Cancel call once the ledger call is under way, release that, return what it raised."""
     task = asyncio.ensure_future(call)
-    await _bounded(ledger.entered.wait())
+    await _bounded(held.entered.wait())
     task.cancel()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not task.done()
+    held.released.set()
     await _bounded(asyncio.wait({task}))
     return task.exception() if not task.cancelled() else asyncio.CancelledError()
 
@@ -169,7 +149,6 @@ _REFUSED = "refused"
 _RAW = "raw"
 _RAISED_CANCEL = "raises CancelledError"
 _ANSWER_UNDER_CANCEL = "answer under a cancel"
-_HONORED_CANCEL = "a cancel it honors"
 _ANSWER = "answer"
 
 
@@ -179,17 +158,17 @@ def _script_entry(outcome: str) -> object:
         _REFUSED: ConfigurationError("stored data refused for this test"),
         _RAW: RuntimeError("raw for this test"),
         _RAISED_CANCEL: asyncio.CancelledError(),
-        _ANSWER_UNDER_CANCEL: _AnswersUnderACancel,
-        _HONORED_CANCEL: _Honors,
     }[outcome]
 
 
 async def _run_outcome(ledger: _Ledger, member: str, outcome: str, call: Any) -> Any:
     """Drive one step to its end under the scripted outcome; return what it raised."""
+    if outcome == _ANSWER_UNDER_CANCEL:
+        held = _Held()
+        ledger.script(member, held)
+        return await _cancel_while_held(held, call)
     if outcome != _ANSWER:
         ledger.script(member, _script_entry(outcome))
-    if outcome in (_ANSWER_UNDER_CANCEL, _HONORED_CANCEL):
-        return await _cancel_inside(ledger, call)
     try:
         await _bounded(call)
     except (Exception, asyncio.CancelledError) as exc:
@@ -208,7 +187,6 @@ _RESERVE_ROWS = [
     (_RAW, ConfigurationError, 0.0, [], 0.0),
     (_RAISED_CANCEL, _ANY_CANCEL, 0.0, [], 0.0),
     (_ANSWER_UNDER_CANCEL, _ANY_CANCEL, 0.0, [{_DAY: -_HOLD}], 0.0),
-    (_HONORED_CANCEL, _ANY_CANCEL, 0.0, [], 0.0),
 ]
 
 
@@ -247,11 +225,10 @@ def _write_rows(delta: float, total: float, session: float) -> List[Tuple[Any, .
     return [
         (_ANSWER, None, total, session, 0.0, False),
         (_BUSY, None, total - delta, session, delta, False),
-        (_REFUSED, None, total - delta, 0.0, 0.0, True),
-        (_RAW, None, total - delta, 0.0, 0.0, True),
-        (_RAISED_CANCEL, None, total - delta, session, delta, False),
+        (_REFUSED, None, total - delta, session, 0.0, True),
+        (_RAW, None, total - delta, session, 0.0, True),
+        (_RAISED_CANCEL, None, total - delta, session, 0.0, True),
         (_ANSWER_UNDER_CANCEL, _ANY_CANCEL, total, session, 0.0, False),
-        (_HONORED_CANCEL, _ANY_CANCEL, total - delta, session, delta, False),
     ]
 
 
@@ -403,7 +380,6 @@ _READ_ROWS = [
     (_RAW, ConfigurationError),
     (_RAISED_CANCEL, _ANY_CANCEL),
     (_ANSWER_UNDER_CANCEL, _ANY_CANCEL),
-    (_HONORED_CANCEL, _ANY_CANCEL),
 ]
 
 
@@ -449,62 +425,17 @@ async def test_a_raw_failure_is_rendered_into_the_typed_refusal() -> None:
 async def test_a_failure_while_the_caller_is_cancelled_is_logged_and_the_cause(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    class _FailsAfterTheCancel(_Ledger):
-        async def reserve(
-            self, day: str, usd: float, ceiling: float
-        ) -> Optional[float]:
-            self.entered.set()
-            try:
-                await asyncio.wait_for(asyncio.Event().wait(), _BOUND_S)
-            except asyncio.CancelledError:
-                raise ConfigurationError("refused under the cancel") from None
-            return None
-
-    ledger = _FailsAfterTheCancel()
+    ledger = _Ledger()
+    held = _Held(then=ConfigurationError("refused under the cancel"))
+    ledger.script("reserve", held)
     budget = _budget(ledger)
 
     with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
-        raised = await _cancel_inside(ledger, budget.reserve_before_call(_HOLD))
+        raised = await _cancel_while_held(held, budget.reserve_before_call(_HOLD))
 
     assert isinstance(raised, asyncio.CancelledError)
     assert "refused under the cancel" in caplog.text
     assert budget.reserved_usd == 0.0
-
-
-@pytest.mark.asyncio
-async def test_a_second_cancel_is_not_forwarded_and_the_hold_still_goes_back() -> None:
-    class _CountsCancels(_Ledger):
-        async def reserve(
-            self, day: str, usd: float, ceiling: float
-        ) -> Optional[float]:
-            self.entered.set()
-            self.days[day] = self.days.get(day, 0.0) + usd
-            answered = False
-            while not answered:
-                try:
-                    await asyncio.wait_for(self.released.wait(), _BOUND_S)
-                    answered = True
-                except asyncio.CancelledError:
-                    self.cancels_seen += 1
-            return self.days[day]
-
-    ledger = _CountsCancels()
-    ledger.released = asyncio.Event()  # type: ignore[attr-defined]
-    budget = _budget(ledger)
-    task = asyncio.ensure_future(budget.reserve_before_call(_HOLD))
-    await _bounded(ledger.entered.wait())
-
-    for _ in range(2):
-        task.cancel()
-        for _ in range(5):
-            await asyncio.sleep(0)
-    ledger.released.set()  # type: ignore[attr-defined]
-    await _bounded(asyncio.wait({task}))
-
-    assert task.cancelled()
-    assert ledger.cancels_seen == 1
-    assert budget.reserved_usd == 0.0
-    assert ledger.days[_DAY] == 0.0
 
 
 @pytest.mark.parametrize("step", ["reserve_before_call", "gate_before_call"])
@@ -592,14 +523,15 @@ class TestARefusedReserve:
     ) -> None:
         ledger = _Ledger()
         budget = _budget(ledger, session_usd_ceiling=_HOLD)
-        ledger.script("reserve", _Honors)
+        held = _Held(then=DayLedgerBusyError("busy"))
+        ledger.script("reserve", held)
         first = asyncio.ensure_future(budget.reserve_before_call(_HOLD))
-        await _bounded(ledger.entered.wait())
+        await _bounded(held.entered.wait())
 
         with pytest.raises(BudgetExceededError):
             await _bounded(budget.reserve_before_call(_HOLD))
 
-        first.cancel()
+        held.released.set()
         await _bounded(asyncio.wait({first}))
         assert budget.reserved_usd == 0.0
         assert await _bounded(budget.reserve_before_call(_HOLD)) == _HOLD
@@ -684,9 +616,10 @@ class TestPending:
         ledger = _Ledger()
         budget = _budget(ledger)
         await self._one_busy_settle(ledger, budget)
-        ledger.script("apply", _Honors)
+        held = _Held(then=DayLedgerBusyError("busy"))
+        ledger.script("apply", held)
 
-        raised = await _cancel_inside(ledger, budget.reserve_before_call(_HOLD))
+        raised = await _cancel_while_held(held, budget.reserve_before_call(_HOLD))
 
         assert isinstance(raised, asyncio.CancelledError)
         assert "reserve" not in ledger.members_asked()
@@ -700,9 +633,10 @@ class TestPending:
         ledger = _Ledger()
         budget = _budget(ledger)
         await self._one_busy_settle(ledger, budget)
-        ledger.script("apply", _AnswersUnderACancel)
+        held = _Held()
+        ledger.script("apply", held)
 
-        raised = await _cancel_inside(ledger, budget.reserve_before_call(_HOLD))
+        raised = await _cancel_while_held(held, budget.reserve_before_call(_HOLD))
 
         assert isinstance(raised, asyncio.CancelledError)
         assert ledger.days[_DAY] == 3.0
@@ -723,7 +657,7 @@ class TestPending:
         await _bounded(budget.settle_usd(4.0))
 
         assert ledger.applied() == [{_DAY: 7.0}]
-        assert budget.session_spent_usd == 3.0
+        assert budget.session_spent_usd == 7.0
         await _bounded(budget.reserve_before_call(0.0))
         assert ledger.applied()[-1] == {_DAY: 3.0}
 
@@ -734,7 +668,7 @@ class TestPending:
         ledger = _Ledger()
         budget = _budget(ledger)
         reserved = await _bounded(budget.reserve_before_call(_HOLD))
-        monkeypatch.setattr(budget_module, "_utc_day_key", lambda: _NEXT_DAY)
+        monkeypatch.setattr(budget_module, "utc_day_key", lambda: _NEXT_DAY)
 
         await _bounded(budget.consume_reservation(reserved, _USAGE))
 
@@ -774,7 +708,7 @@ class TestAFirstCrossing:
         with pytest.raises(BudgetExceededError):
             await _bounded(budget.reserve_before_call(_HOLD))
 
-        monkeypatch.setattr(budget_module, "_utc_day_key", lambda: _NEXT_DAY)
+        monkeypatch.setattr(budget_module, "utc_day_key", lambda: _NEXT_DAY)
         ledger.days[_NEXT_DAY] = 20.0
         ledger.asked.clear()
         assert budget.session_spent_usd == 0.0
@@ -907,13 +841,20 @@ class TestAPricingThatRoutes:
     async def test_an_estimate_with_no_pricing_is_zero_and_asks_the_model_nothing(
         self,
     ) -> None:
-        class _Refuses:
-            def __getattr__(self, name: str) -> Any:
-                raise AssertionError(f"asked for {name}")
+        counted: List[str] = []
+
+        class _Counts(FakeAdapter):
+            def estimate_token_count(self, text: str) -> int:
+                counted.append(text)
+                return 5
 
         budget = CostBudget()
 
-        assert await budget.estimate_call_usd(_Refuses(), _MESSAGES) == 0.0  # type: ignore[arg-type]
+        assert (
+            await budget.estimate_call_usd(ChatModel(_Counts("a reply")), _MESSAGES)
+            == 0.0
+        )
+        assert counted == []
 
 
 async def _raises_config(usage: Usage) -> float:
@@ -1374,18 +1315,22 @@ class _NotAnException(BaseException):
     """What a plugin may raise that is no Exception, which asyncio hands to the awaiter."""
 
 
-class TestAStepForwardsOneCancelAtMost:
+class TestTheUndoOfACancelledReserve:
     @pytest.mark.asyncio
-    async def test_a_second_cancel_never_reaches_the_undo_of_a_reserve(self) -> None:
+    async def test_a_second_cancel_never_reaches_it(self) -> None:
         ledger = _Ledger()
-        ledger.script("reserve", _AnswersUnderACancel)
+        held = _Held()
+        ledger.script("reserve", held)
         undo = _Held()
         ledger.script("apply", undo)
         budget = _budget(ledger)
         task = asyncio.ensure_future(budget.reserve_before_call(5.0))
-        await _bounded(ledger.entered.wait())
+        await _bounded(held.entered.wait())
 
         task.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        held.released.set()
         await _bounded(undo.entered.wait())
         task.cancel()
         for _ in range(5):
@@ -1403,22 +1348,6 @@ class TestAStepForwardsOneCancelAtMost:
         ledger.asked.clear()
         await _bounded(budget.reserve_before_call(_HOLD))
         assert ledger.members_asked() == ["reserve"]
-
-    @pytest.mark.asyncio
-    async def test_the_first_cancel_of_a_write_is_forwarded(self) -> None:
-        ledger = _Ledger()
-        held = _Held()
-        ledger.script("apply", held)
-        budget = _budget(ledger)
-        task = asyncio.ensure_future(budget.settle_usd(_CHARGE))
-        await _bounded(held.entered.wait())
-
-        task.cancel()
-        await _bounded(asyncio.wait({task}))
-
-        assert task.cancelled()
-        assert ledger.days.get(_DAY, 0.0) == 0.0
-        assert await _bounded(budget.day_spent_usd()) == _CHARGE
 
 
 class TestMoneyInFlight:
@@ -1683,7 +1612,7 @@ class TestADayThatRolls:
         reserve = asyncio.ensure_future(budget.reserve_before_call(_HOLD))
         await _bounded(held.entered.wait())
 
-        monkeypatch.setattr(budget_module, "_utc_day_key", lambda: _NEXT_DAY)
+        monkeypatch.setattr(budget_module, "utc_day_key", lambda: _NEXT_DAY)
         assert await _bounded(budget.day_spent_usd()) == 0.0
         held.released.set()
         with pytest.raises(BudgetExceededError) as refused:
@@ -1725,7 +1654,7 @@ class TestADayThatRolls:
         reserve = asyncio.ensure_future(budget.reserve_before_call(_HOLD))
         await _bounded(held.entered.wait())
 
-        monkeypatch.setattr(budget_module, "_utc_day_key", lambda: _NEXT_DAY)
+        monkeypatch.setattr(budget_module, "utc_day_key", lambda: _NEXT_DAY)
         held.released.set()
         await _bounded(reserve)
 
@@ -1748,7 +1677,7 @@ class TestADayThatRolls:
         reserve = asyncio.ensure_future(budget.reserve_before_call(_HOLD))
         await _bounded(held.entered.wait())
 
-        monkeypatch.setattr(budget_module, "_utc_day_key", lambda: _NEXT_DAY)
+        monkeypatch.setattr(budget_module, "utc_day_key", lambda: _NEXT_DAY)
         held.released.set()
         await _bounded(reserve)
 
@@ -1772,7 +1701,7 @@ class TestADayThatRolls:
         budget = _budget(ledger, pricing=pricing)
         ledger.days[_DAY] = 2.0
         reserved = await _bounded(budget.reserve_before_call(_HOLD))
-        monkeypatch.setattr(budget_module, "_utc_day_key", lambda: _NEXT_DAY)
+        monkeypatch.setattr(budget_module, "utc_day_key", lambda: _NEXT_DAY)
 
         await _bounded(budget.consume_reservation(reserved, usage))
 
@@ -1788,7 +1717,7 @@ class TestADayThatRolls:
         ledger = _Ledger()
         budget = _budget(ledger)
         reserved = await _bounded(budget.reserve_before_call(_HOLD))
-        monkeypatch.setattr(budget_module, "_utc_day_key", lambda: _NEXT_DAY)
+        monkeypatch.setattr(budget_module, "utc_day_key", lambda: _NEXT_DAY)
         ledger.script("apply", DayLedgerBusyError("busy"))
 
         await _bounded(budget.consume_reservation(reserved, None))
@@ -1925,17 +1854,20 @@ class TestCostUsd:
 
     @pytest.mark.asyncio
     async def test_a_cancel_of_the_caller_is_a_cancel_and_no_charge(self) -> None:
-        entered = asyncio.Event()
+        entered, released = asyncio.Event(), asyncio.Event()
 
         async def waits(usage: Usage) -> float:
             entered.set()
-            await asyncio.wait_for(asyncio.Event().wait(), _BOUND_S)
+            await asyncio.wait_for(released.wait(), _BOUND_S)
             return 1.0
 
         budget = _budget(_Ledger(), pricing=waits)
         task = asyncio.ensure_future(budget.cost_usd(_USAGE, floor_usd=0.25))
         await _bounded(entered.wait())
         task.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        released.set()
 
         with pytest.raises(asyncio.CancelledError):
             await _bounded(task)
@@ -2026,7 +1958,7 @@ class TestWithNoLedger:
         budget = CostBudget(pricing=_RATES)
         await _bounded(budget.settle_usd(3.0))
 
-        monkeypatch.setattr(budget_module, "_utc_day_key", lambda: _NEXT_DAY)
+        monkeypatch.setattr(budget_module, "utc_day_key", lambda: _NEXT_DAY)
 
         assert await _bounded(budget.day_spent_usd()) == 0.0
         assert budget.session_spent_usd == 3.0
@@ -2075,3 +2007,880 @@ class TestWithNoLedger:
 
         assert ledger_path.is_file()
         assert await _bounded(built.day_spent_usd()) == 1.5
+
+
+class _ToAThread(AbstractCostLedger):
+    """The ledger an adopter writes: each member one plain to_thread, nothing more.
+
+    A call's thread waits for may_end once may_end is set up, so a cancel can land
+    while the commit is still ahead of it.
+    """
+
+    def __init__(self) -> None:
+        self.days: Dict[str, float] = {}
+        self.may_end: Optional[threading.Event] = None
+        self.entered = threading.Event()
+
+    def _commit(self, change: Callable[[], Any]) -> Any:
+        if self.may_end is not None:
+            self.entered.set()
+            self.may_end.wait(_BOUND_S)
+        return change()
+
+    async def spent(self, day: str) -> float:
+        return await asyncio.to_thread(self._commit, lambda: self.days.get(day, 0.0))
+
+    async def reserve(self, day: str, usd: float, ceiling: float) -> Optional[float]:
+        def change() -> Optional[float]:
+            total = self.days.get(day, 0.0) + usd
+            if ceiling > 0.0 and total > ceiling:
+                return None
+            self.days[day] = total
+            return total
+
+        return await asyncio.to_thread(self._commit, change)
+
+    async def apply(self, deltas: Mapping[str, float]) -> Mapping[str, float]:
+        def change() -> Mapping[str, float]:
+            for day, delta in deltas.items():
+                self.days[day] = max(0.0, self.days.get(day, 0.0) + delta)
+            return {day: self.days[day] for day in deltas}
+
+        return await asyncio.to_thread(self._commit, change)
+
+
+async def _cancel_during_the_commit(ledger: _ToAThread, call: Awaitable[Any]) -> None:
+    """Cancel call while the ledger's thread is ahead of its commit, then let it end."""
+    ledger.may_end, ledger.entered = threading.Event(), threading.Event()
+    task = asyncio.ensure_future(call)
+    assert await asyncio.to_thread(ledger.entered.wait, _BOUND_S)
+    task.cancel()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not task.done()
+    ledger.may_end.set()
+    await _bounded(asyncio.wait({task}))
+    ledger.may_end = None
+    assert task.cancelled()
+
+
+class TestACancelOnAPlainLedger:
+    @pytest.mark.asyncio
+    async def test_a_settle_charges_once(self) -> None:
+        ledger = _ToAThread()
+        budget = _budget(ledger)
+
+        await _cancel_during_the_commit(ledger, budget.settle_usd(1.0))
+        await _bounded(budget.reserve_before_call(0.0))
+
+        assert ledger.days[_DAY] == 1.0
+        assert budget.session_spent_usd == 1.0
+
+    @pytest.mark.asyncio
+    async def test_a_reserve_is_undone_once_and_nothing_stands(self) -> None:
+        ledger = _ToAThread()
+        budget = _budget(ledger)
+
+        await _cancel_during_the_commit(ledger, budget.reserve_before_call(1.0))
+        await _bounded(budget.reserve_before_call(0.0))
+
+        assert ledger.days[_DAY] == 0.0
+        assert budget.reserved_usd == 0.0
+
+    @pytest.mark.asyncio
+    async def test_a_release_gives_back_once(self) -> None:
+        ledger = _ToAThread()
+        budget = _budget(ledger)
+        held = await _bounded(budget.reserve_before_call(1.0))
+
+        await _cancel_during_the_commit(ledger, budget.release_reservation(held))
+        await _bounded(budget.reserve_before_call(0.0))
+
+        assert ledger.days[_DAY] == 0.0
+        assert budget.reserved_usd == 0.0
+
+
+class _CountsCancels:
+    """A plugin call that waits to be released and counts each cancel that reaches it."""
+
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+        self.released = asyncio.Event()
+        self.cancels = 0
+
+    async def wait(self) -> None:
+        self.entered.set()
+        while not self.released.is_set():
+            try:
+                await asyncio.wait_for(self.released.wait(), _BOUND_S)
+            except asyncio.CancelledError:
+                self.cancels += 1
+
+
+class _NoCancelReaches(_Ledger):
+    def __init__(self, gate: _CountsCancels, member: str) -> None:
+        super().__init__()
+        self.gate, self.member = gate, member
+
+    async def _run(self, member: str, effect: Callable[[], Any]) -> Any:
+        if member == self.member:
+            await self.gate.wait()
+        return await super()._run(member, effect)
+
+
+_CANCELLED_STEPS: Dict[str, Tuple[str, Callable[[CostBudget], Awaitable[Any]]]] = {
+    "reserve": ("reserve", lambda budget: budget.reserve_before_call(_HOLD)),
+    "settle": ("apply", lambda budget: budget.settle_usd(_CHARGE)),
+    "release": ("apply", lambda budget: budget.release_reservation(_HOLD)),
+    "a read": ("spent", lambda budget: budget.day_spent_usd()),
+    "a gate": ("spent", lambda budget: budget.gate_before_call(_HOLD)),
+}
+
+
+class TestNoCancelReachesAPlugin:
+    @pytest.mark.parametrize("step", sorted(_CANCELLED_STEPS))
+    @pytest.mark.asyncio
+    async def test_a_ledger_call_is_waited_out_under_every_cancel(
+        self, step: str
+    ) -> None:
+        member, begin = _CANCELLED_STEPS[step]
+        gate = _CountsCancels()
+        ledger = _NoCancelReaches(gate, member)
+        budget = _budget(ledger, day_usd_ceiling=100.0)
+        if step == "release":
+            ledger.member = ""
+            await _bounded(budget.reserve_before_call(_HOLD))
+            ledger.member = member
+        task = asyncio.ensure_future(begin(budget))
+        await _bounded(gate.entered.wait())
+
+        for _ in range(3):
+            task.cancel()
+            for _ in range(5):
+                await asyncio.sleep(0)
+        assert not task.done()
+        gate.released.set()
+        await _bounded(asyncio.wait({task}))
+
+        assert task.cancelled()
+        assert gate.cancels == 0
+
+    @pytest.mark.parametrize(
+        "begin",
+        [
+            lambda budget: budget.cost_usd(_USAGE),
+            lambda budget: budget.settle_usage(_USAGE),
+            lambda budget: budget.estimate_call_usd(_chat_model(), _MESSAGES),
+        ],
+        ids=["cost_usd", "settle_usage", "estimate_call_usd"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_pricing_call_is_waited_out_under_every_cancel(
+        self, begin: Callable[[CostBudget], Awaitable[Any]]
+    ) -> None:
+        gate = _CountsCancels()
+
+        async def pricing(usage: Usage) -> float:
+            await gate.wait()
+            return 1.0
+
+        budget = _budget(_Ledger(), pricing=pricing)
+        task = asyncio.ensure_future(begin(budget))
+        await _bounded(gate.entered.wait())
+
+        for _ in range(3):
+            task.cancel()
+            for _ in range(5):
+                await asyncio.sleep(0)
+        assert not task.done()
+        gate.released.set()
+        await _bounded(asyncio.wait({task}))
+
+        assert task.cancelled()
+        assert gate.cancels == 0
+
+    @pytest.mark.asyncio
+    async def test_a_reserve_cancelled_while_a_pricing_answers_holds_nothing(
+        self,
+    ) -> None:
+        gate = _CountsCancels()
+
+        async def pricing(usage: Usage) -> float:
+            await gate.wait()
+            return 1.0
+
+        ledger = _Ledger()
+        budget = _budget(ledger, pricing=pricing)
+        task = asyncio.ensure_future(
+            budget.reserve_before_model(_chat_model(), _MESSAGES)
+        )
+        await _bounded(gate.entered.wait())
+        task.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        gate.released.set()
+        await _bounded(asyncio.wait({task}))
+
+        assert task.cancelled()
+        assert ledger.asked == []
+        assert budget.reserved_usd == 0.0
+
+
+def _chat_model() -> ChatModel:
+    return ChatModel(FakeAdapter("a reply"))
+
+
+class TestWhatALedgerIsHanded:
+    @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+    @pytest.mark.parametrize(
+        "step",
+        ["reserve_before_call", "settle_usd", "release_reservation"],
+    )
+    @pytest.mark.asyncio
+    async def test_an_amount_not_finite_never_reaches_it(
+        self, step: str, bad: float
+    ) -> None:
+        ledger = _Ledger()
+        budget = _budget(ledger)
+
+        with pytest.raises(ConfigurationError):
+            await _bounded(getattr(budget, step)(bad))
+
+        assert ledger.asked == []
+
+    @pytest.mark.parametrize(
+        "step",
+        [
+            lambda budget: budget.gate_before_call(-1.0),
+            lambda budget: budget.reserve_before_call(-1.0),
+            lambda budget: budget.release_reservation(-1.0),
+            lambda budget: budget.settle_usd(-1.0),
+            lambda budget: budget.settle_usage(None, floor_usd=-1.0),
+            lambda budget: budget.consume_reservation(-1.0, None),
+            lambda budget: budget.cost_usd(None, floor_usd=-1.0),
+        ],
+        ids=[
+            "gate_before_call",
+            "reserve_before_call",
+            "release_reservation",
+            "settle_usd",
+            "settle_usage",
+            "consume_reservation",
+            "cost_usd",
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_an_amount_below_zero_is_refused_and_never_reaches_it(
+        self, step: Callable[[CostBudget], Awaitable[Any]]
+    ) -> None:
+        ledger = _Ledger()
+        budget = _budget(ledger)
+
+        with pytest.raises(ConfigurationError, match="negative"):
+            await _bounded(step(budget))
+
+        assert ledger.asked == []
+        assert budget.session_spent_usd == 0.0
+
+    @pytest.mark.parametrize("answer", [math.nan, math.inf, -1.0, "1.0"])
+    @pytest.mark.asyncio
+    async def test_a_price_that_is_no_price_never_reaches_it(self, answer: Any) -> None:
+        async def pricing(usage: Usage) -> Any:
+            return answer
+
+        ledger = _Ledger()
+        budget = _budget(ledger, pricing=pricing)
+
+        with pytest.raises(ConfigurationError):
+            await _bounded(budget.reserve_before_model(_chat_model(), _MESSAGES))
+
+        assert ledger.asked == []
+
+    @pytest.mark.asyncio
+    async def test_deltas_that_add_past_a_float_never_reach_it(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ledger = _Ledger()
+        budget = _budget(ledger)
+        ledger.script("apply", DayLedgerBusyError("busy"))
+        await _bounded(budget.settle_usd(1e308))
+        ledger.asked.clear()
+
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            await _bounded(budget.settle_usd(1e308))
+
+        assert ledger.asked == []
+        assert "marking ledger unusable" in caplog.text
+        assert budget.session_spent_usd == math.inf
+        assert await _bounded(budget.day_spent_usd()) == 1e308
+
+    @pytest.mark.asyncio
+    async def test_a_total_too_large_to_hold_is_refused_at_the_next_answer(
+        self,
+    ) -> None:
+        budget = CostBudget(pricing=_RATES)
+        await _bounded(budget.reserve_before_call(1e308))
+
+        with pytest.raises(ConfigurationError, match="reserve must answer"):
+            await _bounded(budget.reserve_before_call(1e308))
+        with pytest.raises(ConfigurationError, match="spent must answer"):
+            await _bounded(budget.day_spent_usd())
+
+        assert list(budget._holds) == [(_DAY, 1e308)]
+
+
+class _ReserveAnswers(_Ledger):
+    def __init__(self, answer: Any) -> None:
+        super().__init__()
+        self.answer = answer
+
+    async def reserve(self, day: str, usd: float, ceiling: float) -> Any:
+        self.asked.append(("reserve", day, usd, ceiling))
+        return self.answer
+
+
+_JUNK_TOTALS = [False, True, "no", "1.0", math.nan, math.inf, -1.0, [], {}]
+
+
+class TestWhatALedgerAnswers:
+    @pytest.mark.parametrize("answer", _JUNK_TOTALS, ids=repr)
+    @pytest.mark.asyncio
+    async def test_a_reserve_answering_junk_is_refused_with_the_hold_taken_back(
+        self, answer: Any
+    ) -> None:
+        ledger = _ReserveAnswers(answer)
+        budget = _budget(ledger, day_usd_ceiling=1.0)
+
+        with pytest.raises(ConfigurationError, match="reserve must answer"):
+            await _bounded(budget.reserve_before_call(0.5))
+
+        assert budget.reserved_usd == 0.0
+        assert ledger.applied() == []
+
+    @pytest.mark.parametrize("answer", [0, 0.0, 1, 2.5], ids=repr)
+    @pytest.mark.asyncio
+    async def test_a_reserve_answering_a_total_of_zero_or_more_grants(
+        self, answer: Any
+    ) -> None:
+        budget = _budget(_ReserveAnswers(answer), day_usd_ceiling=1.0)
+
+        assert await _bounded(budget.reserve_before_call(0.5)) == 0.5
+        assert budget.reserved_usd == 0.5
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_while_a_reserve_answers_junk_is_a_cancel_and_holds_nothing(
+        self,
+    ) -> None:
+        release = asyncio.Event()
+        entered = asyncio.Event()
+
+        class _Slow(_ReserveAnswers):
+            async def reserve(self, day: str, usd: float, ceiling: float) -> Any:
+                entered.set()
+                await asyncio.wait_for(release.wait(), _BOUND_S)
+                return "no"
+
+        ledger = _Slow("no")
+        budget = _budget(ledger)
+        task = asyncio.ensure_future(budget.reserve_before_call(0.5))
+        await _bounded(entered.wait())
+        task.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        release.set()
+        await _bounded(asyncio.wait({task}))
+
+        assert task.cancelled()
+        assert budget.reserved_usd == 0.0
+        assert ledger.applied() == []
+
+    @pytest.mark.parametrize("answer", _JUNK_TOTALS, ids=repr)
+    @pytest.mark.asyncio
+    async def test_a_read_answering_junk_leaves_the_mark_standing(
+        self, answer: Any
+    ) -> None:
+        class _ReadsJunk(_Ledger):
+            junk = True
+
+            async def spent(self, day: str) -> Any:
+                return answer if self.junk else 0.0
+
+        ledger = _ReadsJunk()
+        budget = _budget(ledger)
+        ledger.script("apply", ConfigurationError("refused"))
+        await _bounded(budget.settle_usd(_CHARGE))
+
+        with pytest.raises(ConfigurationError, match="previously failed"):
+            await _bounded(budget.reserve_before_call(_HOLD))
+        assert budget._ledger_unusable
+        assert budget.reserved_usd == 0.0
+
+        ledger.junk = False
+        assert await _bounded(budget.reserve_before_call(_HOLD)) == _HOLD
+        assert not budget._ledger_unusable
+
+
+class TestASessionCeilingNeedsNoLedger:
+    @pytest.mark.parametrize(
+        "failure",
+        [ConfigurationError("store refused"), RuntimeError("raw")],
+        ids=["typed", "raw"],
+    )
+    @pytest.mark.asyncio
+    async def test_paid_calls_stop_at_it_when_every_write_refuses(
+        self, failure: Exception
+    ) -> None:
+        class _Refuses(_Ledger):
+            async def apply(self, deltas: Mapping[str, float]) -> Mapping[str, float]:
+                raise failure
+
+        budget = _budget(
+            _Refuses(),
+            session_usd_ceiling=1.0,
+            pricing=CostRates(usd_per_prompt_token=0.1),
+        )
+        calls = 0
+        with pytest.raises(BudgetExceededError) as refused:
+            for _ in range(100):
+                hold = await _bounded(budget.reserve_before_call(0.2))
+                await _bounded(
+                    budget.consume_reservation(
+                        hold, Usage(prompt_tokens=1, completion_tokens=0)
+                    )
+                )
+                calls += 1
+
+        assert refused.value.scope is BudgetScope.SESSION
+        assert calls == 9
+        assert budget.session_spent_usd == pytest.approx(0.9)
+
+    @pytest.mark.asyncio
+    async def test_a_charge_that_crosses_it_publishes_though_the_write_refused(
+        self,
+    ) -> None:
+        crossings: List[BudgetExceededEvent] = []
+        bus = AgentEventBus()
+        bus.subscribe(BudgetExceededEvent, crossings.append)
+        ledger = _Ledger()
+        ledger.script("apply", ConfigurationError("store refused"))
+        budget = _budget(ledger, session_usd_ceiling=1.0, events=bus)
+
+        await _bounded(budget.settle_usd(_CHARGE))
+
+        assert budget.session_spent_usd == _CHARGE
+        assert [event.scope for event in crossings] == [BudgetScope.SESSION]
+        assert budget._ledger_unusable
+
+
+class _ParksFirstReserve(_Ledger):
+    """Holds the first reserve before it takes effect, then answers as told."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parked = asyncio.Event()
+        self.go = asyncio.Event()
+        self.first_answer: Any = "effect"
+
+    async def reserve(self, day: str, usd: float, ceiling: float) -> Optional[float]:
+        if not self.parked.is_set():
+            self.parked.set()
+            await asyncio.wait_for(self.go.wait(), _BOUND_S)
+            if self.first_answer is None:
+                return None
+        return await super().reserve(day, usd, ceiling)
+
+
+class TestAReserveInFlightOverMidnight:
+    async def _overtaken(
+        self, monkeypatch: pytest.MonkeyPatch, ledger: _ParksFirstReserve
+    ) -> Tuple[CostBudget, asyncio.Future[float]]:
+        """A reserve parked on the first day, and a later hold on the next day settled."""
+        budget = _budget(ledger, day_usd_ceiling=10.0)
+        slow = asyncio.ensure_future(budget.reserve_before_call(_HOLD))
+        await _bounded(ledger.parked.wait())
+        monkeypatch.setattr(budget_module, "utc_day_key", lambda: _NEXT_DAY)
+        hold = await _bounded(budget.reserve_before_call(_HOLD))
+        await _bounded(budget.consume_reservation(hold, _USAGE))
+        return budget, slow
+
+    @pytest.mark.asyncio
+    async def test_a_later_settle_leaves_the_day_that_never_received_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ledger = _ParksFirstReserve()
+        ledger.days[_DAY] = 5.0
+        budget, slow = await self._overtaken(monkeypatch, ledger)
+
+        assert ledger.days == {_DAY: 5.0, _NEXT_DAY: _CHARGE}
+        assert budget.reserved_usd == _HOLD
+        ledger.go.set()
+        await _bounded(asyncio.wait({slow}))
+
+    @pytest.mark.asyncio
+    async def test_refused_it_takes_nothing_from_the_new_day(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ledger = _ParksFirstReserve()
+        ledger.days[_DAY] = 5.0
+        ledger.first_answer = None
+        budget, slow = await self._overtaken(monkeypatch, ledger)
+        still_open = await _bounded(budget.reserve_before_call(_HOLD))
+
+        ledger.go.set()
+        await _bounded(asyncio.wait({slow}))
+
+        assert isinstance(slow.exception(), BudgetExceededError)
+        assert ledger.days == {_DAY: 5.0, _NEXT_DAY: _CHARGE + still_open}
+        assert list(budget._holds) == [(_NEXT_DAY, _HOLD)]
+        assert budget.reserved_usd == _HOLD
+
+    @pytest.mark.asyncio
+    async def test_landed_its_hold_is_undone_on_the_day_that_received_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ledger = _ParksFirstReserve()
+        ledger.days[_DAY] = 5.0
+        budget, slow = await self._overtaken(monkeypatch, ledger)
+
+        ledger.go.set()
+        hold = await _bounded(slow)
+        assert list(budget._holds) == [(_DAY, _HOLD)]
+        await _bounded(budget.release_reservation(hold))
+
+        assert ledger.days == {_DAY: 5.0, _NEXT_DAY: _CHARGE}
+        assert budget.reserved_usd == 0.0
+
+    @pytest.mark.asyncio
+    async def test_nothing_at_the_floor_is_lost_or_invented(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ledger = _ParksFirstReserve()
+        budget, slow = await self._overtaken(monkeypatch, ledger)
+
+        ledger.go.set()
+        hold = await _bounded(slow)
+        await _bounded(budget.consume_reservation(hold, _USAGE))
+
+        assert budget.session_spent_usd == 2 * _CHARGE
+        assert budget.reserved_usd == 0.0
+        assert sum(ledger.days.values()) == pytest.approx(2 * _CHARGE)
+        assert ledger.days[_DAY] == pytest.approx(0.0)
+
+    @pytest.mark.asyncio
+    async def test_a_reserve_still_on_its_way_keeps_its_count_past_another_settle(
+        self,
+    ) -> None:
+        ledger = _ParksFirstReserve()
+        budget = _budget(ledger)
+        slow = asyncio.ensure_future(budget.reserve_before_call(_HOLD))
+        await _bounded(ledger.parked.wait())
+
+        hold = await _bounded(budget.reserve_before_call(_HOLD))
+        await _bounded(budget.release_reservation(hold))
+
+        assert budget.reserved_usd == _HOLD
+        ledger.go.set()
+        assert await _bounded(slow) == _HOLD
+        assert budget.reserved_usd == _HOLD
+
+
+class TestAFreeModelKeepsNoHold:
+    @pytest.mark.asyncio
+    async def test_a_thousand_calls_leave_none(self) -> None:
+        budget = CostBudget()
+        model = ChatModel(FakeAdapter("a reply"))
+        with cost_budget_scope(budget):
+            for _ in range(1000):
+                await _bounded(model.ainvoke(_MESSAGES))
+
+        assert list(budget._holds) == []
+        assert budget.reserved_usd == 0.0
+
+    @pytest.mark.asyncio
+    async def test_a_reserve_of_zero_still_asks_the_ledger(self) -> None:
+        ledger = _Ledger()
+        budget = _budget(ledger, day_usd_ceiling=1.0)
+        ledger.days[_DAY] = 2.0
+
+        with pytest.raises(BudgetExceededError):
+            await _bounded(budget.reserve_before_call(0.0))
+
+        assert ledger.members_asked()[0] == "reserve"
+        assert budget.reserved_usd == 0.0
+        assert await _bounded(budget.day_spent_usd()) == 2.0
+
+
+def _end_the_loop_during(
+    ledger: _ToAThread, step: Callable[[], Awaitable[Any]]
+) -> None:
+    """End an asyncio.run with step's ledger call in its thread, which then commits."""
+    may_end, entered = threading.Event(), threading.Event()
+    ledger.may_end, ledger.entered = may_end, entered
+    timer = threading.Timer(0.1, may_end.set)
+
+    async def main() -> None:
+        asyncio.ensure_future(step())
+        try:
+            assert await asyncio.to_thread(entered.wait, _BOUND_S)
+        finally:
+            timer.start()
+
+    asyncio.run(main())
+    timer.join(_BOUND_S)
+    ledger.may_end = None
+
+
+class _ToAThreadBusyFirst(_ToAThread):
+    """A plain ledger whose first apply finds it busy, so the budget keeps a pending delta."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.busy = True
+
+    async def apply(self, deltas: Mapping[str, float]) -> Mapping[str, float]:
+        if self.busy:
+            self.busy = False
+            raise DayLedgerBusyError("busy for this test")
+        return await super().apply(deltas)
+
+
+class TestALoopsEndCutsOffALedgerCall:
+    """asyncio.run cancels every task when it ends, the budget's own among them."""
+
+    def test_a_settle_that_landed_is_never_written_again(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ledger = _ToAThread()
+        budget = _budget(ledger)
+
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            _end_the_loop_during(ledger, lambda: budget.settle_usd(1.0))
+        asyncio.run(_bounded(budget.reserve_before_call(0.0)))
+
+        assert ledger.days[_DAY] == 1.0
+        assert budget.session_spent_usd == 1.0
+        assert "marking ledger unusable" in caplog.text
+        assert asyncio.run(_bounded(budget.day_spent_usd())) == 1.0
+
+    def test_a_consume_that_landed_is_never_written_again(self) -> None:
+        ledger = _ToAThread()
+        budget = _budget(ledger)
+        held = asyncio.run(_bounded(budget.reserve_before_call(_HOLD)))
+
+        _end_the_loop_during(ledger, lambda: budget.consume_reservation(held, _USAGE))
+        asyncio.run(_bounded(budget.reserve_before_call(0.0)))
+
+        assert ledger.days[_DAY] == _CHARGE
+        assert budget.session_spent_usd == _CHARGE
+        assert budget.reserved_usd == 0.0
+
+    def test_a_release_that_landed_takes_no_other_budgets_money(self) -> None:
+        ledger = _ToAThread()
+        budget = _budget(ledger)
+        held = asyncio.run(_bounded(budget.reserve_before_call(_HOLD)))
+        ledger.days[_DAY] += 1.0
+
+        _end_the_loop_during(ledger, lambda: budget.release_reservation(held))
+        asyncio.run(_bounded(budget.reserve_before_call(0.0)))
+
+        assert ledger.days[_DAY] == 1.0
+        assert budget.reserved_usd == 0.0
+
+    def test_a_reserve_cut_off_is_taken_back_here_and_never_undone_there(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ledger = _ToAThread()
+        budget = _budget(ledger)
+
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            _end_the_loop_during(ledger, lambda: budget.reserve_before_call(_HOLD))
+        asyncio.run(_bounded(budget.reserve_before_call(0.0)))
+
+        # The hold that landed stays on the day, on the safe side.
+        assert ledger.days[_DAY] == _HOLD
+        assert budget.reserved_usd == 0.0
+        assert list(budget._holds) == []
+        assert "reserve was cancelled" in caplog.text
+
+    def test_what_was_pending_goes_with_the_write_that_carried_it(self) -> None:
+        ledger = _ToAThreadBusyFirst()
+        budget = _budget(ledger)
+        asyncio.run(_bounded(budget.settle_usd(1.0)))
+
+        _end_the_loop_during(ledger, lambda: budget.settle_usd(2.0))
+        asyncio.run(_bounded(budget.reserve_before_call(0.0)))
+
+        assert ledger.days[_DAY] == 3.0
+        assert budget.session_spent_usd == 3.0
+        assert asyncio.run(_bounded(budget.day_spent_usd())) == 3.0
+
+    def test_a_write_of_what_was_pending_is_never_written_again(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ledger = _ToAThreadBusyFirst()
+        budget = _budget(ledger)
+        asyncio.run(_bounded(budget.settle_usd(1.0)))
+
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            _end_the_loop_during(ledger, lambda: budget.reserve_before_call(0.0))
+        asyncio.run(_bounded(budget.reserve_before_call(0.0)))
+
+        assert ledger.days[_DAY] == 1.0
+        assert "marking ledger unusable" in caplog.text
+
+    def test_a_ledger_that_rolls_back_loses_the_charge_and_says_so(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ledger = _Ledger()
+        held = _Held()
+        ledger.script("apply", held)
+        budget = _budget(ledger)
+
+        async def main() -> None:
+            asyncio.ensure_future(budget.settle_usd(1.0))
+            await _bounded(held.entered.wait())
+
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            asyncio.run(main())
+
+        assert ledger.days.get(_DAY, 0.0) == 0.0
+        assert budget.session_spent_usd == 1.0
+        assert "marking ledger unusable" in caplog.text
+        ledger.script("spent", ConfigurationError("still refused for this test"))
+        with pytest.raises(ConfigurationError, match="previously failed"):
+            asyncio.run(_bounded(budget.reserve_before_call(0.0)))
+        assert asyncio.run(_bounded(budget.reserve_before_call(0.0))) == 0.0
+        # The one apply it was asked: the charge is lost, and never written twice.
+        assert ledger.applied() == [{_DAY: 1.0}]
+        assert ledger.days.get(_DAY, 0.0) == 0.0
+
+
+class TestALedgersOwnCancel:
+    @pytest.mark.asyncio
+    async def test_on_a_write_drops_what_was_pending_too(self) -> None:
+        ledger = _Ledger()
+        ledger.script(
+            "apply", DayLedgerBusyError("busy for this test"), asyncio.CancelledError()
+        )
+        budget = _budget(ledger)
+
+        await _bounded(budget.settle_usd(1.0))
+        await _bounded(budget.settle_usd(2.0))
+        assert await _bounded(budget.reserve_before_call(0.0)) == 0.0
+
+        assert ledger.applied() == [{_DAY: 1.0}, {_DAY: 3.0}]
+        assert budget.session_spent_usd == 3.0
+
+    @pytest.mark.asyncio
+    async def test_on_a_write_of_what_was_pending_reaches_the_caller_and_drops_it(
+        self,
+    ) -> None:
+        ledger = _Ledger()
+        ledger.script(
+            "apply", DayLedgerBusyError("busy for this test"), asyncio.CancelledError()
+        )
+        budget = _budget(ledger)
+        await _bounded(budget.settle_usd(1.0))
+
+        with pytest.raises(asyncio.CancelledError):
+            await _bounded(budget.reserve_before_call(0.0))
+        assert await _bounded(budget.reserve_before_call(0.0)) == 0.0
+
+        assert ledger.applied() == [{_DAY: 1.0}, {_DAY: 1.0}]
+
+    @pytest.mark.asyncio
+    async def test_on_a_reserve_is_logged_and_nothing_is_undone(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ledger = _Ledger()
+        ledger.script("reserve", asyncio.CancelledError())
+        budget = _budget(ledger)
+
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            with pytest.raises(asyncio.CancelledError):
+                await _bounded(budget.reserve_before_call(_HOLD))
+
+        assert budget.reserved_usd == 0.0
+        assert ledger.applied() == []
+        assert "reserve was cancelled" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_landing_that_leaves_no_hold_leaves_exactly_zero_reserved() -> None:
+    ledger = _Ledger()
+    budget = _budget(ledger)
+    await _bounded(budget.reserve_before_call(0.1))
+    await _bounded(budget.reserve_before_call(0.2))
+    held = _Held()
+    ledger.script("reserve", held)
+    landing = asyncio.ensure_future(budget.reserve_before_call(0.0))
+    await _bounded(held.entered.wait())
+
+    await _bounded(budget.release_reservation(0.1))
+    await _bounded(budget.release_reservation(0.2))
+    held.released.set()
+    await _bounded(landing)
+
+    assert budget.reserved_usd == 0.0
+
+
+_NOT_AN_AMOUNT = {
+    "word": "abc",
+    "a_str_that_parses": "1.5",
+    "none": None,
+    "bool": True,
+    "too_large_an_int": 10**400,
+    "nan": math.nan,
+    "infinity": math.inf,
+    "list": [1.0],
+}
+
+_STEPS_OF_AN_AMOUNT: Dict[str, Callable[[CostBudget, Any], Awaitable[Any]]] = {
+    "reserve_before_call": lambda budget, usd: budget.reserve_before_call(usd),
+    "gate_before_call": lambda budget, usd: budget.gate_before_call(usd),
+    "release_reservation": lambda budget, usd: budget.release_reservation(usd),
+    "settle_usd": lambda budget, usd: budget.settle_usd(usd),
+    "settle_usage": lambda budget, usd: budget.settle_usage(None, floor_usd=usd),
+    "consume_reservation": lambda budget, usd: budget.consume_reservation(usd, None),
+    "cost_usd": lambda budget, usd: budget.cost_usd(None, floor_usd=usd),
+}
+
+
+@pytest.mark.parametrize("amount", _NOT_AN_AMOUNT.values(), ids=_NOT_AN_AMOUNT.keys())
+@pytest.mark.parametrize("step", _STEPS_OF_AN_AMOUNT)
+@pytest.mark.asyncio
+async def test_an_amount_that_is_no_finite_number_is_refused_typed(
+    step: str, amount: Any
+) -> None:
+    ledger = _Ledger()
+    budget = _budget(ledger)
+
+    with pytest.raises(ConfigurationError, match="finite number"):
+        await _bounded(_STEPS_OF_AN_AMOUNT[step](budget, amount))
+
+    assert ledger.asked == []
+
+
+def test_counting_a_messages_tokens_is_no_public_name() -> None:
+    assert "estimate_messages_tokens" not in budget_module.__all__
+    assert not hasattr(budget_module, "estimate_messages_tokens")
+
+
+@pytest.mark.parametrize("ceiling", ["session_usd_ceiling", "day_usd_ceiling"])
+@pytest.mark.parametrize(
+    "bad",
+    ["1", None, True, [1.0], math.nan, math.inf, 10**400],
+    ids=["str", "none", "bool", "list", "nan", "inf", "huge"],
+)
+def test_a_ceiling_that_is_no_finite_number_is_refused_typed(
+    ceiling: str, bad: object
+) -> None:
+    with pytest.raises(ConfigurationError, match=ceiling):
+        CostBudget(**{ceiling: bad})  # type: ignore[arg-type]
+
+
+def test_an_int_ceiling_is_a_ceiling() -> None:
+    async def priced(usage: Usage) -> float:
+        return 0.0
+
+    assert not CostBudget(session_usd_ceiling=2, pricing=priced).is_unbounded()

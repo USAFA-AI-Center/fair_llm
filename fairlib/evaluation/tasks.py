@@ -11,17 +11,13 @@ every task run, so a write in one task never leaks into the next.
 
 from __future__ import annotations
 
-import asyncio
-import os
 import re
-import stat
 from pathlib import Path
 from typing import Dict, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.evaluation import Checker
 from fairlib.core.types import CheckContext, CheckResult, TaskSpec
-from fairlib.evaluation._safe_files import _open_under
 
 __all__ = [
     "FIXTURES_DIR",
@@ -89,42 +85,9 @@ def _any_of(*checks: Checker) -> Checker:
     return check
 
 
-_MAX_CHECKED_FILE_BYTES = 1 << 20
-
-
-def _read_regular(root: Path, relative: str) -> Optional[str]:
-    """The text of root/relative when it is a regular file of at most 1 MiB, else None.
-
-    The agent ran with write and shell tools in the workspace, so a
-    checked path, or any directory on the way to it, may have become a
-    link, a directory or a pipe. The file is opened through _open_under,
-    which never follows a link and never leaves the root, and the opened
-    descriptor, not the path, must be a regular file; anything else, a file
-    too large, or text that is not UTF-8 reads as a miss.
-    """
-    fd = _open_under(root, relative)
-    if fd is None:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_CHECKED_FILE_BYTES:
-            return None
-        data = os.read(fd, _MAX_CHECKED_FILE_BYTES + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    if len(data) > _MAX_CHECKED_FILE_BYTES:
-        return None
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-
-
 def _file_is(relative: str, content: str) -> Checker:
     async def check(context: CheckContext) -> CheckResult:
-        text = await asyncio.to_thread(_read_regular, context.workspace, relative)
+        text = await context.read_text(relative)
         return CheckResult(passed=text is not None and text.strip() == content)
 
     return check
@@ -150,7 +113,7 @@ def _lines_on_their_own(*expected: float) -> Checker:
 
 
 async def _draft_fixed(context: CheckContext) -> CheckResult:
-    text = await asyncio.to_thread(_read_regular, context.workspace, "notes/draft.txt")
+    text = await context.read_text("notes/draft.txt")
     return CheckResult(
         passed=text is not None
         and "teh" not in text

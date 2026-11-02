@@ -52,7 +52,10 @@ _UNCHANGED_MESSAGES = (
     ),
     # The shape fairlib posts: a tool's result, answering no call.
     Message.tool_result(
-        None, "a summary", name="a_worker", metadata={"delegation_id": "d1"}
+        None,
+        "a summary",
+        name="a_worker",
+        metadata={"delegation_id": "d1", "sender_id": "a_worker"},
     ),
 )
 

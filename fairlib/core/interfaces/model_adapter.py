@@ -12,11 +12,11 @@ from fairlib.core.types import ModelCapabilities, ModelDescription
 class AbstractModelAdapter(abc.ABC):
     """Turns a request into a provider's payload, and that payload into events.
 
-    Adopters implement this and pass it to ChatModel, which owns the rest. An adapter
-    holds no state of one call, so one instance serves concurrent calls from several
-    tasks and threads, and keeps its credential out of the payload and its declarations.
-    A class named in a settings row is built with the row's model_name and its kwargs by
-    keyword; ChatModel holds options, timeout and max_retries, so they never reach it.
+    Adopters implement this and pass it to ChatModel. An adapter holds no state of one
+    call, so one instance serves concurrent calls from several tasks and threads, and
+    keeps its credential out of the payload and its declarations. A class named in a
+    settings row takes the row's model_name and its kwargs by keyword, and no options,
+    timeout or max_retries. An adapter does not retry.
 
     A transport failure raises a provider-tagged DegradedResponse, whose kind gives the
     right retryable and should_compress, with retry_after when the provider gives one. A

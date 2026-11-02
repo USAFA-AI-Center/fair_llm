@@ -9,7 +9,7 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import pytest
 
@@ -583,17 +583,20 @@ def _meet_on_the_ledger_thread(
 
 
 def _meet_inside_a_reserve(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    """Hold each thread's first reserve until the other thread's is inside its own.
+    """Hold each thread's first reserve, inside the ledger call, until the other's is too.
 
     With no ledger a step runs on its loop's thread, so the two can wait for each
-    other. The list returned receives, per thread, whether they met.
+    other, and a lock held across a ledger call keeps them apart. The list returned
+    receives, per thread, whether they met.
     """
     barrier = threading.Barrier(2, timeout=_BOUND_SECONDS)
-    real = CostBudget._reserve
+    real = budget_module._ProcessLedger.reserve
     seen: set[int] = set()
     met: list[bool] = []
 
-    async def meeting(self: CostBudget, estimated_usd: float) -> float:
+    async def meeting(
+        self: Any, day: str, usd: float, ceiling: float
+    ) -> Optional[float]:
         thread = threading.get_ident()
         if thread not in seen:
             seen.add(thread)
@@ -603,9 +606,9 @@ def _meet_inside_a_reserve(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
                 met.append(False)
             else:
                 met.append(True)
-        return await real(self, estimated_usd)
+        return await real(self, day, usd, ceiling)
 
-    monkeypatch.setattr(CostBudget, "_reserve", meeting)
+    monkeypatch.setattr(budget_module._ProcessLedger, "reserve", meeting)
     return met
 
 
@@ -822,7 +825,7 @@ def test_a_bad_amount_is_refused_at_a_post_call_step_and_leaves_the_ledger_usabl
     tmp_path: Path,
 ) -> None:
     budget = _budget(tmp_path / "day.json")
-    with pytest.raises(ConfigurationError, match="non-finite"):
+    with pytest.raises(ConfigurationError, match="finite number"):
         asyncio.run(budget.settle_usd(float("nan")))
     assert asyncio.run(budget.reserve_before_call(0.0)) == 0.0
 
@@ -857,7 +860,7 @@ def test_day_spent_reads_the_ledger_off_the_event_loop_each_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     day = ["2026-01-01"]
-    monkeypatch.setattr(budget_module, "_utc_day_key", lambda: day[0])
+    monkeypatch.setattr(budget_module, "utc_day_key", lambda: day[0])
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
     asyncio.run(budget.settle_usd(0.3))

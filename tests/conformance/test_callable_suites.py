@@ -1199,3 +1199,16 @@ async def test_the_suite_writes_the_sample_under_the_suffix() -> None:
 
     await _extractor_report(records, suffix=".html", corrupt=None, never_fails=True)
     assert seen and set(seen) == {(".html", b"Some text.")}
+
+
+@pytest.mark.asyncio
+async def test_a_checker_that_reads_through_read_text_survives_the_workspace_rows() -> (
+    None
+):
+    async def reads(context: CheckContext) -> CheckResult:
+        return CheckResult(passed=await context.read_text("out/fix.py") == "fixed")
+
+    report = await _checker_report(
+        reads, checked_path="out/fix.py", checked_text="fixed"
+    )
+    assert report.ok, report.render()

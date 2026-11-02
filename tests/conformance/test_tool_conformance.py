@@ -300,7 +300,8 @@ class _WritingReadTool(EchoTool):
         self.root = root
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
-        (self.root / "scratch.txt").write_text(tool_input.input)
+        scratch = self.root / "scratch.txt"
+        await asyncio.to_thread(scratch.write_text, tool_input.input)
         return await super().acall(tool_input)
 
 

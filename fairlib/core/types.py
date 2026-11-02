@@ -10,6 +10,7 @@ with what its checker reads and answers, a queued job, a session's status, a
 response pool's cursor, and the structured grading output.
 """
 
+import asyncio
 import math
 import re
 import string
@@ -31,6 +32,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
+from fairlib.core._safe_files import read_regular
 from fairlib.core.errors import (
     CapabilityAttenuationError,
     ConfigurationError,
@@ -387,7 +389,7 @@ class ModelCapabilities:
     refuses a longer stop list with ConfigurationError before any transport
     call (the option check every entry runs), never sends it for the
     provider to reject. The list counted is the stops configured on the
-    model, the run's and the call's combined (_merged_option_layers). A
+    model, the run's and the call's combined. A
     caller that adds stops of its own, as the text planners add their
     action boundary, reads the limit first.
 
@@ -580,6 +582,7 @@ class CheckContext:
 
     The workspace is untrusted when the checker reads it: the agent's tools
     wrote it, so a checked path may have become a link, a directory or a pipe.
+    read_text is how a checker reads a file there.
 
     Attributes:
         answer: The run's final answer.
@@ -590,6 +593,24 @@ class CheckContext:
     answer: str
     workspace: Path
     trace: "AgentRunTrace"
+
+    async def read_text(self, relative: str) -> Optional[str]:
+        """The text of the file at relative under the workspace, read off the loop.
+
+        No link on the way to it is followed. None answers a miss: nothing there, a
+        link, a directory, a pipe, a path that leaves the workspace, a file over 1 MiB
+        or one that is not UTF-8.
+
+        Raises:
+            ConfigurationError: When relative is not a str.
+        """
+        if not exact_isinstance(relative, str):
+            raise ConfigurationError(
+                f"CheckContext.read_text takes a str path; got {type_name(relative)}."
+            )
+        return await asyncio.to_thread(
+            read_regular, self.workspace, exact_str(relative)
+        )
 
 
 @dataclass(frozen=True)

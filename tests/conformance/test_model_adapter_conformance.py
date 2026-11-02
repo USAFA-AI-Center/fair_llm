@@ -12,6 +12,8 @@ import asyncio
 import base64
 import dataclasses
 import json
+import socket
+import threading
 import time
 from dataclasses import dataclass
 from typing import (
@@ -430,6 +432,14 @@ class _OptionNamesNotAFrozenset(_Wide):
 class _BlankEgress(_Wide):
     def network_egress(self) -> Sequence[Tuple[str, int]]:
         return (("", 443),)
+
+
+class _ResolvesInItsEgress(_Wide):
+    """Looks up a numeric host, which stays on this machine, where no I/O is allowed."""
+
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        socket.getaddrinfo("127.0.0.1", 80)
+        return super().network_egress()
 
 
 class _CountsItsCalls(_Wide):
@@ -1106,6 +1116,7 @@ _BROKEN: Dict[str, Tuple[Callable[..., Any], Dict[str, Any]]] = {
     "response_schema_verdict": (_RefusesThePlainSchema, {}),
     "provider_options_declared": (_OptionNamesNotAFrozenset, {}),
     "network_egress_declared": (_BlankEgress, {}),
+    "declarations_open_no_socket": (_ResolvesInItsEgress, {}),
     "settle_answers_at_once_after_it_reads": (_SettleGivesAValue, {}),
     "declarations_around_settle": (_RawBeforeTheRead, {}),
     "settle_failure_reads_again": (_FailingReadIsRaw, {}),
@@ -1643,6 +1654,19 @@ def test_a_class_taking_the_manager_keywords_passes() -> None:
 def test_a_declaration_with_no_expected_texts_is_not_observed() -> None:
     report = _check(_wide_case(expected_control_texts=None))
     assert _status(report, "control_token_texts_complete") is CheckStatus.NOT_OBSERVED
+
+
+def test_stating_no_texts_against_a_declaration_of_some_fails() -> None:
+    report = _check(_wide_case(expected_control_texts=frozenset()))
+    assert _status(report, "control_token_texts_complete") is CheckStatus.FAILED
+    assert "states it has none" in _detail(report, "control_token_texts_complete")
+
+
+def test_stating_no_texts_against_an_empty_declaration_passes() -> None:
+    report = _check(
+        ModelAdapterCase(make=ScriptedAdapter, expected_control_texts=frozenset())
+    )
+    assert _status(report, "control_token_texts_complete") is CheckStatus.PASSED
 
 
 def test_an_empty_declaration_against_expected_texts_fails() -> None:
@@ -2240,3 +2264,146 @@ def test_the_gate_lives_with_the_suite_and_keeps_its_public_name() -> None:
 
     assert fairlib.ConcurrencyGate is model_adapters.ConcurrencyGate
     assert fairlib.conformance.ConcurrencyGate is model_adapters.ConcurrencyGate
+
+
+# What declarations_open_no_socket watches, and only that.
+
+_SOCKET_ROW = "declarations_open_no_socket"
+_WATCHED_MEMBERS = (
+    "prepare",
+    "network_egress",
+    "get_model_capabilities",
+    "describe_config",
+    "estimate_token_count",
+)
+
+
+def _resolves_in(member: str) -> Callable[..., Any]:
+    def probing(self: Any, *args: Any, **kwargs: Any) -> Any:
+        socket.getaddrinfo("127.0.0.1", 80)
+        return getattr(_Wide, member)(self, *args, **kwargs)
+
+    return type(f"_ResolvesIn_{member}", (_Wide,), {member: probing})
+
+
+def _connects_in(member: str) -> Callable[..., Any]:
+    def probing(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            try:
+                probe.connect(("127.0.0.1", 9))
+            except OSError:
+                pass
+        return getattr(_Wide, member)(self, *args, **kwargs)
+
+    return type(f"_ConnectsIn_{member}", (_Wide,), {member: probing})
+
+
+def _socket_as_found() -> Tuple[object, object]:
+    return socket.getaddrinfo, vars(socket.socket).get("connect")
+
+
+@pytest.mark.parametrize("member", _WATCHED_MEMBERS)
+@pytest.mark.parametrize(
+    ("broken", "called"),
+    [(_resolves_in, "socket.getaddrinfo"), (_connects_in, "socket.connect")],
+    ids=["getaddrinfo", "connect"],
+)
+def test_a_socket_call_in_a_declaration_fails_exactly_the_socket_row(
+    member: str, broken: Callable[[str], Callable[..., Any]], called: str
+) -> None:
+    report = _check(_wide_case(broken(member)))
+    assert _failing(report) == {_SOCKET_ROW}, report.render()
+    assert member in _detail(report, _SOCKET_ROW)
+    assert called in _detail(report, _SOCKET_ROW)
+
+
+def test_the_socket_row_passes_and_says_it_sees_sockets_not_files() -> None:
+    report = _check(_wide_case())
+    assert _status(report, _SOCKET_ROW) is CheckStatus.PASSED
+    assert "sockets, not files" in _detail(report, _SOCKET_ROW)
+
+
+def test_settle_may_open_a_socket() -> None:
+    class _ReadsInSettle(_Wide):
+        async def settle(self) -> None:
+            socket.getaddrinfo("127.0.0.1", 80)
+
+    report = _check(_wide_case(_ReadsInSettle))
+    assert _status(report, _SOCKET_ROW) is CheckStatus.PASSED
+
+
+def test_a_connect_on_another_thread_is_not_blamed_on_the_member() -> None:
+    answers: List[object] = []
+
+    class _AnotherThreadResolves(_Wide):
+        def describe_config(self) -> ModelDescription:
+            helper = threading.Thread(
+                target=lambda: answers.append(socket.getaddrinfo("127.0.0.1", 80))
+            )
+            helper.start()
+            helper.join(5)
+            return super().describe_config()
+
+    report = _check(_wide_case(_AnotherThreadResolves))
+    assert _status(report, _SOCKET_ROW) is CheckStatus.PASSED
+    assert answers
+
+
+def test_a_member_that_refuses_is_for_the_other_rows_and_leaves_the_socket_alone() -> (
+    None
+):
+    class _RefusesItsEgress(_Wide):
+        def network_egress(self) -> Sequence[Tuple[str, int]]:
+            raise ConfigurationError("this adapter cannot state a target")
+
+    found = _socket_as_found()
+    report = _check(_wide_case(_RefusesItsEgress))
+    assert _status(report, _SOCKET_ROW) is CheckStatus.PASSED
+    assert _socket_as_found() == found
+
+
+def test_the_socket_is_put_back_after_a_finding_and_after_a_clean_pass() -> None:
+    found = _socket_as_found()
+    _check(_wide_case(_ResolvesInItsEgress))
+    assert _socket_as_found() == found
+    _check(_wide_case())
+    assert _socket_as_found() == found
+
+
+def test_the_socket_is_put_back_when_a_member_overruns_the_bound() -> None:
+    release = threading.Event()
+
+    class _HangsInItsEgress(_Wide):
+        def network_egress(self) -> Sequence[Tuple[str, int]]:
+            release.wait(5)
+            return super().network_egress()
+
+    found = _socket_as_found()
+    (row,) = [check for check in SUITE.checks if check.name == _SOCKET_ROW]
+    case = _wide_case(_HangsInItsEgress, timeout_seconds=0.1)
+    try:
+        with pytest.raises((asyncio.TimeoutError, CallDeadlineError)):
+            asyncio.run(
+                asyncio.wait_for(
+                    row.run(case, _HangsInItsEgress(ModelScenario.REPLY)), 30
+                )
+            )
+        assert _socket_as_found() == found
+    finally:
+        release.set()
+
+
+def test_overlapping_suites_share_the_watch_and_put_the_socket_back() -> None:
+    found = _socket_as_found()
+
+    async def both() -> Tuple[ConformanceReport, ConformanceReport]:
+        return await asyncio.gather(
+            check_conformance(_wide_case(_ResolvesInItsEgress)),
+            check_conformance(_wide_case()),
+        )
+
+    broken, clean = asyncio.run(asyncio.wait_for(both(), 120))
+    assert _status(broken, _SOCKET_ROW) is CheckStatus.FAILED
+    assert _status(clean, _SOCKET_ROW) is CheckStatus.PASSED
+    assert _socket_as_found() == found

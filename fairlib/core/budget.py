@@ -43,6 +43,7 @@ from typing import (
     TypeVar,
 )
 
+from fairlib.core._wait_out import wait_out
 from fairlib.core.errors import (
     BudgetExceededError,
     ConfigurationError,
@@ -79,7 +80,6 @@ __all__ = [
     "CostRates",
     "cost_budget_scope",
     "current_cost_budget",
-    "estimate_messages_tokens",
     "require_cost_budget",
 ]
 
@@ -205,7 +205,7 @@ def cost_budget_scope(budget: Optional[CostBudget]) -> Iterator[None]:
         _RUN_BUDGET.reset(token)
 
 
-def estimate_messages_tokens(llm: "ChatModel", messages: Sequence[Message]) -> int:
+def _messages_tokens(llm: "ChatModel", messages: Sequence[Message]) -> int:
     """Sum estimate_token_count over message contents; never raises on bad content."""
     total = 0
     for message in messages:
@@ -222,12 +222,6 @@ def estimate_messages_tokens(llm: "ChatModel", messages: Sequence[Message]) -> i
     return max(0, total)
 
 
-def _setting_int(group: object, name: str) -> int:
-    """An integer setting under limits.budget as an exact int; unset reads as 0."""
-    value = getattr(group, name, 0)
-    return exact_int(0 if value is None else value, f"limits.budget.{name}")
-
-
 class _ProcessLedger(AbstractCostLedger):
     """The day totals of a budget given no ledger, in this process's memory."""
 
@@ -240,71 +234,50 @@ class _ProcessLedger(AbstractCostLedger):
             return self._days.get(day, 0.0)
 
     async def reserve(self, day: str, usd: float, ceiling: float) -> Optional[float]:
-        amount, limit = optional_float(usd), optional_float(ceiling)
-        if amount is None or limit is None or amount < 0.0 or limit < 0.0:
-            raise ConfigurationError(
-                "a cost ledger usd and ceiling must be finite numbers of 0 or more."
-            )
         with self._lock:
-            total = self._finite(self._days.get(day, 0.0) + amount)
-            if limit > 0.0 and total > limit:
+            total = self._days.get(day, 0.0) + usd
+            if ceiling > 0.0 and total > ceiling:
                 return None
             self._days[day] = total
             return total
 
     async def apply(self, deltas: Mapping[str, float]) -> Mapping[str, float]:
-        checked = {day: optional_float(delta) for day, delta in deltas.items()}
         with self._lock:
-            totals: Dict[str, float] = {}
-            for day, delta in checked.items():
-                if delta is None:
-                    raise ConfigurationError(
-                        "a cost ledger delta must be a finite number."
-                    )
-                totals[day] = self._finite(max(0.0, self._days.get(day, 0.0) + delta))
+            totals = {
+                day: max(0.0, self._days.get(day, 0.0) + delta)
+                for day, delta in deltas.items()
+            }
             self._days.update(totals)
             return totals
-
-    @staticmethod
-    def _finite(total: float) -> float:
-        if not math.isfinite(total):
-            raise ConfigurationError("a day total would be too large to hold.")
-        return total
 
 
 async def _run_to_end(
     call: Callable[[], Awaitable[_T]],
-    *,
-    forward_cancel: bool = True,
 ) -> Tuple["asyncio.Task[_T]", bool]:
     """Run call as a task and wait for it to end, whatever happens to the caller.
 
-    It returns the ended task and whether the caller was cancelled meanwhile. The
-    caller's first cancel is forwarded to the task, which is how a call that is
-    waiting stops. With forward_cancel False none is, and the wait is in full,
-    which the contract of what is called bounds. What the task did comes back for
-    the caller to account for, and the caller raises CancelledError afterward, so
-    the books never depend on where a cancel landed.
+    It returns the ended task and whether the caller was cancelled meanwhile. No
+    cancel of the caller reaches the task, and the contract of what is called bounds
+    the wait. What the task did comes back for the caller to account for, and the
+    caller raises CancelledError afterward, so the books never depend on where a
+    cancel landed. An event loop shutting down cancels the task directly, which
+    comes back as the task's failure.
     """
 
     async def run() -> _T:
         return await call()
 
     task = asyncio.ensure_future(run())
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.wait({task})
-        except asyncio.CancelledError:
-            if forward_cancel and not cancelled:
-                task.cancel()
-            cancelled = True
-    return task, cancelled
+    return task, await wait_out(task)
 
 
 def _failure_of(task: "asyncio.Task[Any]") -> Optional[BaseException]:
-    """What an ended task raised, or None."""
-    return asyncio.CancelledError() if task.cancelled() else task.exception()
+    """What an ended task raised, or None; the budget itself never cancels one."""
+    if task.cancelled():
+        return asyncio.CancelledError(
+            "cancelled from outside the budget, so its effect is unknown"
+        )
+    return task.exception()
 
 
 def _raise_cancelled(failure: Optional[BaseException]) -> NoReturn:
@@ -329,6 +302,22 @@ def _raise_refusal(failure: BaseException) -> NoReturn:
         "a cost ledger raised "
         f"{exception_type_name(failure)}: {exception_text(failure)}"
     ) from failure
+
+
+def _a_total(answer: object, member: str) -> float:
+    """A total a ledger answered, which is a finite number of 0 or more.
+
+    A total too large for a float answers as an infinity, so it is refused here.
+
+    Raises:
+        ConfigurationError: When the answer is anything else.
+    """
+    total = optional_float(answer)
+    if total is None or total < 0.0:
+        raise ConfigurationError(
+            f"a cost ledger's {member} must answer a finite number of 0 or more."
+        )
+    return total
 
 
 def _merged(*parts: Mapping[str, float]) -> Dict[str, float]:
@@ -368,12 +357,10 @@ def _the_floor_after(floor: float, failure: BaseException) -> float:
 class _Applied(NamedTuple):
     """How a write ended.
 
-    spent says the money counts: it landed or is kept pending. totals holds the
-    ledger's answer when it landed, and cancelled says the caller was cancelled
-    meanwhile.
+    totals holds the ledger's answer when it landed, and cancelled says the caller
+    was cancelled meanwhile.
     """
 
-    spent: bool
     totals: object
     cancelled: bool
 
@@ -395,17 +382,25 @@ class CostBudget:
     process. The constructor does no I/O, so a ledger that cannot be trusted is
     refused at the first step.
 
-    A step runs to its end whatever happens to its caller: money is charged once,
-    and a hold goes back on every path. It forwards at most one cancel, to a ledger
-    call it is waiting on. Money not yet on the ledger counts in every figure and
-    gate: a charge at once, a release once it has landed.
+    A step runs to its end whatever happens to its caller: money is charged at most
+    once, and a hold goes back on every path. It waits out a ledger or pricing call
+    under a cancel, which it raises once that call has ended, and it cancels nothing.
+    An event loop shutting down may cancel a ledger call, whose outcome is then
+    unknown, so the budget never writes it again. An amount a step is handed that
+    is no finite number of 0 or more is refused with ConfigurationError. What it
+    hands a ledger is finite and of 0 or more where the contract says so, and what
+    a ledger answers is checked. Money not yet on the ledger counts in every figure
+    and gate: a charge at once, a release once it has landed.
 
     A reserve or a read that the ledger refuses reaches the caller. A settle or
     release accounts for a call that has already ended, so it never fails that
-    call. A busy ledger leaves its deltas with the budget, which writes them before
-    the next reserve and with the next write, and session spend advances. Any other
-    failure of the write is logged, session spend does not advance, and the next
-    reserve refuses until the ledger can be read.
+    call, and session spend advances by the charge whatever the ledger does. A busy
+    ledger leaves its deltas with the budget, which writes them before the next
+    reserve and with the next write. Any other failure of the write, a cancel
+    included, is logged, its deltas are dropped, and the next reserve refuses until
+    the ledger can be read. A reserve cancelled so takes its hold back in this budget
+    and undoes nothing on the ledger: a hold that landed stays on the day, since the
+    undo of one that never landed would take another's money.
 
     session_spent_usd, reserved_usd and attach read a short lock never held across
     an await, and show the figures of the last step that ended. A reserve's hold
@@ -423,15 +418,13 @@ class CostBudget:
         estimated_completion_tokens: int = 0,
         events: Optional["AgentEventBus"] = None,
     ) -> None:
-        if session_usd_ceiling < 0 or day_usd_ceiling < 0:
+        session_ceiling = self._finite_usd(
+            session_usd_ceiling, what="session_usd_ceiling"
+        )
+        day_ceiling = self._finite_usd(day_usd_ceiling, what="day_usd_ceiling")
+        if session_ceiling < 0 or day_ceiling < 0:
             raise ConfigurationError(
                 "budget ceilings must be >= 0 (0 means unlimited)."
-            )
-        session_ceiling = float(session_usd_ceiling)
-        day_ceiling = float(day_usd_ceiling)
-        if not math.isfinite(session_ceiling) or not math.isfinite(day_ceiling):
-            raise ConfigurationError(
-                "budget ceilings must be finite (not NaN or infinity)."
             )
         if pricing is not None and not callable(pricing):
             raise ConfigurationError(
@@ -460,8 +453,10 @@ class CostBudget:
         self._lock = threading.Lock()
         self._session_spent = 0.0
         self._reserved = 0.0
-        # FIFO holds tagged with the UTC day that received the provisional.
+        # FIFO holds the ledger has answered, tagged with the UTC day that received them.
         self._holds: Deque[Tuple[str, float]] = deque()
+        # Reserves counted in _reserved whose ledger call has not ended.
+        self._holds_landing = 0
         # Settles and releases whose holds have left _holds and not yet _reserved.
         self._handing_back = 0
         # Deltas a busy ledger could not take, written before the next reserve.
@@ -469,7 +464,7 @@ class CostBudget:
         # The charges of the writes running now, in neither of the figures above.
         self._writing_day_usd: Dict[str, float] = {}
         self._writes_running = 0
-        self._day_key = _utc_day_key()
+        self._day_key = utc_day_key()
         self._session_crossed = False
         self._day_crossed = False
         # A settle's or release's write failed: keep paid replies, refuse next reserve.
@@ -488,27 +483,22 @@ class CostBudget:
         """Build from limits.budget.*; all ceilings default to unlimited (0)."""
         from fairlib.core.config import settings
 
-        budget = getattr(getattr(settings, "limits", None), "budget", None)
-        if budget is None:
-            return cls(events=events)
-        ledger_raw = getattr(budget, "day_ledger_path", None) or None
-        prompt_rate = float(getattr(budget, "usd_per_prompt_token", 0.0) or 0.0)
-        completion_rate = float(getattr(budget, "usd_per_completion_token", 0.0) or 0.0)
+        budget = settings.limits.budget
+        prompt_rate = budget.usd_per_prompt_token
+        completion_rate = budget.usd_per_completion_token
         return cls(
-            session_usd_ceiling=float(
-                getattr(budget, "session_usd_ceiling", 0.0) or 0.0
-            ),
-            day_usd_ceiling=float(getattr(budget, "day_usd_ceiling", 0.0) or 0.0),
+            session_usd_ceiling=budget.session_usd_ceiling,
+            day_usd_ceiling=budget.day_usd_ceiling,
             pricing=CostRates(
                 usd_per_prompt_token=prompt_rate,
                 usd_per_completion_token=completion_rate,
             )
             if prompt_rate or completion_rate
             else None,
-            ledger=FileCostLedger(ledger_raw) if ledger_raw else None,
-            estimated_completion_tokens=_setting_int(
-                budget, "estimated_completion_tokens"
-            ),
+            ledger=FileCostLedger(budget.day_ledger_path)
+            if budget.day_ledger_path
+            else None,
+            estimated_completion_tokens=budget.estimated_completion_tokens,
             events=events,
         )
 
@@ -524,7 +514,7 @@ class CostBudget:
 
     async def day_spent_usd(self) -> float:
         """Today's total: the ledger's, holds included, and what this budget has unwritten."""
-        today = _utc_day_key()
+        today = utc_day_key()
         with self._lock:
             self._roll_day_locked(today)
         return await self._day_figure(today)
@@ -549,7 +539,7 @@ class CostBudget:
         that cannot be priced. A budget with no pricing prices at 0.
 
         Raises:
-            ConfigurationError: When floor_usd is not finite.
+            ConfigurationError: When floor_usd is no finite number of 0 or more.
         """
         floor = self._require_finite_usd(floor_usd, what="cost_usd")
         if not exact_isinstance(usage, Usage) or all(
@@ -570,18 +560,23 @@ class CostBudget:
             ConfigurationError: When the pricing raises anything else, or answers
                 other than a finite number of 0 or more.
         """
-        if self._pricing is None:
+        pricing = self._pricing
+        if pricing is None:
             return 0.0
-        try:
-            answer = await self._pricing(usage)
-        except FairlibError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - pricing is a plugin
+        task, cancelled = await _run_to_end(lambda: pricing(usage))
+        failure = _failure_of(task)
+        if cancelled:
+            _raise_cancelled(failure)
+        if failure is not None:
+            if exact_isinstance(failure, FairlibError) or not exact_isinstance(
+                failure, Exception
+            ):
+                raise failure
             raise ConfigurationError(
-                f"CostBudget pricing raised {exception_type_name(exc)}: "
-                f"{exception_text(exc)}"
-            ) from exc
-        price = optional_float(answer)
+                f"CostBudget pricing raised {exception_type_name(failure)}: "
+                f"{exception_text(failure)}"
+            ) from failure
+        price = optional_float(task.result())
         if price is None or price < 0.0:
             raise ConfigurationError(
                 "CostBudget pricing must answer a finite number of USD of 0 or more."
@@ -599,7 +594,14 @@ class CostBudget:
 
         The usage it prices carries the model's name, so a pricing can route, and
         the completion_tokens given, or the budget's estimated_completion_tokens.
+
+        Raises:
+            ConfigurationError: When llm is not a ChatModel.
         """
+        # chat_model imports this module for current_cost_budget.
+        from fairlib.core.chat_model import checked_chat_model
+
+        checked_chat_model(llm, "CostBudget")
         if self._pricing is None:
             return 0.0
         completion = (
@@ -609,7 +611,7 @@ class CostBudget:
         )
         return await self._price(
             Usage(
-                prompt_tokens=estimate_messages_tokens(llm, messages),
+                prompt_tokens=_messages_tokens(llm, messages),
                 completion_tokens=completion,
                 model=_model_name(llm),
             )
@@ -695,13 +697,13 @@ class CostBudget:
         await self._settle(reserve, usage, reserve)
 
     async def settle_usd(self, usd: float) -> None:
-        """Add a positive USD amount to the ledgers; mark hard-stop if crossed.
+        """Add a USD amount of 0 or more to the ledgers; mark hard-stop if crossed.
 
         Crossing a ceiling emits BudgetExceededEvent and sets the crossed
         flag, but does not raise: callers that already hold paid output must
         keep it. The next gate_before_call / reserve_before_call refuses.
-        Non-finite values raise so inf cannot permanently lock the budget
-        and NaN cannot settle as a silent $0.
+        A negative or non-finite amount raises, so inf cannot permanently lock
+        the budget and NaN or a negative cannot settle as a silent $0.
         """
         await self._account(
             0.0, self._require_finite_usd(usd, what="settle_usd"), "settle"
@@ -724,7 +726,7 @@ class CostBudget:
         the floor as well.
         """
         task, cancelled = await _run_to_end(
-            lambda: self.cost_usd(usage, floor_usd=floor), forward_cancel=False
+            lambda: self.cost_usd(usage, floor_usd=floor)
         )
         failure = _failure_of(task)
         if failure is None:
@@ -733,7 +735,7 @@ class CostBudget:
 
     async def _gate(self, estimate: float) -> None:
         await self._require_usable()
-        today = _utc_day_key()
+        today = utc_day_key()
         with self._lock:
             self._roll_day_locked(today)
             session_observed = self._session_spent + self._reserved
@@ -754,7 +756,7 @@ class CostBudget:
     async def _reserve(self, estimate: float) -> float:
         await self._require_usable()
         await self._write_pending()
-        today = _utc_day_key()
+        today = utc_day_key()
         with self._lock:
             self._roll_day_locked(today)
             session_observed = self._session_spent + self._reserved
@@ -763,7 +765,7 @@ class CostBudget:
             )
             ceiling = self._ceiling_to_ask_locked(today)
             if not over_session and ceiling is not None:
-                self._holds.append((today, estimate))
+                self._holds_landing += 1
                 self._reserved += estimate
         if over_session:
             raise self._refused(
@@ -776,23 +778,41 @@ class CostBudget:
         if ceiling is None:
             raise await self._day_refusal(today, estimate)
         task, cancelled = await _run_to_end(
-            lambda: self._ledger.reserve(today, estimate, ceiling)
+            lambda: self._reserve_on_ledger(today, estimate, ceiling)
         )
         failure = _failure_of(task)
         answered = failure is None and task.result() is not None
-        if answered and not cancelled:
-            return estimate
-        self._take_back_hold(today, estimate)
+        with self._lock:
+            self._holds_landing -= 1
+            if answered and not cancelled:
+                # A settle takes only holds that have landed, so a hold joins here.
+                if estimate > 0.0:
+                    self._holds.append((today, estimate))
+                else:
+                    self._reserved = self._reserved_after_locked(0.0)
+                return estimate
+            self._reserved = self._reserved_after_locked(estimate)
         if answered:
             # It took effect, and the caller will never hold what it reserved.
-            if estimate > 0.0:
-                await self._write({today: -estimate}, "release", forward_cancel=False)
+            await self._write({today: -estimate}, "release")
             raise asyncio.CancelledError
+        if exact_isinstance(failure, asyncio.CancelledError):
+            logger.warning(
+                "CostBudget reserve was cancelled from outside the budget, so its "
+                "effect is unknown; a hold that landed stays on the day."
+            )
         if cancelled:
             _raise_cancelled(failure)
         if failure is not None:
             _raise_refusal(failure)
         raise await self._day_refusal(today, estimate)
+
+    async def _reserve_on_ledger(
+        self, day: str, estimate: float, ceiling: float
+    ) -> Optional[float]:
+        """The ledger's reserve, whose answer is None or a total."""
+        answer = await self._ledger.reserve(day, estimate, ceiling)
+        return None if answer is None else _a_total(answer, "reserve")
 
     def _ceiling_to_ask_locked(self, day: str) -> Optional[float]:
         """The ceiling to ask the ledger with, or None with nothing left; the lock is held.
@@ -848,46 +868,54 @@ class CostBudget:
             if cancelled:
                 raise asyncio.CancelledError
             return
-        today = _utc_day_key()
+        today = utc_day_key()
         with self._lock:
             self._roll_day_locked(today)
             holds = self._take_holds_locked(reserve)
             self._handing_back += 1
         deltas = _merged(*({day: -part} for day, part in holds), {today: amount})
-        written = await self._write(deltas, action, forward_cancel=not cancelled)
+        written = await self._write(deltas, action)
         with self._lock:
             self._handing_back -= 1
             self._reserved = self._reserved_after_locked(reserve)
             session_before = self._session_spent
-            if written.spent:
-                self._session_spent += amount
-        if written.spent and amount > 0.0:
+            self._session_spent += amount
+        if amount > 0.0:
             self._note_crossing(session_before, written.totals, today, amount)
         if cancelled or written.cancelled:
             raise asyncio.CancelledError
 
-    async def _write(
-        self, deltas: Mapping[str, float], action: str, *, forward_cancel: bool = True
-    ) -> _Applied:
+    async def _apply_on_ledger(self, deltas: Mapping[str, float]) -> object:
+        """The ledger's apply, which is handed finite deltas.
+
+        A merged delta can add past a float, the only delta not already checked.
+
+        Raises:
+            ConfigurationError: When one has, with nothing asked of the ledger.
+        """
+        if not all(math.isfinite(delta) for delta in deltas.values()):
+            raise ConfigurationError("a day's deltas add up past what a float holds.")
+        return await self._ledger.apply(deltas)
+
+    async def _write(self, deltas: Mapping[str, float], action: str) -> _Applied:
         """One apply of deltas and of what this budget keeps pending, merged per day.
 
-        A busy ledger or a cancelled call took no effect, so all of it stays
-        pending and the money counts. Any other failure is logged, marks the ledger
-        unusable, and drops deltas, which were never spent as far as the ledger
-        knows; what was pending stays pending.
+        A busy ledger took no effect, so all of it stays pending. Any other failure
+        is logged, marks the ledger unusable, and drops deltas; what was pending stays
+        pending, since the ledger never took it. A call cancelled from outside the
+        budget may have landed, so what was pending goes with it: written twice is
+        the one thing that can charge twice or take another's money.
         """
         with self._lock:
             taken, merged = self._begin_write_locked(deltas)
         if not merged:
-            return _Applied(True, None, False)
-        task, cancelled = await _run_to_end(
-            lambda: self._ledger.apply(merged), forward_cancel=forward_cancel
-        )
+            return _Applied(None, False)
+        task, cancelled = await _run_to_end(lambda: self._apply_on_ledger(merged))
         failure = _failure_of(task)
         if failure is None:
             self._end_write(merged, {})
-            return _Applied(True, task.result(), cancelled)
-        if exact_isinstance(failure, (DayLedgerBusyError, asyncio.CancelledError)):
+            return _Applied(task.result(), cancelled)
+        if exact_isinstance(failure, DayLedgerBusyError):
             self._end_write(merged, merged)
             logger.warning(
                 "CostBudget day ledger write deferred; the spend is kept in process "
@@ -895,8 +923,14 @@ class CostBudget:
                 exception_type_name(failure),
                 exception_text(failure),
             )
-            return _Applied(True, None, cancelled)
-        self._end_write(merged, taken)
+            return _Applied(None, cancelled)
+        unknown = exact_isinstance(failure, asyncio.CancelledError)
+        self._end_write(merged, {} if unknown else taken)
+        self._mark_unusable(action, failure)
+        return _Applied(None, cancelled)
+
+    def _mark_unusable(self, action: str, failure: BaseException) -> None:
+        """Refuse the next reserve until the ledger can be read, and log why."""
         with self._lock:
             self._ledger_unusable = True
         logger.warning(
@@ -905,17 +939,25 @@ class CostBudget:
             exception_type_name(failure),
             exception_text(failure),
         )
-        return _Applied(False, None, cancelled)
 
     async def _write_pending(self) -> None:
-        """Write what this budget keeps pending; a refusal reaches the caller and keeps it."""
+        """Write what this budget keeps pending; a refusal reaches the caller and keeps it.
+
+        A call cancelled from outside the budget may have landed, so it is not kept.
+        """
         with self._lock:
             _taken, merged = self._begin_write_locked({})
         if not merged:
             return
-        task, cancelled = await _run_to_end(lambda: self._ledger.apply(merged))
+        task, cancelled = await _run_to_end(lambda: self._apply_on_ledger(merged))
         failure = _failure_of(task)
-        self._end_write(merged, {} if failure is None else merged)
+        if failure is None:
+            self._end_write(merged, {})
+        elif exact_isinstance(failure, asyncio.CancelledError):
+            self._end_write(merged, {})
+            self._mark_unusable("pending write", failure)
+        else:
+            self._end_write(merged, merged)
         if cancelled:
             _raise_cancelled(failure)
         if failure is not None:
@@ -955,49 +997,32 @@ class CostBudget:
         """
         with self._lock:
             unwritten = self._unwritten_locked(day)
-        task, cancelled = await _run_to_end(lambda: self._ledger.spent(day))
+        task, cancelled = await _run_to_end(lambda: self._read_on_ledger(day))
         failure = _failure_of(task)
         if cancelled:
             _raise_cancelled(failure)
         if failure is not None:
             _raise_refusal(failure)
-        spent = optional_float(task.result())
-        if spent is None or spent < 0.0:
-            raise ConfigurationError(
-                "a cost ledger's spent must answer a finite number of 0 or more."
-            )
-        return spent + unwritten
+        return task.result() + unwritten
+
+    async def _read_on_ledger(self, day: str) -> float:
+        """The ledger's spent, whose answer is a total."""
+        return _a_total(await self._ledger.spent(day), "spent")
 
     async def _require_usable(self) -> None:
         """Refuse while a failed write's mark stands; a ledger that reads again clears it."""
         with self._lock:
             if not self._ledger_unusable:
                 return
-        today = _utc_day_key()
-        task, cancelled = await _run_to_end(lambda: self._ledger.spent(today))
-        failure = _failure_of(task)
-        if cancelled:
-            _raise_cancelled(failure)
-        if failure is None:
-            with self._lock:
-                self._ledger_unusable = False
-            return
-        if exact_isinstance(failure, (DayLedgerBusyError, asyncio.CancelledError)):
-            raise failure
-        raise ConfigurationError(
-            "CostBudget day ledger previously failed during settle/release; "
-            "refusing further reserves until the ledger is repaired."
-        ) from failure
-
-    def _take_back_hold(self, day: str, amount: float) -> None:
-        """Take back the hold of a reserve that holds nothing now."""
+        try:
+            await self._day_figure(utc_day_key())
+        except ConfigurationError as exc:
+            raise ConfigurationError(
+                "CostBudget day ledger previously failed during settle/release; "
+                "refusing further reserves until the ledger is repaired."
+            ) from exc
         with self._lock:
-            try:
-                self._holds.remove((day, amount))
-            except ValueError:
-                # A settle's FIFO take split it: the total is what must come back.
-                self._take_holds_locked(amount)
-            self._reserved = self._reserved_after_locked(amount)
+            self._ledger_unusable = False
 
     def _reserved_after_locked(self, amount: float) -> float:
         """The reserved total once amount is handed back; the caller holds the lock.
@@ -1005,10 +1030,11 @@ class CostBudget:
         Reservations come back in any order, so subtracting floats leaves a
         residue; with no hold left open (none, or only parts below the
         tolerance _take_holds_locked matches within) and none still on its way
-        back, the total is exactly 0.
+        in or back, the total is exactly 0.
         """
         if (
             self._handing_back == 0
+            and self._holds_landing == 0
             and sum(part for _day_key, part in self._holds) <= 1e-12
         ):
             return 0.0
@@ -1030,14 +1056,25 @@ class CostBudget:
         return removed
 
     @staticmethod
-    def _require_finite_usd(usd: float, *, what: str) -> float:
-        """Return max(0, usd) or raise when the value is non-finite."""
-        amount = float(usd)
-        if not math.isfinite(amount):
+    def _finite_usd(usd: object, *, what: str) -> float:
+        """Return usd as a float or raise when the value is no finite number."""
+        amount = optional_float(usd)
+        if amount is None:
             raise ConfigurationError(
-                f"CostBudget.{what} refuses non-finite USD amount: {usd!r}."
+                f"CostBudget.{what} refuses a USD amount that is no finite number: "
+                f"a {type_name(usd)}."
             )
-        return max(0.0, amount)
+        return amount
+
+    @staticmethod
+    def _require_finite_usd(usd: object, *, what: str) -> float:
+        """Return usd as a float or raise when it is no finite number of 0 or more."""
+        amount = CostBudget._finite_usd(usd, what=what)
+        if amount < 0.0:
+            raise ConfigurationError(
+                f"CostBudget.{what} refuses a negative USD amount: {amount}."
+            )
+        return amount
 
     def _note_crossing(
         self, session_before: float, totals: object, today: str, amount: float
@@ -1150,5 +1187,5 @@ def _model_name(llm: "ChatModel") -> str:
         ) from exc
 
 
-def _utc_day_key() -> str:
+def utc_day_key() -> str:
     return datetime.now(timezone.utc).date().isoformat()

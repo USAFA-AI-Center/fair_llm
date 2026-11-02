@@ -29,6 +29,7 @@ from fairlib.conformance import _entry as entry
 from fairlib.conformance._bounded import (
     CallDeadlineError,
     bounded_await,
+    largest_loop_gap,
     loop_cooperation,
 )
 from fairlib.conformance._runner import Check, Suite, run_suite, touch
@@ -826,3 +827,52 @@ def test_a_passing_loop_verdict_names_its_caller_and_the_gap() -> None:
     assert "largest gap" in finding.detail
     assert "acall" in finding.detail
     assert "12 ms" in finding.detail
+
+
+@pytest.mark.asyncio
+async def test_the_collector_is_off_across_the_measure_and_back_on_after_it() -> None:
+    seen: List[bool] = []
+
+    async def body() -> None:
+        seen.append(gc.isenabled())
+
+    was_on = gc.isenabled()
+    gc.enable()
+    try:
+        await largest_loop_gap(body())
+        assert seen == [False]
+        assert gc.isenabled()
+    finally:
+        if not was_on:
+            gc.disable()
+
+
+@pytest.mark.asyncio
+async def test_the_collector_comes_back_on_when_the_measured_call_raises() -> None:
+    async def body() -> None:
+        raise ConfigurationError("what the call raised")
+
+    was_on = gc.isenabled()
+    gc.enable()
+    try:
+        with pytest.raises(ConfigurationError, match="what the call raised"):
+            await largest_loop_gap(body())
+        assert gc.isenabled()
+    finally:
+        if not was_on:
+            gc.disable()
+
+
+@pytest.mark.asyncio
+async def test_a_collector_that_was_off_stays_off_after_the_measure() -> None:
+    async def body() -> None:
+        return None
+
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        await largest_loop_gap(body())
+        assert not gc.isenabled()
+    finally:
+        if was_on:
+            gc.enable()

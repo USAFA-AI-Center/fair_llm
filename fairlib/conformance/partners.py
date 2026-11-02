@@ -14,7 +14,6 @@ does as a courtesy. They are public, so an adopter's own test can use them too.
 from __future__ import annotations
 
 import asyncio
-import math
 import re
 import threading
 from collections import deque
@@ -126,12 +125,6 @@ class MinimalCostLedger(AbstractCostLedger):
             return self._days.get(day, 0.0)
 
     async def reserve(self, day: str, usd: float, ceiling: float) -> Optional[float]:
-        if (
-            not (math.isfinite(usd) and math.isfinite(ceiling))
-            or usd < 0
-            or ceiling < 0
-        ):
-            raise ConfigurationError("MinimalCostLedger: an amount it cannot record.")
         with self._lock:
             total = self._days.get(day, 0.0) + usd
             if ceiling > 0.0 and total > ceiling:
@@ -140,8 +133,6 @@ class MinimalCostLedger(AbstractCostLedger):
             return total
 
     async def apply(self, deltas: Mapping[str, float]) -> Mapping[str, float]:
-        if not all(math.isfinite(delta) for delta in deltas.values()):
-            raise ConfigurationError("MinimalCostLedger: a delta it cannot record.")
         with self._lock:
             totals = {
                 day: max(0.0, self._days.get(day, 0.0) + delta)

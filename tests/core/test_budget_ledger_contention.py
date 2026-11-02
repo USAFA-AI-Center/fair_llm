@@ -359,9 +359,10 @@ def test_the_event_loop_never_waits_on_a_budget_step_that_holds_the_ledger(
     assert _day_total(ledger) == pytest.approx(0.11)
 
 
-def test_a_cancelled_caller_stops_waiting_for_a_stuck_peer_and_changes_nothing(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+def test_a_cancelled_caller_waits_out_a_stuck_peer_and_the_books_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(ledger_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.3)
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
     asyncio.run(budget.settle_usd(0.1))
@@ -369,7 +370,7 @@ def test_a_cancelled_caller_stops_waiting_for_a_stuck_peer_and_changes_nothing(
     async def _timed_out(step: Any) -> float:
         started = time.monotonic()
         with pytest.raises(TimeoutError):
-            async with asyncio.timeout(0.2):
+            async with asyncio.timeout(0.02):
                 await step()
         return time.monotonic() - started
 
@@ -380,25 +381,17 @@ def test_a_cancelled_caller_stops_waiting_for_a_stuck_peer_and_changes_nothing(
 
     peer = _PeerHoldsTheLock(ledger)
     try:
-        with caplog.at_level(logging.WARNING, logger=ledger_module.__name__):
-            reserve_s, settle_s = asyncio.run(_main())
+        reserve_s, settle_s = asyncio.run(_main())
     finally:
         peer.release()
 
-    # The shipped wait is 30 s; the cancelled callers return within the deadline's reach.
-    assert reserve_s < 1.0
-    assert settle_s < 1.0
+    # Each step waited the flock's whole wait: no cancel reached the ledger.
+    assert reserve_s >= 0.25
+    assert settle_s >= 0.25
     assert budget.reserved_usd == 0.0
     assert _day_total(ledger) == pytest.approx(0.1)
     assert budget._pending_day_deltas == {}
     assert _deferred(ledger, budget._day_key) == pytest.approx(0.01)
-    abandoned = [
-        r.getMessage()
-        for r in caplog.records
-        if "stopped waiting for the day ledger lock" in r.getMessage()
-        and "the caller was cancelled" in r.getMessage()
-    ]
-    assert len(abandoned) == 2
     asyncio.run(budget.settle_usd(0.01))
     assert _day_total(ledger) == pytest.approx(0.12)
     assert budget._pending_day_deltas == {}
@@ -480,7 +473,7 @@ def test_the_figures_read_while_a_step_waits_keep_what_that_step_commits(
     ledger.write_text("not a ledger", encoding="utf-8")
     asyncio.run(budget.consume_reservation(0.5, usage))
     assert budget.reserved_usd == 0.0
-    assert budget.session_spent_usd == pytest.approx(1.75)
+    assert budget.session_spent_usd == pytest.approx(3.25)
 
 
 def test_a_release_whose_ledger_write_raises_hands_back_only_its_hold(
@@ -581,7 +574,7 @@ def test_day_spent_rolls_to_the_new_utc_day(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     day = ["2026-01-01"]
-    monkeypatch.setattr(budget_module, "_utc_day_key", lambda: day[0])
+    monkeypatch.setattr(budget_module, "utc_day_key", lambda: day[0])
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
     asyncio.run(budget.settle_usd(0.3))

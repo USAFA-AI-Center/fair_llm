@@ -29,6 +29,7 @@ import contextlib
 import copy
 import inspect
 import math
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
@@ -62,6 +63,7 @@ from fairlib.conformance._report import (
 from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
+    Members,
     Suite,
     answered,
     blew_the_bound,
@@ -434,7 +436,8 @@ class ModelAdapterCase(ConformanceCase[AbstractModelAdapter]):
     cannot_happen states the scenarios the provider has no such thing as, such as a
     local model with no key or no bill. Their rows are not applicable, and say the
     case stated so. REPLY and STREAM are never among them. expected_control_texts
-    states the model's control-token texts, to hold its declaration against.
+    states the model's control-token texts, to hold its declaration against; None
+    states nothing, and an empty set states the model has none.
     credential states the secret it must keep out of its payload and description.
     media_samples holds a sample per media type a model declares in input_media; the
     suite has its own for image/png.
@@ -852,7 +855,7 @@ async def _control_token_texts_complete(
     check = "control_token_texts_complete"
     declared = await _declared_control_texts(case, adapter)
     expected = case.expected_control_texts
-    if expected is None or not expected:
+    if expected is None:
         if not declared:
             return not_applicable(
                 check, "the declaration is empty: the wire carries roles as structure"
@@ -860,6 +863,14 @@ async def _control_token_texts_complete(
         return not_observed(
             check, "the case states no expected_control_texts to compare with"
         )
+    if not expected:
+        if declared:
+            return failed(
+                check,
+                "the case states it has none, yet the declaration holds "
+                f"{len(declared)} text(s)",
+            )
+        return passed(check, "the case states none, and the declaration holds none")
     missing = sorted(text for text in expected if text not in declared)
     if missing:
         return failed(
@@ -948,6 +959,121 @@ async def _network_egress_declared(
     if not pairs:
         return passed(check, "it states the model opens no connection for a call")
     return passed(check, f"it states {len(pairs)} target(s)")
+
+
+class _SocketWatch:
+    """Hooks on socket.getaddrinfo and socket.socket.connect, while a row watches.
+
+    The first watcher installs them and the last puts back what it found, so
+    suites that overlap share one pair. A hook notes and refuses a call from a
+    thread being watched, and any other thread's call goes through.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._watchers = 0
+        self._calls: Dict[int, List[str]] = {}
+        self._put_back: Callable[[], None] = lambda: None
+
+    def _refuse_when_watched(self, called: str) -> None:
+        calls = self._calls.get(threading.get_ident())
+        if calls is not None:
+            calls.append(called)
+            raise _NotTheContract(f"{called} during a member that does no I/O")
+
+    def _install(self) -> None:
+        found_lookup = socket.getaddrinfo
+        found_connect = socket.socket.connect
+        own_connect = "connect" in vars(socket.socket)
+
+        def lookup(*args: Any, **kwargs: Any) -> Any:
+            self._refuse_when_watched("socket.getaddrinfo")
+            return found_lookup(*args, **kwargs)
+
+        def connect(sock: socket.socket, address: Any) -> None:
+            self._refuse_when_watched("socket.connect")
+            found_connect(sock, address)
+
+        def put_back() -> None:
+            socket.getaddrinfo = found_lookup
+            if own_connect:
+                socket.socket.connect = found_connect  # type: ignore[method-assign]
+            else:
+                del socket.socket.connect
+
+        socket.getaddrinfo = lookup
+        socket.socket.connect = connect  # type: ignore[method-assign]
+        self._put_back = put_back
+
+    @contextlib.contextmanager
+    def installed(self) -> Iterator[None]:
+        """The hooks are in place for the block, put back on every way out of it."""
+        with self._lock:
+            if self._watchers == 0:
+                self._install()
+            self._watchers += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._watchers -= 1
+                if self._watchers == 0:
+                    self._put_back()
+
+    def calls_during(self, member: Callable[[], object]) -> List[str]:
+        """The socket calls member makes on this thread; what it answers is not judged."""
+        calls: List[str] = []
+        self._calls[threading.get_ident()] = calls
+        try:
+            with contextlib.suppress(Exception):
+                close_stray(member())
+        finally:
+            del self._calls[threading.get_ident()]
+        return calls
+
+
+_SOCKETS = _SocketWatch()
+
+
+async def _declarations_open_no_socket(
+    case: ModelAdapterCase, adapter: AbstractModelAdapter
+) -> ConformanceFinding:
+    """prepare and the declarations open no socket, before settle and after it.
+
+    Each member runs with the hooks in place, and only a call from its own thread
+    counts, so another thread's connect is not blamed. settle may do I/O and runs
+    outside the watch. A member that raises is for the other rows.
+    """
+    check = "declarations_open_no_socket"
+    request = ModelRequest(_ASK)
+    members: Members = (
+        ("prepare", lambda: adapter.prepare(request, stream=False)),
+        ("network_egress", lambda: adapter.network_egress()),
+        ("get_model_capabilities", lambda: adapter.get_model_capabilities()),
+        ("describe_config", lambda: adapter.describe_config()),
+        ("estimate_token_count", lambda: adapter.estimate_token_count("a word")),
+    )
+
+    async def first_call() -> Optional[str]:
+        for member, call in members:
+            with _SOCKETS.installed():
+                seen = await touch(
+                    case, lambda given=call: _SOCKETS.calls_during(given)
+                )
+            if seen:
+                return f"{member} called {seen[0]}; it does no I/O"
+        return None
+
+    found = await first_call()
+    if found is None:
+        with contextlib.suppress(Exception):
+            await _settled(case, adapter)
+        found = await first_call()
+    if found is not None:
+        return failed(check, found)
+    return passed(
+        check, "no member called a socket on its thread; it sees sockets, not files"
+    )
 
 
 # Rows of settle: the one member that may do I/O before a declaration is read.
@@ -1922,6 +2048,7 @@ SUITE: Suite[ModelAdapterCase, AbstractModelAdapter] = Suite(
         Check("response_schema_verdict", _DUTY_SCHEMA, _response_schema_verdict),
         Check("provider_options_declared", _DUTY_OPTIONS, _provider_options_declared),
         Check("network_egress_declared", _DUTY_EGRESS, _network_egress_declared),
+        Check("declarations_open_no_socket", _DUTY_CLASS, _declarations_open_no_socket),
         Check(
             "settle_answers_at_once_after_it_reads",
             _DUTY_SETTLE,

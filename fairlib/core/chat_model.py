@@ -508,12 +508,12 @@ class ChatModel:
 
         Raises:
             ConfigurationError: When describe_config cannot supply a non-empty
-                model_name and provider, or bus has no callable emit.
+                model_name and provider, or bus is not an AgentEventBus.
         """
-        if not callable(getattr(bus, "emit", None)):
+        if not exact_isinstance(bus, AgentEventBus):
             raise ConfigurationError(
-                f"{type_name(self._adapter)}: a bound event bus needs a callable "
-                f"emit; got {type_name(bus)}."
+                f"{type_name(self._adapter)}: a bound event bus is an AgentEventBus; "
+                f"got {type_name(bus)}."
             )
         self._invocation_identity = resolve_model_identity(self.describe_config)
         with _BUS_BINDING_LOCK:

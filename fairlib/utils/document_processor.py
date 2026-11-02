@@ -168,8 +168,8 @@ class DocumentProcessor:
 
         Args:
             config: Optional overrides for files_directory, supported_extensions,
-                max_chunk_chars, chunking_strategy, enable_ocr, ocr_dpi, and
-                ocr_grayscale.
+                max_chunk_chars, max_upload_mb, chunking_strategy, enable_ocr, ocr_dpi,
+                and ocr_grayscale.
             extractors: A TextExtractor per extension, spelled as a file's
                 extension reads in lower case, such as .html.
 

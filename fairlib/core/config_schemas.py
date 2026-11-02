@@ -67,7 +67,8 @@ class ModelSettings(BaseModel):
     kwargs: Dict[str, Any] = Field(default_factory=dict)
     """Keyword arguments for the adapter.
 
-    Except options, timeout and max_retries, which its ChatModel holds.
+    Except options, capture_rendered_prompt, timeout and max_retries, which its
+    ChatModel holds.
     """
 
 

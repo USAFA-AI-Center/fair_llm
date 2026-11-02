@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import math
 import os
 import sqlite3
 import tempfile
@@ -93,12 +92,11 @@ class SqliteCostLedger(AbstractCostLedger):
         A read takes the writer lock here to stay short, and a database ledger would
         read without it.
         """
-        return await self._in_transaction(lambda db: self._total(db, day))
+        return await asyncio.to_thread(
+            self._transaction, lambda db: self._total(db, day)
+        )
 
     async def reserve(self, day: str, usd: float, ceiling: float) -> Optional[float]:
-        if not (math.isfinite(usd) and math.isfinite(ceiling)) or min(usd, ceiling) < 0:
-            raise ConfigurationError("SqliteCostLedger: an amount it cannot record.")
-
         def add_within_the_ceiling(db: sqlite3.Connection) -> Optional[float]:
             total = self._total(db, day) + usd
             if ceiling > 0 and total > ceiling:
@@ -106,12 +104,9 @@ class SqliteCostLedger(AbstractCostLedger):
             self._store(db, day, total)
             return total
 
-        return await self._in_transaction(add_within_the_ceiling)
+        return await asyncio.to_thread(self._transaction, add_within_the_ceiling)
 
     async def apply(self, deltas: Mapping[str, float]) -> Mapping[str, float]:
-        if not all(math.isfinite(delta) for delta in deltas.values()):
-            raise ConfigurationError("SqliteCostLedger: a delta it cannot record.")
-
         def add_each_day(db: sqlite3.Connection) -> Mapping[str, float]:
             totals = {}
             for day, delta in deltas.items():
@@ -119,24 +114,7 @@ class SqliteCostLedger(AbstractCostLedger):
                 self._store(db, day, totals[day])
             return totals
 
-        return await self._in_transaction(add_each_day)
-
-    async def _in_transaction(self, step: Callable[[sqlite3.Connection], Any]) -> Any:
-        """Run step on a thread and give its answer, even when this call is cancelled.
-
-        A thread keeps running after its awaiter is cancelled, so a plain await
-        could raise CancelledError for a commit that lands anyway. Waiting the
-        thread out is the contract's duty: a cancelled call that took effect answers.
-        The wait is bounded by busy_seconds, and the budget, not the ledger, raises
-        the cancel once it has the answer.
-        """
-        thread = asyncio.ensure_future(asyncio.to_thread(self._transaction, step))
-        while not thread.done():
-            try:
-                await asyncio.wait({thread})
-            except asyncio.CancelledError:
-                continue
-        return thread.result()
+        return await asyncio.to_thread(self._transaction, add_each_day)
 
     def _transaction(self, step: Callable[[sqlite3.Connection], Any]) -> Any:
         """One BEGIN IMMEDIATE transaction, so no process comes between read and write."""

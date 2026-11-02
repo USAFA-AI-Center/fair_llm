@@ -138,6 +138,14 @@ class _DropsMetadata(MinimalCommunicator):
         await super().asend_message(recipient_agent_id, replace(message, metadata={}))
 
 
+class _DropsTheSender(MinimalCommunicator):
+    async def asend_message(self, recipient_agent_id, message):
+        kept = {
+            key: value for key, value in message.metadata.items() if key != "sender_id"
+        }
+        await super().asend_message(recipient_agent_id, replace(message, metadata=kept))
+
+
 class _ReachesOne(MinimalCommunicator):
     async def abroadcast(self, message, *, sender_id):
         for agent_id, queue in self._queues.items():
@@ -241,6 +249,7 @@ class _LosesConcurrentSends(MinimalCommunicator):
         # Mail leaked to a neighbour is also out of its place in that neighbour's order.
         (_LeaksToEveryone, {"other_agents_see_nothing", "fifo_per_recipient"}),
         (_DropsMetadata, {"message_unchanged"}),
+        (_DropsTheSender, {"message_unchanged"}),
         (_ReachesOne, {"broadcast_reaches_every_registered"}),
         (_SenderMustBeRegistered, {"broadcast_reaches_every_registered"}),
         (_NoExclusion, {"broadcast_excludes_the_sender"}),

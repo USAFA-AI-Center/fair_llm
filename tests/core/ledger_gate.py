@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import fairlib.core.file_cost_ledger as ledger_module
+import fairlib.core.posix_file_lock as lock_module
 
 HOLD_SECONDS = 10
 
@@ -36,11 +39,12 @@ def gated_ledger_write(
 def reached_the_lock_wait(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
     """An event set once a ledger call has found the flock busy and is waiting for it."""
     waiting = threading.Event()
-    real = ledger_module._DayLedgerFileLock._stop_waiting
 
-    def stop_waiting(lock: Any) -> bool:
+    def sleep(seconds: float) -> None:
         waiting.set()
-        return real(lock)
+        time.sleep(seconds)
 
-    monkeypatch.setattr(ledger_module._DayLedgerFileLock, "_stop_waiting", stop_waiting)
+    monkeypatch.setattr(
+        lock_module, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep)
+    )
     return waiting

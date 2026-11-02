@@ -14,12 +14,9 @@ class AbstractCostLedger(abc.ABC):
     threads and event loops may call one ledger at once: no update is lost, and
     an awaited write is read back by the next spent. Tenancy is the constructor's.
 
-    A call ends one of four ways, and in bounded time. Its answer, having taken
+    A call ends one of three ways, and in bounded time. Its answer, having taken
     effect. DayLedgerBusyError, temporarily unavailable, nothing taken effect.
-    ConfigurationError, an amount not finite or negative where it must not be, or
-    stored data that cannot be trusted, nothing taken effect. CancelledError,
-    nothing taken effect. A cancelled call ends in its answer, having taken effect,
-    or in CancelledError.
+    ConfigurationError, stored data that cannot be trusted, nothing taken effect.
     """
 
     @abc.abstractmethod
@@ -36,14 +33,13 @@ class AbstractCostLedger(abc.ABC):
         When the new total would exceed ceiling, change nothing and return None.
         A total equal to the ceiling is allowed, and a ceiling of 0 means none.
         Reading, checking and then writing as separate steps loses updates across
-        hosts. A usd or ceiling that is negative or not finite is refused.
+        hosts. It is handed a usd and a ceiling that are finite numbers of 0 or more.
         """
 
     @abc.abstractmethod
     async def apply(self, deltas: Mapping[str, float]) -> Mapping[str, float]:
         """Add each day's delta and return the touched days' totals, as one atomic step.
 
-        A delta may be negative, and it never takes a day below 0. A delta that
-        is not finite is refused. An empty mapping changes nothing and returns
-        an empty mapping.
+        It is handed finite deltas. A delta may be negative, and it never takes a
+        day below 0. An empty mapping changes nothing and returns an empty mapping.
         """

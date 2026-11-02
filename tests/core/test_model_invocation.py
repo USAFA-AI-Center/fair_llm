@@ -177,6 +177,14 @@ class TestIdentity:
     def test_resolves_model_name_and_provider(self):
         assert resolve_model_identity(_describe) == ("fake-1", "fake")
 
+    def test_a_description_that_is_not_a_model_description_is_refused(self):
+        class _Duck:
+            model_name = "fake-1"
+            provider = "fake"
+
+        with pytest.raises(ConfigurationError, match="ModelDescription"):
+            resolve_model_identity(_Duck)  # type: ignore[arg-type]
+
     def test_a_describe_config_that_raises_a_raw_error_is_a_configuration_error(self):
         def _broken() -> ModelDescription:
             raise RuntimeError("no identity")
@@ -565,13 +573,19 @@ class TestFanOut:
         assert "was not delivered" in caplog.text
 
     @pytest.mark.parametrize(
-        "bus", [object(), "bus", type("_EmitNotCallable", (), {"emit": 3})()]
+        "bus",
+        [
+            object(),
+            "bus",
+            type("_EmitNotCallable", (), {"emit": 3})(),
+            type("_Duck", (), {"emit": lambda self, event: None})(),
+        ],
     )
-    def test_a_bus_without_a_callable_emit_is_refused_at_binding(self, bus):
+    def test_anything_but_an_agent_event_bus_is_refused_at_binding(self, bus):
         from fairlib.core.errors import ConfigurationError
 
         model = ChatModel(FakeAdapter("ok"))
-        with pytest.raises(ConfigurationError, match="needs a callable emit"):
+        with pytest.raises(ConfigurationError, match="is an AgentEventBus"):
             model.bind_event_bus(bus)
         assert not model._observed()
 

@@ -1207,7 +1207,7 @@ class ToolExecutor:
 
     def _already_published(self, denial: CapabilityDeniedError) -> bool:
         """Whether a model's guard already published this denial on this executor's bus."""
-        return self._events is not None and denial._published_on(self._events)
+        return self._events is not None and denial.published_on(self._events)
 
     def _emit_capability_denied(
         self,

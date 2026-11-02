@@ -10,35 +10,47 @@ project follows Semantic Versioning 2.0.0 as
 ## [Unreleased]
 
 ### Added
+- `CheckContext.read_text(relative)` reads a file in the run's workspace off the event loop, following no link on the way to it. It answers None for nothing there, a link, a directory, a pipe, a path that leaves the workspace, a file over 1 MiB or text that is not UTF-8, and refuses a `relative` that is not a str with `ConfigurationError`. A `Checker` reads files through it. Migration: a checker that opened files under `context.workspace` writes `text = await context.read_text("fix.py")`.
+- The model adapter suite's row `declarations_open_no_socket` fails an adapter whose `prepare`, `network_egress`, `get_model_capabilities`, `describe_config` or `estimate_token_count` calls `socket.getaddrinfo` or `socket.socket.connect` on its own thread, before `settle` or after it. It sees sockets, not files, and `settle` is exempt.
 - `AbstractCostLedger` is the contract of a shared record of USD spent per day (`spent`, `reserve`, `apply`), `Pricing` is the contract of an async callable that prices a `Usage`, and `FileCostLedger(path)` is the ledger kept in one JSON file under a cross-process flock. All three are exported from `fairlib`.
 - `CostRates` is a `Pricing`, an async callable over a `Usage`, and it refuses with `ConfigurationError` a rate that is negative or not finite, and all-zero rates: a free model has `pricing=None`.
 - `CostRates` refuses with `ConfigurationError` a count it cannot price: one present and not a plain `int` of 0 or more, since `Usage` does not check its fields, and one too large for a float. `None` is 0. A settle over such a usage logs a warning and charges the floor.
-- A `Pricing` ends in bounded time. A settle's pricing runs to its end whatever happens to the caller, so a cancelled settle charges what the call cost, and a pricing that raises `CancelledError` of its own charges the floor.
-- A `CostBudget` step forwards at most one cancel to a ledger call it is waiting on, and none to the undo of a reserve or to a write begun after the step saw a cancel.
+- A `Pricing` ends in bounded time. A budget waits out a pricing call whatever happens to its caller, so a cancelled settle charges what the call cost, and a pricing that raises `CancelledError` of its own charges the floor.
+- A `CostBudget` step forwards no cancel to a ledger or a pricing: it waits the call out and raises `CancelledError` afterward, so a ledger whose members are each one `asyncio.to_thread` charges once under its caller's cancel. `AbstractCostLedger` has no cancel duty.
+- `CostBudget` charges money at most once. An event loop shutting down, as `asyncio.run` does when it ends, cancels a ledger call directly, and a `CancelledError` the budget did not ask for means the outcome is unknown, so the budget never writes it again. On a write it is any other failure: logged, the deltas it carried dropped along with what was pending in them, the ledger marked until it reads again, session spend advanced by the charge, and the paid reply kept. Only `DayLedgerBusyError` keeps deltas. On a reserve the hold is taken back in this budget, a warning is logged and nothing is undone on the ledger, so a hold that landed stays on the day.
+- `FileCostLedger` is exact at an event loop's end: a `reserve` or `apply` cancelled while its step runs waits for the step and gives its answer, so the budget reads an answer and no `CancelledError`: a settle lands once and a reserve is undone on the ledger. A cancelled call waits at most that call's flock wait.
+- `CostBudget`'s amounts (`estimated_usd`, `reserved_usd`, `usd`, `floor_usd`) are refused with `ConfigurationError` when they are not a finite plain number of 0 or more: a negative, a `str` such as `"1.5"`, `None`, a `bool`, or an int too large for a float. Migration: pass a float of 0 or more.
+- **Breaking:** `fairlib.core.budget` has no `estimate_messages_tokens`. Migration: call `CostBudget.estimate_call_usd`, or `ChatModel.estimate_token_count` per message.
+- `CostBudget` checks what it hands a ledger: `usd` and `ceiling` are finite numbers of 0 or more, and each delta is finite. A ledger assumes this and refuses nothing of the kind: `ConfigurationError` is for stored data that cannot be trusted. Merged deltas that add past a float are never handed over: the write is logged, its deltas are dropped and the ledger is marked until it reads again. A ledger total too large for a float answers as an infinity, which the budget refuses when it reads it. `FileCostLedger` never writes what it would refuse to read: a day total that is not finite or is below 0, on a `reserve`, an `apply` or a side file, is refused with `ConfigurationError` with nothing stored, and so is a day that is no date. An `apply` below a day's total still lands at 0.
+- `CostBudget` checks what a ledger answers: a `reserve` answers None or a finite number of 0 or more, and anything else is `ConfigurationError` with the hold taken back in this budget and nothing written to the ledger. A read that clears the mark of a failed write goes through the same check as `day_spent_usd`, so a `spent` answering junk leaves the mark standing.
+- A session ceiling needs no ledger: session spend advances by the charge on every settle, including one whose write fails other than busy, whose deltas are dropped and which marks the ledger.
+- A `CostBudget` settle takes only holds whose reserve has answered, so a reserve in flight over midnight keeps its hold on its own day: a later settle cannot undo it on the wrong day, and a refused reserve takes nothing from the new day. `reserved_usd` counts a hold from before its ledger call.
+- `CostBudget` keeps no hold for an estimate of 0, so a free model's calls leave none behind. The ledger is asked all the same.
+- **Breaking:** `CostBudget.estimate_call_usd`, `gate_before_model`, `reserve_before_model` and `consume_model_stream` refuse anything but a `ChatModel` with `ConfigurationError` naming what they got. Migration: wrap an adapter, as `ChatModel(adapter)`.
 - A `CostBudget` reserve asks the ledger with the day's ceiling less the charges the budget keeps pending or is writing, and refuses without asking when that leaves nothing. A release gives no room until it has landed.
 - A day refusal that lands after the budget rolled to the next UTC day publishes its event and leaves the new day's first crossing to publish its own.
-- `CostLedgerCase` and `PricingCase` name the suites of the two contracts in `check_conformance`, with `MinimalCostLedger` and `minimal_pricing` in `fairlib.conformance.partners`. The ledger rows are `gives_awaitables`, `members_cooperate`, `an_unwritten_day_totals_zero`, `reserve_answers_the_new_total`, `a_total_equal_to_the_ceiling_is_allowed`, `a_reserve_over_the_ceiling_changes_nothing`, `a_ceiling_of_zero_means_none`, `reserves_are_atomic`, `calls_from_two_event_loops_lose_no_update`, `apply_adds_and_answers_the_touched_days`, `a_delta_never_takes_a_day_below_zero`, `days_are_independent`, `an_empty_apply_changes_nothing`, `refuses_what_it_cannot_record`, `a_cancelled_call_took_effect_or_left_no_trace`, `refuses_while_unavailable` and `budgets_on_one_ledger_see_one_total`. `a_cancelled_call_took_effect_or_left_no_trace` cancels after loop turns and after real waits up to 256 ms, and reads again after 250 ms, so an effect that lands after its `CancelledError` fails it. A `CostLedgerCase` gives `make_unavailable`, a ledger whose `reserve` refuses, or sets `never_unavailable`; with neither `refuses_while_unavailable` is not observed, and giving both is `ConfigurationError`. A `PricingCase` runs the callable arm and `answers_a_finite_price_of_zero_or_more`, and its `model` names a model the pricing prices, so one that routes by model passes.
+- `CostLedgerCase` and `PricingCase` name the suites of the two contracts in `check_conformance`, with `MinimalCostLedger` and `minimal_pricing` in `fairlib.conformance.partners`. The ledger rows are `gives_awaitables`, `members_cooperate`, `an_unwritten_day_totals_zero`, `reserve_answers_the_new_total`, `a_total_equal_to_the_ceiling_is_allowed`, `a_reserve_over_the_ceiling_changes_nothing`, `a_ceiling_of_zero_means_none`, `reserves_are_atomic`, `calls_from_two_event_loops_lose_no_update`, `apply_adds_and_answers_the_touched_days`, `a_delta_never_takes_a_day_below_zero`, `days_are_independent`, `an_empty_apply_changes_nothing`, `refuses_while_unavailable` and `budgets_on_one_ledger_see_one_total`. A `CostLedgerCase` gives `make_unavailable`, a ledger whose `reserve` refuses, or sets `never_unavailable`; with neither `refuses_while_unavailable` is not observed, and giving both is `ConfigurationError`. A `PricingCase` runs the callable arm and `answers_a_finite_price_of_zero_or_more`, and its `model` names a model the pricing prices, so one that routes by model passes.
 - **Breaking:** `CostBudget(rates=, day_ledger_path=)` is replaced by `CostBudget(pricing=, ledger=)`. Migration: `rates=CostRates(...)` becomes `pricing=CostRates(...)`, or any async callable over a `Usage`; `day_ledger_path=path` becomes `ledger=FileCostLedger(path)`, or any `AbstractCostLedger`. A ledger that is no `AbstractCostLedger`, a pricing that is not callable, and a ceiling with `pricing=None` are refused with `ConfigurationError` when the budget is built. The setting `limits.budget.day_ledger_path` still builds a `FileCostLedger`.
-- **Breaking:** `CostBudget`'s constructor does no I/O, so a ledger that cannot be trusted is refused at the first step. `day_spent_usd()` reads the ledger each time and adds the charges the budget keeps pending or is writing, a release counting once it has landed, and holds count in its figure with no ledger as with one. `gate_before_call` and `gate_before_model` read the same figure.
-- **Breaking:** `CostBudget.estimate_call_usd` is a coroutine, and the estimate priced carries the model's name from `describe_config`, so a pricing can route by `Usage.model`. On a reserve, a pricing that fails refuses.
+- **Breaking:** `CostBudget`'s constructor does no I/O, so a ledger that cannot be trusted is refused at the first step. `day_spent_usd()` reads the ledger each time and adds the charges the budget keeps pending or is writing, a release counting once it has landed, and holds count in its figure with no ledger as with one. `gate_before_call` and `gate_before_model` read the same figure. Migration: catch a ledger's `ConfigurationError` at the first `await` on the budget, not at `CostBudget(...)`.
+- **Breaking:** `CostBudget.estimate_call_usd` is a coroutine, and the estimate priced carries the model's name from `describe_config`, so a pricing can route by `Usage.model`. On a reserve, a pricing that fails refuses. Migration: `budget.estimate_call_usd(llm, messages)` is `await budget.estimate_call_usd(llm, messages)`.
 - **Breaking:** `CostBudget.cost_usd(usage, *, floor_usd=0.0)` is a coroutine that answers what a call that has ended is charged: the usage's price, or the floor when the usage has no token count or, logged, cannot be priced. It raises `ConfigurationError` only for a floor that is not finite. `usage` may be `None`. Migration: a caller that read a pricing failure from `cost_usd` calls its pricing itself.
 - A settle whose charge equals its hold, or a pending delta and an undo that net to exactly 0.0, writes nothing to the ledger, so a day crossing is not measured there; the total did not move and the reserve already checked it.
 - A failure out of a `CostBudget`'s ledger or settle pricing that derives from `BaseException` and not `Exception` is a failure like any other: `ConfigurationError` on a reserve or a read, and on a settle or release the ledger is marked unusable, or the floor is charged. It does not reach the caller as itself.
-- **Breaking:** `CostBudget.consume_reservation` and `settle_usage` no longer raise for a usage that cannot be priced: they log a warning, charge the amount reserved, and the reply survives. On a reserve, a pricing that fails refuses before any provider call, a raw failure as `ConfigurationError`.
-- **Breaking:** `CostBudget.mark_ledger_unusable` and `fairlib.core.model_invocation.reserved_usd` are gone: the first is private, the second guarded an answer `CostBudget` now owns.
+- **Breaking:** `CostBudget.consume_reservation` and `settle_usage` do not raise for a usage that cannot be priced: they log a warning, charge the amount reserved, and the reply survives. On a reserve, a pricing that fails refuses before any provider call, a raw failure as `ConfigurationError`. Migration: drop an `except` around a settle that caught a pricing failure; a caller that must see one calls its pricing itself.
+- **Breaking:** `CostBudget.mark_ledger_unusable` and the function `fairlib.core.model_invocation.reserved_usd` do not exist. Migration: drop a call to the first, since a settle or release that fails marks the ledger itself; `reserved_usd(await budget.reserve_before_model(llm, messages))` is `await budget.reserve_before_model(llm, messages)`, which answers a float. The property `CostBudget.reserved_usd` stays.
 - `demos/usage_telemetry/demo_custom_cost_ledger.py` writes a ledger on `sqlite3`, proves it with `check_conformance`, and charges an `ainvoke` and an `astream` to it under a `by_model` pricing, with a second budget on the same ledger refused by the day's ceiling.
 - `ChatModel.get_model_capabilities` refuses a raw failure of the adapter's method with `ConfigurationError` naming the adapter's class, with the exception's type and text; a `FairlibError` keeps its type.
 - `ChatModel` names the adapter's class when an adapter refuses `control_token_texts`, on a call and from `ChatModel.control_token_texts`, which also refuses a raw failure of the declaration with `ConfigurationError`.
-- **Breaking:** `ChatModel` refuses an adapter's capability record that is not a `ModelCapabilities` with `ConfigurationError` naming the adapter's class, when it is built and on every call. A record is frozen and checks its fields when it is built, so no gate reads a value of another type as no declaration.
+- **Breaking:** `ChatModel` refuses an adapter's capability record that is not a `ModelCapabilities` with `ConfigurationError` naming the adapter's class, when it is built and on every call. A record is frozen and checks its fields when it is built, so no gate reads a value of another type as no declaration. Migration: an adapter's `get_model_capabilities` returns a `ModelCapabilities`.
 - `ChatModel(adapter, *, options=None, capture_rendered_prompt=False, timeout=None, max_retries=0)` takes `timeout` and `max_retries`. A deadline bounds a whole `ainvoke` across attempts and each chunk of `astream`; its expiry is `DegradedResponse` of kind `TIMEOUT` and is not resent. Resending is off by default, and `llm.max_retries` and `llm.retry_backoff_seconds` set it. A failure is resent when it is `retryable`, nothing has reached the caller, no usage was seen, attempts remain and the wait fits. A `timeout` that is not a positive finite number of seconds is refused with `ConfigurationError`, an infinite one and an int too large for a float among them.
 - **Breaking:** `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter`, `OllamaAdapter`, `LoadBalancerAdapter` and `HuggingFaceAdapter` take no `timeout`, and hold no deadline, breaker or resend. Migration: `ChatModel(Adapter("m", timeout=30))` is `ChatModel(Adapter("m"), timeout=30)`, with `max_retries=n` for resends.
-- **Breaking:** the OpenAI and Anthropic clients are built with `max_retries=0` and no timeout, so a 429 is not resent unless `max_retries` is set. `GeminiAdapter` runs on an httpx client of its own, so the SDK's aiohttp resend never runs, and it declares `guaranteed_concurrent_calls=None`.
+- **Breaking:** the OpenAI and Anthropic clients are built with `max_retries=0` and no timeout, so a 429 is not resent unless `max_retries` is set. `GeminiAdapter` runs on an httpx client of its own, so the SDK's aiohttp resend never runs, and it declares `guaranteed_concurrent_calls=None`. Migration: `ChatModel(adapter, max_retries=n)`, or `llm.max_retries` in settings, resends.
 - **Breaking:** `ModelManager.get_model` returns a `ChatModel`, always. What a factory builds must be an `AbstractModelAdapter`, else `ConfigurationError` naming the alias and the type built; a factory that builds its own model is refused. Migration: the factory returns the adapter, and the manager puts the `ChatModel` around it.
-- **Breaking:** a row's `options`, `timeout` and `max_retries` go to the `ChatModel` and never to a factory, the timeout and retries falling back to `llm.timeout` and `llm.max_retries`. `capture_rendered_prompt` goes to the `ChatModel` and to a factory whose signature takes it. Migration: a factory takes none of the three.
+- **Breaking:** a row's `options`, `timeout`, `max_retries` and `capture_rendered_prompt` go to the `ChatModel` and never to a factory, the timeout and retries falling back to `llm.timeout` and `llm.max_retries`. Migration: a factory takes none of the four.
 - `ModelManager(app_settings=settings, *, providers=None)` takes `providers`, a map from a provider name to an `AbstractModelAdapter` class or a function building one, so a row can name a custom adapter. A name is compared lowercased and a name given wins over a shipped one. A key that is not a non-empty `str`, two keys differing only by case, or a value that is not callable is refused at construction with `ConfigurationError`.
 - `ModelManager` refuses what a `ChatModel` refuses without reading its adapter (a non-bool `capture_rendered_prompt`, `options` that are not a mapping or that hold a credential or a per-call option, a bad `timeout` or `max_retries`, in the row or in `llm`) before a factory runs, so a bad HuggingFace row loads no weights. An option the adapter does not carry is still refused once it is built.
-- **Breaking:** a raw exception from a `ModelManager` factory is a `ConfigurationError` naming the alias, with its type and text. A failed build names the alias whatever its type: a `ConfigurationError` gains it in its message, any other `FairlibError` keeps its type and gains one note naming the alias and the provider, and an `ImportError` passes, since a missing extra must say what to install. A callable whose signature cannot be read, or a factory that requires `options`, `timeout` or `max_retries`, is refused with `ConfigurationError`, which says a `ChatModel` holds those.
-- **Breaking:** `AgentFactory` load binds a tool or planner class's signature before it runs, and refuses one that cannot take what load passes with `ConfigurationError`, naming the class's name in the file and what it must take. A raw exception inside its constructor is a `ConfigurationError` too, whatever its type; a `FairlibError` keeps its type and gains a note naming the class's name in the file, and an `ImportError` passes.
+- **Breaking:** a raw exception from a `ModelManager` factory is a `ConfigurationError` naming the alias, with its type and text. A failed build names the alias whatever its type: a `ConfigurationError` gains it in its message, any other `FairlibError` keeps its type and gains one note naming the alias and the provider, and an `ImportError` passes, since a missing extra must say what to install. A callable whose signature cannot be read, or a factory that requires `options`, `timeout` or `max_retries`, is refused with `ConfigurationError`, which says a `ChatModel` holds those. Migration: catch `ConfigurationError` where a factory's own exception was caught, and let the factory take none of the three.
+- **Breaking:** `AgentFactory` load binds a tool or planner class's signature before it runs, and refuses one that cannot take what load passes with `ConfigurationError`, naming the class's name in the file and what it must take. A raw exception inside its constructor is a `ConfigurationError` too, whatever its type; a `FairlibError` keeps its type and gains a note naming the class's name in the file, and an `ImportError` passes. Migration: a tool class named in a file is built as `cls()`, and a planner class as `cls(llm, tool_registry)`, with `reply_format=` and `max_actions_per_turn=` when the file records them; give the class that signature.
 - `ChatModel` refuses a non-bool `capture_rendered_prompt` with `ConfigurationError` when it is built.
 - `fairlib.core.generation_options.CALL_OPTION_NAMES` names what a model may declare and a call may carry: `GENERATION_OPTION_NAMES` and `CALL_ONLY_OPTION_NAMES`.
 - `ChatModel(adapter, options=...)` refuses `options` that are not a mapping with `ConfigurationError` that says so.
@@ -75,7 +87,7 @@ project follows Semantic Versioning 2.0.0 as
 
 - `AbstractModelAdapter`, in `fairlib.core.interfaces.model_adapter`: `prepare(request, *, stream)` is pure and returns
   `PreparedRequest(payload, roles)`, and `generate(payload)` is the one transport call, yielding an optional `RenderedPrompt`, any
-  deltas (`TextDelta`, `ThinkingDelta`, `ToolCallDelta`, `UsageDelta`) and one `ModelFinished`. `ChatModel(adapter, *, options=None, capture_rendered_prompt=False)`
+  deltas (`TextDelta`, `ThinkingDelta`, `ToolCallDelta`, `UsageDelta`) and one `ModelFinished`. `ChatModel`
   in `fairlib.core.chat_model` drives one, so an adapter needs no helper call and no ordering rule. The
   values live in `fairlib.core.model_events` with `ModelRequest(messages, tools, options, capture, response_schema)`, and all export from `fairlib`.
 - `ToolSpec(name, description, input_schema)` in `fairlib.core.model_events` is one tool a native tool call may name, its schema held
@@ -113,16 +125,965 @@ project follows Semantic Versioning 2.0.0 as
 - `cost_budget_scope(budget)` and `current_cost_budget()` in `fairlib.core.budget`, exported from `fairlib`: every model call the block
   causes is charged to `budget`, and `None` leaves the enclosing budget in force. `SimpleAgent` opens it for each run; it is for a bare
   model call outside a run.
+- `TextExtractor = Callable[[str], Awaitable[Sequence[Document]]]` in `fairlib.core.interfaces.extraction` reads one file: one
+  `Document` per page, slide or sheet, whole or it raises. `DocumentProcessor(config, extractors={".html": read_html})` adds a
+  format or replaces a shipped one: each key is a document extension, and its files go through the same labels, chunking, folder
+  walks and failure wrapping, with the file's name as `filename` when the metadata has none. A bad key or a value that cannot be
+  called is refused with `ConfigurationError` at construction, and an answer that is not a sequence of `Document`s with scalar
+  metadata is a `DocumentProcessingError` naming the file and the extension. `demos/rag/demo_document_upload.py` writes one for
+  CSV, passes it through `extractors=` and checks it with `TextExtractorCase`.
+- `ChunkerCase` and `TextExtractorCase` name the suites of the two contracts in `check_conformance`, with `minimal_chunker` and
+  `minimal_text_extractor` in `fairlib.conformance.partners`. A `TextExtractorCase` writes its `sample` and `corrupt` bytes into a
+  file of its own under `suffix`, and a `corrupt` file answers the failure row.
+- The session log: `SessionLog` and `TranscriptView` in `fairlib.core.session_log` and exported from `fairlib`, and the
+  durable records `Commit`, `Range`, `Rewound`, `Reset`, `Status`, `Pending` and `Answered`, with their union `LogRecord`, in
+  `fairlib.core.session_records`. `SessionLog()` holds its records in this process under a minted id. Its async `append` is
+  the only write: it stamps each record with its session id and position, marks the last record of the append as the
+  boundary, writes nothing when any record is refused, and publishes each record on the bus `bind_event_bus` set. An append's
+  cost follows what it appends, but for a `Range`, which folds. It refuses, with `InvalidAgentInputError`, a step reusing a
+  call id of any step already in the log, whatever a rewind or reset has moved, since two different calls never share an id.
+  `records`, `position`, `turn` and `pending` read with no run, `await rewind(position)` takes only an append boundary, and
+  `await reset()` empties the view and keeps the records. `TranscriptView(log).messages` is a pure fold: a `Range` replaces
+  its span, given in log positions, with literal messages; a step reads only when each of its calls has an observation, with
+  them in call order; and an observation never reads without its call. `log.turn` is a `TurnFold` saying what each call of the
+  last step is, each a `CallState`. Each record is a direct `FairlibEvent` subclass with `to_dict` and a format version, and
+  `record_from_dict` refuses a newer one with `ConfigurationError`. No agent writes a log yet, so a run behaves as it did.
+- The values a pause carries, in `fairlib.core.session_records`: `RunState`, frozen, each field's type checked at construction
+  and refused with `ConfigurationError`, so a corrupt stored record is refused where it is read. It is JSON by construction
+  but for `generation_options`, whose mappings and lists are read-only at every depth and which `Pending` checks. With it,
+  `guard_digest`, under which `1` and `1.0` read alike; and `NeedsInput`, `InputRequest`, `InputResponse` and `ResumeInput`,
+  exported from `fairlib`. `InputResponse.allowed` has no default and must be a real bool. An empty `ResumeInput` raises
+  `InvalidAgentInputError`, and `Pending` refuses a value that is not JSON with `ConfigurationError`. A commit's `Message` is
+  checked when a store writes it.
+- `AppSettings`, `Chunker`, `GrantKind`, `MCPPromptSpec`, `MCPResourceSpec` and
+  `MCPPromptArgument` are exported from `fairlib`. The three MCP spec types are defined in `fairlib.core.mcp_specs` and
+  `Chunker` in `fairlib.core.interfaces.chunking`; resolving them needs no `mcp` extra.
+- `from fairlib import TaskSpec, AgentBuilder, arun_cell, CellResult, TaskResult, write_report`: the
+  evaluation contracts, the runner and the report are root exports. An adopter writes an async `AgentBuilder` of
+  `(task, workspace)`, lists `TaskSpec`s, awaits `arun_cell(builder, tasks, out_dir=,
+  label=)` and calls `write_report(out_dir)`; the README's "Evaluate Your Agent" section shows a calculator example.
+- Each model adapter has a demo in `demos/models/` that builds it and chats with it through `ainvoke` and `astream`,
+  the second call streaming the conversation's next turn: `demo_huggingface_adapter.py`, `demo_ollama_adapter.py`,
+  `demo_openai_adapter.py`, `demo_anthropic_adapter.py`, `demo_gemini_adapter.py` and `demo_load_balancer_adapter.py`.
+  The multi-agent load-balancer demo is `demos/multi_agent/demo_multi_agent_load_balancer.py`.
+- `ReplaceFileTool` (`replace_file`), exported from `fairlib` with its result `ReplaceResult`: a rooted file tool that
+  replaces the whole text of an existing file with `content`. It takes `{path, content}`, both required, and writes
+  the same file in place (no temporary file and rename). It declares what `EditFileTool` declares (mutating,
+  `filesystem.write`, its root as its path grant) and is capped by `limits.files.max_write_bytes`. A missing file
+  ("File 'x' does not exist."), a directory, a path outside the root, a binary file, content over the byte cap, and
+  content equal to the file's current text ("content is the same as the file's current text, so this would change
+  nothing.") are refused with `ToolInvocationError`, and the file is then unchanged. The result shows the file as it
+  now reads, as `edit_file`'s does: "Replaced f.py (24 bytes). The whole file now reads:" for a file of 100 lines or
+  fewer, otherwise its first 100 lines ("The file has 150 lines; lines 1-100 now read:"), fewer when those hold more
+  than 8000 characters, and how to read the rest. `ReplaceResult` carries `path`, `bytes_written`, `total_lines`,
+  `shown_first`, `shown_last` and `excerpt`.
+- `ToolCallPostEvent.output` carries the tool's typed result: for a call that succeeded, a defensive copy of the
+  `ToolOutput` the call returned (an instance of the tool's `output_schema`, validated in the parent when the call ran
+  in a child), the value the observation was rendered from, whole even when the observation is cut to the executor's
+  cap; `None` for a failed call. A subscriber that wants a tool's result reads `event.output` (for example
+  `event.output.exit_code` from `run_python`) and never parses the observation text. The event checks the pairing at
+  construction: a succeeded event without a `ToolOutput` and a failed event with an output are refused with
+  `ConfigurationError`, so an executor that emits post events passes `output` on every succeeded call.
+  `ToolCallResult.output` holds the same value (the instance itself, not a copy) for the caller of `aexecute_batch`,
+  on every dispatch path: in-process, a bounded or isolated child, a worker delegation and an MCP tool. A structured
+  trace records the output in the post event's payload as its JSON data, and writes any Pydantic model value (a
+  model `tool_input` included) as its JSON data rather than its `repr`; a model holding a value with no JSON form is
+  written as its `repr`.
+- `VerificationContext.output` and `PostToolHookContext.output` carry the tool's typed result to the action verifier
+  and the post-tool hook: a copy of the `ToolOutput` the call returned, whole even when the observation is cut. The
+  post-tool hook's `output` is `None` for a call that failed or never ran. A post-tool veto fails the outcome and
+  clears its output; a post-tool rewrite (`HookResult.modify_observation`) changes only the observation, so the
+  verifier still reads the value the tool returned.
+- `CalculatorResult`, the output of `safe_calculator`: `expression` (the text evaluated) and `value`, an `int` when
+  the arithmetic stays in whole numbers and a `float` otherwise, so `86 + 409` renders as 495, never 495.0. It is
+  exported from top-level `fairlib` with the other built-in tools' outputs.
+- `PythonRunResult`, `CodeTestReport` and `GradeResult`, the outputs of `run_python`, `run_code_with_tests` and the
+  rubric grading tools, are exported from top-level `fairlib`, so a subscriber checks `ToolCallPostEvent.output`
+  against them (`isinstance(event.output, PythonRunResult)`) with a public import.
+- `FileContent`, `EditResult`, `WriteResult`, `DirListing`, `GlobMatches`, `GrepResult`, `ShellResult` and
+  `CalculatorResult`, the outputs of `read_file`, `edit_file`, `write_file`, `list_dir`, `glob`, `grep`, `shell` and
+  `safe_calculator`, are exported from top-level `fairlib`, so every shipped tool's `output_schema` has a public name:
+  an action verifier narrows `ctx.output` with `isinstance(ctx.output, EditResult)`, and a subscriber narrows
+  `ToolCallPostEvent.output` the same way.
+- `EditResult.excerpt`: the lines of the edited file that hold `new_string`, with one line before and one after where
+  the file has them, as they now read and without line numbers; for a deletion (an empty `new_string`) the lines
+  around the cut. `edit_file` builds it from the text it edited, without reading the file again.
+- `demos/file_tools/demo_write_run_fix.py`: an agent with `WriteFileTool`, `EditFileTool`, `ReadFileTool` and
+  `RunPythonTool`, rooted at a case folder and run through `BasicSecurityManager.from_settings(settings)`, creates
+  `parse_duration` from a spec with `write_file`, changes it with `edit_file` (read the file, replace one exact
+  substring), and runs the application's `check.py` (one PASS or FAIL line per case, exit 1 on any failure) after every
+  change until it exits 0; the console shows each write as its code and each edit as its old and new text, every run is
+  read off the bus as a typed `PythonRunResult`, and the verdict is the exit code of the last run of `check.py`
+  (`qwen25-14b`, `FAIR_LLM_DEMO_MODEL`).
+- `DocumentProcessor` reads raster image files with `enable_ocr` on: a `.png`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.gif`,
+  `.bmp`, `.dib`, `.tif`, `.tiff` or `.webp` file is then a document, its text read by OCR one segment per frame, so a
+  multi-page TIFF or an animated GIF is read completely, in order. Each frame is a page, numbered from 1 in the segment
+  metadata `page` as a PDF page is, and counts as one OCR attempt; the metadata `type` is the format the extension
+  names (`png`, `jpeg`, `gif`, `bmp`, `tiff`, `webp`). A frame OCR reads no text from gives no segment; an image that
+  cannot be opened raises `DocumentProcessingError` naming the file, and a frame that cannot be read or OCR'd raises it
+  naming the page and the file. One extension rule decides both these files and which images embedded in a DOCX or
+  PPTX OCR reads. With `enable_ocr` off an image file is not a document: the folder readers pass over it, and
+  `extract_segments`, `process_file` and `read_file_text` refuse it with `DocumentProcessingError` saying it is an
+  image read only by OCR and naming `enable_ocr`. The image extensions are not added to `supported_extensions`;
+  `enable_ocr` alone decides them.
+- The source distribution carries `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, the `Makefile`,
+  `docs/VERSIONING.md`, `docs/QA_AND_DEPENDENCIES.md`, `docs/CHANGELOG.md`, `docs/SECURITY.md`,
+  `docs/THREAT_MODEL.md` and `docs/design/0001-capability-enforcement-default.md` (a `MANIFEST.in`), so every
+  relative link in a shipped document names a shipped file; a file it does not carry (a workflow, a script, a demo,
+  a test) is named by its path in plain text. The README, which PyPI renders and which cannot resolve relative
+  links, names the community files by path and states the vulnerability-report contents itself.
+- Community and policy files: `CONTRIBUTING.md` (interface first, the per-PR design checklist, the conformance
+  suites, the checks a contributor runs and the ones the maintainer runs, and Developer Certificate of Origin
+  sign-off), `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `docs/VERSIONING.md` (Semantic Versioning from 1.0.0,
+  the stable surface, which includes every abstract base class in `fairlib/core/interfaces/` whether or not
+  `fairlib.__all__` names it, concrete members with a refusing default as the only interface additions in a minor,
+  deprecations kept for at least two minor releases and six months, the supported CPython versions as exactly the
+  classifiers, a new one added in a minor release within three months of its final release and one dropped in a
+  minor release only after its end of life and an earlier announcement, and declared dependency floors as
+  compatibility floors with `uv.lock` the secure set), issue templates that route questions and
+  security reports out of the tracker, and a pull request template. `SECURITY.md` is the public disclosure policy:
+  supported versions, how to report privately, what to include, what happens next and the scope.
+  `tests/test_community_files.py` holds every link, host name and email address in the public files to an
+  allowlist.
+- A pushed tag `v*` runs the release build workflow (`.github/workflows/publish.yml`), which carries no publish job:
+  it refuses a lightweight tag, a commit not on `main`, a tag that is not `v` plus the PEP 440-normalized package
+  version, a commit without a successful push-to-`main` Tests run, and drift between `uv.lock` and its generated
+  files; then it builds the sdist and the wheel once with the build backend pinned by hash (`build-constraints.txt`,
+  generated from `uv.lock` by `make build-constraints`), smokes and `twine check --strict`s those same files, and
+  uploads them as one artifact. `make package-smoke` checks the files in `DIST=<dir>`, or builds them the same way
+  when `DIST` is empty, and installs the sdist as well as the wheel. `twine` replaces `build` in the `test` extra.
+- `MissingExtraError` is exported from `fairlib` and carries read-only `extra` (the fair-llm extra that installs the
+  missing package) and `package` (the missing distribution), so a caller routes on the
+  fields.
+- `fairlib.evaluation.load` (`run_load`, `LoadProfile`, `LoadReport` with `LoadReport.compare`, `to_dict` and
+  `from_dict`; the module's `__all__` names those three) and `python -m fairlib.evaluation load run | merge |
+  compare`:
+  - concurrent async and streaming load against any configured route or chat model;
+  - reports throughput, p50/p95/p99, time to first content (marked simulated for a model that does not stream),
+    outcomes by `DegradedResponse` kind, the route's declared concurrency floor, and the sustained concurrency and
+    what happens past it;
+  - exact budget and event invariants; a call the budget charged its reserve floor (a reply, or a failed stream,
+    whose usage holds no token count) is owed that floor;
+  - a run that is cancelled, or whose call raises a non-`Exception` error, starts no further call: the other
+    clients are cancelled;
+  - exit 1 for a timing outside the baseline margin, 3 for an invariant breach, 2 for refused input: an input
+    file that cannot be read or is not UTF-8 (naming it), a level not written in ASCII digits, a `--cell` with no
+    entry, and a comparison against a baseline when the run holds no cell of a gated level (naming it) included.
+- `make load-baseline` and `make load-test`: the live load test of `LoadBalancerAdapter` on this host
+  (`scripts/lb_load_rig.sh` with the reference load manager `scripts/lb_reference_manager.py`, outside `make qa`);
+  the baseline in `docs/evaluation/load/`. The rig keeps its PID files in a directory only its user can enter
+  (`$XDG_RUNTIME_DIR/fairlib-lb-rig`, or `~/.cache/fairlib-lb-rig`; a symlink or a directory another user owns is
+  refused, and with neither variable set the rig exits 4), records each PID with its start time and signals a PID
+  only while it still names that process; an invocation its checks refuse (a busy port, say) stops nothing, and an
+  interrupted `up` leaves no process of its own. It reads the models from `LB_RIG_MODELS` (default
+  `/usr/share/ollama/.ollama/models`) and the levels it gates against a baseline from
+  `fairlib.evaluation.load.GATED_LEVELS`.
+- `demos/multi_agent/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
+  `FAIR_LLM_LB_PORT` and `FAIR_LLM_LB_MODEL`.
+- `ConcurrencyGate` (in `fairlib.conformance` and at the top level).
+- `SimpleAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
+  not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
+  so does a session store of any backend.
+- `ModelInvocation` is an async context manager as well (`async with`).
+- `ainvoke` under a `CostBudget` on a `FileCostLedger` writes the file off the event-loop thread.
+- `write_text_atomic(..., sync_directory=False)` leaves the directory fsync to the caller (`fsync_directory`), for
+  a writer that renames under a shared lock and syncs the directory after releasing it.
+- `fairlib.core.persistence.is_storage_id`, `fsync_directory` and `shown_file_names`;
+  `fairlib.core.json_utils.nests_too_deep`; `fairlib.core.text_hygiene.LONE_SURROGATE`.
+- `AbstractTool.on_run_start(context)` and `ToolRunContext`. The tool
+  conformance suite checks `on_run_start` (an async method that returns None) and starts a run on the tool
+  before every behavioral call.
+- `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`).
+- `fairlib.conformance.vector_stores` (`VectorStoreCase`, run through `check_conformance`); Chroma, FAISS and
+  InMemory pass it.
+- `checked_read_members` on `AbstractCheckpoint` and `AbstractSessionRecord`.
+- `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `SimpleAgent.checkpoints`.
+- The `agent` settings section (`AgentSettings`, `LoopGuardSettings`): `max_parse_attempts`,
+  `loop_guard.repeated_call_threshold` and `loop_guard.stop_on_trip` (off: a trip signals and commits its note), and
+  `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
+- `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
+- `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
+  model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
+  options refuse it. Ollama carries it as `format`, OpenAI as strict `json_schema`, Anthropic as `output_config.format`,
+  Gemini as `response_json_schema`, the load balancer as strict `json_schema` when declared, HuggingFace through an
+  xgrammar logits processor under the optional extra `fair-llm[grammar]` (part of `all`; without it HuggingFaceAdapter
+  does not declare the option). `ChatModel.response_schema_refusal(schema)` returns why a route cannot express a
+  schema, or None; a model that declares `response_schema` names its schema dialect; such a call is refused with
+  `ConfigurationError` before transport, and constraints a provider cannot enforce but validation judges are left out
+  of what is sent. `ModelRequestEvent.response_schema_digest` states that a call carried a schema. The model
+  adapter suite checks `schema_carried` and `response_schema_verdict`. A strict-mode reply the model refused (its
+  `refusal` field) on OpenAI and the load balancer raises `DegradedResponse` (kind `MALFORMED_RESPONSE`) carrying the
+  refusal text, bounded, and the reply's usage, on every entry point; reply content that is not text reads as the empty text. When the null
+  removal removes a key, `AddedNullsRemovedEvent(provider, paths)` fires and the trace records it (a path is cut at
+  1,000 characters with the bounded marker). On HuggingFace the
+  grammar's vocabulary is the model's (its config's, its text config's or its output embedding's size; a model whose
+  size cannot be read is refused with `ConfigurationError`), and a grammar backend that cannot be loaded or built
+  over the tokenizer is a `ConfigurationError`. Every dialect's reading of a schema takes steps that grow with the
+  schema's size: each `$ref` is followed to its end once per reading (a chain of references that names no schema is
+  refused), the OpenAI strict dialect reads each schema node once, so unions that share their targets cost one reading
+  per node (every node of a reference cycle takes null when one of them does, whichever is read first), and a schema
+  whose reading takes more than 100,000 steps (a node, a reference followed, an item of a node's list) is refused, as
+  is a `properties` or `$defs` name that is not text. The null removal reads each reply value against each node once,
+  counts each union member a value is asked against as a step and each comparison with a `const` or `enum` by that
+  value's size, and returns a reply past the same cap as written.
+
+- `DegradedResponse.usage` (optional keyword of the constructor and `for_kind`): the usage of a reply the provider
+  billed and the adapter refused: an OpenAI or load-balancer strict-mode refusal; a reply with no choice, or one whose
+  first choice or its message is not an object (read by exact type; a missing or null message reads as the empty
+  reply); an Anthropic reply with no text block; a Gemini response with no candidate; an Ollama body or terminal
+  stream frame whose content is not text. `ModelInvocation` and the stream consumer charge such a failure to the
+  bound `CostBudget` as they charge a completed reply, once, before or after the stream's first chunk, and its FAILED
+  `ModelInvocationEvent` (or DEGRADED stream end event) records the usage; any other failure releases its reservation
+  uncharged.
+  `failure_usage(exc)` (fairlib.core.model_invocation) is the one reading. The model adapter suite's row
+  `billed_refusal_carries_usage` checks that an adapter attaches it: under the `ModelScenario.BILLED_REFUSAL` scenario,
+  whose transport answers with a billed reply the model refuses, the call raises a `DegradedResponse` carrying that usage
+  (not observed when `make` cannot wire the scenario). Every shipped adapter with such a
+  refusal wires the scenario in its conformance case. A malformed-response failure that keeps the reply as
+  `raw_output` (load balancer, Anthropic, Gemini) cuts it to 2,000 characters (`RAW_OUTPUT_CHARS`,
+  fairlib.modules.mal.schema_dialects).
+
+- `demos/planner/demo_constrained_tool_input.py`: one planner step on an Ollama and a HuggingFace route printing whether
+  the call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting
+  its input, then the same planner with `constrained_decoding=False` writing the key-value text shape.
+
+- `planner.constrained_decoding` (default true): a `ReActPlanner` whose model declares `response_schema` and can
+  express the action schema requests its action object under a schema generated from the tool catalog (single-value
+  `enum` tool tags; a batch planner's final answer alone in its batch); otherwise it uses the text path, and when the
+  route declines the schema `ConstrainedDecodingDeclinedEvent` fires (a warning log line when no bus is bound).
+  `ReActPlanner` takes a `constrained_decoding` keyword that beats the setting (None follows it); it is read on every call, while
+  `stream` is read when the planner is built. `tool_dispatch.max_tool_retries`.
+
+- `ModelStreamStartEvent.reply_format` (`ReplyFormat`: `KEY_VALUE`, `JSON_ACTION`), stated by the planner for each
+  stream it opens (the text path of a `reply_format=KEY_VALUE` planner: `KEY_VALUE`; the text path of a
+  `reply_format=JSON_ACTION` planner at any per-turn count and every constrained call: `JSON_ACTION`) through `consume_model_stream(..., reply_format=...)`; `final_answer_stream_filter(reply_format)`
+  (None for None) and `JsonFinalAnswerStreamFilter`, which streams a final answer from a reply that opens with `{` and
+  nothing otherwise; it does constant work per character, counts the text it holds against
+  `limits.planner.max_stream_hold_chars`, and streams nothing more from a reply nested deeper than `MAX_JSON_DEPTH`. `FinalAnswer.raw_text` and `ToolCallBatch.raw_text` (the reply text the step was parsed from; a
+  LENGTH refusal's `raw_output` is that text); `TruncatedFinalAnswerEvent`.
+
+- The tool conformance suite checks that an undeclared key is refused
+  (`undeclared_key_refused`); the generative closure harness
+  (tests/core/test_tool_input_closure.py) runs in CI: generated schemas,
+  where validation and the published JSON Schema agree on every injected
+  key, and generated values of many kinds through every dispatch path,
+  where no unvalidated instance reaches a tool and no value's own methods
+  run.
+
+- `SideEffect.parallel_safe`: true for `READ_ONLY` and `EXTERNAL_READ`; the one
+  predicate `ToolExecutor` schedules by and the catalog renders from.
+
+- `render_side_effect_hint` and `render_scheduling_rule` in
+  `fairlib.core.prompts`.
+
+- `AppSettings.prompts` (`PromptsSettings`: `temporal_context`,
+  `temporal_context_time`); `PromptContent.temporal_context`;
+  `PromptCapture.temporal_context` and `PromptCapture.temporal_context_time`
+  (Optional); `ResolvedSettings.prompts` (`PromptsRecord`).
+  `PromptContent.constrained_decoding` (the planner's keyword),
+  `PromptCapture.constrained_decoding` (the value the planner resolved), and
+  `ResolvedSettings.planner` (`PlannerRecord`).
+
+- The evaluation condition `C0P`: C0 with every prompt feature fairlib ships
+  turned on, the time pinned (`PROMPT_FEATURES` in
+  `fairlib.evaluation.conditions`, the overlay a condition spreads to turn
+  them on).
+
+- Evaluation conditions `C2` (the text path, constrained off) and `C3` (constrained on, reported "not declared" where a
+  route lacks `response_schema`), each with every prompt feature on; the report's
+  `placeholder_inputs`, `declined_calls` and `truncated_final_answers` columns, and a `constrained` column (the calls
+  that carried a schema, read from `ModelRequestEvent.response_schema_digest`, or "not declared"); `placeholder_inputs`
+  reads "-" for a run whose tools' inputs cannot be
+  judged (no `ToolExecutor`, or a tool input schema with no JSON Schema), and compares with
+  `example_placeholder(slot)` (fairlib.core.prompts.schema_render), the text a catalog entry's example input writes. Two
+  conditions with one name are refused with `ConfigurationError` at import. The trace records `TruncatedFinalAnswerEvent` and
+  `ConstrainedDecodingDeclinedEvent`.
+
+- `docs/evaluation/item9_2026-10-03.md`: per route and planner, lenient / strict text / constrained task success and
+  parse retries over 18 cells (six routes, three planners, 24 tasks each; the Ollama cells from the clean re-measure,
+  two resident repetitions per cell, the worse one read): lenient 365 of 432 tasks with 67 parse retries, strict text
+  317 with 165, constrained 390 with 1. Constrained decoding holds against strict text on every route; strict text loses
+  to lenient on gemini-flash, hf-gemma3-12b, hf-qwen25-7b, ollama-llama31-8b and ollama-qwen25-14b (recorded residue).
+  Against the same-day control under C0P the constrained head keeps 16 of 18 cells within the regression rule;
+  hf-qwen25-7b multi_action 21 -> 18 and ollama-llama31-8b react 19 -> 17 regress with no parse failure and no code
+  cause (recorded residue).
+
+- `docs/evaluation/P5_merge_C0_DIFF.md`, `P5_merge_C2_DIFF.md`: the strict-default head against a same-day control at
+  7f4756d9 under C0 (the shipped settings) and C2 (the strict text path): 18 of 18 cells within the regression rule on
+  each, none incomplete, and no constrained call declined under C0; the Ollama cells from two clean resident
+  repetitions per cell.
+
+- `docs/evaluation/`: the tool-input grid at 15176177 against same-day controls at 91257e83. Under C0 (the settings at
+  15176177: constrained decoding on every route that declares `response_schema`, tool input read leniently) all 18 cells
+  are within the regression rule, every call is constrained and none is declined. Under C1 (the text path 15176177 reads
+  leniently, every prompt feature on) against the control under C0P, 12 of 18 cells are within the rule; six regressed, accepted as
+  residue: gemini-flash on the nested JSON object a text-path action closes (multi_action 24 -> 19), ollama-llama31-8b
+  react 19 -> 14 (three tasks on the same unclosed action object, three that run out of steps), and hf-gemma3-12b react,
+  hf-qwen25-7b simple_react, ollama-llama31-8b multi_action and ollama-qwen25-14b simple_react within two tasks. The HF
+  and Gemini figures are the committed tables' rows; the Ollama figures come from the clean Ollama cells
+  (item9/ollama_clean/, two resident repetitions per cell, the worse one read; `docs/evaluation/item9_2026-10-03.md`,
+  "Ollama placement"), and the Ollama rows of the committed tables are not evidence.
+
+- `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
+  and at the portable message shape (67bfa904), and their diff under the
+  regression rule (12 HF and Gemini cells, none regressed). Their Ollama rows
+  come from runs whose Ollama residency was not logged and are not
+  placement-verified; the clean Ollama pair at both shas is in
+  `docs/evaluation/item9_2026-10-03.md`, "Ollama placement": 6 of 6 Ollama
+  cells within the rule, none regressed.
+
+- `docs/evaluation/`: the grid at the prompt-language head (5b59d5f6) against
+  a same-day control at 9dc94c80: 11 of 12 HF and Gemini cells within the
+  regression rule, one batch-planner cell regressed (hf-gemma3-12b 21 -> 19).
+  The four HF and Gemini batch-planner cells re-measured at 048eb50d, where
+  the batch planner states that an input uses only results already seen in an
+  Observation, against the same control: none regressed
+  (hf-gemma3-12b 21 -> 21). The Ollama rows of these runs are not
+  placement-verified (`docs/evaluation/item9_2026-10-03.md`, "Ollama
+  placement").
+
+- `demos/models/demo_request_shape_across_routes.py`: one agent on a HuggingFace, an
+  Ollama and a Gemini model, printing each request's role sequence from
+  `ModelRequestEvent` and the prompt text the local models read.
+
+- `ChatTemplateFallbackEvent` and `ChatTemplateFallbackReason`,
+  `coalesce_user_turns` and `tool_turn_violation`, exported from `fairlib`; the run trace records
+  `ChatTemplateFallbackEvent`.
+
+- `fairlib.core.config.settings_overlay(overlay)`: a context manager that
+  sets dotted settings paths on the settings singleton for the duration of a
+  block; every value is validated through its section's schema before
+  anything changes (a refused overlay is a `ConfigurationError` and changes
+  nothing), and every field is restored on exit, normal or raised. The
+  overlay is process-global, so one is active at a time: entering a second
+  one (nested, in another coroutine or in another thread) is a
+  `ConfigurationError`. `fairlib.evaluation.conditions.applied` runs a
+  condition's overlay through it.
+
+- `CapabilityBag.for_tools(tools, *, path_prefixes=, hosts=, models=)`: a bag
+  granting exactly the given tools, each by its name and, when it declares
+  one, by its `required_capability` tag, each read as its plain string (a
+  `StrEnum` name grants its value). `WorkerAgentTool`'s default child
+  bag (intersected with the parent bag) and the evaluation grid's per-task
+  bag are both built with it.
+
+- `fairlib.evaluation`, a shipped proving instrument beside
+  `fairlib.conformance`: a typed set of 24 multi-step tasks with
+  deterministic checkers over packaged fixtures (dependent chains,
+  independent calls, lookup then compute, write then read, erroring tools,
+  enumerating tools; file, shell, calculator and calculus tools; T06, the
+  independent calls of one tool in a single turn, asks for the derivatives
+  of x**2, sin(x) and exp(x), and its checker requires 2*x, cos(x) and
+  exp(x) in the answer); named
+  settings conditions applied and restored around a run (`C0`, the baseline); a runner typed against
+  fairlib's contracts that records every model call's request (the
+  `ModelRequestEvent` roles and, when captured, the rendered prompt), its
+  accounting and the events that followed it as JSONL per cell, every count read from a typed event and every verdict from
+  the task's deterministic checker, an operational provider failure (rate
+  limit, timeout, connection, server error, quota, auth, open circuit)
+  recorded as a gap and re-run once with both attempts kept, while a request
+  the provider refused, a context overflow or an unusable reply is a miss; a report that refuses malformed
+  evidence and renders the per-cell SUMMARY table and a DIFF between two
+  runs with the regression rule; routes as model aliases in a settings document
+  (`fairlib/evaluation/routes.yml`) built by `ModelManager`; and
+  `python -m fairlib.evaluation run|report`. `make package-smoke` checks the
+  fixtures and routes ship in the wheel. The runner runs each task through
+  a `TraceRecorder`, and `calls.jsonl` groups the run trace's event
+  records by model call: `call_index`, `request_digest`, `request` (the
+  `ModelRequestEvent` record, whose payload carries `roles` and `rendered`,
+  or null), `invocation` (the `ModelInvocationEvent` record) and `events`
+  (the records that followed the call), each in the trace's `sequence` /
+  `event_type` / `timestamp` / `payload` form; a task past its deadline keeps
+  the calls recorded before it, and a failed run's exception is classified
+  with `exact_isinstance`. A cell's earlier `cell.json` is removed when the
+  cell starts, so a re-run cut short reads as incomplete. A checker opens a
+  fixture file by walking its relative path from a descriptor on the task
+  root one component at a time without following any link (an absolute path
+  or a "." or ".." part is refused; a platform that cannot open relative to
+  a directory descriptor falls back to a strict resolve under the root), and
+  the opened descriptor must be a regular file. The report
+  refuses evidence that is not UTF-8 with a `ConfigurationError`. A
+  routes document may set only `api_keys`, `models`, `default_model` and
+  `llm` (`composition.ROUTE_SECTIONS`); any other section is a
+  `ConfigurationError`, since every other setting comes from the live
+  settings singleton. The package advertises `arun_cell`, `run_load`, `CellResult`,
+  `TaskResult`, `LoadProfile`, `LoadReport`, `AgentBuilder`, `Checker`, `CheckContext`, `CheckResult`, `TASKS`,
+  `select_tasks`, `task_by_id`, `CONDITIONS`, `Condition`, `condition_by_name` and `write_report`; every other name is
+  imported from its module.
+
+- `ModelRequestEvent` on the event bus: `ChatModel` publishes the role
+  sequence of each request as it reaches the provider, in
+  fairlib's Role vocabulary (a provider's own role name mapped back, a
+  system instruction sent outside the message list counted as one leading
+  system turn), through its bound bus, joined to `ModelInvocationEvent` by
+  `request_digest`, and the structured trace records it. Under
+  `ChatModel(adapter, capture_rendered_prompt=True)` (settings
+  `models.<alias>.kwargs.capture_rendered_prompt`, default `False`, reported
+  by `describe_config`) it also publishes the text the adapter renders, or
+  else its prepared payload as JSON text: `HuggingFaceAdapter` and
+  `OllamaAdapter` give the exact text the model reads (Ollama asks the server
+  for its template render with a render-only request). It is bounded by
+  `limits.mal.max_rendered_prompt_chars` (0 = unlimited).
+  `ModelRequestEvent.roles` is `tuple[Role, ...]`, and
+  `fairlib.core.message.ROLE_VOCABULARY` is the one run-time set of Role
+  names. OllamaAdapter's render request runs under the call's
+  deadline, asks for at most one token (a server that ignores the render-only
+  flag cannot run a second full generation), is skipped while the provider's
+  circuit breaker refuses calls, and a server that answers without the
+  rendered text is logged once and not asked again; HuggingFaceAdapter
+  prepares nothing for the event when no bus is bound; GeminiAdapter reports
+  the leading system role whenever it sends a system instruction, an empty
+  one included.
+
+- `AbstractTool.executables` (issue 48): a read+execute grant of named host
+  programs for the tool's isolated child, not a bound on what it executes; the
+  confinement is the boundary, and a program the child runs, or writes and
+  runs, is confined like the child. The declaration is a tuple of bare program
+  names, never paths; any other shape is a `ConfigurationError` when the
+  dispatch request is built. Honored and resolved at
+  `IsolationLevel.ISOLATED` only: each name is looked up on a fixed search path
+  (the interpreter's directory, `/usr/local/bin`, `/usr/bin`, `/bin`), never the
+  agent's `PATH`, `python3` and `python` name the running interpreter, and a
+  name that does not resolve to a regular executable file the child may be
+  granted refuses the run before it starts, naming it (a script's first
+  interpreter must be declared too). An isolated dispatch whose write grants
+  (the bag's paths of a mutating tool) hold, or lie inside, anything the next
+  child's start or a declared program's resolution reads (the interpreter and
+  every link and directory on its path, its `pyvenv.cfg` and the `home` that
+  file names, its library directories as the interpreter reports them and at
+  their real paths, each link at the top of a library directory (a linked
+  `.pth` file, `sitecustomize` or package) and what it reaches, fairlib's
+  package and the worker, the task scope launcher,
+  each declared program and every link and directory on its way) is refused before the child starts,
+  naming it and the grant, so one call of that dispatch cannot plant or
+  replace what its next call starts or is granted; the refusal says to grant
+  a scratch copy. The refusal sees only the write grants of the dispatch
+  being resolved: a path another manager's bag grants is outside it.
+  A grant binds to the object at its real path when the child starts: the
+  parent walks each granted path, the bag's and the origin rules' alike,
+  once and sends the path that one checked walk reached, never a second
+  lookup of it, and its startup, link and temp-directory checks read those
+  same paths; a link on a granted path's way that one of
+  the bag's paths or a write grant of the dispatch holds, for a reading
+  dispatch too (a bag holding `/w` and `/w/out` where
+  `/w/out` is, or has become, a link) is a `ConfigurationError` before the
+  child starts, naming the link and the grant (a tool module imported through
+  such a link is named as the tool's module path, and the refusal says to
+  import it from its real path), while a host link no path of the bag holds
+  is followed there. The child adds each Landlock rule from a
+  descriptor it opens without following a link at any component (`openat2`
+  with `RESOLVE_NO_SYMLINKS`, or a component-by-component `O_NOFOLLOW` walk
+  on a kernel without it), so a link put on a granted path after the
+  parent's checks refuses the child with `SandboxUnavailableError`, naming
+  the path and the link, instead of moving the grant. The child resolves
+  each path it derives itself with one walk that checks every link it
+  follows, and adds that path's rule on the path the same walk reached,
+  never on a second lookup of it. Its interpreter, its `pyvenv.cfg`, its
+  library directories and fairlib's package refuse the child when a link on
+  their way lies under one of its write grants or its work directory, or
+  when the walk cannot finish (more than 40 links, a link that cannot be
+  read). An entry beside fairlib's package or a `sys.path` directory reached
+  through a link beneath any path the bag grants the child, or its work
+  directory, gets no rule, and neither does one whose walk cannot finish;
+  the rules for the child's own code (the tool module's origin rules) do
+  not count there, so a package linked into site-packages keeps its rule.
+  The parent's check of the links on a granted path's
+  way is the same test. The work directory is made in the
+  temp directory and named in the request by its real path; a write grant
+  that is, or holds, that temp directory is a `ConfigurationError` before
+  the child starts, saying to grant a directory inside it, and the child
+  confines itself only when it runs in the object at the work directory's
+  path. The bounded protocol is version 9: a request carries `work_dir`.
+  An ELF program's loader lies under the interpreter's own library
+  directories, or in a system library directory (`/lib*`, `/usr/lib*`), whose
+  directory and its `/usr` twin are then granted read and execute, so an
+  interpreter built apart from the system's (uv, pyenv, conda, setup-python)
+  runs its declared programs; otherwise the refusal names the cause. A
+  malformed ELF header (unknown class or byte order, an extended header count,
+  a table or loader name beyond the file) is a `ConfigurationError` naming the
+  program. `python3` and `python` run from the interpreter's directory when
+  its entry of the name resolves to the running interpreter (a virtual
+  environment's `bin`), and that entry's chain is a dependency like a
+  declared program's; any other interpreter name starts the interpreter
+  through a script the parent writes into a directory of the run's own, run
+  by `sh`, which such a name also grants, and a work directory on a `noexec`
+  mount refuses the dispatch with `ConfigurationError` before the child
+  starts, saying to point `TMPDIR` at a mount that allows execution. The
+  child's `PATH` holds that script directory first, when there is one, then
+  each directory a declared name was found in, the interpreter's for a name
+  run from there, in the order of the search, so the child finds the granted
+  file first. A declared program's time bound is the dispatch wall. The tool conformance suite gains
+  an `executables` check.
+
+- `current_isolation()` in `fairlib.core.security_context` (issue 48): the
+  `IsolationLevel` the running code is confined under. Inside a bounded child
+  it is the level the child achieved, bound by the child's worker after the
+  confinement took and before the entry point runs, for tool and code runs
+  alike; it is `None` in-process and in the parent, during a dispatch and
+  after it. It is read-only, so a tool that must never run unconfined refuses
+  unless it reads the level it needs. Only fairlib's bounded worker binds it:
+  under a manager whose `arun_bounded` runs its own child without that worker
+  it stays `None`, and such a manager resolves and grants an isolated
+  request's `executables` itself or refuses the run with `ConfigurationError`
+  before the child starts.
+
+- `ToolConformanceCase` takes a keyword-only `security_manager` (issue 48).
+  A tool that runs in a child (it declares an isolation level on itself or
+  its class, or the manager's `compute_bounds_for` sends it to one) is
+  checked through a `ToolExecutor` built with that manager, the way an agent
+  dispatches it, never by an in-process `acall`; a failure raised in the child
+  passes the typed-failure check when its type is `ToolInvocationError` or a
+  subclass. Where the manager's `available_levels()` lacks the level the
+  dispatch requires, or the case has no manager, the behavioral checks are
+  skipped with the reason. An in-process tool's `acall` runs with the case's
+  manager bound, and the backstop check's executors carry it; with no manager
+  an in-process tool is checked as it is. The suite applies the executor's
+  class rule first: an instance whose isolation does not satisfy the level its
+  class declares fails `isolation_declaration` with the executor's reason, and
+  its behavioral checks meet the executor's refusal, never an in-process
+  `acall`; a dispatch policy that raises is likewise reported through the
+  executor. The suite routes the behavioral checks by asking the
+  `ToolExecutor` it dispatches through, under the name the tool is
+  registered by (a case's `label` only names its report), so the route is
+  the executor's own.
+  A new `child_construction` check runs the dispatch's own
+  pre-spawn refusal (`bounded_tool_request`) on a tool that declares an
+  isolation level or that the dispatch policy sends to a child, so a
+  constructor parameter without a default that `bounded_construction()` does
+  not supply fails the report naming the parameter; it passes a tool as
+  in-process only when the dispatch policy answered an in-process run; a
+  policy that raises or refuses, and an executor that cannot be built for the
+  tool, fail it with the reason, since whether that tool runs in a child is
+  unknown.
+  The `executables` check fails a declaration that is not a tuple of bare
+  program names and a tool that declares programs without isolation
+  `ISOLATED`, skips a program not installed on this host (and every program
+  off Linux), and fails one that is found but refused.
+  The `undeclared_key_refused` check validates the tool's input with one
+  key the schema does not declare and fails unless it is refused, naming
+  the key, before the tool runs; a schema that declares `extra="allow"` is
+  skipped. The `input_schema` check reads pydantic's required set by the
+  key validation reads each field under, so an aliased required field is
+  observed.
+
+- Capability-enforcement design record for 1.0 (issue 224): enforcement is
+  opt-in by design, and changing the default requires a major version.
+  Security and threat-model guides share a copyable default-deny agent
+  configuration, a real-local-model demo, and integration tests for tool, path,
+  host, and model refusals. Runtime defaults are unchanged.
+
+- The public types of the bounded subprocess seam (issue 48), in
+  `fairlib.core.sandbox` and exported from `fairlib`. `ComputeBounds` is a
+  frozen value (cpu seconds, address-space bytes, wall-clock seconds, output
+  bytes, file bytes, tasks; 0 = unlimited on each) that refuses a negative,
+  NaN, infinite, bool or non-numeric field with `ConfigurationError`.
+  `ComputeBounds.effective` clamps a per-call value to the `limits.compute`
+  ceiling field by field, so a per-call value tightens and never widens, the
+  all-zero value included, and a memory bound with no wall clock is refused.
+  `BoundedResult` carries a JSON `value` or a `RaisedInChild`, never both,
+  with the bounded output streams, the `IsolationLevel` the child ran under,
+  its exit status and its duration. `IsolationLevel` (`BOUNDED`, `ISOLATED`)
+  is unordered and compared through `isolation_satisfies`; `Bound` names the
+  cpu, memory, wall, output and file size bounds; `JsonValue` is the recursive
+  JSON alias; `@bounded_entry_point` registers a plain function by identity
+  and returns it unchanged. The `limits.compute` settings group
+  (`cpu_seconds`, `memory_bytes`, `wall_seconds`, `output_bytes`,
+  `file_bytes`, `max_tasks`, `reply_bytes`, `request_bytes`,
+  `kill_grace_seconds`) ships with every value 0 = unlimited;
+  `kill_grace_seconds` is the one inverted field, where 0 means SIGKILL at
+  once, the strictest value. Errors: the manager-side
+  `ResourceBoundExceededError` (carrying `bound` and `limit`) is reported at a
+  tool boundary by `ToolInvocationError.classify` as the tool-side
+  `ResourceExhaustedError` (the same `bound` and `limit`) with the kind
+  `RESOURCE_EXHAUSTED`, which is not retryable and whose observation names the
+  bound; `SandboxWorkerError` covers every other failure of a bounded child,
+  and `SandboxUnavailableError` (a `ConfigurationError`) carries the
+  `required` level and the `available` set. `BoundedRunEvent` (entry point,
+  the required and the achieved isolation level, effective bounds, outcome
+  `COMPLETED` / `RAISED` / `BOUND_TRIPPED` / `REFUSED` / `FAILED`, the tripped
+  bound, duration) is a bus event the trace recorder records.
+  `AbstractSecurityManager.run_bounded` / `arun_bounded` run a registered
+  entry point (`@bounded_entry_point`, named `package.module:function`, in an
+  installed package) with JSON arguments in a child process under
+  `ComputeBounds` and return a `BoundedResult`; `BasicSecurityManager`
+  implements both and computes the effective bounds from `limits.compute` at
+  call time. The child starts in its own session with a scratch environment
+  and no inherited descriptors, and ends itself when its parent goes away
+  (through a watchdog thread, so an entry point inside one long C call delays
+  that until the call returns; a wall clock is the backstop). A tripped bound
+  kills the whole process group (SIGTERM, the configured grace, then SIGKILL)
+  and raises `ResourceBoundExceededError`. Each run emits one
+  `BoundedRunEvent` on the caller's side, on the bus the manager holds
+  (outcome `COMPLETED`, `RAISED`, `BOUND_TRIPPED`, `REFUSED` or `FAILED`). The
+  guarantee is a resource bound, not isolation: a bounded child runs as the
+  same user and can read that user's files, open sockets, signal other
+  processes and, without `limits.compute.max_tasks`, create processes without
+  a count bound, so it is for fairlib's own compute, not model-written code;
+  `required=IsolationLevel.ISOLATED` raises `SandboxUnavailableError` where
+  the manager does not reach that level, as does a manager that does not
+  implement the method and a platform with no `resource` module.
+  `arun_bounded` runs the child on one process-wide thread pool of its own, so
+  bounded calls never starve `asyncio.to_thread` users. `AdvancedCalculusTool`
+  evaluates off the event loop and declares `IsolationLevel.BOUNDED`, so with
+  compute bounds configured the executor runs it in the bounded child; it
+  takes no sandbox arguments and holds no sandbox code, and a `MemoryError` is
+  never rendered as error text (the child reports its memory bound; in-process
+  it is a typed tool failure). Demo: `demos/security/demo_bounded_tool_evaluation.py`
+  (`FAIR_LLM_DEMO_MODEL`).
+
+- A tool runs in the bounded child by declaration. `AbstractTool.isolation =
+  IsolationLevel.BOUNDED` (one class attribute, beside `side_effect`) or the
+  tool's name under `limits.compute.tools` makes every dispatch of it through
+  a `ToolExecutor` that holds a security manager run under the effective
+  compute bounds; a tool that declares nothing and is not named runs
+  in-process, and so does a tool declared `BOUNDED` or named while nothing is
+  configured. The policy is one function, `ComputeBounds.for_tool`, applied
+  through `dispatch_bounds` by `AbstractSecurityManager.compute_bounds_for`
+  (concrete on the ABC, so every manager answers alike): the tool's own entry
+  clamped to the ceiling, where a per-tool value tightens and never widens,
+  and an all-zero result means in-process for a tool that does not declare
+  `IsolationLevel.ISOLATED`. `limits.compute.tools` maps a tool name to its
+  own `cpu_seconds`, `memory_bytes`, `wall_seconds`, `output_bytes`,
+  `file_bytes` and `max_tasks` (0 inherits the ceiling) and ships empty;
+  `BasicSecurityManager(compute_bounds=, bounded_tools=)` is the programmatic
+  form of `limits.compute` and that map. `AbstractTool.bounded_construction()`
+  returns the keyword arguments that rebuild the tool inside the child, `{}`
+  by default, so a tool with constructor parameters overrides one method and
+  every other tool writes nothing. `IsolationLevel.ISOLATED` as a declaration
+  is refused with `SandboxUnavailableError` where the manager does not reach
+  that level. The bounded child holds no egress allowlist, so egress
+  enforcement a tool does inside `acall` cannot travel there and is never
+  silently dropped: a tool that reaches the network (`reaches_network`,
+  declared `network_egress` targets, or an EXTERNAL side effect; the
+  verified-no-egress sentinel is not reach, and `declares_network_reach` on
+  the tool contract is the one predicate the policy and the conformance suite
+  ask) cannot run bounded, refused with `ConfigurationError` naming the fix; a
+  tool the policy leaves in-process is never refused. The tool conformance
+  suite checks the declaration (`isolation_declaration`, including that
+  contradiction), and `fairlib.core.limits.named_limits` reads a settings
+  group of named entries. The mechanism is
+  `AbstractSecurityManager.arun_tool_bounded` (concrete on the ABC, built on
+  `arun_bounded`): the tool's class path, its construction arguments and the
+  validated input cross to the child as JSON, the fairlib-shipped entry point
+  `fairlib.modules.security.bounded_tool:run_tool` rebuilds the tool there,
+  validates the input through its `input_schema`, runs `acall` on a private
+  loop and returns the `output_schema` value, which the parent validates
+  through the same schema. A tool whose class is defined in `__main__`,
+  nested, in a module a clean interpreter cannot import, or whose class path
+  does not resolve back to its own class, a constructor parameter
+  `bounded_construction()` does not supply or a key the constructor does not
+  take, or a construction value that is not JSON
+  (`fairlib.core.sandbox.is_json_value`, the one runtime statement of
+  `JsonValue`, shared by the wire reader, the request and the conformance
+  suite: finite numbers, str keys, and no container that contains itself), is
+  refused with `ConfigurationError` before any child starts, surfaced at the
+  dispatch boundary as a `ToolInvocationError`. A `ToolInvocationError` raised
+  inside the child keeps its kind: the reply's `raised` mapping carries an
+  optional `kind`, `RaisedInChild.kind` holds it, and the parent raises a
+  `ToolInvocationError` of that kind (an input-validation failure stays one).
+  Every bounded tool dispatch runs the same shipped entry point, so
+  `run_bounded` / `arun_bounded` take `tool_name`, `BoundedRunEvent.tool_name`
+  names the dispatching tool, and the run's texts name the tool in place of
+  the entry point; the executor passes the name it dispatches under, so the
+  policy's `limits.compute.tools` lookup and the run's name are the registered
+  name, whatever the tool object says at dispatch time. Under a memory bound
+  the worker reports a thread that could not start (the interpreter's
+  RuntimeError for a stack it could not map) as the memory bound. The shipped
+  `SelftestTool` (`fairlib.modules.security.sandbox_selftest`) is the bounded
+  tool the proving suite runs through the real child. The `ToolExecutor` asks
+  the manager's policy before every dispatch and routes a bounded one through
+  `arun_tool_bounded`; with no manager bound and bounds configured (in
+  settings, for a declared or named tool) it refuses with
+  `SandboxUnavailableError` naming the fix, surfaced at the dispatch boundary
+  as a `ToolInvocationError`, and never runs the tool in-process under
+  configured bounds. The batch path takes the same branch.
+
+- `ComputeBounds.for_tool`, `dispatch_bounds` and
+  `AbstractSecurityManager.compute_bounds_for` answer a `BoundedDispatch`
+  (`bounds`, `required`), a frozen keyword-only value exported from
+  `fairlib`, or None for in-process: the effective bounds and the isolation
+  level the run requires are one decision. A tool that declares
+  `IsolationLevel.ISOLATED` is answered with a dispatch even when every bound
+  is 0, so its isolation never depends on a configured cap; the manager
+  refuses that run with `SandboxUnavailableError` before any child starts
+  where it does not reach `ISOLATED`. `arun_tool_bounded(tool, tool_input,
+  dispatch)` takes the dispatch and runs at its required level, and refuses
+  anything else with `ConfigurationError`; the `ToolExecutor` passes the
+  manager's answer through and refuses an answer that is not a
+  `BoundedDispatch` or None. `BoundedRunEvent` carries `required` (the level
+  the caller required) and `achieved` (the level the child attested in its
+  handshake, None for a run that produced no result); an `achieved` level
+  that does not satisfy `required`, or a `COMPLETED` or `RAISED` event
+  without one, is refused with `ConfigurationError`. The request to the
+  bounded child names the level the run requires. A reply is held to a fixed
+  protocol ceiling of 64 MiB whatever `limits.compute.reply_bytes` says (0
+  means up to that ceiling): a reply over it is a `SandboxWorkerError` and a
+  `FAILED` run, never a tripped bound. Every `ComputeBounds` helper walks the
+  dataclass fields, so each field is checked, clamped and read from the
+  settings alike.
+
+- `IsolationLevel.ISOLATED` runs on Linux x86_64 with Landlock ABI 4 or later
+  and the seccomp filter mode; every other platform, architecture (aarch64
+  included) and kernel refuses it with `SandboxUnavailableError` before any
+  child starts, never in-process. The isolated child confines itself before
+  its entry point is imported: it reads only the interpreter, its standard
+  library and library directories, the virtual environment's packages, the
+  fairlib code packages (never `fairlib/config/`) and the code of the module
+  it runs, and it writes only its working directory and the null device. It
+  cannot create a network or listening socket (only a connected Unix stream
+  pair), start io_uring, leave its process group, trace a process, signal a
+  process outside its own group, mount anything, make a namespace, read
+  `/proc`, use System V IPC or POSIX message queues, start a process under the
+  agent, point a file's signals at a process, change the resource limits,
+  priority, scheduling or memory placement of any process but itself, change
+  any file's mode, owner, times or extended attributes (by path or by
+  descriptor), watch a path with inotify, list the host's mounts, bind or
+  connect its Unix stream pair to a name, or change the host itself (reboot,
+  modules, swap, clocks, host names, accounting), and every process it starts
+  inherits all of that. Its ioctl calls are limited to a few descriptor
+  queries and close-on-exec (every other command is answered with `ENOTTY`),
+  and it cannot set its dumpable flag; it and every program it executes hold a
+  core size limit of 1, which none of them may change, at which the kernel
+  writes no core file and hands no dump to a crash-handler pipe (a host whose
+  hard core limit is 0 keeps 0, and its own core policy governs). The seccomp
+  filter classifies every call number through the last one Linux 6.8 defines
+  and answers with `ENOSYS` any higher number and any lower number 6.8 leaves
+  unassigned, so a call a later kernel adds stays closed until it is reviewed.
+  The child may still read file metadata (stat, access, readlink, extended
+  attribute reads), which Landlock does not govern. A plain top-level module
+  is granted its own file, so a `.env` beside it stays unreadable; a module
+  inside a package is granted that package's whole directory, so keep secrets
+  out of that package. Its settings come from a file the parent writes into
+  the working directory with the `limits` section and empty `api_keys` and
+  `models`, so no key reaches it. For a tool dispatch the tool's class module
+  is granted beside the entry point's. A child that cannot confine itself
+  refuses the run with `SandboxUnavailableError` carrying its reason, a
+  `REFUSED` run; only a step of the confinement says so. A bound the child
+  cannot apply, its watchdog thread included, is a `SandboxWorkerError`, and a
+  `MemoryError` under a memory bound before the entry point is imported is the
+  memory bound (`ResourceBoundExceededError`), never a host that cannot
+  isolate. Known limits: below Landlock ABI 6 the child may signal only its
+  own process group, so `Popen.kill()` and `subprocess.run(timeout=)` inside
+  it fail with EPERM; `multiprocessing` fails (no `/dev/shm`). If the agent
+  process dies, isolated code that disables its own watchdog thread and
+  interval timer runs on until something outside ends it; only
+  `limits.compute.max_tasks` (the systemd scope, whose runtime limit is the
+  wall clock) ends it without the agent.
+
+- `AbstractSecurityManager.available_levels()` returns the frozenset of
+  `IsolationLevel` members a run of the manager reaches on this host; the
+  `available` set of one `SandboxUnavailableError` is what that refusal found
+  and can be narrower (an isolated child that could not confine itself leaves
+  out `ISOLATED`, a task bound with no user systemd session reaches no level);
+  the default on the interface is the empty set, so a manager that runs
+  nothing bounded claims nothing, and `BasicSecurityManager` answers from its
+  runner (`BOUNDED` on Linux, `ISOLATED` beside it where the kernel probe
+  finds the confinement). The `ToolExecutor` holds a tool's isolation
+  declaration against the manager's `compute_bounds_for` answer, so an
+  override cannot answer it away: a tool that declares
+  `IsolationLevel.ISOLATED` answered None, or a declared tool answered a
+  `required` level that does not satisfy its declaration, raises
+  `SandboxUnavailableError` carrying the manager's `available_levels()`,
+  surfaced at the dispatch boundary as a `ToolInvocationError`, never an
+  in-process or weaker run. A tool that declares `ISOLATED` runs in an
+  isolated child with no compute bounds configured. `arun_tool_bounded`,
+  `sandbox_code_execution` and `asandbox_code_execution` hold the result of
+  every run to the level it required: a result that reports a weaker level,
+  whatever manager's `run_bounded` or `arun_bounded` produced it, raises
+  `SandboxUnavailableError` carrying the manager's `available_levels()`.
+
+- A manager that holds a capability bag runs bounded and isolated tools: the
+  bag crosses to the child as its four sorted lists of grants, already
+  normalized in the parent, and the child binds a `BasicSecurityManager` built
+  from that bag alone (no settings read, no key, bounds, allowlist or bus)
+  around `acall`, so the grants a tool checks there are the same bag. At
+  `IsolationLevel.ISOLATED` each granted path prefix is also a kernel rule:
+  read-only for a tool that does not declare `SideEffect.MUTATING`, read-write
+  for one that does; a granted path must exist, and a missing one is refused
+  with `ConfigurationError` before any child starts and is never created,
+  reported as a `REFUSED` `BoundedRunEvent`. A
+  denial in the child crosses back as `RaisedInChild.denied`, a `DeniedGrant`
+  (`grant_kind`, `resource`, exported from `fairlib`) valid only with the
+  capability-denied kind, and the dispatch raises `CapabilityDeniedError` and
+  emits `CapabilityDeniedEvent` only when the parent's own bag denies that
+  resource; any other report is a tool failure of the unknown kind, so a
+  child cannot forge an audited denial. The shipped rooted file tools
+  (`ReadFileTool`, `GlobTool`, `GrepTool`, `ListDirTool`, `WriteFileTool`,
+  `EditFileTool`) rebuild in the child through `bounded_construction`, which
+  returns their root and the byte cap they resolved at construction, so the
+  child never reads it again from its own settings. Tool grants, the budget,
+  the input scan and egress stay in the parent. The whole package directory
+  of an isolated tool's module is readable by the child; keep secrets out of
+  that package. Beyond its code and working directory an isolated tool
+  reaches its declared `path_grants`, under a bag only their intersection
+  with the bag's path prefixes: a rooted file tool declares its root, so with
+  no bag it reads its root (a rooted write tool also writes it) and nothing
+  else.
+
+- `ComputeBounds.file_bytes` and `limits.compute.file_bytes` (also a field of
+  a `limits.compute.tools` entry) bound the size each file a bounded or
+  isolated child writes may reach; 0 = unlimited, the shipped value. The
+  kernel holds each file to it (`RLIMIT_FSIZE`), not the total the child
+  writes, so a child that writes many files uses the cap once per file until
+  another bound ends it. A write past it ends the child's leader with
+  SIGXFSZ, and the run raises `ResourceBoundExceededError` with
+  `bound=Bound.FILE_SIZE` (a `BOUND_TRIPPED` `BoundedRunEvent`), reported at a
+  tool boundary as `ResourceExhaustedError`; an entry point that ignores
+  SIGXFSZ sees the write fail with EFBIG, and that failure is its own raise.
+  The child states the limit it applied in its handshake, and a handshake that
+  states none within the bound is refused as a `SandboxWorkerError`.
+
+- `ComputeBounds.max_tasks` and `limits.compute.max_tasks` (also a field of a
+  `limits.compute.tools` entry) bound the processes AND threads a bounded or
+  isolated child's whole tree holds at once, the child's watchdog thread and
+  any thread a library starts included; 0 = unlimited, the shipped value. A
+  run with it set starts its child through `systemd-run --user --scope`
+  (looked up in `/usr/bin` and `/bin` only, never the agent's `PATH`, and
+  started by its resolved path; an isolated dispatch whose write grants hold
+  it or a link on its way is refused before the child starts) with
+  `TasksMax` at the bound, so the tree stays held whatever session or process
+  group it moves to; a fork or a thread past it fails inside the child, which
+  is the entry point's own raise, and no bound trips. With a wall clock set,
+  the scope also stops the tree at the wall clock plus the kill grace
+  (`RuntimeMaxSec`, then SIGKILL after the grace), a backstop behind the
+  parent's own deadline that also ends a tree whose watchdog was disabled;
+  that stop is the wall bound. The scope needs a user systemd session with the
+  pids controller delegated to it; without one, a run with a task bound raises
+  `SandboxUnavailableError` before any process starts, and never runs without
+  the bound; a session that goes away after that check, so that `systemd-run`
+  itself fails to start the scope, is the same refusal. The child states its
+  cgroup's task limit in its handshake, and a handshake that states none
+  within the bound is refused as a `SandboxWorkerError`.
+
+- `BoundedResult.artifacts` maps the name of each regular file an entry point
+  left at the top level of its child's working directory to its bytes: a
+  read-only mapping, empty by default, whose names are plain file names (never
+  a path). The child reads the files after the entry point returned or raised,
+  never through a symbolic link, and a run that leaves more than 32 MiB of
+  files and returned is a `SandboxWorkerError` rather than a cut result, while
+  one that raised keeps its raise (type, text, kind and denial) with no files
+  and a note in its text; the files count against the reply's cap. A file the
+  child could not read (a pipe, a device, a symbolic link, a file it may not
+  open) is left out and named, with the reason, in the run's `stderr`. A tool
+  dispatch returns no files: its output is its `output_schema` value, so what
+  a tool writes to its working directory stays there and never fails the
+  dispatch. The child's `HOME`, `TMPDIR` and `MPLCONFIGDIR` are a `.cache`
+  subdirectory of its working directory, so a library's caches and temporary
+  files are never artifacts. The parent never reads the child's working
+  directory; it removes it after the run by descriptor and without recursion,
+  whatever depth of tree the child left, and a directory it cannot remove is a
+  `SandboxWorkerError`. A test scans fairlib for `exec`, `eval` and `compile`
+  calls, and the shipped code-run entry point is the only one.
+  `BasicSecurityManager` refuses a run of that entry point at any level but
+  `IsolationLevel.ISOLATED` with `ConfigurationError` before any child starts,
+  a `REFUSED` `BoundedRunEvent`; `sandbox_code_execution` is the way to run
+  model-written code. A reply frame that holds more than about a million
+  lists, objects and members is refused before it is parsed, a
+  `SandboxWorkerError`, so a small reply cannot expand in the agent's memory
+  to many times its size.
+
+- `ComputeBounds.max_tasks`, `limits.compute.max_tasks` and a
+  `limits.compute.tools` entry's `max_tasks` refuse 1 with
+  `ConfigurationError` (a settings validation error in the schema): a
+  child's leader and its watchdog thread are two tasks before its entry
+  point starts any.
+
+- `current_request_index(messages)` in `fairlib.core.message`: the index of the request
+  of the turn in progress (the latest user message holding no
+  `Message.provenance`: a summary exchange, a re-grounded artifact or an observation
+  holds one and is skipped), or `None`. The `AbstractMemory` contract
+  states that an implementation bounding its history keeps that message
+  verbatim; `SummarizingMemory` and `WorkingMemory` use it.
+- `JobRecord.result` and `JobCompletedEvent.result`: the answer a succeeded
+  orchestration job returned, `None` otherwise.
+- `make qa-standalone`: the security tests under a managed CPython 3.13 with the base, the `openai` extra (the
+  secure-configuration tests drive a real `OpenAIAdapter`) and the `test` extra at their `uv.lock` versions, run from
+  a copy of the working tree; the CI job `standalone-security` runs it.
+- `fairlib.conformance.SecurityManagerCase(make=, name=)`, run through `check_conformance`: the security-manager
+  conformance suite. Its `egress_reaches_host_check` reads as not observed
+  for a manager whose allowlist refuses the probe address `conformance.invalid:443` before its host check; the
+  finding names the address, and a case whose manager allows it is checked. A case whose `make` is not
+  callable is refused with `ConfigurationError` when it is built.
+- `security.grants` in settings (null by default: no bag); `BasicSecurityManager.from_settings` attaches the bag it
+  lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
+  (`describe_config().model_name`), not aliases.
+- `fairlib.core.limits.exact_int(value, name, minimum=0)`: an integer setting or argument read without conversion.
+- `SelftestTool` command `tick:seconds`: burns CPU for that long and writes `tick N` to its standard output each
+  second, so a bound that stops it shows the partial output the tripped bound carries.
+- `AbstractTool.path_grants` and `PathGrants(read=, write=)`: the host paths a tool's isolated child is granted,
+  absolute and resolved when built; the tool conformance check `path_grants_well_formed`.
+- `SandboxWorkerError.Kind` (keyword `kind=`, `UNKNOWN` by default): which part of a bounded run failed (`REQUEST`,
+  `ENTRY_POINT`, `START`, `INTERNAL`, `CANCELLED`, `DIED`, `BAD_REPLY`, `CHILD_STATUS`); every `SandboxWorkerError`
+  fairlib raises names one, and a tool failure caused by one of kind `DIED` or `START` is retryable.
+- `ResourceBoundExceededError.stdout` and `.stderr` (keywords `stdout=`, `stderr=` and `output_bytes=`): the
+  partial output of a run a bound stopped (wall, output, CPU, file size, memory), each stream cut to as many
+  characters as `limits.compute.output_bytes` when it is set (the `output_bytes=` argument; text of multi-byte
+  characters can hold up to four times that many bytes), else to the 16384-character error-text ceiling, and never
+  part of the message; `ResourceExhaustedError.stdout` and `.stderr` (keywords `stdout=` and `stderr=`) carry them
+  through `classify` and `with_tool_name`, its observation shows them to the model, and `CodeExecutionTool`'s
+  wall-clock report returns them.
+- `AbstractModelAdapter.control_token_texts()` (the default refuses with `ConfigurationError` until an adapter
+  declares; the shipped hosted adapters and `LoadBalancerAdapter` declare `frozenset()`, `HuggingFaceAdapter` its
+  tokenizer's texts, `OllamaAdapter` the texts of its server's verbose `/api/show` reply, refusing before that read);
+  the model adapter suite's rows `control_token_texts_declared` and `control_token_texts_complete`;
+  `ModelAdapterCase.expected_control_texts` (a `frozenset[str]` or None; anything else is refused with
+  `ConfigurationError` when the case is built).
+- `limits.persistence.max_document_bytes` (0, off by default): the bytes a persisted JSON file (a session,
+  checkpoint, day ledger, work-queue job or claim marker, FAISS mapping) may hold when `read_json_document` reads
+  it back; a longer file is refused with `ConfigurationError` naming the file and the cap, after at most one byte
+  past the cap is read.
+- `ToolCallResult.security_refusal`: the `CapabilityAttenuationError` a call was refused with, else None; an agent
+  loop that dispatches through `aexecute_batch` raises it before rendering that batch's observations.
+- `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later
+  bind; `SimpleAgent` and `build_worker_manager` bind theirs through it. The security-manager suite checks it
+  (`bind_event_bus_accepts`).
+
+- `settings_overlay` is exported from top-level `fairlib`, beside `configure_settings`, `load_settings` and
+  `settings`.
+- An orchestration group is exported from top-level `fairlib`: `AbstractWorkQueue`, `JobRecord`, `JobStatus`,
+  `FileWorkQueue` and `CheckpointWorkRunner`, beside the `Job*` events and the orchestration errors.
+- `demos/autograders/autograder_common.py`: the helpers both committee autograder demos share (`create_agent`,
+  `format_report`, `setup_knowledge_base`), built from top-level `fairlib` names only. `format_report` writes plain
+  text, and `setup_knowledge_base` returns None only for a materials folder with no document it reads and raises
+  any other failure.
+- `RunPythonTool(root, wall_seconds)` (`run_python`; it and its `PythonRunResult` are exported from `fairlib`) runs a
+  Python file of `root` as a script, as `python <file>` would from `root`, in an isolated child through the bound
+  security manager's `asandbox_code_execution`, and returns `exit_code`, `stdout`, `stderr` and `timed_out`. Its input
+  is `{"file": ...}`, a path relative to `root` under the rooted tools' rules. The tool reads every regular file of
+  `root` in the agent's process, binary files included, except the `__pycache__` directories, and a fixed driver
+  writes them as copies in the child's own run directory: the script runs as `__main__` with its own directory first
+  on `sys.path` and the copy of `root` as its working directory, so it imports the modules beside it and reads the
+  data files of `root`, and the child is never granted `root`, so nothing it writes changes them. A link out of `root`
+  or to a directory, a broken link, a special file, a name that is not UTF-8, an unreadable file or directory, and
+  files together past `limits.compute.request_bytes` (counted as the base64 text sent, or 256 MiB when that setting is
+  0) are refused with `ToolInvocationError` naming the path; nothing is skipped silently. `exit_code` is 0 for a clean
+  end, the code `sys.exit` was given (a message given instead is printed to `stderr` and is 1), and 1 for an uncaught
+  exception, whose traceback from the script's first frame is in `stderr`; it is None when the run produced none (the
+  wall bound ended it, with `timed_out` true, or it raised outside the script). In `stdout` and `stderr` the files
+  read by their paths relative to `root` (`File "solution.py", line 5`, `__file__` as `main.py`, the working directory
+  as `.`), as the model names them to its tools: the driver rewrites the absolute path of the child's own run
+  directory out of both streams and leaves other text that resembles a path as it is. Standard input reads as empty,
+  and each of `stdout` and `stderr` keeps its last 65,536 characters with a truncation note. `wall_seconds` is
+  required and greater than 0, as for `CodeExecutionTool`; with no security manager bound the call raises
+  `SandboxUnavailableError`.
 
 ### Changed
+- **Breaking:** `ModelManager` hands a row's `capture_rendered_prompt` to the `ChatModel` only, never to the factory, as it does `options`, `timeout` and `max_retries`, and a factory that requires the keyword is refused unbuilt. Migration: read `ModelRequest.capture` in `prepare`.
+- **Breaking:** `ChatModel.bind_event_bus` refuses anything but an `AgentEventBus` with `ConfigurationError`. Migration: pass an `AgentEventBus`, or a subclass of it.
+- **Breaking:** `resolve_model_identity` refuses a `describe_config` answer that is not a `ModelDescription` with `ConfigurationError`, as the contract states the answer. Migration: return a `ModelDescription`.
+- `CostBudget` refuses a `session_usd_ceiling` or `day_usd_ceiling` that is no finite number with `ConfigurationError`, a str, None or a bool included, and names the argument.
+- `CapabilityDeniedError.record_published` and `published_on` are the methods the model gate and `ToolExecutor` share to publish a denial on each bus once.
+- `ModelAdapterCase(expected_control_texts=frozenset())` states the model has no control-token texts: `control_token_texts_complete` fails against a declaration holding some and passes against an empty one. None states nothing.
+- `CommunicatorCase`'s `message_unchanged` row sends a message whose metadata holds `sender_id`, so a communicator that drops it fails the row. `AbstractCommunicator` states that the recipient is an argument, and that a communicator delivers `sender_id` and never routes on it.
+- Every suite's loop row pauses the garbage collector across its measured window, and restores it afterward only if it was on, so a full collection is not reported as the subject holding the loop.
 - **Breaking:** `CostBudget.reserve_before_call`, `reserve_before_model`, `gate_before_call`, `gate_before_model`, `release_reservation`, `settle_usage`, `consume_reservation` and `settle_usd` are coroutines, with no sync twin. A `FileCostLedger` runs its work on its own thread, so the event loop never waits on the file, and one budget may be shared by several event loops. Migration: `await` them, or call `asyncio.run` from sync code.
 - **Breaking:** `CostBudget.day_spent_usd` is `async def day_spent_usd()`. `session_spent_usd` and `reserved_usd` stay properties. Migration: `await budget.day_spent_usd()`.
-- **Breaking:** `CostBudget.settle_usage`, `consume_reservation`, `settle_usd` and `release_reservation` do not raise for a ledger failure. A `DayLedgerBusyError` keeps the deltas with the budget, which writes them before the next reserve, and session spend advances; any other failure is logged, session spend does not advance, and the next reserve refuses with `ConfigurationError` until the ledger reads again. An amount of the caller's own that is not finite still raises `ConfigurationError`. `CostBudget.ledger_fail_soft` is gone. Migration: drop the `with budget.ledger_fail_soft(...)` around a settle or release.
+- **Breaking:** `CostBudget.settle_usage`, `consume_reservation`, `settle_usd` and `release_reservation` do not raise for a ledger failure, and session spend advances by the charge whatever the ledger does. A `DayLedgerBusyError` keeps the deltas with the budget, which writes them before the next reserve and with the next write; any other failure is logged, its deltas are dropped, and the next reserve refuses with `ConfigurationError` until the ledger reads again. An amount of the caller's own that is not finite still raises `ConfigurationError`. `CostBudget.ledger_fail_soft` is gone. Migration: drop the `with budget.ledger_fail_soft(...)` around a settle or release.
 - **Breaking:** `ChatModel.astream` holds the budget, so `with cost_budget_scope(budget): async for chunk in llm.astream(messages): ...` is charged with no helper. It reads the `CostBudget` in force once, after the gates, so a refused stream holds nothing and a request both over budget and refused is refused for the request. A stream that reaches its end is charged its usage; one cancelled or closed before the end, as by a consumer that breaks out after the last chunk, is charged nothing and hands its reservation back. `consume_model_stream` reads no budget. `ChatModel.astream` is annotated `AsyncGenerator[Message, None]`, so a caller may close it with `aclose()`. Migration: a bare `astream` is charged like any other call under a scope; iterate it to its end to have it charged. A cancellation during a stream's close reaches the caller, and a close error never masks what ended the stream.
 - **Breaking:** `consume_model_stream` publishes `ModelStreamStartEvent` and a DEGRADED `ModelStreamEndEvent` with `chunk_count=0` when the first pull raises a `DegradedResponse`, a failed `settle` included. A gate refusal, a `BudgetExceededError` and any other failure before the first chunk publish no stream event. Migration: a subscriber takes a start with no chunks as a call that went out and failed.
-- **Breaking:** `DegradedResponse.usage` is what a failed call is charged on both entries: `ChatModel` fills it from the call's last `UsageDelta` when the raiser stated none, on `astream` as on `ainvoke`, and the DEGRADED `ModelStreamEndEvent` carries it. Migration: read the failure's `usage`; it is no longer only a billed refusal's record.
+- **Breaking:** `DegradedResponse.usage` is what a failed call is charged on both entries: `ChatModel` fills it from the call's last `UsageDelta` when the raiser stated none, on `astream` as on `ainvoke`, and the DEGRADED `ModelStreamEndEvent` carries it. Migration: read the failure's `usage`, on any failed call and not only a billed refusal.
 - **Breaking:** `StreamBudgetHold`, `HoldOwner` and `stream_budget_scope` are gone from `fairlib.core.model_invocation`. Each `ChatModel` call takes its own reservation and its own charge, so an adapter whose `generate` drives a `ChatModel` of its own is two calls under one budget. Migration: an adapter that delegates wraps an `AbstractModelAdapter`, or opens `cost_budget_scope` on a budget of its own around the inner call.
-- **Breaking:** `fairlib.core.budget.budget_step_off_loop` is gone. Migration: `await` the budget's method, which runs itself off the loop. The warning for a ledger write on an event-loop thread is gone with the sync steps that caused it.
+- **Breaking:** `fairlib.core.budget.budget_step_off_loop` is gone. Migration: `await` the budget's method, which runs itself off the loop.
 - **Breaking:** `HuggingFaceAdapter` implements `AbstractModelAdapter`, and `ChatModel` drives it. It has no `invoke`, `ainvoke`, `stream`, `astream`,
   `options`, `default_gen_kwargs` or `bind_event_bus`. Migration: `llm = ChatModel(HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512})`;
   `ModelManager().get_model("alias")` already returns the `ChatModel`.
@@ -145,10 +1106,10 @@ project follows Semantic Versioning 2.0.0 as
   `ModelManager().get_model("alias")` already returns the `ChatModel`.
 - `OpenAIAdapter` sends each message as its `role` and `content` only, since it declares `tool_results=False`.
 - **Breaking:** the reply of these three adapters always states a done reason: a provider that names none reads as `DoneReason.OTHER` with
-  `raw_done_reason` None, so `reply.usage` is never None on a reply. A failure still carries the usage as the provider reported it.
+  `raw_done_reason` None, so `reply.usage` is never None on a reply. A failure still carries the usage as the provider reported it. Migration: drop a `reply.usage is None` check, and read `raw_done_reason` for the provider's own word.
 - `OpenAIAdapter`, `AnthropicAdapter` and `GeminiAdapter` hold one SDK client for each running event loop, so a connection pooled on one loop never takes a call
   on another: two `asyncio.run` calls or threads on loops of their own each send the provider one request per call. They have no
-  `async_client` or `client` attribute. A closed loop's client is dropped at the next call, and a fresh loop's first call builds one.
+  `async_client` or `client` attribute. A closed loop's client is dropped at the next call, and a fresh loop's first call builds one. Migration: code that called the provider through `client` calls `ChatModel`.
 - `ModelEvent` holds `FairlibEvent`: an adapter has no bus, so its `generate` yields any event to publish, before its `ModelFinished`, and
   `ChatModel` publishes it on every bound bus. It is no first event, so a `RenderedPrompt` may follow it, and it reaches no caller. `ScriptedAdapter` plays one in a stream step.
 - `OpenAIAdapter`, `AnthropicAdapter` and `GeminiAdapter` publish `AddedNullsRemovedEvent` through `ChatModel`.
@@ -201,7 +1162,7 @@ project follows Semantic Versioning 2.0.0 as
   control-token neutralizing. A refused request reaches no transport and publishes no `ModelRequestEvent` or `ModelInvocationEvent`. An
   adapter holds no gate of its own; one that leaves `control_token_texts` at its refusing default is refused on every call, so it returns
   its texts, or `frozenset()` when its provider's wire carries roles as structure.
-- `ChatModel(adapter, *, options=None, capture_rendered_prompt=False)`: `options` holds what the model was built with, checked once at
+- `ChatModel(adapter, options=...)`: `options` holds what the model was built with, checked once at
   construction by the option rule, merged with each call's options, and reported by `describe_config`. An adapter writes no line for them.
 - `ModelRequest` is settled when `prepare` reads it: `messages` have declared control-token texts made inert, `options` are the merged
   construction, run and call options with stop sequences added up and each declared synonym under the neutral name it spells, and the new
@@ -268,7 +1229,7 @@ project follows Semantic Versioning 2.0.0 as
   `ExtractedCitation.marker_index` is `ExtractedCitation.marker`, the marker text, and None for a group the grammar cannot read;
   `GroundedContext.source_by_index(n)` is `source_by_marker("[S<n>]")`; `GroundedSource.index` does not exist. `GroundedSource`
   refuses a marker that is not a `str` or is empty with `ConfigurationError`.
-- **Breaking:** `documents_from_hits` does not exist. A retriever's answer is `Document`s by contract.
+- **Breaking:** `documents_from_hits` does not exist. A retriever's answer is `Document`s by contract. Migration: `documents_from_hits(hits)` is `hits`, and a retriever of your own answers `Document`s.
 - New: `escape_grounding_delimiters` is exported at the root, so a custom builder can neutralize the `[S<n>]` family and the
   delimiter tokens in a passage.
 - **Breaking:** `AbstractSourceLookup` does not exist. `SourceLookup` in `fairlib.core.interfaces.grounding` is
@@ -293,8 +1254,8 @@ project follows Semantic Versioning 2.0.0 as
   `ConfigurationError` naming the bound, and a checker past it is a miss whose `error_type` is `TimeoutError`.
   Migration: `def check(answer, workspace) -> bool` is
   `async def check(context) -> CheckResult`, reading `context.answer` and `context.workspace`.
-- **Breaking:** `fairlib.evaluation.composition.GridComposition` does not exist. `grid_builder(llm, planner_name)` gives the
-  grid's `AgentBuilder`.
+- **Breaking:** `fairlib.evaluation.composition.GridComposition` does not exist. Migration: `GridComposition(llm, planner_name)` is
+  `grid_builder(llm, planner_name)`, which gives the grid's `AgentBuilder`.
 - **Breaking:** `Validator` lives in `fairlib.core.interfaces.validator`, and `fairlib.core.events` does not hold it.
   `Verdict` stays in `fairlib.core.events`. Migration: `from fairlib.core.events import Validator` is
   `from fairlib.core.interfaces.validator import Validator`; `from fairlib import Validator` is unchanged.
@@ -307,7 +1268,8 @@ project follows Semantic Versioning 2.0.0 as
   `fairlib.conformance.partners`.
 - **Breaking:** `CallableContract.arguments` is a callable of the case and a scratch directory that gives the positional
   samples, and `CallableCase` takes `never_fails`, which reads the row `failure_is_typed` as not applicable. A case that sets
-  it and gives `failing_arguments` is refused with `ConfigurationError`.
+  it and gives `failing_arguments` is refused with `ConfigurationError`. Migration: `arguments` takes `(case, directory)` and returns the
+  positional samples, and a callable with no failing input sets `never_fails=True` in place of `failing_arguments`.
 - `TraceRecorder.arun` judges no input. A `Message` of any role reaches the agent, so an agent that accepts the turn runs
   it, and one that refuses it, as `SimpleAgent` refuses a turn that is not a user's with `InvalidAgentInputError`, fails
   that run, with the failure held in `recorder.trace`.
@@ -338,7 +1300,7 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `adelete` reads its filter through `checked_metadata_filter(metadata_filter, required=True)`, so None and an
   empty mapping raise `ConfigurationError` and no call removes everything by leaving the filter out. A document with no
   metadata matches no filter, so `aclear()` is the explicit call that removes every document, and a model-driven delete built
-  on `adelete` cannot wipe a store.
+  on `adelete` cannot wipe a store. Migration: a delete meant to remove everything is `await store.aclear()`.
 - **Breaking:** `asimilarity_search` answers an empty list for an empty query on every store: `InMemoryVectorStore` and
   `MinimalVectorStore` do not embed `""` and rank. Migration: a custom store returns `[]` for an empty query.
 - **Breaking:** A store refuses an embedder answer it cannot use with `ConfigurationError` and stores nothing of that call: a
@@ -650,14 +1612,14 @@ project follows Semantic Versioning 2.0.0 as
   `CheckpointWorkRunner` over it with a real agent: one claim takes the job back from a worker whose lease expired,
   the run completes it with its answer as the result, and the stalled worker's renew raises `LeaseLostError`.
 - New demo: `demos/evaluation/demo_evaluation_grid.py` evaluates a calculator agent and a no-tools agent on three
-  arithmetic tasks of the demo's own (an `AbstractEvaluationComposition`, `TaskSpec`s whose checkers read only the
+  arithmetic tasks of the demo's own (an `AgentBuilder`, `TaskSpec`s whose checkers read only the
   answer) with `arun_cell`, prints each cell's evidence directory and `TaskResult`s, and prints the `SUMMARY.md` that
   `write_report` writes.
 - New demos teach the worker seams: `demos/multi_agent/demo_custom_worker_agent.py` subclasses `AbstractAgent` as a
   tool-free worker (one model call per delegation, its role set through `role_description`) and delegates to it
   through `WorkerAgentTool` and `build_worker_manager`; `demos/multi_agent/demo_custom_communicator.py` implements
   `AbstractCommunicator`, passes it to `build_worker_manager(communicator=)`, and reads the worker summary back with
-  `receive_message`, recognized by its role "tool".
+  `areceive_message`, recognized by its role "tool".
 - New demos: `demos/security/demo_bounded_entry_point.py` (with its helper `demos/security/number_factoring.py`)
   teaches `run_bounded` / `arun_bounded` as the path for an application's own compute that is not a tool
   (`BoundedResult`, `RaisedInChild`, `ResourceBoundExceededError`); `demos/conformance/demo_security_manager_conformance.py`
@@ -691,7 +1653,7 @@ project follows Semantic Versioning 2.0.0 as
   lease-expiry reclaim (`JobReclaimedEvent`), quarantine of a corrupt job file (`JobQuarantinedEvent`) and
   dead-lettering at `max_attempts` (`JobDeadLetterEvent`), and its worker crash is a real stop of a running worker in
   place of a `SimpleAgent` subclass; both demos read memory through `stored_history()`.
-- `demos/rag/demo_rag_from_documents.py` chunks with `FixedSizeChunker(overlap=)` and a `ChunkingStrategy` of its own
+- `demos/rag/demo_rag_from_documents.py` chunks with an overlapping `Chunker` of its own
   passed to `split_text(strategy=)`;
   `demos/rag/demo_faiss_rag_from_readme.py` passes its CrossEncoder to `CrossEncoderRerankingRetriever` as a
   `CrossEncoderScorer` and decodes greedily.
@@ -835,38 +1797,38 @@ project follows Semantic Versioning 2.0.0 as
   and messages or arguments that are not tuples of the declared shape (a message is a (role, text) pair). `render`
   leaves a placeholder that does not render (a missing attribute or index) as written. Migration: pass messages and
   arguments as tuples, roles "user" or "assistant", and str fields.
-- **Breaking:** an adopter evaluates their own agent on their own tasks. `AbstractEvaluationComposition`
-  (`fairlib.core.interfaces.evaluation`) declares `build_agent(task, workspace) -> AbstractAgent`: a new agent for every
+- **Breaking:** an adopter evaluates their own agent on their own tasks. An `AgentBuilder`
+  (`fairlib.core.interfaces.evaluation`) builds a new agent for every
   run of a task, its file tools rooted at the run's fresh workspace, its run publishing on `agent.events`.
-  `fairlib.evaluation.arun_cell(composition, tasks, *, out_dir, label, condition=None, repetition=1,
+  `fairlib.evaluation.arun_cell(builder, tasks, *, out_dir, label, condition=None, repetition=1,
   task_delay_seconds=0.0, task_timeout_seconds=0.0)` replaces `run_cell`: it takes no `llm`, `route` or `planner_name`,
   records `condition` as a name and never applies an overlay (so a `settings_overlay` around it is live for the cell),
   and counts the typed events on each agent's own bus. Before any evidence is touched it refuses, with
-  `ConfigurationError`, a composition that is not an `AbstractEvaluationComposition`, a task list that is not a
+  `ConfigurationError`, a builder that is not callable, a task list that is not a
   sequence or is empty, an entry that is not a `TaskSpec`, a repeated `task_id`, a `task_id`, label or condition that
   is not a plain name, a label or condition named like a report file (in any case), a repetition that is not an int
   of at least 1, a delay or timeout that is not a non-negative number, an output directory that is not a path or does
   not resolve, and a cell directory reached through a link or holding an evidence file that is not a regular file;
-  during the cell it refuses a `build_agent` result that is not an `AbstractAgent`, an agent returned before in the cell
-  (the gap re-run included), and an agent with no event bus; a `FairlibError` or `ImportError` from `build_agent`
+  during the cell it refuses a builder's result that is not an `AbstractAgent`, an agent returned before in the cell
+  (the gap re-run included), and an agent with no event bus; a `FairlibError` or `ImportError` from the builder
   propagates unchanged and any other exception is wrapped in `ConfigurationError`. The delay and the timeout are
   finite numbers of at least 0 (a bool, NaN or infinity is refused). The overlay an adopter enters is
   process-global, so variants run one after another.
-  `runner.EvaluationComposition` is removed. Evidence is written under `out/[condition/]label/rep<k>`
+  Evidence is written under `out/[condition/]label/rep<k>`
   (`cell_directory(out_dir, label, *, condition=None, repetition=1)`); rows, calls and `cell.json` carry `label`,
   `condition` and `repetition` in place of `route` and `planner`; `CellResult` holds `directory` and `tasks`. The
   report keys cells by `(label, condition)`, reads evidence only from regular files under its root (a link, a pipe or
   a directory in an evidence file's place is refused), writes `SUMMARY.md` and `DIFF.md` atomically without following
   a link, refuses a row whose identity disagrees with its directory, whose names are not plain, or whose `task_id`
   repeats, and a directory not named `rep<k>` or named like a report file, and shows a `label | condition` column
-  pair; the DIFF matches by label. `GridComposition(routes)` splits into
-  `GridRoutes(routes)` and `GridComposition(llm, planner_name)`, and `python -m fairlib.evaluation run` writes
+  pair; the DIFF matches by label. `GridRoutes(routes)` holds the
+  routes, `grid_builder(llm, planner_name)` gives the grid's `AgentBuilder`, and `python -m fairlib.evaluation run` writes
   `out/<condition>/<route>.<planner>/rep<k>`, checks every `<route>.<planner>` label (also under `--dry-run`) before
   writing the plan file or building a route, and enters each condition's overlay around its cell. The report's titles
   are "# Evaluation summary" and "# Evaluation diff", and an empty root is refused as holding no evaluation evidence.
   Migration:
   `run_cell(c, llm, route="r", planner_name="p", condition=condition_by_name("C0"), tasks=t, out_dir=o)` becomes
-  `with applied(condition_by_name("C0")): await arun_cell(GridComposition(llm, "p"), t, out_dir=o, label="r.p",
+  `with applied(condition_by_name("C0")): await arun_cell(grid_builder(llm, "p"), t, out_dir=o, label="r.p",
   condition="C0")`; report older evidence with the tree that wrote it.
 - **Breaking:** `TaskSpec` lives in `fairlib.core.types` and `Checker` in `fairlib.core.interfaces.evaluation`. `TaskSpec` is frozen and
   keyword-only, `TaskSpec(task_id=, prompt=, check=, tools=(), fixtures=None)`: `task_id` is a plain name (1 to 128
@@ -1262,7 +2224,7 @@ project follows Semantic Versioning 2.0.0 as
   `done_reason`. `consume_model_stream` charges the last usage seen when the stream ends in a `DegradedResponse` that
   carries none, and its `ModelStreamEndEvent` carries the charge: the usage charged, the usage with no token count
   when the reserve floor was charged, and None only for a stream released uncharged; the stream's start event can
-  precede its first content. The `streaming_usage` conformance check accepts such chunks and checks they are cumulative. Migration:
+  precede its first content. The model adapter suite's row `partial_usage_cumulative` accepts such chunks and checks they are cumulative. Migration:
   code that reads `chunk.usage` from a stream takes the last one, as `consume_model_stream` does.
 - **Breaking:** session ids and work-queue job ids are 1 to 128 characters of `A-Z a-z 0-9 _ . -` and do not start
   with a dot. Any other id is refused with `ConfigurationError` before a file is touched, and `JsonSessionStore`
@@ -1334,13 +2296,11 @@ project follows Semantic Versioning 2.0.0 as
   `OSError` keeps from the file is logged, written to a durable side file and folded once by the next ledger write.
   Reading a day's total takes no lock. A budget's `session_spent_usd`, `reserved_usd` and `attach` never wait on a
   ledger write: they return the figures as of the last completed step, whose reserved and session spend change together
-  once its write ends. One ledger is a serial resource of about one call per two durable writes (about 8 calls/s across
+  once its write ends, and a reserve's hold counts from before its ledger call. One ledger is a serial resource of about one call per two durable writes (about 8 calls/s across
   processes measured on a local disk).
-- A `FileCostLedger`'s work never blocks the event loop: its writes run on the path's thread. A reservation a
-  cancellation keeps from its caller is handed back. A cancelled caller whose call is waiting for the flock is released
-  within the lock's 20 ms retry: a reserve raises `CancelledError` with nothing held, and an apply goes to a side file,
-  with a warning; a step not yet started waits for the one ahead of it, at most one lock wait. `BudgetExceededEvent` is
-  published where the budget's coroutine runs, before the `BudgetExceededError` it accompanies.
+- A `FileCostLedger`'s work never blocks the event loop: its writes run on the path's thread. A reservation its
+  caller's cancel keeps from it is handed back, on the ledger too, once the reserve has answered. `BudgetExceededEvent` is published where the budget's coroutine
+  runs, before the `BudgetExceededError` it accompanies.
 - A `FileCostLedger` is read as a strict JSON document: a ledger that is not valid UTF-8, repeats a day, holds a number
   too long to read or nests too deep is `ConfigurationError`, and the budget fails closed on it as on any corrupt
   ledger; a missing ledger is an empty day.
@@ -1361,8 +2321,8 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `SimpleAgent`'s `max_parse_attempts` and `repeated_call_threshold` are exact ints in range
   (`max_parse_attempts` at least 1), else `ConfigurationError`; left as None they read the `agent` settings section.
   Migration: pass an int, or set the `agent` section.
-- **Breaking:** `SimpleAgent` refuses a `budget` that is not a `CostBudget` with `ConfigurationError`, before binding
-  or attaching it, and `AgentFactory` refuses a model whose bound `cost_budget` is not a `CostBudget` the same way.
+- **Breaking:** `SimpleAgent` refuses a `budget` that is not a `CostBudget` with `ConfigurationError`, before
+  attaching it.
   Migration: pass a `CostBudget` as an agent's `budget`.
 - **Breaking:** `RAGQueryTool.reset_grounding` is removed: every agent run starts at `[S1]` through
   `AbstractTool.on_run_start`, which `SimpleAgent` runs for every registered tool at the start of each run, resumed
@@ -1398,18 +2358,15 @@ project follows Semantic Versioning 2.0.0 as
   `process_file` and `read_file_text` raise `FileNotFoundError`, `PermissionError` or `IsADirectoryError` for a path
   that is missing, unreadable or a folder, whatever its extension, and `DocumentProcessingError` naming the file, with
   the extractor's exception as its cause, for a file that opens but cannot be extracted, such as a corrupt PDF or
-  DOCX. `load_documents_from_folder` and `load_whole_documents` stop at the first such file with that error. The
-  `extraction_errors` key is removed from `get_stats()`. Migration: catch `DocumentProcessingError` and the filesystem
-  errors where an empty result or the `extraction_errors` count marked a bad file.
+  DOCX. `load_documents_from_folder` and `load_whole_documents` stop at the first such file with that error. Migration: catch `DocumentProcessingError` and the
+  filesystem errors where an empty result marked a bad file.
 - **Breaking:** `DocumentProcessor` reads a file completely or raises. A workbook sheet that cannot be read, and with
   `enable_ocr` on a PDF page with no text layer that cannot be rasterized or OCR'd (the poppler or tesseract binary
   missing included), a raster DOCX image or PPTX picture that cannot be opened or OCR'd, or a DOCX archive that cannot
   be opened for its images, raises `DocumentProcessingError` naming the file and the page, image, slide or sheet, with
   the failure as its cause; the rest of the file is never returned as its text. Which embedded images OCR reads is a
   rule on the format the image's name carries, applied before anything opens it: PNG, JPEG, GIF, BMP, TIFF and WebP
-  are read, and a vector image such as EMF, WMF or SVG is passed over, not an error. `get_stats()["ocr_attempts"]`
-  counts each image handed to OCR (a PDF page, an embedded image, an image file) and `ocr_successes` each of those
-  OCR read without failing, whether or not it held text. Migration: catch `DocumentProcessingError` where a partly
+  are read, and a vector image such as EMF, WMF or SVG is passed over, not an error. Migration: catch `DocumentProcessingError` where a partly
   read file was accepted.
 - **Breaking:** `DocumentProcessor` reads plain-text files (`.txt`, `.csv`, `.sql`, `.md`, and any other extension
   without an extractor of its own) as strict UTF-8 instead of dropping the bytes that do not decode; a leading UTF-8
@@ -1422,12 +2379,11 @@ project follows Semantic Versioning 2.0.0 as
   extension to `supported_extensions`, or check it before the call.
 - **Breaking:** `load_documents_from_folder` and `load_whole_documents` raise `MissingExtraError` for a file whose
   extractor needs an optional extra that is not installed, as the single-file readers do, instead of skipping it; the
-  error carries the install guidance, and the `files_skipped_missing_deps` key is removed from `get_stats()`.
+  error carries the install guidance.
   Migration: install the `documents` extra, or catch `MissingExtraError` where a skipped file was accepted.
 - **Breaking:** `DocumentProcessor.extract_text_with_fallback` is renamed `extract_segments`: it returns the file's
   text segments and falls back to nothing. Migration: call `extract_segments`.
-- `DocumentProcessor.process_file` counts each chunk once in `get_stats()["total_chunks"]`, and `DocumentProcessor`
-  logs no error line for a file it cannot read: the raised error carries the failure.
+- `DocumentProcessor` logs no error line for a file it cannot read: the raised error carries the failure.
 - **Breaking (config):** `rag_system.paths.files_directory` defaults to `./uploads` in both the schema and the shipped
   `settings.yml`. `DocumentProcessor` takes its defaults from those settings alone, and a `rag_system` section set to
   null reads as the schema's defaults (so `max_chunk_chars` is 1500 there). Migration: set
@@ -1453,8 +2409,6 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `MCPClient.call_tool` raises `ToolInvocationError` with kind `CONNECTION` (not retryable) when the
   client is not connected and with kind `TIMEOUT` (retryable) when the call exceeds the configured timeout.
   Migration: catch `ToolInvocationError` and route on its `kind` around `call_tool`.
-- **Breaking:** `GradeAggregator` refuses grades whose criteria sets differ (`ConfigurationError`) and reports
-  criteria in first-seen order; `calculate_grade_statistics` does the same.
 - **Breaking:** the grading tools send no sampling option of their own: a grading call runs at the run's generation
   options (`arun(..., generation_options=...)`) over the model's configured defaults. To grade greedily, configure
   the grading model greedy (`HuggingFaceAdapter(..., do_sample=False)`, or `temperature: 0` for an API model).
@@ -1498,15 +2452,17 @@ project follows Semantic Versioning 2.0.0 as
   settings section (`SanitizerSettings`); `limits.planner.max_event_text_chars`; the planners'
   `sanitizer_enabled` keyword and `parse_helpers.sanitizer_enabled_from_settings`; `SanitizerRecord`,
   `ResolvedSettings.sanitizer` and `PromptCapture.sanitizer_enabled`; the `anchored` keyword of
-  `KVFinalAnswerStreamFilter` and `match_key_value_reply`.
+  `KVFinalAnswerStreamFilter` and `match_key_value_reply`. Migration: delete the `sanitizer` section and
+  `limits.planner.max_event_text_chars` from a settings file, drop the two keywords, and drop a subscription to those events.
 
-- **Breaking:** `ReActPlanner` takes `stream` by keyword only. A positional call that passed `sanitizer_enabled`
-  raises TypeError, so no value binds to the wrong parameter.
+- **Breaking:** `ReActPlanner` takes `stream` by keyword only. A positional `stream`
+  raises TypeError, so no value binds to the wrong parameter. Migration: pass `stream=` by name.
 
 - **Breaking:** `ToolExecutor` reads a string tool input only as one JSON object: a dict, a model, or JSON text
   holding one object is converted (a StringInput tool takes an object without `input`, sent either way, as its
   payload text); a bare string such as "echo hi", field=value text, a fence or a JSON string literal is refused
-  before the tool runs, for every input schema.
+  before the tool runs, for every input schema. Migration: send a dict or one JSON object that matches the schema; a tool that
+  parses its own payload declares `StringInput`.
 
 - Migration: a consumer subscribed to a removed event subscribes to `PlannerParseErrorEvent`; a prompt example in
   key-value field text, bare text or a plain-string final answer is rewritten in the one shape (an example that
@@ -1643,8 +2599,8 @@ project follows Semantic Versioning 2.0.0 as
   in a 1.0-1.2 document and is refused in a 1.3 or version-less document, the
   root document's version deciding for every node it holds (a document whose
   version is unsupported reports the version); a worker chain too deep to
-  validate is a `ConfigurationError` from `parse_agent_document`,
-  `parse_multi_agent_document` and `deterministic_view`; 1.0-1.2 documents
+  validate is a `ConfigurationError` from `parse_agent_document` and
+  `parse_multi_agent_document`; 1.0-1.2 documents
   load unchanged otherwise. Migration: the time line is off
   unless turned on; to keep one, set `prompts.temporal_context: true` or
   `builder.temporal_context = True`. Replace `builder.date_context = None` with
@@ -1838,7 +2794,7 @@ project follows Semantic Versioning 2.0.0 as
   settings are not options: `extra_headers`, `extra_body`, `extra_query`,
   `headers`, `http_options`, `base_url` and a call-time `timeout` are refused
   on every adapter, and `timeout` is an argument of `ChatModel`. HuggingFace load
-  settings (`batch_size`, `device_map`, `dtype`, `torch_dtype`,
+  settings (`batch_size`, `device_map`, `dtype`,
   `trust_remote_code`, `verbose`) are constructor keywords, not `options`
   entries. The declared
   provider names: OpenAI `max_completion_tokens`; Anthropic `stop_sequences`;
@@ -1883,8 +2839,7 @@ project follows Semantic Versioning 2.0.0 as
   planner's boundary stop rides beside a stop configured on the model, and its
   own limit check counts the run's and the call's stops together. Migration: a
   caller that relied on a call's stop replacing the construction stop builds
-  the model without it; a third-party adapter that holds construction options
-  merges them through `_merged_option_layers`.
+  the model without it.
 
 - **Breaking:** `ModelCapabilities` requires `max_stop_sequences`, the most
   stop sequences the provider takes in one request (`None` for no limit; a
@@ -1907,7 +2862,7 @@ project follows Semantic Versioning 2.0.0 as
   moves it to the last chunk). `ModelStreamStartEvent` and
   `ModelStreamEndEvent` carry `model_name`, `provider` and `request_digest`,
   and a stream observed by a bus is refused with `ConfigurationError` when the
-  model's description cannot supply them. Conformance check `streaming_usage`.
+  model's description cannot supply them. The model adapter suite's row is `usage_on_the_last_chunk`.
 
 - `OllamaAdapter` classifies a malformed body or stream line as
   `MALFORMED_RESPONSE`. `ModelManager` always passes `timeout` to the `ChatModel`
@@ -2156,34 +3111,18 @@ project follows Semantic Versioning 2.0.0 as
   dispatched. A final answer cut off the same way is re-planned under the
   length-retry policy, or returned with `TruncatedFinalAnswerEvent`.
 
-- `GradeAggregator.aggregate_from_json` reads each grade with the core
-  decoder (`read_leading_json`, as the grading tools read a model's grade)
-  and then validates it as a `FinalGrade`: a LaTeX escape such as `\(x\)` in
-  the feedback is read, a fence and trailing prose are allowed, and an entry
-  that repeats a key is left out instead of taking the last value. A
-  left-out entry is logged with its error type.
 
 - **Breaking:** `FinalGrade` refuses a criterion name that appears more
   than once (`grading_criterion_repeated`, located at `graded_criteria`),
-  so a grade's total and `GradeAggregator`'s per-criterion view always
-  count the same criteria. An empty `graded_criteria` is
+  so a grade's total counts each criterion once. An empty `graded_criteria` is
   refused too (`grading_no_criteria`: "The grade has no criteria; grade each
-  criterion of the rubric."): every reader of a model-written grade follows
-  from the type: `format_report` renders the `[ERROR]` report for such JSON
-  (bare or under a `{"grade": ...}` wrapper),
-  `GradeAggregator.aggregate_from_json` leaves it out of the count and
-  raises `ConfigurationError` when none remains. `run_consistent_grading`
-  raises `ConfigurationError` ("No grade was produced: none of the N grading
-  passes returned a grade.", chained from the last pass's exception) when no
-  pass returns a grade, and lets the aggregation's own `ConfigurationError`
-  through; it never returns an empty grade.
+  criterion of the rubric.").
   `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` refuse a reply
   that grades no criterion ("The grade has no criteria") and a reply that
   repeats a criterion; each refusal goes back to the model like the other
   refusals, and a budget of them ends in "No grade was produced".
   **Migration:** give each criterion one entry in a serialized or hand-built
-  grade, and grade at least one; catch `ConfigurationError` from
-  `run_consistent_grading` where its empty grade was checked.
+  grade, and grade at least one.
 
 - `AdvancedCalculusTool` checks SymPy's result structurally: an `Integral`
   or `Derivative` left anywhere in it (the derivative of `abs(x)`
@@ -2614,7 +3553,7 @@ project follows Semantic Versioning 2.0.0 as
   `BasicSecurityManager` its agent's executor holds.
 
 - **Breaking:** `SummarizingMemory` keeps the request of the turn in
-  progress (the message `AbstractMemory.current_request_index` names)
+  progress (the message `current_request_index` names)
   verbatim, with pinned messages and the verbatim tail; the opening message
   of the history has no special standing and is summarized like every other
   unpinned message. When compaction fires mid-turn, earlier turns are
@@ -2681,15 +3620,6 @@ project follows Semantic Versioning 2.0.0 as
   refused response back to the model with the reason (each problem's field
   path and message, or the JSON parse error), for three responses in all,
   before raising `ToolInvocationError` ("No grade was produced ...").
-  `format_report` prints the grade's `final_score`, and
-  `GradeAggregator.aggregate` combines a criterion's scores only on its
-  agreed `max_score` (the most common one), leaving out a score given on
-  another scale; each criterion with a score left out gets a consistency
-  warning in `overall_feedback` naming the criterion, how many of its
-  scores were left out, the agreed `max_score`, and each left-out
-  `score/max_score`; graders split on a criterion's `max_score` with no
-  single most common value are a `ConfigurationError`, since no scale is
-  agreed.
   **Migration:** code that builds a `FinalGrade` stops passing
   `final_score` (a supplied one must equal the criteria sum) and keeps each
   score within its `max_score`; a prompt or schema that asked a model for
@@ -2883,8 +3813,9 @@ project follows Semantic Versioning 2.0.0 as
   counts its writes under the key `seq`; a read of the day's spend outside the ledger lock retries when a transaction
   lands during it, and otherwise refuses on an upper bound, never a lower one, with a warning naming the ledger the
   first time it happens for that ledger path in the process and again after a read of that path is exact (the
-  fallbacks between log at debug). A deferral whose file cannot be written is kept in process, logged, and written by
-  that budget's next transaction; a side-file directory that is a symbolic link is refused with `ConfigurationError`.
+  fallbacks between log at debug). A deferral whose file cannot be written raises `DayLedgerBusyError`, so the budget
+  keeps its deltas and writes them before its next reserve; a side-file directory that is a symbolic link is refused with `ConfigurationError`.
+  Migration: point `limits.budget.day_ledger_path` at the real file rather than a link.
 - **Breaking:** a `Message`'s tool calls are plain JSON data, or the message is refused when it is built. A tool
   call is read by its real type: a `str` subclass as its text, any mapping as a dict, a list or tuple (a subclass
   included) as a tuple, an `int` or `float` subclass as its exact base; a set, bytes, a deque or any other object, a
@@ -2918,8 +3849,8 @@ project follows Semantic Versioning 2.0.0 as
   `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,
   the `read_file` and write-tool byte caps, `ToolExecutor(max_observation_chars=...)`, `SummarizingMemory`'s
   `observation_snip_chars` and `max_summary_chars`, and `CostBudget(estimated_completion_tokens=...)`
-  refuse a string, a float or a bool (such as `"2"`, `2.0`, `True`) they converted with
-  `int()` before, a negative value they clamped to 0, and an int wider than 64 bits.
+  refuse a string, a float or a bool (such as `"2"`, `2.0`, `True`), a negative value and an int wider than 64 bits.
+  Migration: pass an exact `int` of 0 or more.
 - The test suite runs in parallel: `pytest-xdist` is in the `test` extra, and `make qa` runs the suite on
   `PYTEST_WORKERS` workers (default `auto`) and then, in a serial pass that appends to the same coverage and checks
   the floor, the tests marked `serial` (the day-ledger contention tests, which bound lock waits in wall-clock seconds
@@ -2941,8 +3872,7 @@ project follows Semantic Versioning 2.0.0 as
 
 - **Breaking:** `FileWorkQueue` and `CheckpointWorkRunner` take no `limits` keyword: each reads
   `settings.limits.orchestration` once, when it is built, so the orchestration caps are configured one way.
-  `OrchestrationLimits` is not part of `fairlib.core.interfaces.orchestration`, since no interface method takes it;
-  the settings schema checks the ranges. Migration: set the caps under `limits.orchestration` in `settings.yml`, or
+  The settings schema checks the ranges. Migration: set the caps under `limits.orchestration` in `settings.yml`, or
   build the queue and the runner inside `settings_overlay({"limits.orchestration.max_attempts": 3})`.
 - `docs/VERSIONING.md`: every public name, interfaces included, is imported from top-level `fairlib`, and the
   abstract base classes the stable surface covers are the ones `fairlib.__all__` names.
@@ -3144,8 +4074,7 @@ project follows Semantic Versioning 2.0.0 as
   filter does work linear in the text it is fed.
 - The agent-config export renders a malformed planner capture's own exception through `exception_text` (bounded,
   read through the exception's real type).
-- `deterministic_view` reads a caller's mapping once into a dict, and refuses one whose reads raise with
-  `ConfigurationError`. `optional_int` returns exactly `int` for an int subclass value such as an `IntEnum` member.
+- `optional_int` returns exactly `int` for an int subclass value such as an `IntEnum` member.
   `ToolExecutor` classifies a tool's result by its real type and names one that is not a
   `ToolOutput` by that type, never through the result's own methods.
 - A final answer whose text holds a lone surrogate is refused as a parse error. The refusal names the unpaired
@@ -3406,958 +4335,12 @@ project follows Semantic Versioning 2.0.0 as
 - A model-capability denial publishes one `CapabilityDeniedEvent` on every bus bound to the model, inside or outside
   an agent run; a registry lookup that raises `CapabilityDeniedError` publishes one too.
 
-### Added
-
-- `TextExtractor = Callable[[str], Awaitable[Sequence[Document]]]` in `fairlib.core.interfaces.extraction` reads one file: one
-  `Document` per page, slide or sheet, whole or it raises. `DocumentProcessor(config, extractors={".html": read_html})` adds a
-  format or replaces a shipped one: each key is a document extension, and its files go through the same labels, chunking, folder
-  walks and failure wrapping, with the file's name as `filename` when the metadata has none. A bad key or a value that cannot be
-  called is refused with `ConfigurationError` at construction, and an answer that is not a sequence of `Document`s with scalar
-  metadata is a `DocumentProcessingError` naming the file and the extension. `demos/rag/demo_document_upload.py` writes one for
-  CSV, passes it through `extractors=` and checks it with `TextExtractorCase`.
-- `ChunkerCase` and `TextExtractorCase` name the suites of the two contracts in `check_conformance`, with `minimal_chunker` and
-  `minimal_text_extractor` in `fairlib.conformance.partners`. A `TextExtractorCase` writes its `sample` and `corrupt` bytes into a
-  file of its own under `suffix`, and a `corrupt` file answers the failure row.
-- The session log: `SessionLog` and `TranscriptView` in `fairlib.core.session_log` and exported from `fairlib`, and the
-  durable records `Commit`, `Range`, `Rewound`, `Reset`, `Status`, `Pending` and `Answered`, with their union `LogRecord`, in
-  `fairlib.core.session_records`. `SessionLog()` holds its records in this process under a minted id. Its async `append` is
-  the only write: it stamps each record with its session id and position, marks the last record of the append as the
-  boundary, writes nothing when any record is refused, and publishes each record on the bus `bind_event_bus` set. An append's
-  cost follows what it appends, but for a `Range`, which folds. It refuses, with `InvalidAgentInputError`, a step reusing a
-  call id of any step already in the log, whatever a rewind or reset has moved, since two different calls never share an id.
-  `records`, `position`, `turn` and `pending` read with no run, `await rewind(position)` takes only an append boundary, and
-  `await reset()` empties the view and keeps the records. `TranscriptView(log).messages` is a pure fold: a `Range` replaces
-  its span, given in log positions, with literal messages; a step reads only when each of its calls has an observation, with
-  them in call order; and an observation never reads without its call. `log.turn` is a `TurnFold` saying what each call of the
-  last step is, each a `CallState`. Each record is a direct `FairlibEvent` subclass with `to_dict` and a format version, and
-  `record_from_dict` refuses a newer one with `ConfigurationError`. No agent writes a log yet, so a run behaves as it did.
-- The values a pause carries, in `fairlib.core.session_records`: `RunState`, frozen, each field's type checked at construction
-  and refused with `ConfigurationError`, so a corrupt stored record is refused where it is read. It is JSON by construction
-  but for `generation_options`, whose mappings and lists are read-only at every depth and which `Pending` checks. With it,
-  `guard_digest`, under which `1` and `1.0` read alike; and `NeedsInput`, `InputRequest`, `InputResponse` and `ResumeInput`,
-  exported from `fairlib`. `InputResponse.allowed` has no default and must be a real bool. An empty `ResumeInput` raises
-  `InvalidAgentInputError`, and `Pending` refuses a value that is not JSON with `ConfigurationError`. A commit's `Message` is
-  checked when a store writes it.
-- `AppSettings`, `ChunkingStrategy`, `GrantKind`, `MCPPromptSpec`, `MCPResourceSpec` and
-  `MCPPromptArgument` are exported from `fairlib`. The three MCP spec types are defined in `fairlib.core.mcp_specs` and
-  `ChunkingStrategy` in `fairlib.core.interfaces.chunking`; resolving them needs no `mcp` extra.
-- `from fairlib import TaskSpec, AbstractEvaluationComposition, arun_cell, CellResult, TaskResult, write_report`: the
-  evaluation contracts, the runner and the report are root exports. An adopter implements
-  `build_agent(task, workspace) -> AbstractAgent`, lists `TaskSpec`s, awaits `arun_cell(composition, tasks, out_dir=,
-  label=)` and calls `write_report(out_dir)`; the README's "Evaluate Your Agent" section shows a calculator example.
-- Each model adapter has a demo in `demos/models/` that builds it and chats with it through `ainvoke` and `astream`,
-  the second call streaming the conversation's next turn: `demo_huggingface_adapter.py`, `demo_ollama_adapter.py`,
-  `demo_openai_adapter.py`, `demo_anthropic_adapter.py`, `demo_gemini_adapter.py` and `demo_load_balancer_adapter.py`.
-  The multi-agent load-balancer demo is `demos/multi_agent/demo_multi_agent_load_balancer.py`.
-- `ReplaceFileTool` (`replace_file`), exported from `fairlib` with its result `ReplaceResult`: a rooted file tool that
-  replaces the whole text of an existing file with `content`. It takes `{path, content}`, both required, and writes
-  the same file in place (no temporary file and rename). It declares what `EditFileTool` declares (mutating,
-  `filesystem.write`, its root as its path grant) and is capped by `limits.files.max_write_bytes`. A missing file
-  ("File 'x' does not exist."), a directory, a path outside the root, a binary file, content over the byte cap, and
-  content equal to the file's current text ("content is the same as the file's current text, so this would change
-  nothing.") are refused with `ToolInvocationError`, and the file is then unchanged. The result shows the file as it
-  now reads, as `edit_file`'s does: "Replaced f.py (24 bytes). The whole file now reads:" for a file of 100 lines or
-  fewer, otherwise its first 100 lines ("The file has 150 lines; lines 1-100 now read:"), fewer when those hold more
-  than 8000 characters, and how to read the rest. `ReplaceResult` carries `path`, `bytes_written`, `total_lines`,
-  `shown_first`, `shown_last` and `excerpt`.
-- `ToolCallPostEvent.output` carries the tool's typed result: for a call that succeeded, a defensive copy of the
-  `ToolOutput` the call returned (an instance of the tool's `output_schema`, validated in the parent when the call ran
-  in a child), the value the observation was rendered from, whole even when the observation is cut to the executor's
-  cap; `None` for a failed call. A subscriber that wants a tool's result reads `event.output` (for example
-  `event.output.exit_code` from `run_python`) and never parses the observation text. The event checks the pairing at
-  construction: a succeeded event without a `ToolOutput` and a failed event with an output are refused with
-  `ConfigurationError`, so an executor that emits post events passes `output` on every succeeded call.
-  `ToolCallResult.output` holds the same value (the instance itself, not a copy) for the caller of `aexecute_batch`,
-  on every dispatch path: in-process, a bounded or isolated child, a worker delegation and an MCP tool. A structured
-  trace records the output in the post event's payload as its JSON data, and writes any Pydantic model value (a
-  model `tool_input` included) as its JSON data rather than its `repr`; a model holding a value with no JSON form is
-  written as its `repr`.
-- `VerificationContext.output` and `PostToolHookContext.output` carry the tool's typed result to the action verifier
-  and the post-tool hook: a copy of the `ToolOutput` the call returned, whole even when the observation is cut. The
-  post-tool hook's `output` is `None` for a call that failed or never ran. A post-tool veto fails the outcome and
-  clears its output; a post-tool rewrite (`HookResult.modify_observation`) changes only the observation, so the
-  verifier still reads the value the tool returned.
-- `CalculatorResult`, the output of `safe_calculator`: `expression` (the text evaluated) and `value`, an `int` when
-  the arithmetic stays in whole numbers and a `float` otherwise, so `86 + 409` renders as 495, never 495.0. It is
-  exported from top-level `fairlib` with the other built-in tools' outputs.
-- `PythonRunResult`, `CodeTestReport` and `GradeResult`, the outputs of `run_python`, `run_code_with_tests` and the
-  rubric grading tools, are exported from top-level `fairlib`, so a subscriber checks `ToolCallPostEvent.output`
-  against them (`isinstance(event.output, PythonRunResult)`) with a public import.
-- `FileContent`, `EditResult`, `WriteResult`, `DirListing`, `GlobMatches`, `GrepResult`, `ShellResult` and
-  `CalculatorResult`, the outputs of `read_file`, `edit_file`, `write_file`, `list_dir`, `glob`, `grep`, `shell` and
-  `safe_calculator`, are exported from top-level `fairlib`, so every shipped tool's `output_schema` has a public name:
-  an action verifier narrows `ctx.output` with `isinstance(ctx.output, EditResult)`, and a subscriber narrows
-  `ToolCallPostEvent.output` the same way.
-- `EditResult.excerpt`: the lines of the edited file that hold `new_string`, with one line before and one after where
-  the file has them, as they now read and without line numbers; for a deletion (an empty `new_string`) the lines
-  around the cut. `edit_file` builds it from the text it edited, without reading the file again.
-- `demos/file_tools/demo_write_run_fix.py`: an agent with `WriteFileTool`, `EditFileTool`, `ReadFileTool` and
-  `RunPythonTool`, rooted at a case folder and run through `BasicSecurityManager.from_settings(settings)`, creates
-  `parse_duration` from a spec with `write_file`, changes it with `edit_file` (read the file, replace one exact
-  substring), and runs the application's `check.py` (one PASS or FAIL line per case, exit 1 on any failure) after every
-  change until it exits 0; the console shows each write as its code and each edit as its old and new text, every run is
-  read off the bus as a typed `PythonRunResult`, and the verdict is the exit code of the last run of `check.py`
-  (`qwen25-14b`, `FAIR_LLM_DEMO_MODEL`).
-- `DocumentProcessor` reads raster image files with `enable_ocr` on: a `.png`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.gif`,
-  `.bmp`, `.dib`, `.tif`, `.tiff` or `.webp` file is then a document, its text read by OCR one segment per frame, so a
-  multi-page TIFF or an animated GIF is read completely, in order. Each frame is a page, numbered from 1 in the segment
-  metadata `page` as a PDF page is, and counts as one OCR attempt; the metadata `type` is the format the extension
-  names (`png`, `jpeg`, `gif`, `bmp`, `tiff`, `webp`). A frame OCR reads no text from gives no segment; an image that
-  cannot be opened raises `DocumentProcessingError` naming the file, and a frame that cannot be read or OCR'd raises it
-  naming the page and the file. One extension rule decides both these files and which images embedded in a DOCX or
-  PPTX OCR reads. With `enable_ocr` off an image file is not a document: the folder readers pass over it, and
-  `extract_segments`, `process_file` and `read_file_text` refuse it with `DocumentProcessingError` saying it is an
-  image read only by OCR and naming `enable_ocr`. The image extensions are not added to `supported_extensions`;
-  `enable_ocr` alone decides them.
-- The source distribution carries `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, the `Makefile`,
-  `docs/VERSIONING.md`, `docs/QA_AND_DEPENDENCIES.md`, `docs/CHANGELOG.md`, `docs/SECURITY.md`,
-  `docs/THREAT_MODEL.md` and `docs/design/0001-capability-enforcement-default.md` (a `MANIFEST.in`), so every
-  relative link in a shipped document names a shipped file; a file it does not carry (a workflow, a script, a demo,
-  a test) is named by its path in plain text. The README, which PyPI renders and which cannot resolve relative
-  links, names the community files by path and states the vulnerability-report contents itself.
-- Community and policy files: `CONTRIBUTING.md` (interface first, the per-PR design checklist, the conformance
-  suites, the checks a contributor runs and the ones the maintainer runs, and Developer Certificate of Origin
-  sign-off), `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `docs/VERSIONING.md` (Semantic Versioning from 1.0.0,
-  the stable surface, which includes every abstract base class in `fairlib/core/interfaces/` whether or not
-  `fairlib.__all__` names it, concrete members with a refusing default as the only interface additions in a minor,
-  deprecations kept for at least two minor releases and six months, the supported CPython versions as exactly the
-  classifiers, a new one added in a minor release within three months of its final release and one dropped in a
-  minor release only after its end of life and an earlier announcement, and declared dependency floors as
-  compatibility floors with `uv.lock` the secure set), issue templates that route questions and
-  security reports out of the tracker, and a pull request template. `SECURITY.md` is the public disclosure policy:
-  supported versions, how to report privately, what to include, what happens next and the scope.
-  `tests/test_community_files.py` holds every link, host name and email address in the public files to an
-  allowlist.
-- A pushed tag `v*` runs the release build workflow (`.github/workflows/publish.yml`), which carries no publish job:
-  it refuses a lightweight tag, a commit not on `main`, a tag that is not `v` plus the PEP 440-normalized package
-  version, a commit without a successful push-to-`main` Tests run, and drift between `uv.lock` and its generated
-  files; then it builds the sdist and the wheel once with the build backend pinned by hash (`build-constraints.txt`,
-  generated from `uv.lock` by `make build-constraints`), smokes and `twine check --strict`s those same files, and
-  uploads them as one artifact. `make package-smoke` checks the files in `DIST=<dir>`, or builds them the same way
-  when `DIST` is empty, and installs the sdist as well as the wheel. `twine` replaces `build` in the `test` extra.
-- `MissingExtraError` is exported from `fairlib` and carries read-only `extra` (the fair-llm extra that installs the
-  missing package) and `package` (the missing distribution), so a caller routes on the
-  fields.
-- `fairlib.evaluation.load` (`run_load`, `LoadProfile`, `LoadReport` with `LoadReport.compare`, `to_dict` and
-  `from_dict`; the module's `__all__` names those three) and `python -m fairlib.evaluation load run | merge |
-  compare`:
-  - concurrent async and streaming load against any configured route or chat model;
-  - reports throughput, p50/p95/p99, time to first content (marked simulated for a model that does not stream),
-    outcomes by `DegradedResponse` kind, the route's declared concurrency floor, and the sustained concurrency and
-    what happens past it;
-  - exact budget and event invariants; a call the budget charged its reserve floor (a reply, or a failed stream,
-    whose usage holds no token count) is owed that floor;
-  - a run that is cancelled, or whose call raises a non-`Exception` error, starts no further call: the other
-    clients are cancelled;
-  - exit 1 for a timing outside the baseline margin, 3 for an invariant breach, 2 for refused input: an input
-    file that cannot be read or is not UTF-8 (naming it), a level not written in ASCII digits, a `--cell` with no
-    entry, and a comparison against a baseline when the run holds no cell of a gated level (naming it) included.
-- `make load-baseline` and `make load-test`: the live load test of `LoadBalancerAdapter` on this host
-  (`scripts/lb_load_rig.sh` with the reference load manager `scripts/lb_reference_manager.py`, outside `make qa`);
-  the baseline in `docs/evaluation/load/`. The rig keeps its PID files in a directory only its user can enter
-  (`$XDG_RUNTIME_DIR/fairlib-lb-rig`, or `~/.cache/fairlib-lb-rig`; a symlink or a directory another user owns is
-  refused, and with neither variable set the rig exits 4), records each PID with its start time and signals a PID
-  only while it still names that process; an invocation its checks refuse (a busy port, say) stops nothing, and an
-  interrupted `up` leaves no process of its own. It reads the models from `LB_RIG_MODELS` (default
-  `/usr/share/ollama/.ollama/models`) and the levels it gates against a baseline from
-  `fairlib.evaluation.load.GATED_LEVELS`.
-- `demos/multi_agent/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
-  `FAIR_LLM_LB_PORT` and `FAIR_LLM_LB_MODEL`.
-- `ConcurrencyGate` (in `fairlib.conformance` and at the top level).
-- `SimpleAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
-  not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
-  so does a session store of any backend.
-- `ModelInvocation` is an async context manager as well (`async with`).
-- `ainvoke` under a `CostBudget` on a `FileCostLedger` writes the file off the event-loop thread.
-- `write_text_atomic(..., sync_directory=False)` leaves the directory fsync to the caller (`fsync_directory`), for
-  a writer that renames under a shared lock and syncs the directory after releasing it.
-- `fairlib.core.persistence.is_storage_id`, `fsync_directory` and `shown_file_names`;
-  `fairlib.core.json_utils.nests_too_deep`; `fairlib.core.text_hygiene.LONE_SURROGATE`.
-- `AbstractTool.on_run_start(context)` and `ToolRunContext`. The tool
-  conformance suite checks `on_run_start` (an async method that returns None) and starts a run on the tool
-  before every behavioral call.
-- `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`).
-- `fairlib.conformance.vector_stores` (`VectorStoreCase`, run through `check_conformance`); Chroma, FAISS and
-  InMemory pass it.
-- `checked_read_members` on `AbstractCheckpoint` and `AbstractSessionRecord`.
-- `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `SimpleAgent.checkpoints`.
-- The `agent` settings section (`AgentSettings`, `LoopGuardSettings`): `max_parse_attempts`,
-  `loop_guard.repeated_call_threshold` and `loop_guard.stop_on_trip` (off: a trip signals and commits its note), and
-  `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
-- `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
-- `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
-  model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
-  options refuse it. Ollama carries it as `format`, OpenAI as strict `json_schema`, Anthropic as `output_config.format`,
-  Gemini as `response_json_schema`, the load balancer as strict `json_schema` when declared, HuggingFace through an
-  xgrammar logits processor under the optional extra `fair-llm[grammar]` (part of `all`; without it HuggingFaceAdapter
-  does not declare the option). `ChatModel.response_schema_refusal(schema)` returns why a route cannot express a
-  schema, or None; a model that declares `response_schema` names its schema dialect; such a call is refused with
-  `ConfigurationError` before transport, and constraints a provider cannot enforce but validation judges are left out
-  of what is sent. `ModelRequestEvent.response_schema_digest` states that a call carried a schema. The model
-  adapter suite checks `schema_carried` and `response_schema_verdict`. A strict-mode reply the model refused (its
-  `refusal` field) on OpenAI and the load balancer raises `DegradedResponse` (kind `MALFORMED_RESPONSE`) carrying the
-  refusal text, bounded, and the reply's usage, on every entry point; reply content that is not text reads as the empty text. When the null
-  removal removes a key, `AddedNullsRemovedEvent(provider, paths)` fires and the trace records it (a path is cut at
-  1,000 characters with the bounded marker). On HuggingFace the
-  grammar's vocabulary is the model's (its config's, its text config's or its output embedding's size; a model whose
-  size cannot be read is refused with `ConfigurationError`), and a grammar backend that cannot be loaded or built
-  over the tokenizer is a `ConfigurationError`. Every dialect's reading of a schema takes steps that grow with the
-  schema's size: each `$ref` is followed to its end once per reading (a chain of references that names no schema is
-  refused), the OpenAI strict dialect reads each schema node once, so unions that share their targets cost one reading
-  per node (every node of a reference cycle takes null when one of them does, whichever is read first), and a schema
-  whose reading takes more than 100,000 steps (a node, a reference followed, an item of a node's list) is refused, as
-  is a `properties` or `$defs` name that is not text. The null removal reads each reply value against each node once,
-  counts each union member a value is asked against as a step and each comparison with a `const` or `enum` by that
-  value's size, and returns a reply past the same cap as written.
-
-- `DegradedResponse.usage` (optional keyword of the constructor and `for_kind`): the usage of a reply the provider
-  billed and the adapter refused: an OpenAI or load-balancer strict-mode refusal; a reply with no choice, or one whose
-  first choice or its message is not an object (read by exact type; a missing or null message reads as the empty
-  reply); an Anthropic reply with no text block; a Gemini response with no candidate; an Ollama body or terminal
-  stream frame whose content is not text. `ModelInvocation` and the stream consumer charge such a failure to the
-  bound `CostBudget` as they charge a completed reply, once, before or after the stream's first chunk, and its FAILED
-  `ModelInvocationEvent` (or DEGRADED stream end event) records the usage; any other failure releases its reservation
-  uncharged.
-  `failure_usage(exc)` (fairlib.core.model_invocation) is the one reading. The model adapter suite's row
-  `billed_refusal_carries_usage` checks that an adapter attaches it: under the `ModelScenario.BILLED_REFUSAL` scenario,
-  whose transport answers with a billed reply the model refuses, the call raises a `DegradedResponse` carrying that usage
-  (not observed when `make` cannot wire the scenario). Every shipped adapter with such a
-  refusal wires the scenario in its conformance case. A malformed-response failure that keeps the reply as
-  `raw_output` (load balancer, Anthropic, Gemini) cuts it to 2,000 characters (`RAW_OUTPUT_CHARS`,
-  fairlib.modules.mal.schema_dialects).
-
-- `demos/planner/demo_constrained_tool_input.py`: one planner step on an Ollama and a HuggingFace route printing whether
-  the call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting
-  its input, then the same planner with `constrained_decoding=False` writing the key-value text shape.
-
-- `planner.constrained_decoding` (default true): a `ReActPlanner` whose model declares `response_schema` and can
-  express the action schema requests its action object under a schema generated from the tool catalog (single-value
-  `enum` tool tags; a batch planner's final answer alone in its batch); otherwise it uses the text path, and when the
-  route declines the schema `ConstrainedDecodingDeclinedEvent` fires (a warning log line when no bus is bound).
-  `ReActPlanner` takes a `constrained_decoding` keyword that beats the setting (None follows it); it is read on every call, while
-  `stream` is read when the planner is built. `tool_dispatch.max_tool_retries`.
-
-- `ModelStreamStartEvent.reply_format` (`ReplyFormat`: `KEY_VALUE`, `JSON_ACTION`), stated by the planner for each
-  stream it opens (the text path of a `reply_format=KEY_VALUE` planner: `KEY_VALUE`; the text path of a
-  `reply_format=JSON_ACTION` planner at any per-turn count and every constrained call: `JSON_ACTION`) through `consume_model_stream(..., reply_format=...)`; `final_answer_stream_filter(reply_format)`
-  (None for None) and `JsonFinalAnswerStreamFilter`, which streams a final answer from a reply that opens with `{` and
-  nothing otherwise; it does constant work per character, counts the text it holds against
-  `limits.planner.max_stream_hold_chars`, and streams nothing more from a reply nested deeper than `MAX_JSON_DEPTH`. `FinalAnswer.raw_text` and `ToolCallBatch.raw_text` (the reply text the step was parsed from; a
-  LENGTH refusal's `raw_output` is that text); `TruncatedFinalAnswerEvent`.
-
-- The tool conformance suite checks that an undeclared key is refused
-  (`undeclared_key_refused`); the generative closure harness
-  (tests/core/test_tool_input_closure.py) runs in CI: generated schemas,
-  where validation and the published JSON Schema agree on every injected
-  key, and generated values of many kinds through every dispatch path,
-  where no unvalidated instance reaches a tool and no value's own methods
-  run.
-
-- `SideEffect.parallel_safe`: true for `READ_ONLY` and `EXTERNAL_READ`; the one
-  predicate `ToolExecutor` schedules by and the catalog renders from.
-
-- `render_side_effect_hint` and `render_scheduling_rule` in
-  `fairlib.core.prompts`.
-
-- `AppSettings.prompts` (`PromptsSettings`: `temporal_context`,
-  `temporal_context_time`); `PromptContent.temporal_context`;
-  `PromptCapture.temporal_context` and `PromptCapture.temporal_context_time`
-  (Optional); `ResolvedSettings.prompts` (`PromptsRecord`).
-  `PromptContent.constrained_decoding` (the planner's keyword),
-  `PromptCapture.constrained_decoding` (the value the planner resolved), and
-  `ResolvedSettings.planner` (`PlannerRecord`).
-
-- The evaluation condition `C0P`: C0 with every prompt feature fairlib ships
-  turned on, the time pinned (`PROMPT_FEATURES` in
-  `fairlib.evaluation.conditions`, the overlay a condition spreads to turn
-  them on).
-
-- Evaluation conditions `C2` (the text path, constrained off) and `C3` (constrained on, reported "not declared" where a
-  route lacks `response_schema`), each with every prompt feature on; the report's
-  `placeholder_inputs`, `declined_calls` and `truncated_final_answers` columns, and a `constrained` column (the calls
-  that carried a schema, read from `ModelRequestEvent.response_schema_digest`, or "not declared"); evidence written
-  before the columns reports them as "-", and so does `placeholder_inputs` for a run whose tools' inputs cannot be
-  judged (no `ToolExecutor`, or a tool input schema with no JSON Schema). The `repaired` column reads
-  `repaired_inputs` from evidence that records it and is "-" otherwise; the runner does not record it. `placeholder_inputs` compares with
-  `example_placeholder(slot)` (fairlib.core.prompts.schema_render), the text a catalog entry's example input writes. Two
-  conditions with one name are refused with `ConfigurationError` at import. The trace records `TruncatedFinalAnswerEvent` and
-  `ConstrainedDecodingDeclinedEvent`.
-
-- `docs/evaluation/item9_2026-10-03.md`: per route and planner, lenient / strict text / constrained task success and
-  parse retries over 18 cells (six routes, three planners, 24 tasks each; the Ollama cells from the clean re-measure,
-  two resident repetitions per cell, the worse one read): lenient 365 of 432 tasks with 67 parse retries, strict text
-  317 with 165, constrained 390 with 1. Constrained decoding holds against strict text on every route; strict text loses
-  to lenient on gemini-flash, hf-gemma3-12b, hf-qwen25-7b, ollama-llama31-8b and ollama-qwen25-14b (recorded residue).
-  Against the same-day control under C0P the constrained head keeps 16 of 18 cells within the regression rule;
-  hf-qwen25-7b multi_action 21 -> 18 and ollama-llama31-8b react 19 -> 17 regress with no parse failure and no code
-  cause (recorded residue).
-
-- `docs/evaluation/P5_merge_C0_DIFF.md`, `P5_merge_C2_DIFF.md`: the strict-default head against a same-day control at
-  7f4756d9 under C0 (the shipped settings) and C2 (the strict text path): 18 of 18 cells within the regression rule on
-  each, none incomplete, and no constrained call declined under C0; the Ollama cells from two clean resident
-  repetitions per cell.
-
-- `docs/evaluation/`: the tool-input grid at 15176177 against same-day controls at 91257e83. Under C0 (the settings at
-  15176177: constrained decoding on every route that declares `response_schema`, tool input read leniently) all 18 cells
-  are within the regression rule, every call is constrained and none is declined. Under C1 (the text path 15176177 reads
-  leniently, every prompt feature on) against the control under C0P, 12 of 18 cells are within the rule; six regressed, accepted as
-  residue: gemini-flash on the nested JSON object a text-path action closes (multi_action 24 -> 19), ollama-llama31-8b
-  react 19 -> 14 (three tasks on the same unclosed action object, three that run out of steps), and hf-gemma3-12b react,
-  hf-qwen25-7b simple_react, ollama-llama31-8b multi_action and ollama-qwen25-14b simple_react within two tasks. The HF
-  and Gemini figures are the committed tables' rows; the Ollama figures come from the clean Ollama cells
-  (item9/ollama_clean/, two resident repetitions per cell, the worse one read; `docs/evaluation/item9_2026-10-03.md`,
-  "Ollama placement"), and the Ollama rows of the committed tables are not evidence.
-
-- `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
-  and at the portable message shape (67bfa904), and their diff under the
-  regression rule (12 HF and Gemini cells, none regressed). Their Ollama rows
-  come from runs whose Ollama residency was not logged and are not
-  placement-verified; the clean Ollama pair at both shas is in
-  `docs/evaluation/item9_2026-10-03.md`, "Ollama placement": 6 of 6 Ollama
-  cells within the rule, none regressed.
-
-- `docs/evaluation/`: the grid at the prompt-language head (5b59d5f6) against
-  a same-day control at 9dc94c80: 11 of 12 HF and Gemini cells within the
-  regression rule, one batch-planner cell regressed (hf-gemma3-12b 21 -> 19).
-  The four HF and Gemini batch-planner cells re-measured at 048eb50d, where
-  the batch planner states that an input uses only results already seen in an
-  Observation, against the same control: none regressed
-  (hf-gemma3-12b 21 -> 21). The Ollama rows of these runs are not
-  placement-verified (`docs/evaluation/item9_2026-10-03.md`, "Ollama
-  placement").
-
-- `demos/models/demo_request_shape_across_routes.py`: one agent on a HuggingFace, an
-  Ollama and a Gemini model, printing each request's role sequence from
-  `ModelRequestEvent` and the prompt text the local models read.
-
-- `ChatTemplateFallbackEvent` and `ChatTemplateFallbackReason`,
-  `coalesce_user_turns` and `tool_turn_violation`, exported from `fairlib`; the run trace records
-  `ChatTemplateFallbackEvent`.
-
-- `fairlib.core.config.settings_overlay(overlay)`: a context manager that
-  sets dotted settings paths on the settings singleton for the duration of a
-  block; every value is validated through its section's schema before
-  anything changes (a refused overlay is a `ConfigurationError` and changes
-  nothing), and every field is restored on exit, normal or raised. The
-  overlay is process-global, so one is active at a time: entering a second
-  one (nested, in another coroutine or in another thread) is a
-  `ConfigurationError`. `fairlib.evaluation.conditions.applied` runs a
-  condition's overlay through it.
-
-- `CapabilityBag.for_tools(tools, *, path_prefixes=, hosts=, models=)`: a bag
-  granting exactly the given tools, each by its name and, when it declares
-  one, by its `required_capability` tag, each read as its plain string (a
-  `StrEnum` name grants its value). `WorkerAgentTool`'s default child
-  bag (intersected with the parent bag) and the evaluation grid's per-task
-  bag are both built with it.
-
-- `fairlib.evaluation`, a shipped proving instrument beside
-  `fairlib.conformance`: a typed set of 24 multi-step tasks with
-  deterministic checkers over packaged fixtures (dependent chains,
-  independent calls, lookup then compute, write then read, erroring tools,
-  enumerating tools; file, shell, calculator and calculus tools; T06, the
-  independent calls of one tool in a single turn, asks for the derivatives
-  of x**2, sin(x) and exp(x), and its checker requires 2*x, cos(x) and
-  exp(x) in the answer); named
-  settings conditions applied and restored around a run (`C0`, the baseline); a runner typed against
-  fairlib's contracts that records every model call's request (the
-  `ModelRequestEvent` roles and, when captured, the rendered prompt), its
-  accounting and the events that followed it as JSONL per (route, planner,
-  condition), every count read from a typed event and every verdict from
-  the task's deterministic checker, an operational provider failure (rate
-  limit, timeout, connection, server error, quota, auth, open circuit)
-  recorded as a gap and re-run once with both attempts kept, while a request
-  the provider refused, a context overflow or an unusable reply is a miss; a report that refuses malformed
-  evidence and renders the per-cell SUMMARY table and a DIFF between two
-  runs with the regression rule; routes as model aliases in a settings document
-  (`fairlib/evaluation/routes.yml`) built by `ModelManager`; and
-  `python -m fairlib.evaluation run|report`. `make package-smoke` checks the
-  fixtures and routes ship in the wheel. The runner runs each task through
-  a `TraceRecorder`, and `calls.jsonl` groups the run trace's event
-  records by model call: `call_index`, `request_digest`, `request` (the
-  `ModelRequestEvent` record, whose payload carries `roles` and `rendered`,
-  or null), `invocation` (the `ModelInvocationEvent` record) and `events`
-  (the records that followed the call), each in the trace's `sequence` /
-  `event_type` / `timestamp` / `payload` form; a task past its deadline keeps
-  the calls recorded before it, and a failed run's exception is classified
-  with `exact_isinstance`. A cell's earlier `cell.json` is removed when the
-  cell starts, so a re-run cut short reads as incomplete. A checker opens a
-  fixture file by walking its relative path from a descriptor on the task
-  root one component at a time without following any link (an absolute path
-  or a "." or ".." part is refused; a platform that cannot open relative to
-  a directory descriptor falls back to a strict resolve under the root), and
-  the opened descriptor must be a regular file. The report
-  refuses evidence that is not UTF-8 with a `ConfigurationError`. A
-  routes document may set only `api_keys`, `models`, `default_model` and
-  `llm` (`composition.ROUTE_SECTIONS`); any other section is a
-  `ConfigurationError`, since every other setting comes from the live
-  settings singleton. The package advertises `run_cell`, `CellResult`,
-  `TaskResult`, `TASKS`, `select_tasks`, `task_by_id`, `CONDITIONS`,
-  `Condition`, `condition_by_name` and `write_report`; every other name is
-  imported from its module.
-
-- `ModelRequestEvent` on the event bus: `ChatModel` publishes the role
-  sequence of each request as it reaches the provider, in
-  fairlib's Role vocabulary (a provider's own role name mapped back, a
-  system instruction sent outside the message list counted as one leading
-  system turn), through its bound bus, joined to `ModelInvocationEvent` by
-  `request_digest`, and the structured trace records it. Under
-  `ChatModel(adapter, capture_rendered_prompt=True)` (settings
-  `models.<alias>.kwargs.capture_rendered_prompt`, default `False`, reported
-  by `describe_config`) it also publishes the text the adapter renders, or
-  else its prepared payload as JSON text: `HuggingFaceAdapter` and
-  `OllamaAdapter` give the exact text the model reads (Ollama asks the server
-  for its template render with a render-only request). It is bounded by
-  `limits.mal.max_rendered_prompt_chars` (0 = unlimited).
-  `ModelRequestEvent.roles` is `tuple[Role, ...]`, and
-  `fairlib.core.message.ROLE_VOCABULARY` is the one run-time set of Role
-  names. OllamaAdapter's render request runs under the call's
-  deadline, asks for at most one token (a server that ignores the render-only
-  flag cannot run a second full generation), is skipped while the provider's
-  circuit breaker refuses calls, and a server that answers without the
-  rendered text is logged once and not asked again; HuggingFaceAdapter
-  prepares nothing for the event when no bus is bound; GeminiAdapter reports
-  the leading system role whenever it sends a system instruction, an empty
-  one included.
-
-- `AbstractTool.executables` (issue 48): a read+execute grant of named host
-  programs for the tool's isolated child, not a bound on what it executes; the
-  confinement is the boundary, and a program the child runs, or writes and
-  runs, is confined like the child. The declaration is a tuple of bare program
-  names, never paths; any other shape is a `ConfigurationError` when the
-  dispatch request is built. Honored and resolved at
-  `IsolationLevel.ISOLATED` only: each name is looked up on a fixed search path
-  (the interpreter's directory, `/usr/local/bin`, `/usr/bin`, `/bin`), never the
-  agent's `PATH`, `python3` and `python` name the running interpreter, and a
-  name that does not resolve to a regular executable file the child may be
-  granted refuses the run before it starts, naming it (a script's first
-  interpreter must be declared too). An isolated dispatch whose write grants
-  (the bag's paths of a mutating tool) hold, or lie inside, anything the next
-  child's start or a declared program's resolution reads (the interpreter and
-  every link and directory on its path, its `pyvenv.cfg` and the `home` that
-  file names, its library directories as the interpreter reports them and at
-  their real paths, each link at the top of a library directory (a linked
-  `.pth` file, `sitecustomize` or package) and what it reaches, fairlib's
-  package and the worker, the task scope launcher,
-  each declared program and every link and directory on its way) is refused before the child starts,
-  naming it and the grant, so one call of that dispatch cannot plant or
-  replace what its next call starts or is granted; the refusal says to grant
-  a scratch copy. The refusal sees only the write grants of the dispatch
-  being resolved: a path another manager's bag grants is outside it.
-  A grant binds to the object at its real path when the child starts: the
-  parent walks each granted path, the bag's and the origin rules' alike,
-  once and sends the path that one checked walk reached, never a second
-  lookup of it, and its startup, link and temp-directory checks read those
-  same paths; a link on a granted path's way that one of
-  the bag's paths or a write grant of the dispatch holds, for a reading
-  dispatch too (a bag holding `/w` and `/w/out` where
-  `/w/out` is, or has become, a link) is a `ConfigurationError` before the
-  child starts, naming the link and the grant (a tool module imported through
-  such a link is named as the tool's module path, and the refusal says to
-  import it from its real path), while a host link no path of the bag holds
-  is followed there. The child adds each Landlock rule from a
-  descriptor it opens without following a link at any component (`openat2`
-  with `RESOLVE_NO_SYMLINKS`, or a component-by-component `O_NOFOLLOW` walk
-  on a kernel without it), so a link put on a granted path after the
-  parent's checks refuses the child with `SandboxUnavailableError`, naming
-  the path and the link, instead of moving the grant. The child resolves
-  each path it derives itself with one walk that checks every link it
-  follows, and adds that path's rule on the path the same walk reached,
-  never on a second lookup of it. Its interpreter, its `pyvenv.cfg`, its
-  library directories and fairlib's package refuse the child when a link on
-  their way lies under one of its write grants or its work directory, or
-  when the walk cannot finish (more than 40 links, a link that cannot be
-  read). An entry beside fairlib's package or a `sys.path` directory reached
-  through a link beneath any path the bag grants the child, or its work
-  directory, gets no rule, and neither does one whose walk cannot finish;
-  the rules for the child's own code (the tool module's origin rules) do
-  not count there, so a package linked into site-packages keeps its rule.
-  The parent's check of the links on a granted path's
-  way is the same test. The work directory is made in the
-  temp directory and named in the request by its real path; a write grant
-  that is, or holds, that temp directory is a `ConfigurationError` before
-  the child starts, saying to grant a directory inside it, and the child
-  confines itself only when it runs in the object at the work directory's
-  path. The bounded protocol is version 9: a request carries `work_dir`.
-  An ELF program's loader lies under the interpreter's own library
-  directories, or in a system library directory (`/lib*`, `/usr/lib*`), whose
-  directory and its `/usr` twin are then granted read and execute, so an
-  interpreter built apart from the system's (uv, pyenv, conda, setup-python)
-  runs its declared programs; otherwise the refusal names the cause. A
-  malformed ELF header (unknown class or byte order, an extended header count,
-  a table or loader name beyond the file) is a `ConfigurationError` naming the
-  program. `python3` and `python` run from the interpreter's directory when
-  its entry of the name resolves to the running interpreter (a virtual
-  environment's `bin`), and that entry's chain is a dependency like a
-  declared program's; any other interpreter name starts the interpreter
-  through a script the parent writes into a directory of the run's own, run
-  by `sh`, which such a name also grants, and a work directory on a `noexec`
-  mount refuses the dispatch with `ConfigurationError` before the child
-  starts, saying to point `TMPDIR` at a mount that allows execution. The
-  child's `PATH` holds that script directory first, when there is one, then
-  each directory a declared name was found in, the interpreter's for a name
-  run from there, in the order of the search, so the child finds the granted
-  file first. A declared program's time bound is the dispatch wall. The tool conformance suite gains
-  an `executables` check.
-
-- `current_isolation()` in `fairlib.core.security_context` (issue 48): the
-  `IsolationLevel` the running code is confined under. Inside a bounded child
-  it is the level the child achieved, bound by the child's worker after the
-  confinement took and before the entry point runs, for tool and code runs
-  alike; it is `None` in-process and in the parent, during a dispatch and
-  after it. It is read-only, so a tool that must never run unconfined refuses
-  unless it reads the level it needs. Only fairlib's bounded worker binds it:
-  under a manager whose `arun_bounded` runs its own child without that worker
-  it stays `None`, and such a manager resolves and grants an isolated
-  request's `executables` itself or refuses the run with `ConfigurationError`
-  before the child starts.
-
-- `ToolConformanceCase` takes a keyword-only `security_manager` (issue 48).
-  A tool that runs in a child (it declares an isolation level on itself or
-  its class, or the manager's `compute_bounds_for` sends it to one) is
-  checked through a `ToolExecutor` built with that manager, the way an agent
-  dispatches it, never by an in-process `acall`; a failure raised in the child
-  passes the typed-failure check when its type is `ToolInvocationError` or a
-  subclass. Where the manager's `available_levels()` lacks the level the
-  dispatch requires, or the case has no manager, the behavioral checks are
-  skipped with the reason. An in-process tool's `acall` runs with the case's
-  manager bound, and the backstop check's executors carry it; with no manager
-  an in-process tool is checked as it is. The suite applies the executor's
-  class rule first: an instance whose isolation does not satisfy the level its
-  class declares fails `isolation_declaration` with the executor's reason, and
-  its behavioral checks meet the executor's refusal, never an in-process
-  `acall`; a dispatch policy that raises is likewise reported through the
-  executor. The suite routes the behavioral checks by asking the
-  `ToolExecutor` it dispatches through, under the name the tool is
-  registered by (a case's `label` only names its report), so the route is
-  the executor's own.
-  A new `child_construction` check runs the dispatch's own
-  pre-spawn refusal (`bounded_tool_request`) on a tool that declares an
-  isolation level or that the dispatch policy sends to a child, so a
-  constructor parameter without a default that `bounded_construction()` does
-  not supply fails the report naming the parameter; it passes a tool as
-  in-process only when the dispatch policy answered an in-process run; a
-  policy that raises or refuses, and an executor that cannot be built for the
-  tool, fail it with the reason, since whether that tool runs in a child is
-  unknown.
-  The `executables` check fails a declaration that is not a tuple of bare
-  program names and a tool that declares programs without isolation
-  `ISOLATED`, skips a program not installed on this host (and every program
-  off Linux), and fails one that is found but refused.
-  The `undeclared_key_refused` check validates the tool's input with one
-  key the schema does not declare and fails unless it is refused, naming
-  the key, before the tool runs; a schema that declares `extra="allow"` is
-  skipped. The `input_schema` check reads pydantic's required set by the
-  key validation reads each field under, so an aliased required field is
-  observed. `TOOL_CHECKS` lists 17 checks.
-
-- Capability-enforcement design record for 1.0 (issue 224): enforcement is
-  opt-in by design, and changing the default requires a major version.
-  Security and threat-model guides share a copyable default-deny agent
-  configuration, a real-local-model demo, and integration tests for tool, path,
-  host, and model refusals. Runtime defaults are unchanged.
-
-- The public types of the bounded subprocess seam (issue 48), in
-  `fairlib.core.sandbox` and exported from `fairlib`. `ComputeBounds` is a
-  frozen value (cpu seconds, address-space bytes, wall-clock seconds, output
-  bytes, file bytes, tasks; 0 = unlimited on each) that refuses a negative,
-  NaN, infinite, bool or non-numeric field with `ConfigurationError`.
-  `ComputeBounds.effective` clamps a per-call value to the `limits.compute`
-  ceiling field by field, so a per-call value tightens and never widens, the
-  all-zero value included, and a memory bound with no wall clock is refused.
-  `BoundedResult` carries a JSON `value` or a `RaisedInChild`, never both,
-  with the bounded output streams, the `IsolationLevel` the child ran under,
-  its exit status and its duration. `IsolationLevel` (`BOUNDED`, `ISOLATED`)
-  is unordered and compared through `isolation_satisfies`; `Bound` names the
-  cpu, memory, wall, output and file size bounds; `JsonValue` is the recursive
-  JSON alias; `@bounded_entry_point` registers a plain function by identity
-  and returns it unchanged. The `limits.compute` settings group
-  (`cpu_seconds`, `memory_bytes`, `wall_seconds`, `output_bytes`,
-  `file_bytes`, `max_tasks`, `reply_bytes`, `request_bytes`,
-  `kill_grace_seconds`) ships with every value 0 = unlimited;
-  `kill_grace_seconds` is the one inverted field, where 0 means SIGKILL at
-  once, the strictest value. Errors: the manager-side
-  `ResourceBoundExceededError` (carrying `bound` and `limit`) is reported at a
-  tool boundary by `ToolInvocationError.classify` as the tool-side
-  `ResourceExhaustedError` (the same `bound` and `limit`) with the kind
-  `RESOURCE_EXHAUSTED`, which is not retryable and whose observation names the
-  bound; `SandboxWorkerError` covers every other failure of a bounded child,
-  and `SandboxUnavailableError` (a `ConfigurationError`) carries the
-  `required` level and the `available` set. `BoundedRunEvent` (entry point,
-  the required and the achieved isolation level, effective bounds, outcome
-  `COMPLETED` / `RAISED` / `BOUND_TRIPPED` / `REFUSED` / `FAILED`, the tripped
-  bound, duration) is a bus event the trace recorder records.
-  `AbstractSecurityManager.run_bounded` / `arun_bounded` run a registered
-  entry point (`@bounded_entry_point`, named `package.module:function`, in an
-  installed package) with JSON arguments in a child process under
-  `ComputeBounds` and return a `BoundedResult`; `BasicSecurityManager`
-  implements both and computes the effective bounds from `limits.compute` at
-  call time. The child starts in its own session with a scratch environment
-  and no inherited descriptors, and ends itself when its parent goes away
-  (through a watchdog thread, so an entry point inside one long C call delays
-  that until the call returns; a wall clock is the backstop). A tripped bound
-  kills the whole process group (SIGTERM, the configured grace, then SIGKILL)
-  and raises `ResourceBoundExceededError`. Each run emits one
-  `BoundedRunEvent` on the caller's side, on the bus the manager holds
-  (outcome `COMPLETED`, `RAISED`, `BOUND_TRIPPED`, `REFUSED` or `FAILED`). The
-  guarantee is a resource bound, not isolation: a bounded child runs as the
-  same user and can read that user's files, open sockets, signal other
-  processes and, without `limits.compute.max_tasks`, create processes without
-  a count bound, so it is for fairlib's own compute, not model-written code;
-  `required=IsolationLevel.ISOLATED` raises `SandboxUnavailableError` where
-  the manager does not reach that level, as does a manager that does not
-  implement the method and a platform with no `resource` module.
-  `arun_bounded` runs the child on one process-wide thread pool of its own, so
-  bounded calls never starve `asyncio.to_thread` users. `AdvancedCalculusTool`
-  evaluates off the event loop and declares `IsolationLevel.BOUNDED`, so with
-  compute bounds configured the executor runs it in the bounded child; it
-  takes no sandbox arguments and holds no sandbox code, and a `MemoryError` is
-  never rendered as error text (the child reports its memory bound; in-process
-  it is a typed tool failure). Demo: `demos/security/demo_bounded_tool_evaluation.py`
-  (`FAIR_LLM_DEMO_MODEL`).
-
-- A tool runs in the bounded child by declaration. `AbstractTool.isolation =
-  IsolationLevel.BOUNDED` (one class attribute, beside `side_effect`) or the
-  tool's name under `limits.compute.tools` makes every dispatch of it through
-  a `ToolExecutor` that holds a security manager run under the effective
-  compute bounds; a tool that declares nothing and is not named runs
-  in-process, and so does a tool declared `BOUNDED` or named while nothing is
-  configured. The policy is one function, `ComputeBounds.for_tool`, applied
-  through `dispatch_bounds` by `AbstractSecurityManager.compute_bounds_for`
-  (concrete on the ABC, so every manager answers alike): the tool's own entry
-  clamped to the ceiling, where a per-tool value tightens and never widens,
-  and an all-zero result means in-process for a tool that does not declare
-  `IsolationLevel.ISOLATED`. `limits.compute.tools` maps a tool name to its
-  own `cpu_seconds`, `memory_bytes`, `wall_seconds`, `output_bytes`,
-  `file_bytes` and `max_tasks` (0 inherits the ceiling) and ships empty;
-  `BasicSecurityManager(compute_bounds=, bounded_tools=)` is the programmatic
-  form of `limits.compute` and that map. `AbstractTool.bounded_construction()`
-  returns the keyword arguments that rebuild the tool inside the child, `{}`
-  by default, so a tool with constructor parameters overrides one method and
-  every other tool writes nothing. `IsolationLevel.ISOLATED` as a declaration
-  is refused with `SandboxUnavailableError` where the manager does not reach
-  that level. The bounded child holds no egress allowlist, so egress
-  enforcement a tool does inside `acall` cannot travel there and is never
-  silently dropped: a tool that reaches the network (`reaches_network`,
-  declared `network_egress` targets, or an EXTERNAL side effect; the
-  verified-no-egress sentinel is not reach, and `declares_network_reach` on
-  the tool contract is the one predicate the policy and the conformance suite
-  ask) cannot run bounded, refused with `ConfigurationError` naming the fix; a
-  tool the policy leaves in-process is never refused. The tool conformance
-  suite checks the declaration (`isolation_declaration`, including that
-  contradiction), and `fairlib.core.limits.named_limits` reads a settings
-  group of named entries. The mechanism is
-  `AbstractSecurityManager.arun_tool_bounded` (concrete on the ABC, built on
-  `arun_bounded`): the tool's class path, its construction arguments and the
-  validated input cross to the child as JSON, the fairlib-shipped entry point
-  `fairlib.modules.security.bounded_tool:run_tool` rebuilds the tool there,
-  validates the input through its `input_schema`, runs `acall` on a private
-  loop and returns the `output_schema` value, which the parent validates
-  through the same schema. A tool whose class is defined in `__main__`,
-  nested, in a module a clean interpreter cannot import, or whose class path
-  does not resolve back to its own class, a constructor parameter
-  `bounded_construction()` does not supply or a key the constructor does not
-  take, or a construction value that is not JSON
-  (`fairlib.core.sandbox.is_json_value`, the one runtime statement of
-  `JsonValue`, shared by the wire reader, the request and the conformance
-  suite: finite numbers, str keys, and no container that contains itself), is
-  refused with `ConfigurationError` before any child starts, surfaced at the
-  dispatch boundary as a `ToolInvocationError`. A `ToolInvocationError` raised
-  inside the child keeps its kind: the reply's `raised` mapping carries an
-  optional `kind`, `RaisedInChild.kind` holds it, and the parent raises a
-  `ToolInvocationError` of that kind (an input-validation failure stays one).
-  Every bounded tool dispatch runs the same shipped entry point, so
-  `run_bounded` / `arun_bounded` take `tool_name`, `BoundedRunEvent.tool_name`
-  names the dispatching tool, and the run's texts name the tool in place of
-  the entry point; the executor passes the name it dispatches under, so the
-  policy's `limits.compute.tools` lookup and the run's name are the registered
-  name, whatever the tool object says at dispatch time. Under a memory bound
-  the worker reports a thread that could not start (the interpreter's
-  RuntimeError for a stack it could not map) as the memory bound. The shipped
-  `SelftestTool` (`fairlib.modules.security.sandbox_selftest`) is the bounded
-  tool the proving suite runs through the real child. The `ToolExecutor` asks
-  the manager's policy before every dispatch and routes a bounded one through
-  `arun_tool_bounded`; with no manager bound and bounds configured (in
-  settings, for a declared or named tool) it refuses with
-  `SandboxUnavailableError` naming the fix, surfaced at the dispatch boundary
-  as a `ToolInvocationError`, and never runs the tool in-process under
-  configured bounds. The batch path takes the same branch.
-
-- `ComputeBounds.for_tool`, `dispatch_bounds` and
-  `AbstractSecurityManager.compute_bounds_for` answer a `BoundedDispatch`
-  (`bounds`, `required`), a frozen keyword-only value exported from
-  `fairlib`, or None for in-process: the effective bounds and the isolation
-  level the run requires are one decision. A tool that declares
-  `IsolationLevel.ISOLATED` is answered with a dispatch even when every bound
-  is 0, so its isolation never depends on a configured cap; the manager
-  refuses that run with `SandboxUnavailableError` before any child starts
-  where it does not reach `ISOLATED`. `arun_tool_bounded(tool, tool_input,
-  dispatch)` takes the dispatch and runs at its required level, and refuses
-  anything else with `ConfigurationError`; the `ToolExecutor` passes the
-  manager's answer through and refuses an answer that is not a
-  `BoundedDispatch` or None. `BoundedRunEvent` carries `required` (the level
-  the caller required) and `achieved` (the level the child attested in its
-  handshake, None for a run that produced no result); an `achieved` level
-  that does not satisfy `required`, or a `COMPLETED` or `RAISED` event
-  without one, is refused with `ConfigurationError`. The request to the
-  bounded child names the level the run requires. A reply is held to a fixed
-  protocol ceiling of 64 MiB whatever `limits.compute.reply_bytes` says (0
-  means up to that ceiling): a reply over it is a `SandboxWorkerError` and a
-  `FAILED` run, never a tripped bound. Every `ComputeBounds` helper walks the
-  dataclass fields, so each field is checked, clamped and read from the
-  settings alike.
-
-- `IsolationLevel.ISOLATED` runs on Linux x86_64 with Landlock ABI 4 or later
-  and the seccomp filter mode; every other platform, architecture (aarch64
-  included) and kernel refuses it with `SandboxUnavailableError` before any
-  child starts, never in-process. The isolated child confines itself before
-  its entry point is imported: it reads only the interpreter, its standard
-  library and library directories, the virtual environment's packages, the
-  fairlib code packages (never `fairlib/config/`) and the code of the module
-  it runs, and it writes only its working directory and the null device. It
-  cannot create a network or listening socket (only a connected Unix stream
-  pair), start io_uring, leave its process group, trace a process, signal a
-  process outside its own group, mount anything, make a namespace, read
-  `/proc`, use System V IPC or POSIX message queues, start a process under the
-  agent, point a file's signals at a process, change the resource limits,
-  priority, scheduling or memory placement of any process but itself, change
-  any file's mode, owner, times or extended attributes (by path or by
-  descriptor), watch a path with inotify, list the host's mounts, bind or
-  connect its Unix stream pair to a name, or change the host itself (reboot,
-  modules, swap, clocks, host names, accounting), and every process it starts
-  inherits all of that. Its ioctl calls are limited to a few descriptor
-  queries and close-on-exec (every other command is answered with `ENOTTY`),
-  and it cannot set its dumpable flag; it and every program it executes hold a
-  core size limit of 1, which none of them may change, at which the kernel
-  writes no core file and hands no dump to a crash-handler pipe (a host whose
-  hard core limit is 0 keeps 0, and its own core policy governs). The seccomp
-  filter classifies every call number through the last one Linux 6.8 defines
-  and answers with `ENOSYS` any higher number and any lower number 6.8 leaves
-  unassigned, so a call a later kernel adds stays closed until it is reviewed.
-  The child may still read file metadata (stat, access, readlink, extended
-  attribute reads), which Landlock does not govern. A plain top-level module
-  is granted its own file, so a `.env` beside it stays unreadable; a module
-  inside a package is granted that package's whole directory, so keep secrets
-  out of that package. Its settings come from a file the parent writes into
-  the working directory with the `limits` section and empty `api_keys` and
-  `models`, so no key reaches it. For a tool dispatch the tool's class module
-  is granted beside the entry point's. A child that cannot confine itself
-  refuses the run with `SandboxUnavailableError` carrying its reason, a
-  `REFUSED` run; only a step of the confinement says so. A bound the child
-  cannot apply, its watchdog thread included, is a `SandboxWorkerError`, and a
-  `MemoryError` under a memory bound before the entry point is imported is the
-  memory bound (`ResourceBoundExceededError`), never a host that cannot
-  isolate. Known limits: below Landlock ABI 6 the child may signal only its
-  own process group, so `Popen.kill()` and `subprocess.run(timeout=)` inside
-  it fail with EPERM; `multiprocessing` fails (no `/dev/shm`). If the agent
-  process dies, isolated code that disables its own watchdog thread and
-  interval timer runs on until something outside ends it; only
-  `limits.compute.max_tasks` (the systemd scope, whose runtime limit is the
-  wall clock) ends it without the agent.
-
-- `AbstractSecurityManager.available_levels()` returns the frozenset of
-  `IsolationLevel` members a run of the manager reaches on this host; the
-  `available` set of one `SandboxUnavailableError` is what that refusal found
-  and can be narrower (an isolated child that could not confine itself leaves
-  out `ISOLATED`, a task bound with no user systemd session reaches no level);
-  the default on the interface is the empty set, so a manager that runs
-  nothing bounded claims nothing, and `BasicSecurityManager` answers from its
-  runner (`BOUNDED` on Linux, `ISOLATED` beside it where the kernel probe
-  finds the confinement). The `ToolExecutor` holds a tool's isolation
-  declaration against the manager's `compute_bounds_for` answer, so an
-  override cannot answer it away: a tool that declares
-  `IsolationLevel.ISOLATED` answered None, or a declared tool answered a
-  `required` level that does not satisfy its declaration, raises
-  `SandboxUnavailableError` carrying the manager's `available_levels()`,
-  surfaced at the dispatch boundary as a `ToolInvocationError`, never an
-  in-process or weaker run. A tool that declares `ISOLATED` runs in an
-  isolated child with no compute bounds configured. `arun_tool_bounded`,
-  `sandbox_code_execution` and `asandbox_code_execution` hold the result of
-  every run to the level it required: a result that reports a weaker level,
-  whatever manager's `run_bounded` or `arun_bounded` produced it, raises
-  `SandboxUnavailableError` carrying the manager's `available_levels()`.
-
-- A manager that holds a capability bag runs bounded and isolated tools: the
-  bag crosses to the child as its four sorted lists of grants, already
-  normalized in the parent, and the child binds a `BasicSecurityManager` built
-  from that bag alone (no settings read, no key, bounds, allowlist or bus)
-  around `acall`, so the grants a tool checks there are the same bag. At
-  `IsolationLevel.ISOLATED` each granted path prefix is also a kernel rule:
-  read-only for a tool that does not declare `SideEffect.MUTATING`, read-write
-  for one that does; a granted path must exist, and a missing one is refused
-  with `ConfigurationError` before any child starts and is never created,
-  reported as a `REFUSED` `BoundedRunEvent`. A
-  denial in the child crosses back as `RaisedInChild.denied`, a `DeniedGrant`
-  (`grant_kind`, `resource`, exported from `fairlib`) valid only with the
-  capability-denied kind, and the dispatch raises `CapabilityDeniedError` and
-  emits `CapabilityDeniedEvent` only when the parent's own bag denies that
-  resource; any other report is a tool failure of the unknown kind, so a
-  child cannot forge an audited denial. The shipped rooted file tools
-  (`ReadFileTool`, `GlobTool`, `GrepTool`, `ListDirTool`, `WriteFileTool`,
-  `EditFileTool`) rebuild in the child through `bounded_construction`, which
-  returns their root and the byte cap they resolved at construction, so the
-  child never reads it again from its own settings. Tool grants, the budget,
-  the input scan and egress stay in the parent. The whole package directory
-  of an isolated tool's module is readable by the child; keep secrets out of
-  that package. Beyond its code and working directory an isolated tool
-  reaches its declared `path_grants`, under a bag only their intersection
-  with the bag's path prefixes: a rooted file tool declares its root, so with
-  no bag it reads its root (a rooted write tool also writes it) and nothing
-  else.
-
-- `ComputeBounds.file_bytes` and `limits.compute.file_bytes` (also a field of
-  a `limits.compute.tools` entry) bound the size each file a bounded or
-  isolated child writes may reach; 0 = unlimited, the shipped value. The
-  kernel holds each file to it (`RLIMIT_FSIZE`), not the total the child
-  writes, so a child that writes many files uses the cap once per file until
-  another bound ends it. A write past it ends the child's leader with
-  SIGXFSZ, and the run raises `ResourceBoundExceededError` with
-  `bound=Bound.FILE_SIZE` (a `BOUND_TRIPPED` `BoundedRunEvent`), reported at a
-  tool boundary as `ResourceExhaustedError`; an entry point that ignores
-  SIGXFSZ sees the write fail with EFBIG, and that failure is its own raise.
-  The child states the limit it applied in its handshake, and a handshake that
-  states none within the bound is refused as a `SandboxWorkerError`.
-
-- `ComputeBounds.max_tasks` and `limits.compute.max_tasks` (also a field of a
-  `limits.compute.tools` entry) bound the processes AND threads a bounded or
-  isolated child's whole tree holds at once, the child's watchdog thread and
-  any thread a library starts included; 0 = unlimited, the shipped value. A
-  run with it set starts its child through `systemd-run --user --scope`
-  (looked up in `/usr/bin` and `/bin` only, never the agent's `PATH`, and
-  started by its resolved path; an isolated dispatch whose write grants hold
-  it or a link on its way is refused before the child starts) with
-  `TasksMax` at the bound, so the tree stays held whatever session or process
-  group it moves to; a fork or a thread past it fails inside the child, which
-  is the entry point's own raise, and no bound trips. With a wall clock set,
-  the scope also stops the tree at the wall clock plus the kill grace
-  (`RuntimeMaxSec`, then SIGKILL after the grace), a backstop behind the
-  parent's own deadline that also ends a tree whose watchdog was disabled;
-  that stop is the wall bound. The scope needs a user systemd session with the
-  pids controller delegated to it; without one, a run with a task bound raises
-  `SandboxUnavailableError` before any process starts, and never runs without
-  the bound; a session that goes away after that check, so that `systemd-run`
-  itself fails to start the scope, is the same refusal. The child states its
-  cgroup's task limit in its handshake, and a handshake that states none
-  within the bound is refused as a `SandboxWorkerError`.
-
-- `BoundedResult.artifacts` maps the name of each regular file an entry point
-  left at the top level of its child's working directory to its bytes: a
-  read-only mapping, empty by default, whose names are plain file names (never
-  a path). The child reads the files after the entry point returned or raised,
-  never through a symbolic link, and a run that leaves more than 32 MiB of
-  files and returned is a `SandboxWorkerError` rather than a cut result, while
-  one that raised keeps its raise (type, text, kind and denial) with no files
-  and a note in its text; the files count against the reply's cap. A file the
-  child could not read (a pipe, a device, a symbolic link, a file it may not
-  open) is left out and named, with the reason, in the run's `stderr`. A tool
-  dispatch returns no files: its output is its `output_schema` value, so what
-  a tool writes to its working directory stays there and never fails the
-  dispatch. The child's `HOME`, `TMPDIR` and `MPLCONFIGDIR` are a `.cache`
-  subdirectory of its working directory, so a library's caches and temporary
-  files are never artifacts. The parent never reads the child's working
-  directory; it removes it after the run by descriptor and without recursion,
-  whatever depth of tree the child left, and a directory it cannot remove is a
-  `SandboxWorkerError`. A test scans fairlib for `exec`, `eval` and `compile`
-  calls, and the shipped code-run entry point is the only one.
-  `BasicSecurityManager` refuses a run of that entry point at any level but
-  `IsolationLevel.ISOLATED` with `ConfigurationError` before any child starts,
-  a `REFUSED` `BoundedRunEvent`; `sandbox_code_execution` is the way to run
-  model-written code. A reply frame that holds more than about a million
-  lists, objects and members is refused before it is parsed, a
-  `SandboxWorkerError`, so a small reply cannot expand in the agent's memory
-  to many times its size.
-
-- `ComputeBounds.max_tasks`, `limits.compute.max_tasks` and a
-  `limits.compute.tools` entry's `max_tasks` refuse 1 with
-  `ConfigurationError` (a settings validation error in the schema): a
-  child's leader and its watchdog thread are two tasks before its entry
-  point starts any.
-
-- `AbstractMemory.current_request_index(messages)`: the index of the request
-  of the turn in progress (the latest user message not written by the
-  framework: summary exchanges, re-grounded artifacts and keyed observations
-  carry markers and are skipped), or `None`. The `AbstractMemory` contract
-  states that an implementation bounding its history keeps that message
-  verbatim; `SummarizingMemory` and `WorkingMemory` use it.
-- `JobRecord.result` and `JobCompletedEvent.result`: the answer a succeeded
-  orchestration job returned, `None` otherwise.
-- `make qa-standalone`: the security tests under a managed CPython 3.13 with the base, the `openai` extra (the
-  secure-configuration tests drive a real `OpenAIAdapter`) and the `test` extra at their `uv.lock` versions, run from
-  a copy of the working tree; the CI job `standalone-security` runs it.
-- `fairlib.conformance.SecurityManagerCase(make=, name=)`, run through `check_conformance`: the security-manager
-  conformance suite. Its `egress_reaches_host_check` reads as not observed
-  for a manager whose allowlist refuses the probe address `conformance.invalid:443` before its host check; the
-  finding names the address, and a case whose manager allows it is checked. A case whose `make` is not
-  callable is refused with `ConfigurationError` when it is built.
-- `security.grants` in settings (null by default: no bag); `BasicSecurityManager.from_settings` attaches the bag it
-  lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
-  (`describe_config().model_name`), not aliases.
-- `fairlib.core.limits.exact_int(value, name, minimum=0)`: an integer setting or argument read without conversion.
-- `SelftestTool` command `tick:seconds`: burns CPU for that long and writes `tick N` to its standard output each
-  second, so a bound that stops it shows the partial output the tripped bound carries.
-- `AbstractTool.path_grants` and `PathGrants(read=, write=)`: the host paths a tool's isolated child is granted,
-  absolute and resolved when built; the tool conformance check `path_grants_well_formed`.
-- `SandboxWorkerError.Kind` (keyword `kind=`, `UNKNOWN` by default): which part of a bounded run failed (`REQUEST`,
-  `ENTRY_POINT`, `START`, `INTERNAL`, `CANCELLED`, `DIED`, `BAD_REPLY`, `CHILD_STATUS`); every `SandboxWorkerError`
-  fairlib raises names one, and a tool failure caused by one of kind `DIED` or `START` is retryable.
-- `ResourceBoundExceededError.stdout` and `.stderr` (keywords `stdout=`, `stderr=` and `output_bytes=`): the
-  partial output of a run a bound stopped (wall, output, CPU, file size, memory), each stream cut to as many
-  characters as `limits.compute.output_bytes` when it is set (the `output_bytes=` argument; text of multi-byte
-  characters can hold up to four times that many bytes), else to the 16384-character error-text ceiling, and never
-  part of the message; `ResourceExhaustedError.stdout` and `.stderr` (keywords `stdout=` and `stderr=`) carry them
-  through `classify` and `with_tool_name`, its observation shows them to the model, and `CodeExecutionTool`'s
-  wall-clock report returns them.
-- `AbstractModelAdapter.control_token_texts()` (the default refuses with `ConfigurationError` until an adapter
-  declares; the shipped hosted adapters and `LoadBalancerAdapter` declare `frozenset()`, `HuggingFaceAdapter` its
-  tokenizer's texts, `OllamaAdapter` the texts of its server's verbose `/api/show` reply, refusing before that read);
-  the model adapter suite's rows `control_token_texts_declared` and `control_token_texts_complete`;
-  `ModelAdapterCase.expected_control_texts` (a `frozenset[str]` or None; anything else is refused with
-  `ConfigurationError` when the case is built).
-- `limits.persistence.max_document_bytes` (0, off by default): the bytes a persisted JSON file (a session,
-  checkpoint, day ledger, work-queue job or claim marker, FAISS mapping) may hold when `read_json_document` reads
-  it back; a longer file is refused with `ConfigurationError` naming the file and the cap, after at most one byte
-  past the cap is read.
-- `ToolCallResult.security_refusal`: the `CapabilityAttenuationError` a call was refused with, else None; an agent
-  loop that dispatches through `aexecute_batch` raises it before rendering that batch's observations.
-- `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later
-  bind; `SimpleAgent` and `build_worker_manager` bind theirs through it. The security-manager suite checks it
-  (`bind_event_bus_accepts`).
-
-- `settings_overlay` is exported from top-level `fairlib`, beside `configure_settings`, `load_settings` and
-  `settings`.
-- An orchestration group is exported from top-level `fairlib`: `AbstractWorkQueue`, `JobRecord`, `JobStatus`,
-  `FileWorkQueue` and `CheckpointWorkRunner`, beside the `Job*` events and the orchestration errors.
-- `demos/autograders/autograder_common.py`: the helpers both committee autograder demos share (`create_agent`,
-  `format_report`, `setup_knowledge_base`), built from top-level `fairlib` names only. `format_report` writes plain
-  text, and `setup_knowledge_base` returns None only for a materials folder with no document it reads and raises
-  any other failure.
-- `RunPythonTool(root, wall_seconds)` (`run_python`; it and its `PythonRunResult` are exported from `fairlib`) runs a
-  Python file of `root` as a script, as `python <file>` would from `root`, in an isolated child through the bound
-  security manager's `asandbox_code_execution`, and returns `exit_code`, `stdout`, `stderr` and `timed_out`. Its input
-  is `{"file": ...}`, a path relative to `root` under the rooted tools' rules. The tool reads every regular file of
-  `root` in the agent's process, binary files included, except the `__pycache__` directories, and a fixed driver
-  writes them as copies in the child's own run directory: the script runs as `__main__` with its own directory first
-  on `sys.path` and the copy of `root` as its working directory, so it imports the modules beside it and reads the
-  data files of `root`, and the child is never granted `root`, so nothing it writes changes them. A link out of `root`
-  or to a directory, a broken link, a special file, a name that is not UTF-8, an unreadable file or directory, and
-  files together past `limits.compute.request_bytes` (counted as the base64 text sent, or 256 MiB when that setting is
-  0) are refused with `ToolInvocationError` naming the path; nothing is skipped silently. `exit_code` is 0 for a clean
-  end, the code `sys.exit` was given (a message given instead is printed to `stderr` and is 1), and 1 for an uncaught
-  exception, whose traceback from the script's first frame is in `stderr`; it is None when the run produced none (the
-  wall bound ended it, with `timed_out` true, or it raised outside the script). In `stdout` and `stderr` the files
-  read by their paths relative to `root` (`File "solution.py", line 5`, `__file__` as `main.py`, the working directory
-  as `.`), as the model names them to its tools: the driver rewrites the absolute path of the child's own run
-  directory out of both streams and leaves other text that resembles a path as it is. Standard input reads as empty,
-  and each of `stdout` and `stderr` keeps its last 65,536 characters with a truncation note. `wall_seconds` is
-  required and greater than 0, as for `CodeExecutionTool`; with no security manager bound the call raises
-  `SandboxUnavailableError`.
-
 ### Removed
 - **Breaking:** `ModelCapabilities.vision` is removed. `input_media` is a `frozenset[str]`, default empty and never None: a record that names no media declares none. The media gate reads `input_media` alone, and its refusal names `input_media` and the media type refused. Migration: `vision=True` on a record is `input_media=frozenset({"image/png", ...})`, and `capabilities.vision` is `"image/png" in capabilities.input_media`. `OllamaAdapter(vision=...)` stays that adapter's keyword and sets its `input_media`; the adapter has no `vision` attribute.
 - **Breaking:** `Message.images`, `Message.tool_calls`, `Message.tool_call_id` and `Message.name` are removed; `Message.text` stays. Migration: read the blocks of `message.content`: `MediaBlock.data`, a `ToolCallBlock`'s `id`, `name` and `arguments`, and a `ToolResultBlock`'s `tool_call_id` and `name`. `Message.to_dict` and the wire document are unchanged.
 - **Breaking:** `fairlib.modules.mal.egress_targets` is removed, with `declared_egress_for_llm` and `is_local_llm_adapter`. Migration: `llm.network_egress()`, whose empty answer means the model's transport opens no connection.
 - **Breaking:** `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` take no `network_egress` keyword: they read `llm.network_egress()`. Over a model stating targets a tool declares them with `reaches_network=True`, and over a model stating none it declares `VERIFIED_NO_AGENT_SIDE_EGRESS` with `reaches_network=False`, so it passes the tool suite's `network_declaration` row. Migration: drop the keyword, and declare a model's targets on its adapter.
-- **Breaking:** `AbstractChatModel`, `fairlib/core/interfaces/llm.py` and the root export are removed, and `ChatModel` is a concrete class with no base. `ChatModel` no longer has `provider_option_names` or `provider_option_aliases`, which an adapter declares. Migration: write an `AbstractModelAdapter`, with the payload in `prepare` and the transport call in `generate`, wrap it as `ChatModel(adapter)`, and annotate a model `ChatModel`.
+- **Breaking:** `AbstractChatModel`, `fairlib/core/interfaces/llm.py` and the root export are removed, and `ChatModel` is a concrete class with no base. `ChatModel` has no `provider_option_names` or `provider_option_aliases`, which an adapter declares. Migration: write an `AbstractModelAdapter`, with the payload in `prepare` and the transport call in `generate`, wrap it as `ChatModel(adapter)`, and annotate a model `ChatModel`.
 - **Breaking:** `fairlib.conformance.chat_models` is removed, with `ChatModelConformanceCase`, `check_chat_model_conformance`, `acheck_chat_model_conformance` and `default_sample_messages`. Migration: `await check_conformance(ModelAdapterCase(make=...))`. `ConcurrencyGate` stays exported from `fairlib.conformance`.
 - **Breaking:** `declares_response_schema` is removed. Migration: `"response_schema" in llm.get_model_capabilities().generation_options`.
 - **Breaking:** `ModelInvocation` is an async context manager only. Migration: `async with ModelInvocation(...)`.
@@ -4372,9 +4355,6 @@ project follows Semantic Versioning 2.0.0 as
   every stream is what the model yielded.
 - **Breaking:** `AbstractChatModel.bind_cost_budget` and `AbstractChatModel.cost_budget`. A model holds no budget. Migration: `SimpleAgent(..., budget=...)`
   for a run, `cost_budget_scope(budget)` around a bare model call, and `current_cost_budget()` to read the budget in force.
-- **Breaking:** `CompositeToolRegistry.get_tools_from_registry`, `registry_count`, `tool_count` and `__len__` are
-  removed: nothing read them. Migration: read `get_all_tools()` for the merged catalog, or ask the registry you hold
-  for its own tools.
 - **Breaking:** `save_agent_config` and `save_multi_agent_config` return None; the dict they returned was a second
   spelling of `AgentFactory.export(...).model_dump(mode="json")`. Migration: read the saved document with
   `AgentFactory.export` or `AgentFactory.read_document`. fair_prompt_optimizer's interface test reads the old dict and
@@ -4395,20 +4375,16 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** the root does not export `BreakerState`; no public surface returns or takes it, and
   `BreakerStateChangeEvent.old_state` and `.new_state` are the strings "closed", "open" and "half_open". Migration:
   compare the event's fields with those strings. fairlib-tutorials chapter 07 migrates at its v1 migration.
-- **Breaking:** `MCPPromptArgument`, `MCPPromptSpec` and `MCPResourceSpec` live in `fairlib.core.mcp_specs`, and
-  `ChunkingStrategy` in `fairlib.core.interfaces.chunking` (with no `name` member: a chunker of your own needs only
-  `split_text`); the old paths in `fairlib.modules.mcp.server.mcp_server` and `fairlib.utils.chunking` do not export
-  them, and `FixedSizeChunker` and the built-in chunkers carry no `name` field. Migration: import them from `fairlib`,
-  and identify a chunker by its type.
+- **Breaking:** `MCPPromptArgument`, `MCPPromptSpec` and `MCPResourceSpec` live in `fairlib.core.mcp_specs`;
+  `fairlib.modules.mcp.server.mcp_server` does not export them. Migration: import them from `fairlib`.
 - **Breaking:** the root does not export `CircuitBreakerRegistry`; a breaker is configured through `settings.breaker`
   (`enabled`, `failure_threshold`, `window_seconds`, `cooldown_seconds`), and its state changes reach the bus as
   `BreakerStateChangeEvent`. Migration: set `breaker.enabled` in settings and subscribe to `BreakerStateChangeEvent`.
   fairlib-tutorials chapter 07 migrates at its v1 migration.
 - **Breaking:** `AbstractTraceRecorder` is removed; `TraceRecorder` is a context manager of its own
   (`with TraceRecorder(bus) as recorder:`). Migration: a custom trace subscribes to the event bus.
-- **Breaking:** `AbstractCitationVerifier`, its `averify`, and `AbstractSourceLookup.alookup` are removed;
-  `CitationVerifier.verify(text, context, lookup=)` is the check, and `AbstractSourceLookup.lookup` is the lookup seam.
-  Migration: call `verify`; an async caller runs it with `asyncio.to_thread`.
+- **Breaking:** `AbstractCitationVerifier` and its `averify` are removed. Migration:
+  `await CitationVerifier().verify(text, context, lookup=)` is the check, and `lookup` is a `SourceLookup`.
 - **Breaking:** `AbstractSessionRegistry` is removed; `SessionRegistry(store)` takes any `AbstractSessionStore`.
   `SessionRegistry.persist` refuses a session id with no registered agent with `ConfigurationError` naming the id.
   Migration: catch `ConfigurationError` in place of `KeyError`.
@@ -4442,31 +4418,31 @@ project follows Semantic Versioning 2.0.0 as
   `MultiAgentConfigDocument`. Migration: `extract_multi_agent_config(manager)` becomes
   `AgentFactory().export_multi(manager).model_dump(mode="json")`. fair_prompt_optimizer migrates post-1.0.
 - **Breaking:** `DocumentProcessor` has no `split_text_semantic()`, and reads its chunking strategy from the
-  `chunking_strategy` config key only (a `chunking` key is not read). Migration: `split_text(text,
+  `chunking_strategy` config key only (a `chunking` key is not read). Migration: `await split_text(text,
   strategy="semantic")`, and rename a `"chunking"` key to `"chunking_strategy"`. The tutor web UI (pinned to 0.3.3;
   its local venv is an editable install, `api/server.py`) migrates its PDF ingest path.
 - **Breaking:** `ResponsePool` has no `templates` or `index` property, and is neither iterable nor callable. Migration:
   `pool.index` becomes `pool.state().index`, `pool(**values)` becomes `pool.render(**values)`, and `next(iter(pool))`
   becomes `pool.next()`; `pool.templates` has no replacement, so keep the sequence you passed in.
 - **Breaking:** fairlib ships no `DummyEmbedder`; `SentenceTransformerEmbedder` is the shipped `AbstractEmbedder`.
-  Migration: a test that needs a model-free embedder subclasses `AbstractEmbedder` with `embed_documents` and
-  `embed_query`; the async methods come from the base. behavioral-chat (pinned to 0.6.3) writes its own for its
+  Migration: a test that needs a model-free embedder subclasses `AbstractEmbedder` with `aembed_documents` and
+  `aembed_query`. behavioral-chat (pinned to 0.6.3) writes its own for its
   `embedder: dummy` option at its re-pin.
 - **Breaking:** fairlib has no `deterministic_view`, `AgentConfigDocument.deterministic_view()` or
   `MultiAgentConfigDocument.deterministic_view()`. Migration: to compare two exports, compare their
   `model_dump(mode="json")` with each node's `snapshot_id` and `metadata` left out.
 - **Breaking:** fairlib has no `LongTermMemory`; a RAG agent searches an `AbstractVectorStore` through an
   `AbstractRetriever`. Migration: `LongTermMemory(store).add_document(text, metadata)` becomes
-  `store.add_documents([Document(text, metadata)])`; `retrieve_relevant_chunks(query, top_k)` becomes
-  `[d.page_content for d in SimpleRetriever(store).retrieve(query, top_k=top_k)]`; `memory.vector_store` is the store
+  `await store.aadd_documents([Document(text, metadata)])`; `retrieve_relevant_chunks(query, top_k)` becomes
+  `[d.page_content for d in await SimpleRetriever(store).aretrieve(query, top_k=top_k)]`; `memory.vector_store` is the store
   itself. relational-jailbreaking (editable install, `relbreak/agentic/memory_tiers.py`) migrates to
-  `store.add_documents([Document(e) for e in entries])`; fairlib-tutorials chapter 05 migrates at its v1 migration.
+  `await store.aadd_documents([Document(e) for e in entries])`; fairlib-tutorials chapter 05 migrates at its v1 migration.
 - **Breaking:** fairlib has no `AbstractResponsePool`. `ResponsePool` is a plain class, and `ResponsePoolState` is
   exported from the root and from `fairlib.core.types`. Migration: type against `ResponsePool`.
 - **Breaking:** fairlib has no `SentenceChunker` or `SemanticChunker`; the "sentence" and "semantic" strategy names
   select those splits. Migration: pass `strategy="sentence"` or `strategy="semantic"` to `DocumentProcessor.split_text`,
-  or pass `chunking_strategy` in the `DocumentProcessor` config. `strategy=` also takes `FixedSizeChunker` or a
-  `ChunkingStrategy` of your own.
+  or pass `chunking_strategy` in the `DocumentProcessor` config. `strategy=` also takes `fixed_size_chunks` or a
+  `Chunker` of your own.
 - **Breaking:** neither `fairlib.conformance` nor the root exports `CHAT_MODEL_CHECKS`, `TOOL_CHECKS`,
   `VECTOR_STORE_CHECKS` or `SECURITY_MANAGER_CHECKS`. Migration: `[finding.check for finding in report.findings]`
   lists every check a suite ran, in order. behavior_science_agent (pinned to 0.6.3) reads
@@ -4553,7 +4529,7 @@ project follows Semantic Versioning 2.0.0 as
   parser, since the model fills the calculus tool's fields from symbolic input.
   Migration: copy the helper you use from `autograder_common.py`.
 - **Breaking (config):** the `limits.autograder` settings section (`AutograderLimits`: `max_report_name_chars`,
-  `max_raw_output_chars`); nothing in fairlib reads it, and a settings file that still carries it has it ignored.
+  `max_raw_output_chars`); nothing in fairlib reads it, and a settings file that carries it has it ignored. Migration: delete the section.
 - The sync-folder workflow, which pushed `demos/` to the fair_llm_demos repository on every push to `main` with the
   `PAT_TOKEN` secret. Every workflow checkout sets `persist-credentials: false` with no exception.
 - The sample data folders `demos/coding_autograder_files/` and `demos/essay_autograder_files/`.

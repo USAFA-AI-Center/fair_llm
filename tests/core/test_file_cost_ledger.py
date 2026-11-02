@@ -7,6 +7,7 @@ import asyncio
 import errno
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import fairlib.core.persistence as persistence_module
 import fairlib.core.posix_file_lock as lock_module
 from fairlib.conformance import CheckStatus, check_conformance
 from fairlib.conformance.cost_ledgers import CostLedgerCase
+from fairlib.core.budget import CostBudget, CostRates, utc_day_key
 from fairlib.core.errors import ConfigurationError, DayLedgerBusyError
 from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
@@ -268,44 +270,6 @@ async def test_an_empty_apply_changes_nothing_and_answers_empty(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "usd, ceiling",
-    [
-        (-1.0, 0.0),
-        (float("nan"), 0.0),
-        (float("inf"), 0.0),
-        (True, 0.0),
-        ("1.0", 0.0),
-        (1.0, -1.0),
-        (1.0, float("nan")),
-        (1.0, float("inf")),
-    ],
-)
-async def test_reserve_refuses_an_amount_it_cannot_take(
-    ledger: FileCostLedger, path: Path, usd: Any, ceiling: Any
-) -> None:
-    with pytest.raises(ConfigurationError):
-        await _bounded(ledger.reserve(_DAY, usd, ceiling))
-    assert list(path.parent.iterdir()) == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("delta", [float("nan"), float("inf"), True, "1.0", None])
-async def test_apply_refuses_a_delta_it_cannot_take_and_writes_none_of_the_others(
-    ledger: FileCostLedger, path: Path, delta: Any
-) -> None:
-    with pytest.raises(ConfigurationError):
-        await _bounded(ledger.apply({_DAY: 1.0, _NEXT_DAY: delta}))
-    assert list(path.parent.iterdir()) == []
-
-
-@pytest.mark.asyncio
-async def test_apply_refuses_what_is_no_mapping(ledger: FileCostLedger) -> None:
-    with pytest.raises(ConfigurationError):
-        await _bounded(ledger.apply([(_DAY, 1.0)]))  # type: ignore[arg-type]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("day", ["seq", "folded", "", "2026-1-1", 20261101, None])
 async def test_a_day_that_is_no_date_is_refused_by_every_member(
     ledger: FileCostLedger, path: Path, day: Any
@@ -325,13 +289,89 @@ async def test_a_total_too_large_to_store_is_refused_and_the_file_stays_readable
 ) -> None:
     assert await _bounded(ledger.apply({_DAY: 1e308})) == {_DAY: 1e308}
     written = path.read_bytes()
-    with pytest.raises(ConfigurationError, match="too large"):
+    with pytest.raises(ConfigurationError, match="cannot be stored"):
         await _bounded(ledger.reserve(_DAY, 1e308, 0.0))
-    with pytest.raises(ConfigurationError, match="too large"):
+    with pytest.raises(ConfigurationError, match="cannot be stored"):
         await _bounded(ledger.apply({_DAY: 1e308}))
     assert path.read_bytes() == written
     assert await _bounded(ledger.spent(_DAY)) == 1e308
     assert await _bounded(ledger.reserve(_DAY, 1e308, 1e308)) is None
+
+
+@pytest.mark.parametrize("ceiling", [0.0, 100.0], ids=["no_ceiling", "a_ceiling"])
+@pytest.mark.parametrize("usd", [-5.0, math.nan], ids=["negative", "nan"])
+@pytest.mark.asyncio
+async def test_a_reserve_never_stores_a_total_it_would_refuse_to_read(
+    ledger: FileCostLedger, path: Path, usd: float, ceiling: float
+) -> None:
+    await _bounded(ledger.apply({_DAY: 1.0}))
+    written = path.read_bytes()
+
+    with pytest.raises(ConfigurationError, match="cannot be stored"):
+        await _bounded(ledger.reserve(_DAY, usd, ceiling))
+
+    assert path.read_bytes() == written
+    assert await _bounded(ledger.spent(_DAY)) == 1.0
+
+
+@pytest.mark.asyncio
+async def test_a_reserve_on_a_new_ledger_writes_no_file_for_a_negative_total(
+    ledger: FileCostLedger, path: Path
+) -> None:
+    with pytest.raises(ConfigurationError, match="cannot be stored"):
+        await _bounded(ledger.reserve(_DAY, -5.0, 0.0))
+
+    assert not path.exists()
+    assert await _bounded(ledger.spent(_DAY)) == 0.0
+
+
+@pytest.mark.parametrize(
+    "delta", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "minus_inf"]
+)
+@pytest.mark.asyncio
+async def test_an_apply_of_no_finite_total_keeps_the_day(
+    ledger: FileCostLedger, path: Path, delta: float
+) -> None:
+    await _bounded(ledger.apply({_DAY: 1.0}))
+    written = path.read_bytes()
+
+    with pytest.raises(ConfigurationError, match="cannot be stored"):
+        await _bounded(ledger.apply({_NEXT_DAY: 2.0, _DAY: delta}))
+
+    assert path.read_bytes() == written
+    assert await _bounded(ledger.spent(_DAY)) == 1.0
+    assert await _bounded(ledger.spent(_NEXT_DAY)) == 0.0
+
+
+@pytest.mark.asyncio
+async def test_an_apply_below_the_day_still_lands_at_zero(
+    ledger: FileCostLedger,
+) -> None:
+    await _bounded(ledger.apply({_DAY: 1.0}))
+
+    assert await _bounded(ledger.apply({_DAY: -5.0})) == {_DAY: 0.0}
+    assert await _bounded(ledger.spent(_DAY)) == 0.0
+
+
+@pytest.mark.parametrize(
+    "delta", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "minus_inf"]
+)
+@pytest.mark.asyncio
+async def test_a_busy_apply_writes_no_side_file_it_would_refuse_to_fold(
+    ledger: FileCostLedger,
+    path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    delta: float,
+) -> None:
+    await _bounded(ledger.apply({_DAY: 1.0}))
+    _short_wait(monkeypatch)
+
+    with _Peer(path):
+        with pytest.raises(ConfigurationError, match="cannot be stored"):
+            await _bounded(ledger.apply({_DAY: delta}))
+
+    assert not any(_side_directory(path).glob("*.json"))
+    assert await _bounded(ledger.apply({_DAY: 1.0})) == {_DAY: 2.0}
 
 
 @pytest.mark.asyncio
@@ -569,103 +609,6 @@ async def test_a_read_that_cannot_list_the_side_files_is_refused_typed(
     monkeypatch.setattr(ledger_module, "_read_side_files", fails)
     with pytest.raises(ConfigurationError, match="unreadable"):
         await _bounded(ledger.spent(_DAY))
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_reserve_waiting_on_the_flock_cancels_and_writes_nothing(
-    ledger: FileCostLedger, path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    waiting = reached_the_lock_wait(monkeypatch)
-    with _Peer(path):
-        call = asyncio.create_task(ledger.reserve(_DAY, 1.0, 0.0))
-        assert await asyncio.to_thread(waiting.wait, _BOUND_S)
-        started = time.monotonic()
-        call.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await _bounded(call)
-        assert time.monotonic() - started < _BOUND_S
-        assert await _bounded(ledger.spent(_DAY)) == 0.0
-        assert not path.exists()
-        assert _side_names(path) == []
-    assert await _bounded(ledger.spent(_DAY)) == 0.0
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_apply_waiting_on_the_flock_lands_in_a_side_file_and_answers(
-    ledger: FileCostLedger, path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    waiting = reached_the_lock_wait(monkeypatch)
-    with _Peer(path):
-        call = asyncio.create_task(ledger.apply({_DAY: 2.0}))
-        assert await asyncio.to_thread(waiting.wait, _BOUND_S)
-        call.cancel()
-        assert await _bounded(call) == {_DAY: 2.0}
-        assert len(_side_names(path)) == 1
-        assert await _bounded(ledger.spent(_DAY)) == 2.0
-    assert await _bounded(ledger.apply({_DAY: 1.0})) == {_DAY: 3.0}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "act, answer",
-    [
-        (lambda ledger: ledger.reserve(_DAY, 2.0, 0.0), 2.0),
-        (lambda ledger: ledger.apply({_DAY: 2.0}), {_DAY: 2.0}),
-    ],
-    ids=["reserve", "apply"],
-)
-async def test_a_cancel_during_a_write_gives_the_answer(
-    ledger: FileCostLedger,
-    path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    act: Callable[[FileCostLedger], Awaitable[Any]],
-    answer: Any,
-) -> None:
-    entered, proceed = gated_ledger_write(monkeypatch)
-    call = asyncio.create_task(act(ledger))
-    try:
-        assert await asyncio.to_thread(entered.wait, _BOUND_S)
-        call.cancel()
-        await asyncio.sleep(0)
-    finally:
-        proceed.set()
-    assert await _bounded(call) == answer
-    assert await _bounded(ledger.spent(_DAY)) == 2.0
-    assert _side_names(path) == []
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_reserve_whose_write_fails_cancels_and_holds_nothing(
-    ledger: FileCostLedger, path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entered, proceed = threading.Event(), threading.Event()
-
-    def fails(target: Any, text: str, **kwargs: Any) -> Path:
-        entered.set()
-        proceed.wait(_BOUND_S)
-        raise OSError(errno.ENOSPC, "no space left on device")
-
-    monkeypatch.setattr(ledger_module, "write_text_atomic", fails)
-    call = asyncio.create_task(ledger.reserve(_DAY, 1.0, 0.0))
-    try:
-        assert await asyncio.to_thread(entered.wait, _BOUND_S)
-        call.cancel()
-        await asyncio.sleep(0)
-    finally:
-        proceed.set()
-    with pytest.raises(asyncio.CancelledError):
-        await _bounded(call)
-    assert not path.exists()
-    assert await _bounded(ledger.spent(_DAY)) == 0.0
-
-
-@pytest.mark.asyncio
-async def test_a_cancelled_read_cancels(ledger: FileCostLedger) -> None:
-    call = asyncio.create_task(ledger.spent(_DAY))
-    await asyncio.sleep(0)
-    call.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await _bounded(call)
 
 
 @pytest.mark.asyncio
@@ -1048,28 +991,6 @@ def test_ledgers_in_one_process_never_meet_at_the_flock(
     assert _total(path) == pytest.approx(24 * 0.01)
 
 
-@pytest.mark.serial
-def test_an_abandoned_wait_leaves_the_next_step_its_whole_wait(
-    ledger: FileCostLedger, path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(ledger_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.5)
-
-    async def _abandoned() -> None:
-        with pytest.raises(TimeoutError):
-            async with asyncio.timeout(0.1):
-                await ledger.reserve(_DAY, 0.01, 0.0)
-
-    with _Peer(path):
-        asyncio.run(_bounded(_abandoned()))
-        started = time.monotonic()
-        with pytest.raises(DayLedgerBusyError, match="within"):
-            asyncio.run(_bounded(ledger.reserve(_DAY, 0.01, 0.0)))
-        waited = time.monotonic() - started
-
-    assert waited >= 0.45
-    assert not path.exists()
-
-
 class _FlappingPeer:
     """A peer process that holds the ledger lock until told, then frees it in turns."""
 
@@ -1162,38 +1083,6 @@ def test_calls_from_three_loops_on_one_ledger_queued_behind_a_stuck_peer_cost_on
     # One 0.4 s wait; three in turn would take 1.2 s.
     assert elapsed < 0.9
     assert _total(path) == pytest.approx(0.1)
-
-
-@pytest.mark.serial
-def test_an_abandoned_wait_leaves_the_steps_queued_behind_it_their_whole_wait(
-    ledger: FileCostLedger, path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(ledger_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.5)
-    asyncio.run(_bounded(ledger.apply({_DAY: 0.1})))
-
-    async def _abandoned_then_queued() -> tuple[Any, float]:
-        async def abandoned() -> None:
-            with pytest.raises(TimeoutError):
-                async with asyncio.timeout(0.1):
-                    await ledger.reserve(_DAY, 0.01, 0.0)
-
-        async def queued() -> tuple[Any, float]:
-            started = time.monotonic()
-            try:
-                outcome: Any = await ledger.reserve(_DAY, 0.01, 0.0)
-            except DayLedgerBusyError as exc:
-                outcome = exc
-            return outcome, time.monotonic() - started
-
-        _, result = await asyncio.gather(abandoned(), queued())
-        return result
-
-    with _Peer(path):
-        outcome, waited = asyncio.run(_bounded(_abandoned_then_queued()))
-
-    assert isinstance(outcome, DayLedgerBusyError)
-    assert "within 0.50s" in str(outcome)
-    assert waited >= 0.45
 
 
 @pytest.mark.serial
@@ -1605,3 +1494,140 @@ def test_an_exact_read_ends_the_storm_of_its_own_ledger_path_only(
         if "upper bound" in r.getMessage() and r.levelno == logging.WARNING
     ]
     assert warned == [str(paths[0]), str(paths[1]), str(paths[0])]
+
+
+@pytest.mark.asyncio
+async def test_a_ledger_resolves_its_path_once_however_many_steps_it_takes(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_file = str(ledger_module._ledger_lock_path(path))
+    resolved: list[object] = []
+    real = os.path.realpath
+
+    def counted(given: Any, *args: Any, **kwargs: Any) -> str:
+        if str(given) == lock_file:
+            resolved.append(given)
+        return real(given, *args, **kwargs)
+
+    monkeypatch.setattr(ledger_module.os.path, "realpath", counted)
+    ledger = FileCostLedger(path)
+    for _ in range(3):
+        await _bounded(ledger.reserve("2026-11-01", 1.0, 0.0))
+        await _bounded(ledger.apply({"2026-11-01": 1.0}))
+
+    assert len(resolved) == 1
+
+
+def _end_the_loop_behind_a_peer(
+    path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: Callable[[], Awaitable[Any]],
+) -> None:
+    """End an asyncio.run with step's write waiting on a flock a peer lets go of after."""
+    waiting = reached_the_lock_wait(monkeypatch)
+    with _Peer(path) as peer:
+        timer = threading.Timer(0.2, peer.release)
+
+        async def main() -> None:
+            asyncio.ensure_future(step())
+            try:
+                assert await asyncio.to_thread(waiting.wait, _BOUND_S)
+            finally:
+                timer.start()
+
+        asyncio.run(main())
+        timer.join(_BOUND_S)
+
+
+def _budget_on(ledger: FileCostLedger) -> CostBudget:
+    return CostBudget(pricing=CostRates(usd_per_prompt_token=1.0), ledger=ledger)
+
+
+def test_a_settle_at_a_loops_end_is_exact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ledger = FileCostLedger(tmp_path / "day.json")
+    budget = _budget_on(ledger)
+
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+        _end_the_loop_behind_a_peer(
+            tmp_path / "day.json", monkeypatch, lambda: budget.settle_usd(1.0)
+        )
+        asyncio.run(_bounded(budget.reserve_before_call(0.0)))
+
+    assert asyncio.run(_bounded(ledger.spent(utc_day_key()))) == 1.0
+    assert budget.session_spent_usd == 1.0
+    assert "marking ledger unusable" not in caplog.text
+
+
+def test_a_reserve_at_a_loops_end_is_undone_on_the_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = FileCostLedger(tmp_path / "day.json")
+    budget = _budget_on(ledger)
+
+    _end_the_loop_behind_a_peer(
+        tmp_path / "day.json", monkeypatch, lambda: budget.reserve_before_call(1.0)
+    )
+
+    # Read before any later step, so it is the cut-off step that undid its hold.
+    assert asyncio.run(_bounded(ledger.spent(utc_day_key()))) == 0.0
+    assert budget.reserved_usd == 0.0
+    asyncio.run(_bounded(budget.reserve_before_call(0.0)))
+    assert asyncio.run(_bounded(ledger.spent(utc_day_key()))) == 0.0
+
+
+def test_a_release_at_a_loops_end_gives_back_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = FileCostLedger(tmp_path / "day.json")
+    budget = _budget_on(ledger)
+    day = utc_day_key()
+    held = asyncio.run(_bounded(budget.reserve_before_call(1.0)))
+    asyncio.run(_bounded(ledger.apply({day: 1.0})))
+
+    _end_the_loop_behind_a_peer(
+        tmp_path / "day.json", monkeypatch, lambda: budget.release_reservation(held)
+    )
+    asyncio.run(_bounded(budget.reserve_before_call(0.0)))
+
+    assert asyncio.run(_bounded(ledger.spent(day))) == 1.0
+    assert budget.reserved_usd == 0.0
+
+
+def test_a_call_cancelled_on_the_lane_gives_its_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, proceed = gated_ledger_write(monkeypatch)
+    ledger = FileCostLedger(tmp_path / "day.json")
+
+    async def main() -> Any:
+        task = asyncio.ensure_future(ledger.apply({_DAY: 1.0}))
+        assert await asyncio.to_thread(entered.wait, _BOUND_S)
+        task.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not task.done()
+        proceed.set()
+        return await _bounded(task)
+
+    assert asyncio.run(main()) == {_DAY: 1.0}
+    assert asyncio.run(_bounded(ledger.spent(_DAY))) == 1.0
+
+
+@pytest.mark.asyncio
+async def test_a_call_cancelled_on_the_lane_gives_its_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting = reached_the_lock_wait(monkeypatch)
+    _short_wait(monkeypatch)
+    ledger = FileCostLedger(tmp_path / "day.json")
+
+    with _Peer(tmp_path / "day.json"):
+        task = asyncio.ensure_future(ledger.reserve(_DAY, 1.0, 0.0))
+        assert await asyncio.to_thread(waiting.wait, _BOUND_S)
+        task.cancel()
+        with pytest.raises(DayLedgerBusyError):
+            await _bounded(task)
+
+    assert await _bounded(ledger.spent(_DAY)) == 0.0

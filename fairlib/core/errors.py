@@ -963,13 +963,13 @@ class CapabilityDeniedError(FairlibError):
         # never part of the message.
         self._published_bus_ids: frozenset[int] = frozenset()
 
-    def _record_published(self, buses: Iterable[object]) -> None:
+    def record_published(self, buses: Iterable[object]) -> None:
         """Record buses this denial was published on."""
         self._published_bus_ids = self.__dict__.get(
             "_published_bus_ids", frozenset()
         ) | frozenset(id(bus) for bus in buses)
 
-    def _published_on(self, bus: object) -> bool:
+    def published_on(self, bus: object) -> bool:
         """Whether this denial was already published on bus.
 
         A subclass that never ran this class's __init__ has published

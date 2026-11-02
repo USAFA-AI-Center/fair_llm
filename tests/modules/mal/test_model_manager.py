@@ -1070,6 +1070,10 @@ class TestOnePath:
             ("options", lambda model_name, options: pytest.fail("it ran")),
             ("timeout", lambda model_name, timeout: pytest.fail("it ran")),
             ("max_retries", lambda model_name, max_retries: pytest.fail("it ran")),
+            (
+                "capture_rendered_prompt",
+                lambda model_name, capture_rendered_prompt: pytest.fail("it ran"),
+            ),
         ],
     )
     def test_a_factory_requiring_a_held_key_is_refused_unbuilt_saying_why(
@@ -1078,7 +1082,7 @@ class TestOnePath:
         manager = ModelManager(_row_settings(), providers={"mine": factory})
         with pytest.raises(ConfigurationError, match=f"row.*{key}") as caught:
             manager.get_model("row")
-        assert "a ChatModel holds options, timeout and max_retries" in str(caught.value)
+        assert "a ChatModel holds options, capture_rendered_prompt" in str(caught.value)
 
     def test_a_class_that_takes_options_is_built_without_them(self):
         class _TakesOptions(_Named):
@@ -1112,7 +1116,7 @@ class TestOnePath:
             manager.get_model("row")
         assert built == []
 
-    def test_capture_reaches_a_factory_that_takes_it_and_the_chat_model(self):
+    def test_capture_reaches_the_chat_model_and_never_a_factory_that_names_it(self):
         taken = []
 
         def factory(model_name, capture_rendered_prompt=False):
@@ -1122,7 +1126,19 @@ class TestOnePath:
         row = {"kwargs": {"capture_rendered_prompt": True}}
         manager = ModelManager(_row_settings(**row), providers={"mine": factory})
         assert manager.get_model("row").capture_rendered_prompt is True
-        assert taken == [True]
+        assert taken == [False]
+
+    def test_capture_never_reaches_a_factory_that_takes_any_keyword(self):
+        taken = []
+
+        def factory(model_name, **rest):
+            taken.append(rest)
+            return _Named(model_name)
+
+        row = {"kwargs": {"capture_rendered_prompt": True}}
+        manager = ModelManager(_row_settings(**row), providers={"mine": factory})
+        assert manager.get_model("row").capture_rendered_prompt is True
+        assert taken == [{}]
 
     def test_capture_reaches_the_chat_model_around_a_function_that_does_not_take_it(
         self,

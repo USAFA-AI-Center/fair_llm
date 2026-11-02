@@ -257,13 +257,13 @@ class TestStreamKeepsItsOutcome:
 
 def test_cancellation_is_not_absorbed_by_a_post_call_step() -> None:
     entered: List[bool] = []
+    released = asyncio.Event()
 
     class _WaitsTheFirstTime(MinimalCostLedger):
         async def apply(self, deltas):
-            if entered:
-                return await super().apply(deltas)
             entered.append(True)
-            await asyncio.wait_for(asyncio.Event().wait(), 10)
+            await asyncio.wait_for(released.wait(), 10)
+            return await super().apply(deltas)
 
     budget = CostBudget(ledger=_WaitsTheFirstTime())
 
@@ -272,6 +272,8 @@ def test_cancellation_is_not_absorbed_by_a_post_call_step() -> None:
         while not entered:
             await asyncio.sleep(0)
         task.cancel()
+        await asyncio.sleep(0)
+        released.set()
         await asyncio.wait_for(asyncio.wait({task}), 10)
         return task.cancelled()
 
@@ -327,17 +329,17 @@ def _ledger_budget(ledger: Path) -> CostBudget:
 
 
 def _transact(ledger: FileCostLedger) -> None:
-    from fairlib.core.budget import _utc_day_key
+    from fairlib.core.budget import utc_day_key
 
-    asyncio.run(ledger.apply({_utc_day_key(): 0.0}))
+    asyncio.run(ledger.apply({utc_day_key(): 0.0}))
 
 
 def _day_of(ledger: Path) -> float:
     import json
 
-    from fairlib.core.budget import _utc_day_key
+    from fairlib.core.budget import utc_day_key
 
-    return json.loads(ledger.read_text(encoding="utf-8")).get(_utc_day_key(), 0.0)
+    return json.loads(ledger.read_text(encoding="utf-8")).get(utc_day_key(), 0.0)
 
 
 def test_a_settle_past_the_wait_survives_a_process_exit(tmp_path: Path) -> None:
@@ -379,13 +381,13 @@ def test_a_settle_past_the_wait_survives_a_process_exit(tmp_path: Path) -> None:
 
 
 def test_the_side_file_is_replayed_once(tmp_path: Path) -> None:
-    from fairlib.core.budget import _utc_day_key
+    from fairlib.core.budget import utc_day_key
 
     ledger = tmp_path / "day.json"
     first = FileCostLedger(ledger)
     second = FileCostLedger(ledger)
     asyncio.run(CostBudget(ledger=first).settle_usd(1.0))
-    ledger_module._write_side_file(ledger, {_utc_day_key(): 0.5})
+    ledger_module._write_side_file(ledger, {utc_day_key(): 0.5})
     assert asyncio.run(_ledger_budget(ledger).day_spent_usd()) == pytest.approx(1.5)
     for held in (first, second, first, second):
         _transact(held)

@@ -99,7 +99,7 @@ def enforce_model_capability(
                     reason=exception_text(exc),
                 )
             )
-            exc._record_published(buses)
+            exc.record_published(buses)
         raise
 
 

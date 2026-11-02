@@ -24,7 +24,6 @@ to install.
 
 from collections.abc import Mapping
 from importlib import import_module
-from inspect import Signature
 from threading import Lock
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
@@ -61,7 +60,8 @@ _TIMEOUT_KEY = "timeout"
 _RETRIES_KEY = "max_retries"
 _FACTORY_RULE = (
     "a provider's factory is called with the row's model_name and kwargs by keyword, "
-    "and a ChatModel holds options, timeout and max_retries, so they never reach it"
+    "and a ChatModel holds options, capture_rendered_prompt, timeout and max_retries, "
+    "so they never reach it"
 )
 
 
@@ -99,15 +99,6 @@ def _checked_providers(
     return checked
 
 
-def _takes(accepted: Signature, key: str) -> bool:
-    """Whether a factory's signature takes a row's key."""
-    try:
-        accepted.bind_partial(**{key: True})
-    except TypeError:
-        return False
-    return True
-
-
 class ModelManager:
     """Resolve configured model aliases into cached ChatModels.
 
@@ -131,10 +122,10 @@ class ModelManager:
     model_name and kwargs by keyword, plus api_key when the settings row's provider
     has one set, and what it builds must be an AbstractModelAdapter. The manager binds
     those kwargs against its signature so typos fail before construction. options,
-    timeout and max_retries go to the ChatModel around it, never the factory, the
-    timeout and retries falling back to settings.llm. capture_rendered_prompt goes to
-    the ChatModel and to a factory whose signature takes it. A successful ChatModel
-    stays for the life of the manager; later get_model calls return the same object.
+    capture_rendered_prompt, timeout and max_retries go to the ChatModel around it,
+    never the factory, the timeout and retries falling back to settings.llm. A
+    successful ChatModel stays for the life of the manager; later get_model calls
+    return the same object.
 
     Args:
         app_settings: The settings whose models section holds the rows.
@@ -238,7 +229,7 @@ class ModelManager:
         # None is its own "no deadline".
         timeout = kwargs.pop(_TIMEOUT_KEY, self.settings.llm.timeout)
         max_retries = kwargs.pop(_RETRIES_KEY, self.settings.llm.max_retries)
-        capture = kwargs.get(_CAPTURE_KEY, False)
+        capture = kwargs.pop(_CAPTURE_KEY, False)
         options, _ = checked_construction(
             "ChatModel", kwargs.pop(_OPTIONS_KEY, None), capture, timeout, max_retries
         )
@@ -271,8 +262,6 @@ class ModelManager:
             kwargs.setdefault("api_key", api_key)
         what = f"the adapter of provider {provider!r}"
         accepted = named_signature(factory, what)
-        if _CAPTURE_KEY in kwargs and not _takes(accepted, _CAPTURE_KEY):
-            del kwargs[_CAPTURE_KEY]
         # Refuse a typo in the settings row before any client, socket, or model weight
         # is created.
         checked_binding(accepted, what, _FACTORY_RULE, **kwargs)

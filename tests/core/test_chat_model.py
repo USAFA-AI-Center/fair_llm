@@ -1811,3 +1811,10 @@ class TestRefusedWithoutTheAdapter:
     def test_a_call_only_option_of_no_json_value_is_named_as_per_call(self) -> None:
         with pytest.raises(ConfigurationError, match="per-call"):
             ChatModel(ScriptedAdapter(["x"]), options={"response_schema": object()})
+
+
+def test_a_subclass_of_the_event_bus_binds() -> None:
+    class _Named(AgentEventBus):
+        pass
+
+    ChatModel(ScriptedAdapter(["x"])).bind_event_bus(_Named())

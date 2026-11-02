@@ -40,7 +40,6 @@ The agent never sees it. It reads the final answer, the run's workspace and the
 run's trace from its CheckContext and returns a CheckResult. It must not stop on
 what the workspace holds. The workspace is untrusted when the checker reads it:
 the agent's tools wrote it, so a checked path may have become a link, a directory
-or a pipe. It opens a checked path without following a link and without blocking,
-and hands blocking work to a thread. Such a path reads as passed=False or a
-refusal with a FairlibError.
+or a pipe. It reads files through CheckContext.read_text, and such a path reads as
+passed=False or a refusal with a FairlibError.
 """

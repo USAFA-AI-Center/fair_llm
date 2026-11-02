@@ -8,6 +8,7 @@ and directly from a source checkout.
 
 from __future__ import annotations
 
+import gc
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Sequence
@@ -21,6 +22,13 @@ if TYPE_CHECKING:
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+def pytest_collection_finish() -> None:
+    # A full collection walks every collected item, long enough to blow a test's
+    # wall-clock bound; frozen, they are outside it.
+    gc.collect()
+    gc.freeze()
 
 
 def marked_block(

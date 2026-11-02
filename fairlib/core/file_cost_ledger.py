@@ -22,13 +22,13 @@ from typing import (
     Iterator,
     List,
     Mapping,
-    NamedTuple,
     Optional,
     Sequence,
     Set,
     TypeVar,
 )
 
+from fairlib.core._wait_out import wait_out
 from fairlib.core.errors import ConfigurationError, DayLedgerBusyError
 from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
 from fairlib.core.limits import (
@@ -75,19 +75,20 @@ class FileCostLedger(AbstractCostLedger):
     for (see _fold_side_files). The ledger records the files it folded under the
     key "folded" until they are removed, and counts its writes under the key "seq".
 
-    Every write runs on the path's own thread, in order, and runs to its end once
-    queued. A caller cancelled while its call waits for the flock is released at
-    the next retry: a reserve raises CancelledError with nothing written, and an
-    apply goes to a side file and answers. A call cancelled once its write has run
-    answers. spent takes no lock and does not wait for a write: every write is an
-    atomic rename, so a read sees a whole file, and a read crossed by a write is
-    read again (see _read_day_spent_unlocked).
+    Every write runs on the path's own thread, in order. spent takes no lock and
+    does not wait for a write: every write is an atomic rename, so a read sees a
+    whole file, and a read crossed by a write is read again (see
+    _read_day_spent_unlocked). A write cancelled while it runs, as an event loop's
+    shutdown does, waits for its step and gives its answer, so what it did is known.
 
     The ledger, its side files and its lock file are opened without following a
     symbolic link: a path that is a link is refused, and so is a ledger holding a
-    negative day value. Durable writes make one ledger a serial resource of
-    roughly one write per two fsyncs. A platform without flock refuses every write
-    with ConfigurationError. The constructor touches no file.
+    negative day value. A write it would refuse to read back, a day total that is
+    not finite or is below 0, is refused with ConfigurationError and stores
+    nothing. Durable writes make one ledger a serial resource of roughly one write
+    per two fsyncs. A platform without flock refuses every write with
+    ConfigurationError. The constructor opens no file, and it resolves the path
+    once.
     """
 
     def __init__(self, path: str | Path) -> None:
@@ -100,7 +101,8 @@ class FileCostLedger(AbstractCostLedger):
             raise ConfigurationError(
                 "FileCostLedger path must name a file, without a NUL byte."
             )
-        # The lane this ledger shares with every ledger on its path.
+        # The lane this ledger shares with every ledger on its path, under its key.
+        self._lane_key = os.path.realpath(_ledger_lock_path(self._path))
         self._lane: Optional[_LedgerLane] = None
 
     async def spent(self, day: str) -> float:
@@ -111,61 +113,38 @@ class FileCostLedger(AbstractCostLedger):
     async def reserve(self, day: str, usd: float, ceiling: float) -> Optional[float]:
         """Add usd to the day and return the new total, or None over the ceiling."""
         checked = _require_day(day)
-        amount = _require_amount(usd, "usd")
-        limit = _require_amount(ceiling, "ceiling")
-        return await self._on_lane(lambda: self._reserve_step(checked, amount, limit))
+        return await self._on_lane(lambda: self._reserve_step(checked, usd, ceiling))
 
     async def apply(self, deltas: Mapping[str, float]) -> Mapping[str, float]:
         """Add each day's delta, never below 0, and return the touched days' totals."""
-        checked = _require_deltas(deltas)
+        checked = {_require_day(day): delta for day, delta in deltas.items()}
         if not checked:
             return {}
         return await self._on_lane(lambda: self._apply_step(checked))
 
     def _ledger_lane(self) -> "_LedgerLane":
         """This ledger's lane, kept alive for as long as the ledger is."""
-        lane = _ledger_lane(self._path)
+        lane = _ledger_lane(self._lane_key)
         self._lane = lane
         return lane
 
     async def _on_lane(self, step: Callable[[], _T]) -> _T:
         """Run one step on the path's own thread, after the steps queued there.
 
-        The step runs to its end once queued. A cancellation that arrives
-        meanwhile waits for it: a step that has an answer took effect and gives
-        that answer, and one that raised took no effect, so its error is logged
-        and becomes the cause of the CancelledError. A step waiting for the flock
-        stops waiting at the next retry once its caller is cancelled. A step not
-        yet started still waits for the step ahead of it, at most one lock wait.
+        A cancel meanwhile waits for the step and answers what it did.
         """
         lane = self._ledger_lane()
-        queued = _LedgerStep(threading.Event(), lane.timeouts)
+        timeouts_when_queued = lane.timeouts
 
         def on_ledger_thread() -> _T:
-            lane.step = queued
+            lane.timeouts_when_queued = timeouts_when_queued
             return step()
 
         future = asyncio.get_running_loop().run_in_executor(
             lane.executor, on_ledger_thread
         )
-        cancelled = False
-        while not future.done():
-            try:
-                await asyncio.wait({future})
-            except asyncio.CancelledError:
-                cancelled = True
-                queued.cancel.set()
-        if not cancelled:
-            return future.result()
-        failure = future.exception()
-        if failure is None:
-            return future.result()
-        logger.warning(
-            "A FileCostLedger step raised while its caller was being cancelled: %s: %s",
-            exception_type_name(failure),
-            exception_text(failure),
-        )
-        raise asyncio.CancelledError from failure
+        await wait_out(future)
+        return future.result()
 
     def _read_total(self, day: str) -> float:
         """One day's total read without a lock; a failed read is ConfigurationError."""
@@ -183,7 +162,7 @@ class FileCostLedger(AbstractCostLedger):
             total = _require_day_usd(data, day, path) + usd
             if ceiling > 0.0 and total > ceiling:
                 return None
-            data[day] = _require_finite_total(total, path)
+            data[day] = _storable_total(total, path)
             return total
 
         try:
@@ -216,18 +195,21 @@ class FileCostLedger(AbstractCostLedger):
     def _defer(self, deltas: Dict[str, float]) -> Dict[str, float]:
         """Write the deltas to a side file of their own and answer with the totals.
 
-        The totals are read first, so a ledger that cannot be trusted refuses
-        before anything takes effect. Once the file is written the call has taken
-        effect, so it answers: from a read that includes the file, or, when that
-        read fails, from the first read and the deltas, logged.
+        The totals are read first and the deltas added to them, so a ledger that
+        cannot be trusted and a total that cannot be stored refuse before anything
+        takes effect. Once the file is written the call has taken effect, so it
+        answers: from a read that includes the file, or, when that read fails, from
+        the first read and the deltas, logged.
 
         Raises:
-            ConfigurationError: When a read refuses, or the side directory is a
-                symbolic link.
+            ConfigurationError: When a read refuses, a total cannot be stored, or
+                the side directory is a symbolic link.
             DayLedgerBusyError: When the side file cannot be written.
         """
         path = self._path
-        before = {day: self._read_total(day) for day in deltas}
+        totals = {day: self._read_total(day) for day in deltas}
+        for day, delta in deltas.items():
+            _add_to_day(totals, day, delta, path)
         try:
             _write_side_file(path, deltas)
         except OSError as exc:
@@ -243,13 +225,13 @@ class FileCostLedger(AbstractCostLedger):
                 path,
                 exception_text(exc),
             )
-        return {day: max(0.0, before[day] + delta) for day, delta in deltas.items()}
+        return totals
 
     def _transaction(self, change: Callable[[dict], _T]) -> _T:
         """Run one read-modify-write of the ledger; return what change returns.
 
         The caller is on the path's own thread. It takes the cross-process flock
-        (see _ledger_flock for how a wait that runs out or is abandoned ends). The
+        (see _ledger_flock for how a wait that runs out ends). The
         side files of every deferral (_fold_side_files) are folded into the
         document before change sees it. The document is written once, when it
         changed, with its write count "seq" one higher. After the flock is
@@ -284,35 +266,13 @@ def _require_day(day: object) -> str:
     return day
 
 
-def _require_amount(value: object, what: str) -> float:
-    """A finite amount of 0 or more as a float; anything else is ConfigurationError."""
-    amount = optional_float(value)
-    if amount is None or amount < 0.0:
+def _storable_total(total: float, path: Path) -> float:
+    """A total this ledger would read back: finite and of 0 or more; else refused."""
+    if not math.isfinite(total) or total < 0.0:
         raise ConfigurationError(
-            f"a cost ledger {what} must be a finite number of 0 or more."
+            f"a day total at {path} cannot be stored: it would be {total}, and a "
+            "stored total is finite and of 0 or more."
         )
-    return amount
-
-
-def _require_deltas(deltas: object) -> Dict[str, float]:
-    """A copy of a mapping of day to finite delta; anything else is ConfigurationError."""
-    if not exact_isinstance(deltas, Mapping):
-        raise ConfigurationError(
-            f"cost ledger deltas must be a mapping; got {type_name(deltas)}"
-        )
-    checked: Dict[str, float] = {}
-    for day, value in deltas.items():
-        delta = optional_float(value)
-        if delta is None:
-            raise ConfigurationError("a cost ledger delta must be a finite number.")
-        checked[_require_day(day)] = delta
-    return checked
-
-
-def _require_finite_total(total: float, path: Path) -> float:
-    """A total a JSON document can hold and read back; a larger one is refused."""
-    if not math.isfinite(total):
-        raise ConfigurationError(f"a day total at {path} would be too large to store.")
     return total
 
 
@@ -333,10 +293,11 @@ def _require_day_usd(data: dict, day_key: str, path: Path) -> float:
 
 def _add_to_day(data: dict, day_key: str, delta: float, path: Path) -> float:
     """Add delta to a day of the document, never below 0; return the new total."""
-    total = _require_finite_total(
-        max(0.0, _require_day_usd(data, day_key, path) + delta), path
-    )
-    data[day_key] = total
+    total = _require_day_usd(data, day_key, path) + delta
+    # A max over NaN or a minus infinity answers 0.0, which erases the day.
+    if math.isfinite(total):
+        total = max(0.0, total)
+    data[day_key] = _storable_total(total, path)
     return total
 
 
@@ -374,21 +335,14 @@ class _DayLedgerFileLock(PosixFileLock):
     processes contend here, each holding the lock for one write. The wait is
     sized for a stuck peer, as the work queue's lock is, so running out of it
     means another process held the lock that long. With wait False it makes
-    one try, for a step that was queued while a wait on its ledger ran out. A
-    step whose caller is cancelled stops waiting at the next retry and raises
-    DayLedgerBusyError saying so. The class attributes are what tests patch.
+    one try, for a step that was queued while a wait on its ledger ran out. The
+    class attributes are what tests patch.
     """
 
     _LOCK_TIMEOUT_S = 30.0
     _LOCK_RETRY_S = 0.02
 
-    def __init__(
-        self,
-        ledger_path: Path,
-        *,
-        wait: bool,
-        cancel: threading.Event,
-    ) -> None:
+    def __init__(self, ledger_path: Path, *, wait: bool) -> None:
         lock_path = _ledger_lock_path(ledger_path)
         if wait:
             message = (
@@ -408,25 +362,6 @@ class _DayLedgerFileLock(PosixFileLock):
             busy_error=DayLedgerBusyError,
             busy_message=message,
         )
-        self._cancel = cancel
-        self.abandoned = False
-
-    def _stop_waiting(self) -> bool:
-        if self._cancel.is_set():
-            self.abandoned = True
-        return self.abandoned
-
-    def __enter__(self) -> "_DayLedgerFileLock":
-        try:
-            super().__enter__()
-        except DayLedgerBusyError:
-            if self.abandoned:
-                raise DayLedgerBusyError(
-                    f"stopped waiting for the day ledger lock at {self._lock_path}: "
-                    "the caller was cancelled"
-                ) from None
-            raise
-        return self
 
 
 def _ledger_lock_path(ledger_path: Path) -> Path:
@@ -725,24 +660,13 @@ def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
     )
 
 
-class _LedgerStep(NamedTuple):
-    """One step as the path's thread runs it.
-
-    cancel is set once the step's caller is cancelled, and timeouts_when_queued
-    is the path's timeouts count when the step was queued.
-    """
-
-    cancel: threading.Event
-    timeouts_when_queued: int
-
-
 class _LedgerLane:
     """The one thread every write of a ledger path runs on, in order.
 
     Every FileCostLedger on the path holds the same lane, so the lane, and its
     thread, live until the last of them is collected. Only that thread writes
-    step, the step it is running, and timeouts, the count of flock waits on
-    the path that ran out; a step reads timeouts once when it is queued.
+    timeouts, the count of flock waits on the path that ran out, and
+    timeouts_when_queued, that count when the step it is running was queued.
     """
 
     def __init__(self) -> None:
@@ -750,7 +674,7 @@ class _LedgerLane:
             max_workers=1, thread_name_prefix="fairlib-day-ledger"
         )
         self.timeouts = 0
-        self.step = _LedgerStep(threading.Event(), 0)
+        self.timeouts_when_queued = 0
 
 
 @contextmanager
@@ -761,17 +685,14 @@ def _ledger_flock(lane: _LedgerLane, path: Path) -> Iterator[None]:
     while it was queued: then it tries the lock once, so the steps queued
     behind a stuck peer, on any ledger of the path, fail together with the
     wait that ran out, and a step queued after it waits in full. Only a
-    whole wait that runs out counts. A step whose caller is cancelled stops
-    waiting at the next retry, with DayLedgerBusyError and before any write;
-    that counts as nothing.
+    whole wait that runs out counts.
     """
-    step = lane.step
-    wait = lane.timeouts == step.timeouts_when_queued
-    file_lock = _DayLedgerFileLock(path, wait=wait, cancel=step.cancel)
+    wait = lane.timeouts == lane.timeouts_when_queued
+    file_lock = _DayLedgerFileLock(path, wait=wait)
     try:
         file_lock.__enter__()
     except DayLedgerBusyError:
-        if wait and not file_lock.abandoned:
+        if wait:
             lane.timeouts += 1
         raise
     try:
@@ -793,9 +714,8 @@ class _LedgerRegistry:
 _LEDGER_REGISTRY = _LedgerRegistry()
 
 
-def _ledger_lane(ledger_path: Path) -> _LedgerLane:
-    """The lane every ledger on ledger_path in this process shares."""
-    key = os.path.realpath(_ledger_lock_path(ledger_path))
+def _ledger_lane(key: str) -> _LedgerLane:
+    """The lane every ledger whose lock file resolves to key in this process shares."""
     registry = _LEDGER_REGISTRY
     with registry.lock:
         lane = registry.lanes.get(key)

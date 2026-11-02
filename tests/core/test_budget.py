@@ -782,11 +782,11 @@ def test_a_ledger_link_swapped_in_between_transactions_is_refused(tmp_path: Path
 def test_a_negative_day_value_fails_closed(tmp_path: Path):
     import json
 
-    from fairlib.core.budget import _utc_day_key
+    from fairlib.core.budget import utc_day_key
 
     ledger = tmp_path / "day.json"
     budget = _ledger_budget(ledger)
-    ledger.write_text(json.dumps({_utc_day_key(): -100.0}), encoding="utf-8")
+    ledger.write_text(json.dumps({utc_day_key(): -100.0}), encoding="utf-8")
     with pytest.raises(ConfigurationError, match="negative"):
         asyncio.run(budget.reserve_before_call(0.1))
     with pytest.raises(ConfigurationError, match="negative"):

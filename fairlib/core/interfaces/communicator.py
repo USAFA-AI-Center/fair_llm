@@ -13,7 +13,9 @@ class AbstractCommunicator(abc.ABC):
     (in-memory, networked, pub/sub) can be swapped without changing agent
     logic. Every member is async, and an implementation hands blocking work
     off the event loop. A delivered message holds the fields of the message
-    sent; it need not be the same object. fairlib.conformance.CommunicatorCase
+    sent; it need not be the same object. The recipient is an argument. A sender
+    that wants to be known states itself in Message.metadata["sender_id"], which
+    a communicator delivers and never routes on. fairlib.conformance.CommunicatorCase
     proves all of it.
     """
 

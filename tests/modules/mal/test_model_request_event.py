@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import threading
 from typing import Any, Iterator, List, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,6 +32,7 @@ from tests.modules.mal.adapter_access import (
     breaker_registry_of,
     use_client,
 )
+from tests.modules.mal.http_stub import running_stub
 
 CONVERSATION = [
     Message.system("You are a test agent."),
@@ -586,3 +588,34 @@ class TestOllamaRenderUnderTheBreaker:
         asyncio.run(model.ainvoke(CONVERSATION))
         assert len(_chat_posts(client)) == 2
         assert requests[0].rendered == "<|system|>S<|user|>U<|assistant|>"
+
+
+_STUB_KEY = "stub-secret-key-that-never-travels"
+
+
+@pytest.mark.parametrize(
+    ("sdk", "module", "adapter", "base_url_variable"),
+    [
+        ("openai", "openai_adapter", "OpenAIAdapter", "OPENAI_BASE_URL"),
+        ("anthropic", "anthropic_adapter", "AnthropicAdapter", "ANTHROPIC_BASE_URL"),
+        ("google.genai", "gemini_adapter", "GeminiAdapter", "GOOGLE_GEMINI_BASE_URL"),
+    ],
+    ids=["openai", "anthropic", "gemini"],
+)
+def test_capture_publishes_the_request_text_and_no_key_on_a_remote_adapter(
+    monkeypatch, sdk: str, module: str, adapter: str, base_url_variable: str
+) -> None:
+    pytest.importorskip(sdk, reason=f"{sdk} SDK not installed")
+    built = getattr(importlib.import_module(f"fairlib.modules.mal.{module}"), adapter)
+    with running_stub() as stub:
+        monkeypatch.setenv(base_url_variable, stub.url)
+        model = ChatModel(
+            built(api_key=_STUB_KEY, model_name="stub"), capture_rendered_prompt=True
+        )
+        requests, _ = _bound(model)
+        _bounded(model.ainvoke(CONVERSATION))
+    assert len(requests) == 1
+    rendered = requests[0].rendered
+    assert rendered is not None
+    assert "What is 2 + 3?" in rendered
+    assert _STUB_KEY not in rendered

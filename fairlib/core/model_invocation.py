@@ -38,13 +38,14 @@ from fairlib.core.limits import (
     exact_str,
     exception_text,
     exception_type_name,
+    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
+from fairlib.core.types import ModelDescription
 
 if TYPE_CHECKING:
     from fairlib.core.chat_model import ChatModel
-    from fairlib.core.types import ModelDescription
 
 __all__ = [
     "DIGEST_UNAVAILABLE",
@@ -116,7 +117,7 @@ ModelIdentity = Tuple[str, str]
 """(model_name, provider), resolved once from describe_config when a bus is bound."""
 
 
-def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelIdentity:
+def resolve_model_identity(describe: Callable[[], ModelDescription]) -> ModelIdentity:
     """Resolve (model_name, provider) from an adapter's describe_config.
 
     The one place the model identity is resolved: the accounting identity
@@ -126,18 +127,23 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
 
     Raises:
         ConfigurationError: When describe_config raises something that is
-            not a fairlib error or returns a description whose fields are
-            not non-empty strings; an adapter that cannot describe itself
+            not a fairlib error or returns anything but a ModelDescription
+            whose fields are non-empty strings; an adapter that cannot describe itself
             has a defect of its own, surfaced where the bus is bound or the
             event is built rather than in the middle of a model call.
     """
     try:
         described = describe()
+        if not exact_isinstance(described, ModelDescription):
+            raise ConfigurationError(
+                "describe_config() must return a ModelDescription; got "
+                f"{type_name(described)}."
+            )
         # The field reads are inside the boundary too: a description whose
         # attribute access raises is the same defect as one that cannot
         # be produced.
-        model_name = getattr(described, "model_name", None)
-        provider = getattr(described, "provider", None)
+        model_name = described.model_name
+        provider = described.provider
     except FairlibError:
         raise
     except Exception as exc:  # noqa: BLE001 - adapter code is untrusted

@@ -47,11 +47,11 @@ from typing import (
     Tuple,
 )
 
+from fairlib.core._safe_files import open_under
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import bounded
 from fairlib.core.persistence import _read_capped, write_text_atomic
 from fairlib.core.types import _plain_name
-from fairlib.evaluation._safe_files import _open_under
 from fairlib.evaluation.runner import cell_directory
 
 __all__ = [
@@ -162,7 +162,7 @@ class CellSummary:
 def _evidence_bytes(root: Path, path: Path, *, missing_ok: bool) -> Optional[bytes]:
     """The bytes of the evidence file path under root, read without following a link.
 
-    The file is opened through _open_under and must be a regular file; it
+    The file is opened through open_under and must be a regular file; it
     is read under limits.persistence.max_document_bytes (0, the default,
     reads everything). None only when missing_ok and nothing is at path.
 
@@ -171,7 +171,7 @@ def _evidence_bytes(root: Path, path: Path, *, missing_ok: bool) -> Optional[byt
             a link, path is not a regular file or cannot be read, or the
             file is longer than the cap.
     """
-    fd = _open_under(root, path.relative_to(root).as_posix())
+    fd = open_under(root, path.relative_to(root).as_posix())
     if fd is None:
         if missing_ok and not os.path.lexists(path):
             return None

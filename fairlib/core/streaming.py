@@ -11,7 +11,6 @@ import functools
 import itertools
 from enum import Enum
 from typing import (
-    TYPE_CHECKING,
     Any,
     Dict,
     Final,
@@ -21,6 +20,7 @@ from typing import (
     Optional,
 )
 
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -39,9 +39,6 @@ from fairlib.core.model_invocation import (
     resolve_model_identity,
 )
 from fairlib.core.types import ReplyFormat
-
-if TYPE_CHECKING:
-    from fairlib.core.chat_model import ChatModel
 
 # Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)
@@ -69,7 +66,7 @@ class StreamResult(NamedTuple):
 
 
 async def consume_model_stream(
-    llm: "ChatModel",
+    llm: ChatModel,
     messages: List[Message],
     *,
     events: Optional[AgentEventBus],
@@ -109,7 +106,11 @@ async def consume_model_stream(
     stream's ModelRequestEvent digest. A description that cannot supply the
     identity raises ConfigurationError before the model is called, the same
     refusal bind_event_bus makes. With events None nothing is resolved.
+
+    Raises:
+        ConfigurationError: When llm is not a ChatModel.
     """
+    checked_chat_model(llm, "consume_model_stream")
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
     identity: Dict[str, Any] = {}

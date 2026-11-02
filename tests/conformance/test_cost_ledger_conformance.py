@@ -53,17 +53,6 @@ def _detail(report: ConformanceReport, row: str) -> str:
     return next(f.detail for f in report.findings if f.check == row)
 
 
-def _refuse_junk(usd: float, ceiling: float) -> None:
-    """What every planted reserve keeps of the contract, so that only its breach fails."""
-    if not (math.isfinite(usd) and math.isfinite(ceiling)) or usd < 0 or ceiling < 0:
-        raise ConfigurationError("a usd or ceiling this ledger cannot record")
-
-
-def _refuse_junk_deltas(deltas: Any) -> None:
-    if not all(math.isfinite(delta) for delta in deltas.values()):
-        raise ConfigurationError("a delta this ledger cannot record")
-
-
 class _SyncSpent(MinimalCostLedger):
     """spent is a plain function, so a caller has nothing to await."""
 
@@ -98,7 +87,6 @@ class _ReserveAnswersTheAmount(MinimalCostLedger):
 
 class _RefusesAtTheCeiling(MinimalCostLedger):
     async def reserve(self, day, usd, ceiling):
-        _refuse_junk(usd, ceiling)
         if ceiling > 0.0 and await self.spent(day) + usd >= ceiling:
             return None
         return await super().reserve(day, usd, ceiling)
@@ -108,7 +96,6 @@ class _TakesWhatFits(MinimalCostLedger):
     """A reserve larger than the whole ceiling is refused, and fills the day anyway."""
 
     async def reserve(self, day, usd, ceiling):
-        _refuse_junk(usd, ceiling)
         if ceiling > 0.0 and usd > ceiling:
             with self._lock:
                 self._days[day] = ceiling
@@ -134,7 +121,6 @@ class _ReadsAwaitsWrites(MinimalCostLedger):
         self._turn = threading.RLock()
 
     async def reserve(self, day, usd, ceiling):
-        _refuse_junk(usd, ceiling)
         with self._turn:
             total = await self.spent(day) + usd
             await asyncio.sleep(0)
@@ -174,7 +160,6 @@ class _HoldsALockPerLoop(MinimalCostLedger):
         return self._turns.setdefault(asyncio.get_running_loop(), asyncio.Lock())
 
     async def reserve(self, day, usd, ceiling):
-        _refuse_junk(usd, ceiling)
         async with self._turn():
             total = self._days.get(day, 0.0) + usd
             await asyncio.sleep(0.002)
@@ -184,7 +169,6 @@ class _HoldsALockPerLoop(MinimalCostLedger):
             return total
 
     async def apply(self, deltas):
-        _refuse_junk_deltas(deltas)
         async with self._turn():
             totals = {
                 day: max(0.0, self._days.get(day, 0.0) + delta)
@@ -206,7 +190,6 @@ class _AnswersEveryDay(MinimalCostLedger):
 
 class _NoFloor(MinimalCostLedger):
     async def apply(self, deltas):
-        _refuse_junk_deltas(deltas)
         with self._lock:
             totals = {
                 day: self._days.get(day, 0.0) + delta for day, delta in deltas.items()
@@ -235,34 +218,6 @@ class _AnEmptyApplyAnswersEveryDay(MinimalCostLedger):
         return await super().apply(deltas)
 
 
-class _SwallowsNan(MinimalCostLedger):
-    """NaN reads as nothing to add, so what it cannot record passes as a zero."""
-
-    async def reserve(self, day, usd, ceiling):
-        return await super().reserve(
-            day,
-            0.0 if math.isnan(usd) else usd,
-            0.0 if math.isnan(ceiling) else ceiling,
-        )
-
-    async def apply(self, deltas):
-        return await super().apply(
-            {day: delta for day, delta in deltas.items() if not math.isnan(delta)}
-        )
-
-
-class _HalfWritesOnACancel(MinimalCostLedger):
-    """Writes each day of an apply in a step of its own, so a cancel lands between them."""
-
-    async def apply(self, deltas):
-        _refuse_junk_deltas(deltas)
-        totals = {}
-        for day, delta in deltas.items():
-            totals.update(await super().apply({day: delta}))
-            await asyncio.sleep(0)
-        return totals
-
-
 class _HoldsApart(MinimalCostLedger):
     """Keeps what reserve holds apart from what apply charges, so a release frees nothing."""
 
@@ -275,7 +230,6 @@ class _HoldsApart(MinimalCostLedger):
             return self._days.get(day, 0.0) + self._holds.get(day, 0.0)
 
     async def reserve(self, day, usd, ceiling):
-        _refuse_junk(usd, ceiling)
         with self._lock:
             total = self._days.get(day, 0.0) + self._holds.get(day, 0.0) + usd
             if 0.0 < ceiling < total:
@@ -289,41 +243,6 @@ class _HoldsApart(MinimalCostLedger):
             return {
                 day: total + self._holds.get(day, 0.0) for day, total in totals.items()
             }
-
-
-class _CancelsItsAwaiterAndWritesAnyway(MinimalCostLedger):
-    """Writes on a thread after a moment, and a cancel leaves that thread writing."""
-
-    moment_seconds = 0.1
-
-    async def reserve(self, day, usd, ceiling):
-        _refuse_junk(usd, ceiling)
-
-        def write():
-            time.sleep(self.moment_seconds)
-            with self._lock:
-                total = self._days.get(day, 0.0) + usd
-                if 0.0 < ceiling < total:
-                    return None
-                self._days[day] = total
-                return total
-
-        return await asyncio.to_thread(write)
-
-    async def apply(self, deltas):
-        _refuse_junk_deltas(deltas)
-
-        def write():
-            time.sleep(self.moment_seconds)
-            with self._lock:
-                totals = {
-                    day: max(0.0, self._days.get(day, 0.0) + delta)
-                    for day, delta in deltas.items()
-                }
-                self._days.update(totals)
-                return totals
-
-        return await asyncio.to_thread(write)
 
 
 class _BusyInRawWords(MinimalCostLedger):
@@ -370,17 +289,6 @@ _ONE_PER_ROW = [
         _AnEmptyApplyAnswersEveryDay,
         _NEVER_UNAVAILABLE,
         "an_empty_apply_changes_nothing",
-    ),
-    (_SwallowsNan, _NEVER_UNAVAILABLE, "refuses_what_it_cannot_record"),
-    (
-        _HalfWritesOnACancel,
-        _NEVER_UNAVAILABLE,
-        "a_cancelled_call_took_effect_or_left_no_trace",
-    ),
-    (
-        _CancelsItsAwaiterAndWritesAnyway,
-        _NEVER_UNAVAILABLE,
-        "a_cancelled_call_took_effect_or_left_no_trace",
     ),
     (
         MinimalCostLedger,
@@ -438,8 +346,6 @@ def test_the_rows_of_the_table() -> None:
         "a_delta_never_takes_a_day_below_zero",
         "days_are_independent",
         "an_empty_apply_changes_nothing",
-        "refuses_what_it_cannot_record",
-        "a_cancelled_call_took_effect_or_left_no_trace",
         "refuses_while_unavailable",
         "budgets_on_one_ledger_see_one_total",
     ]
@@ -477,7 +383,6 @@ class _KeepsDecimals(AbstractCostLedger):
             return self._rounded(self._days.get(day, Decimal(0)))
 
     async def reserve(self, day, usd, ceiling):
-        _refuse_junk(usd, ceiling)
         with self._lock:
             total = self._days.get(day, Decimal(0)) + Decimal(str(usd))
             if ceiling > 0.0 and total > Decimal(str(ceiling)):
@@ -486,7 +391,6 @@ class _KeepsDecimals(AbstractCostLedger):
             return self._rounded(total)
 
     async def apply(self, deltas):
-        _refuse_junk_deltas(deltas)
         with self._lock:
             totals = {
                 day: max(Decimal(0), self._days.get(day, Decimal(0)) + Decimal(str(d)))
@@ -500,11 +404,52 @@ def test_a_ledger_that_stores_decimals_conforms() -> None:
     _proved(_check(CostLedgerCase(make=_KeepsDecimals, never_unavailable=True)))
 
 
+class _EachMemberOneToThread(AbstractCostLedger):
+    """The shortest ledger over a blocking store: no shield, no argument check, no loop."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._days: Dict[str, float] = {}
+
+    def _read(self, day):
+        with self._lock:
+            return self._days.get(day, 0.0)
+
+    def _reserve(self, day, usd, ceiling):
+        with self._lock:
+            total = self._days.get(day, 0.0) + usd
+            if ceiling > 0.0 and total > ceiling:
+                return None
+            self._days[day] = total
+            return total
+
+    def _apply(self, deltas):
+        with self._lock:
+            totals = {
+                day: max(0.0, self._days.get(day, 0.0) + delta)
+                for day, delta in deltas.items()
+            }
+            self._days.update(totals)
+            return totals
+
+    async def spent(self, day):
+        return await asyncio.to_thread(self._read, day)
+
+    async def reserve(self, day, usd, ceiling):
+        return await asyncio.to_thread(self._reserve, day, usd, ceiling)
+
+    async def apply(self, deltas):
+        return await asyncio.to_thread(self._apply, deltas)
+
+
+def test_a_ledger_of_plain_to_thread_calls_conforms() -> None:
+    _proved(_check(CostLedgerCase(make=_EachMemberOneToThread, never_unavailable=True)))
+
+
 class _ReadsAwaitsWritesWithNoLock(MinimalCostLedger):
     """The plain race: every reserve and apply reads, awaits and then writes what it read."""
 
     async def reserve(self, day, usd, ceiling):
-        _refuse_junk(usd, ceiling)
         total = self._days.get(day, 0.0) + usd
         await asyncio.sleep(0)
         if 0.0 < ceiling < total:
@@ -513,7 +458,6 @@ class _ReadsAwaitsWritesWithNoLock(MinimalCostLedger):
         return total
 
     async def apply(self, deltas):
-        _refuse_junk_deltas(deltas)
         totals = {
             day: max(0.0, self._days.get(day, 0.0) + delta)
             for day, delta in deltas.items()
@@ -568,68 +512,6 @@ def test_a_ledger_that_never_answers_fails_and_the_run_ends() -> None:
     assert time.monotonic() - started < _RUN_BOUND_S / 2
     assert "reserves_are_atomic" in _failed_rows(report)
     assert "calls_from_two_event_loops_lose_no_update" in _failed_rows(report)
-    assert "a_cancelled_call_took_effect_or_left_no_trace" in _failed_rows(report)
-
-
-class _TakesEffectThenCancels(MinimalCostLedger):
-    """A cancel that lands after its write reports nothing took effect."""
-
-    async def reserve(self, day, usd, ceiling):
-        total = await super().reserve(day, usd, ceiling)
-        await asyncio.sleep(0)
-        return total
-
-
-class _ACancelEndsInAnotherWay(MinimalCostLedger):
-    async def apply(self, deltas):
-        try:
-            await asyncio.sleep(0)
-        except asyncio.CancelledError:
-            raise DayLedgerBusyError("a third way to end a cancelled call") from None
-        return await super().apply(deltas)
-
-
-class _TakesRealTimeAndCancelsAfterItsWrite(MinimalCostLedger):
-    """A write some milliseconds into the call, and a cancel past it reports no effect."""
-
-    async def apply(self, deltas):
-        _refuse_junk_deltas(deltas)
-        await asyncio.sleep(0.003)
-        totals = await super().apply(deltas)
-        await asyncio.sleep(0.03)
-        return totals
-
-
-class _IgnoresACancelAndLosesTheAnswer(MinimalCostLedger):
-    """It swallows the cancel, and answers without having written."""
-
-    async def reserve(self, day, usd, ceiling):
-        try:
-            await asyncio.sleep(0)
-        except asyncio.CancelledError:
-            return await self.spent(day) + usd
-        return await super().reserve(day, usd, ceiling)
-
-
-@pytest.mark.parametrize(
-    "planted",
-    [
-        _TakesEffectThenCancels,
-        _ACancelEndsInAnotherWay,
-        _IgnoresACancelAndLosesTheAnswer,
-        _TakesRealTimeAndCancelsAfterItsWrite,
-    ],
-    ids=lambda planted: planted.__name__,
-)
-def test_each_wrong_ending_of_a_cancel_fails_the_cancel_row(planted) -> None:
-    report = _check(
-        CostLedgerCase(
-            make=planted, never_unavailable=True, timeout_seconds=_CALL_BOUND_S
-        )
-    )
-    assert _failed_rows(report) == {"a_cancelled_call_took_effect_or_left_no_trace"}, (
-        report.render()
-    )
 
 
 def test_neither_declaration_leaves_the_unavailable_row_not_observed() -> None:

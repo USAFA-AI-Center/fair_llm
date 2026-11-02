@@ -4,8 +4,7 @@
 Each check gets a fresh, empty ledger and holds it to what AbstractCostLedger
 states. Totals are compared with a tolerance, since a ledger may store decimals,
 and every figure is read through spent. CostBudget is the concrete owner that
-drives a ledger, so the last row uses it as the harness. A cancelled budget step
-has no row of its own: what it asks of a ledger is what the cancel row holds.
+drives a ledger, so the last row uses it as the harness.
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ import asyncio
 import math
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import (
     Awaitable,
     Callable,
@@ -23,11 +21,9 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
-    Tuple,
     cast,
 )
 
-from fairlib.conformance._bounded import read_outcome
 from fairlib.conformance._report import (
     CheckStatus,
     ConformanceFinding,
@@ -42,13 +38,12 @@ from fairlib.conformance._runner import (
     answered,
     body_check,
     bound,
-    failure_text,
     members_cooperate,
     members_give_awaitables,
     started_call,
     touch,
 )
-from fairlib.core.budget import CostBudget
+from fairlib.core.budget import CostBudget, utc_day_key
 from fairlib.core.errors import (
     BudgetExceededError,
     ConfigurationError,
@@ -79,17 +74,6 @@ _LOOP_ROUNDS = 3
 _LOOP_WAVE = 4
 _LOOP_APPLY_USD = 0.25
 _LOOP_RESERVE_USD = 0.5
-
-# A cancel lands after this many loop turns, then after each of these real waits,
-# so that it reaches a call that takes real time.
-_CANCEL_TURNS = 8
-_CANCEL_WAITS_SECONDS = (0.004, 0.016, 0.064, 0.256)
-_CANCEL_POINTS = _CANCEL_TURNS + len(_CANCEL_WAITS_SECONDS)
-# How long a call's effect has to land once its awaiter has gone.
-_CANCEL_SETTLE_SECONDS = 0.25
-_CANCEL_USD = 0.5
-
-_NOT_FINITE = (math.nan, math.inf, -math.inf)
 
 _BUDGET_CEILING = 10.0
 _BUDGET_USD_PER_TOKEN = 0.01
@@ -413,143 +397,6 @@ async def _an_empty_apply_changes_nothing(
     return await _wrong_total(case, ledger, 1.0, "after an empty apply")
 
 
-async def _refusal_problem(
-    case: CostLedgerCase, what: str, begin: Callable[[], object]
-) -> str:
-    """What is wrong with how a call that must refuse with ConfigurationError ended."""
-    try:
-        await answered(case, begin)
-    except ConfigurationError:
-        return ""
-    except Exception as exc:
-        return (
-            f"{what} raised {await failure_text(case, exc)}, not a ConfigurationError"
-        )
-    return f"{what} answered instead of refusing"
-
-
-async def _refuses_what_it_cannot_record(
-    case: CostLedgerCase, ledger: AbstractCostLedger
-) -> str:
-    await _applied(case, ledger, {_DAY: 1.0, _OTHER_DAY: 1.0})
-    calls: List[Tuple[str, Callable[[], object]]] = []
-    for bad in (*_NOT_FINITE, -1.0):
-        calls.append(
-            (
-                f"reserve with usd {bad}",
-                lambda given=bad: ledger.reserve(_DAY, given, _FAR_CEILING),
-            )
-        )
-        calls.append(
-            (
-                f"reserve with ceiling {bad}",
-                lambda given=bad: ledger.reserve(_DAY, 1.0, given),
-            )
-        )
-    for bad in _NOT_FINITE:
-        calls.append(
-            (
-                f"apply with a delta of {bad} beside a good one",
-                lambda given=bad: ledger.apply({_OTHER_DAY: 1.0, _DAY: given}),
-            )
-        )
-    for what, begin in calls:
-        problem = (
-            await _refusal_problem(case, what, begin)
-            or await _wrong_total(case, ledger, 1.0, f"after {what}")
-            or await _wrong_total(case, ledger, 1.0, f"after {what}", _OTHER_DAY)
-        )
-        if problem:
-            return problem
-    return ""
-
-
-async def _run_to_a_cancel_point(point: int) -> str:
-    """Let a call just begun run to one cancel point, and say how far that is."""
-    if point < _CANCEL_TURNS:
-        for _ in range(point):
-            await asyncio.sleep(0)
-        return f"{point} loop turns"
-    seconds = _CANCEL_WAITS_SECONDS[point - _CANCEL_TURNS]
-    await asyncio.sleep(seconds)
-    return f"{seconds} seconds"
-
-
-async def _one_cancel_problem(
-    case: CostLedgerCase,
-    ledger: AbstractCostLedger,
-    member: str,
-    begin: Callable[[], object],
-    days: Sequence[str],
-) -> str:
-    """Cancel one member at each point, until a call ends before its cancel lands.
-
-    Each day is held to its total at the start plus what the calls answered, so an
-    effect that lands late is seen by a later read, and by the read after a short
-    real wait at the end.
-    """
-    wanted = {day: await _spent(case, ledger, day) for day in days}
-    for point in range(_CANCEL_POINTS):
-        started = await started_call(case, begin)
-        if started is None:
-            return ""
-        task = asyncio.ensure_future(started)
-        task.add_done_callback(read_outcome)
-        ran_for = await _run_to_a_cancel_point(point)
-        ended_uncancelled = task.done()
-        task.cancel()
-        await asyncio.wait({task}, timeout=case.timeout_seconds)
-        where = f"{member} cancelled after {ran_for}"
-        if not task.done():
-            task.cancel()
-            return f"{where} had not ended within timeout_seconds"
-        if task.cancelled():
-            outcome = "raised CancelledError"
-        else:
-            failure = task.exception()
-            if failure is not None:
-                return f"{where} raised {await failure_text(case, failure)}"
-            outcome = "answered"
-            wanted = {day: total + _CANCEL_USD for day, total in wanted.items()}
-        for day, total in wanted.items():
-            problem = await _wrong_total(
-                case, ledger, total, f"{where} {outcome}, and", day
-            )
-            if problem:
-                return problem
-        if ended_uncancelled:
-            break
-    await asyncio.sleep(_CANCEL_SETTLE_SECONDS)
-    for day, total in wanted.items():
-        problem = await _wrong_total(
-            case, ledger, total, f"with {member}'s cancelled calls given time", day
-        )
-        if problem:
-            return problem
-    return ""
-
-
-async def _a_cancelled_call_took_effect_or_left_no_trace(
-    case: CostLedgerCase, ledger: AbstractCostLedger
-) -> str:
-    """A cancelled call raises CancelledError with no effect, or answers with its effect."""
-    days = (_DAY, _OTHER_DAY)
-    await _applied(case, ledger, {day: 1.0 for day in days})
-    return await _one_cancel_problem(
-        case,
-        ledger,
-        "reserve",
-        lambda: ledger.reserve(_DAY, _CANCEL_USD, _FAR_CEILING),
-        (_DAY,),
-    ) or await _one_cancel_problem(
-        case,
-        ledger,
-        "apply",
-        lambda: ledger.apply({day: _CANCEL_USD for day in days}),
-        days,
-    )
-
-
 async def _read_if_available(
     case: CostLedgerCase, ledger: AbstractCostLedger
 ) -> Optional[float]:
@@ -613,10 +460,6 @@ async def _refuses_while_unavailable(
     return await _UNAVAILABLE_ROW.run(case, ledger)
 
 
-def _utc_today() -> str:
-    return datetime.now(timezone.utc).date().isoformat()
-
-
 async def _suite_pricing(usage: Usage) -> float:
     return (usage.prompt_tokens or 0) * _BUDGET_USD_PER_TOKEN
 
@@ -625,7 +468,7 @@ async def _budgets_see_one_total(
     case: CostLedgerCase, ledger: AbstractCostLedger
 ) -> str:
     """Two budgets share one total: a day ceiling binds across them, and a release frees room."""
-    today = _utc_today()
+    today = utc_day_key()
     bus = AgentEventBus()
     first, second = (
         CostBudget(
@@ -674,9 +517,9 @@ _BUDGETS_ROW = body_check(_BUDGETS, _DUTY_CALLS, _budgets_see_one_total)
 async def _budgets_row(
     case: CostLedgerCase, ledger: AbstractCostLedger
 ) -> ConformanceFinding:
-    today = _utc_today()
+    today = utc_day_key()
     finding = await _BUDGETS_ROW.run(case, ledger)
-    if finding.status is CheckStatus.FAILED and _utc_today() != today:
+    if finding.status is CheckStatus.FAILED and utc_day_key() != today:
         return not_observed(
             _BUDGETS, "the UTC day changed during the row, so its figures span two days"
         )
@@ -730,16 +573,6 @@ SUITE: Suite[CostLedgerCase, AbstractCostLedger] = Suite(
             "an_empty_apply_changes_nothing",
             _DUTY_APPLY,
             _an_empty_apply_changes_nothing,
-        ),
-        body_check(
-            "refuses_what_it_cannot_record",
-            _DUTY_CALLS,
-            _refuses_what_it_cannot_record,
-        ),
-        body_check(
-            "a_cancelled_call_took_effect_or_left_no_trace",
-            _DUTY_CALLS,
-            _a_cancelled_call_took_effect_or_left_no_trace,
         ),
         Check(name=_UNAVAILABLE, duty=_DUTY_CALLS, run=_refuses_while_unavailable),
         Check(name=_BUDGETS, duty=_DUTY_CALLS, run=_budgets_row),

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import gc
 import threading
 import time
 from typing import Any, Awaitable, Callable, Optional, TypeVar, cast
@@ -26,8 +27,7 @@ from fairlib.core.limits import exact_isinstance, exception_type_name
 _T = TypeVar("_T")
 
 # The longest the event loop may go without a turn during a call. A gap over
-# it is a body that held the loop. It sits above what a busy machine's scheduler
-# stalls a healthy loop for, measured at 81 ms under a parallel test run.
+# it is a body that held the loop.
 _LOOP_BUDGET_SECONDS = 0.15
 _TICK_SECONDS = 0.005
 
@@ -117,8 +117,12 @@ async def largest_loop_gap(awaited: Awaitable[object]) -> float:
     A ticker records every gap between its turns; the wall from the start to
     its first turn and from its last turn to the end count too, so a body
     that blocks first or last is measured like one that blocks in between.
-    What the call raises propagates.
+    The collector is paused across the window, so a full collection of a
+    large heap is not read as the body holding the loop, and comes back on
+    after it only if it was on. What the call raises propagates.
     """
+    was_collecting = gc.isenabled()
+    gc.disable()
     last = time.perf_counter()
     largest = 0.0
 
@@ -130,14 +134,18 @@ async def largest_loop_gap(awaited: Awaitable[object]) -> float:
             largest = max(largest, now - last)
             last = now
 
-    task = asyncio.create_task(ticker())
     try:
-        await awaited
-        return max(largest, time.perf_counter() - last)
+        task = asyncio.create_task(ticker())
+        try:
+            await awaited
+            return max(largest, time.perf_counter() - last)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
     finally:
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        if was_collecting:
+            gc.enable()
 
 
 def loop_cooperation(check: str, caller: str, gap: float) -> ConformanceFinding:
