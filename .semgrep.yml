@@ -24,8 +24,8 @@ rules:
     paths:
       exclude:
         # The one place model-written code runs: run_code refuses unless the
-        # process is confined at the isolated level (confinement_gap) and is
-        # only ever called inside the sandbox child.
+        # process runs at the isolated level (current_isolation) and is only
+        # ever called inside the sandbox child.
         - fairlib/modules/security/code_run.py
         # Import-star probes of a fairlib module's __all__; the source is a
         # fixed string, not untrusted input.

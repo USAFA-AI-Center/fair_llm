@@ -263,7 +263,8 @@ class ReplyPump:
     is refused when its prefix arrives, before any of it is buffered, and a
     frame that holds more than MAX_REPLY_NODES values before it is parsed. The
     first thing wrong with the stream is kept as problem and is final:
-    nothing is read afterwards.
+    nothing is read afterwards. A reply that arrived some other way, on a
+    command's standard output, is given to absorb, and fd is then never read.
     """
 
     def __init__(self, fd: int, cap: int) -> None:
@@ -322,14 +323,20 @@ class ReplyPump:
         if not chunk:
             self._ended = True
             return 0
+        return self.absorb(chunk)
+
+    def absorb(self, chunk: bytes) -> int:
+        """Judge bytes of the reply that already arrived; return how many they are."""
+        if self.finished:
+            return 0
         self._received += len(chunk)
         if self._received > self._cap:
-            self._problem = self._over_cap()
+            self._problem = self.over_cap()
             return len(chunk)
         self._frames.extend(self._decoder.feed(chunk))
         error = self._decoder.error
         if error == FRAME_ERROR_TOO_LARGE:
-            self._problem = self._over_cap()
+            self._problem = self.over_cap()
         elif error == protocol.FRAME_ERROR_TOO_COMPLEX:
             self._problem = (
                 f"the reply is {error}: a frame holds more than {MAX_REPLY_NODES} "
@@ -341,7 +348,8 @@ class ReplyPump:
             self._problem = f"the reply holds more than {MAX_REPLY_FRAMES} frames"
         return len(chunk)
 
-    def _over_cap(self) -> str:
+    def over_cap(self) -> str:
+        """The words for a reply over this pump's cap."""
         if self._at_ceiling:
             return (
                 f"the reply is over the protocol's ceiling of {self._cap} bytes, "
@@ -386,6 +394,8 @@ class ReplyReader:
     not_importable and internal statuses, whatever the internal failure.
     No other raise, status or completed run carries it. The note is bounded
     on its own and lies outside text_chars, which bounds the child's text.
+    pid is the process the parent started, and None when a backend started it:
+    which process that is, and the group it leads, are then the backend's word.
     """
 
     def __init__(
@@ -394,7 +404,7 @@ class ReplyReader:
         bounds: ComputeBounds,
         required: IsolationLevel,
         text_chars: int,
-        pid: int,
+        pid: Optional[int],
     ) -> None:
         self._entry_point = entry_point
         self._bounds = bounds
@@ -418,13 +428,14 @@ class ReplyReader:
             raise self._refuse(
                 f"the handshake is not protocol version {protocol.PROTOCOL_VERSION}"
             )
-        if frame.get(protocol.FIELD_GROUP_LEADER) is not True:
-            raise self._refuse(
-                "the child does not lead its process group, so the group "
-                "cannot be killed as one"
-            )
-        if optional_int(frame.get(protocol.FIELD_PID)) != self._pid:
-            raise self._refuse("the handshake names another process")
+        if self._pid is not None:
+            if frame.get(protocol.FIELD_GROUP_LEADER) is not True:
+                raise self._refuse(
+                    "the child does not lead its process group, so the group "
+                    "cannot be killed as one"
+                )
+            if optional_int(frame.get(protocol.FIELD_PID)) != self._pid:
+                raise self._refuse("the handshake names another process")
         self._check_memory(frame)
         self._check_file_size(frame)
         self._check_tasks(frame)

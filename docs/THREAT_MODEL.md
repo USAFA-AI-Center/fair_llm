@@ -182,11 +182,15 @@ What stays open:
   `CodeExecutionTool` runs a pytest test file against the code beside it,
   and `RunPythonTool` a script, each through a driver of fairlib's own that
   the tool runs with `arun_bounded` at `IsolationLevel.ISOLATED` and that
-  checks Landlock and seccomp in its own process before it runs anything;
-  both work on copies of the files of the tool's root, which the child is
-  never granted. Both tools therefore need fairlib's isolated worker, and a
-  manager that overrides `sandbox_code_execution` to isolate by another
-  mechanism does not serve them. `ShellTool` declares `ISOLATED` and runs every command in its isolated
+  reads `current_isolation()` before it runs anything and refuses below that
+  level; both work on copies of the files of the tool's root, which the child is
+  never granted. Both tools declare `exec_isolation = ISOLATED` and read nothing
+  of the kernel: they need fairlib's isolated worker, which alone binds the level
+  they read. So a backend that shares this host's filesystem and reaches the level,
+  given as `BasicSecurityManager(workspace=)`, can run them, and only `LocalWorkspace`
+  has been measured doing so. A backend declaring `Isolation(fairlib_inside=False)` is
+  refused every named run with `SandboxUnavailableError`, before its `exec` is called,
+  since the worker's command names this host's interpreter and paths. `ShellTool` declares `ISOLATED` and runs every command in its isolated
   child, refusing anywhere else. Where a stronger boundary than one kernel's Landlock and seccomp is
   required, use container or microVM isolation around the agent.
 - A tool's `executables` is a read and execute grant of named host programs,
@@ -300,10 +304,10 @@ What stays open:
   (`check_conformance` with a `SecurityManagerCase`) fails one that does not.
 - A custom manager whose `arun_bounded` runs tool children without
   fairlib's bounded worker does not bind the level `current_isolation()`
-  reads in the child: it stays `None` there, so `ShellTool` refuses under
-  that manager. Such a manager also resolves and grants an isolated
-  request's `executables` itself, or refuses the run with
-  `ConfigurationError` before the child starts; fairlib's runner does both.
+  reads in the child: it stays `None` there, so `ShellTool` and the code tools'
+  drivers refuse under that manager. Such a manager also resolves and grants an
+  isolated request's `executables` itself, or refuses the run with
+  `ConfigurationError` before the child starts; `BasicSecurityManager` does both.
 - Host checks validate declared targets. They do not intercept sockets,
   provider SDK traffic, redirects, DNS changes, or undeclared connections
   automatically. Model grants authorize model identity; they do not constrain
@@ -444,8 +448,14 @@ What stays open:
 - `AbstractWorkspace` declares the levels a backend reaches and runs a command at
   one. fairlib reads the level a backend reports and cannot check it: a backend
   that lies cannot be caught at run time, and the conformance suite's escape rows
-  are what hold it. `LocalWorkspace` holds its level by the launcher above, and a
-  command run through it dies with its group when `exec` returns and when `exec`
+  are what hold it. `LocalWorkspace` holds its level by the launcher above. Once
+  the launcher has confined itself, and before it attests the level or execs
+  anything, it asks the kernel for the seccomp filter mode and no_new_privs and
+  checks that a path outside every Landlock rule is denied, for every run at
+  `ISOLATED`, a plain command as much as a Python run. A check that fails is
+  `SandboxUnavailableError` with nothing run. That proof is private to the backend:
+  fairlib's code above it reads the level the backend reports. A command run
+  through `LocalWorkspace` dies with its group when `exec` returns and when `exec`
   is cancelled. It dies with its agent only if it has not killed its watcher,
   which sits in its group. A killed agent leaves behind a work directory it made.
   A Python run through it, one that names its modules, also reads
@@ -462,10 +472,17 @@ What stays open:
   interpreter's prefix, and a path that holds or lies inside fairlib's settings,
   `/proc` or `/dev/shm`. A link nothing under the bag can write resolves once, and
   the backend is sent the real paths that walk reached, never a second lookup of
-  them. A swap after the walk is each backend's window: `LocalWorkspace` walks the
-  paths it is sent again and adds each rule without following a link, so a swap
-  refuses the run instead of moving the grant, and another backend answers for its
-  own. Since the driver hands over only what the cut left, a backend that ignores
+  them. A swap after the walk is each backend's window, for `paths` and for
+  `code_modules`, and another backend answers for its own. `LocalWorkspace` walks
+  the paths it is sent again and adds each rule without following a link, so a swap
+  of a granted path refuses the run instead of moving the grant. `code_modules`
+  crosses by name, and that second walk checks a module's path against the dispatch's
+  own write grants alone. So from outside the dispatch, whoever can write the module's
+  directory can swap the module for a link between the driver's walk and that second
+  walk, a window that includes the wait for the pool, and make the run read the link's
+  target in the module's place, in the child, under the child's confinement. Rights on
+  the directory are enough: a read-only module file can be replaced by one who cannot
+  write to it. Since the driver hands over only what the cut left, a backend that ignores
   the bag is told nothing outside it; whether it keeps to what it is told is the
   suite's to hold. A bag does not bound a `BOUNDED` `exec`, which reads the user's
   files by definition. An instance cannot lower its tool's level, since the driver

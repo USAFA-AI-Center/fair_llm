@@ -2,14 +2,16 @@
 """The code tools' driver runs only in a confined child and keeps every step of a run.
 
 The helpers are plain functions, tested as such. run_script is called in
-this process with confinement_gap patched to None, so its steps can be read
-directly; the pytest process is not confined, so unpatched it refuses here,
-and through a bounded child it refuses there, before it writes anything.
+this process with current_isolation patched to answer the isolated level, so
+its steps can be read directly; the pytest process runs at no level, so
+unpatched it refuses here, and through a bounded child it refuses there, before
+it writes anything.
 """
 
 from __future__ import annotations
 
 import base64
+import contextvars
 import io
 import os
 import sys
@@ -20,7 +22,8 @@ import pytest
 
 from fairlib.core.errors import SandboxUnavailableError
 from fairlib.core.sandbox import ComputeBounds, IsolationLevel, is_bounded_entry_point
-from fairlib.modules.security import code_drivers
+from fairlib.core.security_context import _bind_isolation
+from fairlib.modules.security import code_drivers, code_run
 from fairlib.modules.security.bounded_runner import BoundedRunner
 from fairlib.modules.security.code_drivers import (
     REPORT_CAP_CHARS,
@@ -112,12 +115,64 @@ def test_unconfined_it_refuses_and_writes_nothing(
     assert sys.argv == argv
 
 
+def _isolated() -> IsolationLevel:
+    return IsolationLevel.ISOLATED
+
+
+class TestADriverReadsItsLevel:
+    """A driver refuses by the level it runs at, and reads nothing of the kernel."""
+
+    @pytest.mark.parametrize("driver", [run_script, code_drivers.run_tests])
+    def test_it_runs_at_the_isolated_level_in_an_unconfined_process(
+        self, driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        monkeypatch.setattr(sys, "argv", list(sys.argv))
+        monkeypatch.setattr(sys, "stdin", sys.stdin)
+        monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
+        monkeypatch.delitem(sys.modules, "test_a", raising=False)
+        source = "def test_it():\n    pass\n"
+
+        def at_isolated() -> Mapping[str, Any]:
+            _bind_isolation(IsolationLevel.ISOLATED)
+            return driver(_files(test_a=source), "test_a.py")
+
+        assert contextvars.copy_context().run(at_isolated)["exit_code"] == 0
+
+    @pytest.mark.parametrize("driver", [run_script, code_drivers.run_tests])
+    @pytest.mark.parametrize("level", [IsolationLevel.BOUNDED, None])
+    def test_it_refuses_below_the_isolated_level_with_nothing_written(
+        self,
+        driver: Any,
+        level: Any,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        def below() -> None:
+            if level is not None:
+                _bind_isolation(level)
+            driver(_files(main="print('ran')"), "main.py")
+
+        with pytest.raises(SandboxUnavailableError, match="isolated level"):
+            contextvars.copy_context().run(below)
+        assert list(tmp_path.iterdir()) == []
+
+    def test_neither_code_module_holds_a_kernel_check(self) -> None:
+        for module in (code_drivers, code_run):
+            assert not hasattr(module, "confinement_gap")
+            assert not hasattr(module, "prctl")
+            assert "security.confinement" not in Path(module.__file__).read_text()
+
+
 @pytest.fixture
 def confined(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Callable[..., Mapping[str, Any]]:
     """Run run_script here as if confined, restoring what it changes in this process."""
-    monkeypatch.setattr(code_drivers, "confinement_gap", lambda: None)
+    monkeypatch.setattr(code_drivers, "current_isolation", _isolated)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(sys, "argv", list(sys.argv))
@@ -212,7 +267,7 @@ def test_a_memory_error_is_not_caught(confined) -> None:
 def test_files_that_are_not_base64_are_a_raise_before_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(code_drivers, "confinement_gap", lambda: None)
+    monkeypatch.setattr(code_drivers, "current_isolation", _isolated)
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError):
         run_script({"main.py": "not base64!"}, "main.py")
@@ -236,7 +291,7 @@ def test_in_a_bounded_child_it_refuses_and_leaves_no_artifact() -> None:
     assert result.isolation is IsolationLevel.BOUNDED
     assert result.raised is not None
     assert result.raised.type_name == "SandboxUnavailableError"
-    assert "seccomp" in result.raised.text
+    assert "isolated level" in result.raised.text
     assert dict(result.artifacts) == {}
     assert result.value is None
 
@@ -287,7 +342,7 @@ def test_in_a_bounded_child_the_test_driver_refuses_and_leaves_no_artifact() -> 
     assert result.isolation is IsolationLevel.BOUNDED
     assert result.raised is not None
     assert result.raised.type_name == "SandboxUnavailableError"
-    assert "seccomp" in result.raised.text
+    assert "isolated level" in result.raised.text
     assert dict(result.artifacts) == {}
     assert result.value is None
 

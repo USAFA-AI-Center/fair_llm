@@ -6,6 +6,7 @@ through the typed contract: a validated input model in, a ToolOutput out, a
 ToolInvocationError on failure.
 """
 
+import inspect
 import os
 import re
 import sys
@@ -19,10 +20,11 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.sandbox import is_json_value
+from fairlib.core.sandbox import IsolationLevel, is_json_value
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, ToolOutput
+from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobInput, GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput, GrepTool
@@ -38,7 +40,18 @@ from fairlib.modules.action.tools.builtin_tools.replace_file import (
     ReplaceFileInput,
     ReplaceFileTool,
 )
+from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+    SafeCalculatorTool,
+)
+from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
+from fairlib.modules.action.tools.code_execution_tool import CodeExecutionTool
+from fairlib.modules.action.tools.grading_tool import (
+    GradeCodeFromRubricTool,
+    GradeEssayFromRubricTool,
+)
+from fairlib.modules.action.tools.rag_tool import RAGQueryTool
+from fairlib.modules.action.tools.run_python_tool import RunPythonTool
 from tests.dispatching import dispatch_one
 from tests.tool_context import call_context
 
@@ -872,3 +885,45 @@ async def test_glob_equal_mtimes_come_back_in_path_order(tree):
             "same/b.txt",
             "same/c.txt",
         ]
+
+
+class TestWhatAToolDeclaresOfTheHost:
+    """A tool whose body reads this host says so, and a code tool names its level."""
+
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            ReadFileTool,
+            ListDirTool,
+            GlobTool,
+            GrepTool,
+            WriteFileTool,
+            EditFileTool,
+            ReplaceFileTool,
+            ShellTool,
+            RunPythonTool,
+            CodeExecutionTool,
+            GradeEssayFromRubricTool,
+            GradeCodeFromRubricTool,
+        ],
+    )
+    def test_every_rooted_and_grading_tool_reads_the_host(self, tool):
+        assert inspect.getattr_static(tool, "reads_host") is True
+
+    @pytest.mark.parametrize(
+        "tool", [SafeCalculatorTool, AdvancedCalculusTool, RAGQueryTool]
+    )
+    def test_a_tool_whose_body_reads_no_file_does_not(self, tool):
+        assert inspect.getattr_static(tool, "reads_host") is False
+
+    @pytest.mark.parametrize("tool", [RunPythonTool, CodeExecutionTool])
+    def test_a_code_tool_declares_the_level_its_commands_run_under(self, tool):
+        assert inspect.getattr_static(tool, "exec_isolation") is IsolationLevel.ISOLATED
+        assert inspect.getattr_static(tool, "isolation") is None
+
+    @pytest.mark.parametrize(
+        "tool",
+        [ReadFileTool, WriteFileTool, ShellTool, GradeEssayFromRubricTool],
+    )
+    def test_no_other_rooted_tool_does(self, tool):
+        assert inspect.getattr_static(tool, "exec_isolation") is None

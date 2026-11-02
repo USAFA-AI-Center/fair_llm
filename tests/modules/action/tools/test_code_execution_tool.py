@@ -602,7 +602,9 @@ def _confined(tmp_path: Path, monkeypatch: Any) -> None:
     """Let run_tests run in this process as if confined, restoring what it changes."""
     import sys
 
-    monkeypatch.setattr(code_drivers, "confinement_gap", lambda: None)
+    monkeypatch.setattr(
+        code_drivers, "current_isolation", lambda: IsolationLevel.ISOLATED
+    )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
     monkeypatch.setattr(sys, "path", list(sys.path))
@@ -1574,4 +1576,4 @@ def test_a_nested_run_inside_a_bounded_child_is_the_tools_failure(case):
     assert result.error is not None
     cause = result.error.__cause__
     assert isinstance(cause, SandboxUnavailableError)
-    assert "limits.compute.tools" in str(cause)
+    assert "inside a bounded child" in str(cause)

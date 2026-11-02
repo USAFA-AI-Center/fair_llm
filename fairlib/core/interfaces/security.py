@@ -66,15 +66,10 @@ class AbstractSecurityManager(abc.ABC):
     interpreter, its libraries and the code it runs, writes only its own working
     directory, opens no network or listening socket (only a connected Unix
     stream pair) and signals nothing outside its own process group. A host or a
-    manager that cannot give that level refuses the run. The concrete
-    sandbox_code_execution runs fairlib's code-run entry point, which verifies
-    Landlock and seccomp confinement in its own process, so a manager that
-    reaches the isolated level by another mechanism, such as a container or a
-    microVM, overrides sandbox_code_execution and asandbox_code_execution.
-    That override serves the callers of those two methods. CodeExecutionTool
-    and RunPythonTool each run their own driver through arun_bounded at the
-    isolated level, and the driver checks the same confinement in its own
-    process, so the tools need fairlib's isolated worker, as ShellTool does.
+    manager that cannot give that level refuses the run. Code that needs the
+    level reads it from current_isolation in the child and refuses below it, and
+    fairlib's bounded worker alone binds it there, so a run goes through that
+    worker.
     Alongside both, input
     validation inspects data from external sources (users, tools) so it is
     safe and conforms to the expected format.
@@ -135,16 +130,10 @@ class AbstractSecurityManager(abc.ABC):
         Implemented here over run_bounded: the code runs through fairlib's
         code-run entry point at IsolationLevel.ISOLATED, a level no caller
         can lower, and a manager that runs nothing bounded refuses it.
-        Before the code runs, that entry point verifies from the kernel that
-        its own process is under Landlock and seccomp confinement, and
-        refuses otherwise. A manager that reaches the isolated level by
-        another mechanism, such as a container or a microVM, overrides this
-        method and asandbox_code_execution, and keeps the nested-run rule
-        run_bounded states. That override serves the callers of these two
-        methods. CodeExecutionTool and RunPythonTool each run their own
-        driver through arun_bounded at the isolated level, and the driver
-        checks its own confinement as the code-run entry point does, so the
-        tools need fairlib's isolated worker, as ShellTool does.
+        Before the code runs, that entry point reads the level from
+        current_isolation in the child and refuses below it. A manager that
+        overrides this method and asandbox_code_execution keeps the nested-run
+        rule run_bounded states.
 
         The code runs as a module body whose globals are the bindings. The
         result's value is the JSON value the code leaves in a global named
@@ -317,7 +306,7 @@ class AbstractSecurityManager(abc.ABC):
         current_isolation() is not None (inside a bounded child) is refused
         with SandboxUnavailableError. The inherited implementations of this
         method, arun_bounded and the two sandbox_code_execution methods
-        refuse it through fairlib's runner; a manager that overrides any of
+        refuse it; a manager that overrides any of
         them keeps that rule itself (security-manager conformance check
         nested_bounded_run_refused). The level is a context variable: the
         entry point's own thread and the asyncio.to_thread and
@@ -390,12 +379,8 @@ class AbstractSecurityManager(abc.ABC):
         current_isolation() reads in the child is bound only by that
         worker, once the child's confinement at that level took, so a
         manager whose arun_bounded runs its own child without it leaves the
-        level None there, and a tool that requires a level (ShellTool
-        requires IsolationLevel.ISOLATED) refuses. So does a code tool's
-        driver (CodeExecutionTool and RunPythonTool each run one at
-        IsolationLevel.ISOLATED), which checks the Landlock and seccomp
-        confinement of its own process and refuses in a child that has
-        none. A tool request's arguments hold executables and path_grants
+        level None there, and code that requires a level refuses. A tool
+        request's arguments hold executables and path_grants
         fields when the tool declares them. For an isolated run this method
         grants those programs and paths, under the intersection with its
         capability bag, and removes both fields before the entry point runs,

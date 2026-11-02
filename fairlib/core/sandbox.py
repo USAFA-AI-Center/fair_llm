@@ -215,10 +215,10 @@ CODE_RUN_ENTRY_POINT = "fairlib.modules.security.code_run:run_code"
 """The entry point that runs model-written code inside an isolated child.
 
 AbstractSecurityManager.sandbox_code_execution runs it, always at
-IsolationLevel.ISOLATED. Model-written code runs only in an isolated child
-that has checked its own confinement: through this entry point, or through
-a code tool's driver, such as the run_tests CodeExecutionTool runs or the
-run_script RunPythonTool runs."""
+IsolationLevel.ISOLATED. Model-written code runs only in a child at that level:
+through this entry point, or through a code tool's driver, such as the run_tests
+CodeExecutionTool runs or the run_script RunPythonTool runs. Each reads the level
+from current_isolation and refuses below it."""
 
 
 _SECONDS = "seconds"
@@ -633,7 +633,7 @@ class Isolation:
         levels: The isolation levels a run there can reach; empty for none.
         fairlib_inside: True when the workspace shares this host's filesystem,
             fairlib included, so a tool that reads the host or runs its body in
-            the child can run there.
+            the child can run there. A named run is refused where it is False.
     """
 
     levels: frozenset[IsolationLevel]

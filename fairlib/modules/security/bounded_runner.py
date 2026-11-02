@@ -92,7 +92,6 @@ asked for.
 
 import importlib
 import importlib.util
-import json
 import os
 import selectors
 import shlex
@@ -107,7 +106,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import Enum
-from importlib.machinery import ModuleSpec
 from typing import (
     Callable,
     Iterable,
@@ -119,7 +117,6 @@ from typing import (
     cast,
 )
 
-from fairlib.core import config
 from fairlib.core import sandbox_worker as protocol
 from fairlib.core.bounded_io import (
     OutputPump,
@@ -145,6 +142,10 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
+from fairlib.core.managed_workspace import (
+    _grant_link_refusal,
+    _walk_refusal,
+)
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
     Bound,
@@ -157,9 +158,23 @@ from fairlib.core.sandbox import (
     RaisedInChild,
     is_plain_name,
     isolation_satisfies,
-    names_missing_module,
 )
 from fairlib.core.security_context import current_isolation
+from fairlib.core.stream_run import (
+    child_settings_text as _child_settings_text,
+)
+from fairlib.core.stream_run import (
+    exit_text as _exit_text,
+)
+from fairlib.core.stream_run import (
+    module_of as _module_of,
+)
+from fairlib.core.stream_run import (
+    origin_rules as _origin_rules,
+)
+from fairlib.core.stream_run import (
+    subject_of as _subject_of,
+)
 from fairlib.core.types import SideEffect
 from fairlib.modules.security import confinement
 
@@ -533,85 +548,6 @@ def _platform_supports_bounds() -> bool:
     return hasattr(signal, "SIGKILL") and hasattr(signal, "SIGTERM")
 
 
-def _signal_name(number: int) -> str:
-    try:
-        return signal.Signals(number).name
-    except ValueError:
-        return "an unnamed signal"
-
-
-def _exit_text(status: Optional[int]) -> str:
-    """How the leader ended, in words."""
-    if status is None:
-        return "its exit status is unknown"
-    if status < 0:
-        return f"it was killed by signal {-status} ({_signal_name(-status)})"
-    return f"it exited with code {status}"
-
-
-def _module_of(entry_point: object) -> str:
-    """Refuse an entry point no child could run; return its module's name.
-
-    Looking a dotted name up imports its parent packages in this process,
-    which is acceptable only because an entry point is a constant its caller
-    wrote, never text from a model or a tool input.
-    """
-    if (
-        type(entry_point) is not str
-        or protocol.ENTRY_POINT_PATTERN.fullmatch(entry_point) is None
-    ):
-        raise SandboxWorkerError(
-            "A bounded entry point must be of the form package.module:function; "
-            f"got {bounded(repr(entry_point), _LOG_TEXT_CHARS)}.",
-            kind=SandboxWorkerError.Kind.ENTRY_POINT,
-        )
-    module = entry_point.partition(":")[0]
-    if module == _MAIN_MODULE or module.startswith(_MAIN_MODULE + "."):
-        raise SandboxWorkerError(
-            f"{entry_point} names the {_MAIN_MODULE} module, which the bounded "
-            "child cannot import. Move the function into an installed package.",
-            kind=SandboxWorkerError.Kind.ENTRY_POINT,
-        )
-    _module_spec(module, entry_point)
-    return module
-
-
-def _module_spec(module: str, subject: str) -> ModuleSpec:
-    """The import spec of module, which subject needs; refused when there is none."""
-    try:
-        spec = importlib.util.find_spec(module)
-    except Exception as exc:  # the parent packages' imports are the caller's code
-        if not names_missing_module(exc, module):
-            raise SandboxWorkerError(
-                f"The module of {subject} could not be looked up: "
-                f"{exception_type_name(exc)}: {exception_text(exc)}",
-                kind=SandboxWorkerError.Kind.ENTRY_POINT,
-            ) from exc
-        spec = None
-    if spec is None:
-        raise SandboxWorkerError(
-            f"The module of {subject} cannot be found. A bounded entry "
-            "point must live in an installed package.",
-            kind=SandboxWorkerError.Kind.ENTRY_POINT,
-        )
-    return spec
-
-
-def _locations(spec: ModuleSpec) -> list[str]:
-    found = spec.submodule_search_locations
-    return [] if found is None else [path for path in found if type(path) is str]
-
-
-def _file_of(spec: ModuleSpec, subject: str) -> str:
-    if not spec.has_location or type(spec.origin) is not str:
-        raise SandboxWorkerError(
-            f"The module {spec.name} of {subject} has no file an isolated child "
-            "could be granted.",
-            kind=SandboxWorkerError.Kind.ENTRY_POINT,
-        )
-    return os.path.abspath(spec.origin)
-
-
 def _walk_each(paths: Iterable[str]) -> dict[str, protocol.LinkWalk]:
     """One walk of each path, checked against no root yet; a path named twice is walked once.
 
@@ -648,48 +584,6 @@ def _reached(
             ends.append(end)
         reached[kind] = tuple(ends)
     return reached
-
-
-def _origin_rules(modules: Sequence[str], subject: str) -> dict[str, tuple[str, ...]]:
-    """What an isolated child may read of the modules it runs, by rule kind, as named.
-
-    A plain top-level module is its own file, and its directory's names so
-    the import can find it; a file beside it stays closed. A package, or a
-    module inside one, is the package's directories, read whole. Each
-    package that encloses it contributes its __init__ file and its
-    directories' names, and the directory holding the top-level package
-    contributes its names, so the import resolves every level without
-    granting any other file on the way.
-    """
-    read_dirs: list[str] = []
-    read_files: list[str] = []
-    list_dirs: list[str] = []
-    for module in modules:
-        spec = _module_spec(module, subject)
-        parts = module.split(".")
-        if spec.submodule_search_locations is not None:
-            holder = len(parts)
-            read_dirs += _locations(spec)
-        elif len(parts) == 1:
-            origin = _file_of(spec, subject)
-            read_files.append(origin)
-            list_dirs.append(os.path.dirname(origin))
-            continue
-        else:
-            holder = len(parts) - 1
-            read_dirs += _locations(_module_spec(".".join(parts[:holder]), subject))
-        for depth in range(1, holder):
-            enclosing = _module_spec(".".join(parts[:depth]), subject)
-            if enclosing.has_location and type(enclosing.origin) is str:
-                read_files.append(os.path.abspath(enclosing.origin))
-            list_dirs += _locations(enclosing)
-        top = _module_spec(parts[0], subject)
-        list_dirs += [os.path.dirname(path) for path in _locations(top)]
-    return {
-        protocol.FIELD_READ_DIRS: tuple(os.path.abspath(p) for p in read_dirs),
-        protocol.FIELD_READ_FILES: tuple(read_files),
-        protocol.FIELD_LIST_DIRS: tuple(os.path.abspath(p) for p in list_dirs),
-    }
 
 
 _NO_ORIGINS: Mapping[str, tuple[str, ...]] = {
@@ -1072,23 +966,6 @@ def _written_grant(
     return None
 
 
-def _walk_refusal(label: str, walk: protocol.LinkWalk) -> Optional[str]:
-    """Why the checked walk of the path label names gives no rule; None when it gives one."""
-    if walk.unfinished is not None:
-        return f"{label} {walk.path} cannot be checked: {walk.unfinished}"
-    if walk.link is None:
-        return None
-    if walk.link == walk.path:
-        return (
-            f"{label} {walk.link} is a link, which lies under "
-            f"the writable path {walk.root}"
-        )
-    return (
-        f"{label} {walk.path} is reached through "
-        f"the link {walk.link}, which lies under the writable path {walk.root}"
-    )
-
-
 def _dependency_refusal(
     dependencies: Sequence[_Dependency], write_grants: Sequence[str]
 ) -> Optional[str]:
@@ -1297,17 +1174,6 @@ def _refuse_over_wide_grants(
                     f"{granted}, which an isolated child is never granted: "
                     f"{refusal} Grant a narrower path."
                 )
-
-
-def _grant_link_refusal(subject: str, reason: str) -> ConfigurationError:
-    """The refusal of a dispatch granted a path through a link it may write."""
-    return ConfigurationError(
-        f"{subject} is granted a path through a link it may write: {reason}. "
-        "A call could point that link elsewhere and move the grant, so a "
-        "grant is taken only through links no path of its bag and no write "
-        "grant of the dispatch holds. Grant the real path, import the tool "
-        "from its real path, or keep links out of the bag's paths."
-    )
 
 
 def _temp_directory_refusal(
@@ -1608,22 +1474,6 @@ def _collects_artifacts(entry_point: str) -> bool:
     return entry_point != BOUNDED_TOOL_ENTRY_POINT
 
 
-def _child_settings_text() -> str:
-    """The settings file an isolated child reads, as text, holding no key.
-
-    The limits section is this process's own, so the child enforces what
-    the agent enforces. The model and key sections are empty: settings
-    need them present, and the child never calls a model.
-    """
-    document = {
-        "api_keys": {},
-        "models": {},
-        "default_model": "",
-        "limits": config.settings.limits.model_dump(mode="json"),
-    }
-    return json.dumps(document, allow_nan=False, sort_keys=True)
-
-
 @dataclass(frozen=True)
 class _Knobs:
     """The settings one run reads, taken once when the run starts."""
@@ -1647,11 +1497,6 @@ class _Knobs:
             request_bytes=limit("limits", "compute", "request_bytes"),
             text_chars=limit("limits", "observation", "max_result_chars"),
         )
-
-
-def _subject_of(entry_point: str, label: Optional[str]) -> str:
-    """What a run is called in its texts: the dispatching tool, else the entry point."""
-    return f"tool {label!r}" if label is not None else entry_point
 
 
 @dataclass

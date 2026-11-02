@@ -32,8 +32,9 @@ import sys
 import tempfile
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Optional, Sequence
 
 import pytest
 
@@ -46,7 +47,16 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     ToolInvocationError,
 )
-from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
+from fairlib.core.interfaces.workspace import AbstractWorkspace
+from fairlib.core.sandbox import (
+    BoundedDispatch,
+    ComputeBounds,
+    ExecConfinement,
+    ExecResult,
+    Isolation,
+    IsolationLevel,
+    PathGrants,
+)
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import StringInput, TextResult
@@ -55,10 +65,12 @@ from fairlib.modules.security import bounded_runner, confinement
 from fairlib.modules.security import sandbox_launcher as launcher
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_runner import BoundedRunner
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_one
 from tests.modules.conftest import (
     _HOST_SUPPORT,
     PATIENCE_SECONDS,
+    RunnerWorkspace,
     _force_kill,
     _pid_alive,
     _wait_gone,
@@ -427,13 +439,14 @@ class TestWhatTheChildHolds:
         assert "FAIRLIB_ESCAPE_SENTINEL" not in seen["environ_keys"]
         assert SENTINEL_KEY not in json.dumps(seen)
 
-    def test_no_descriptor_beyond_the_standard_three_and_the_two_private(self):
+    def test_no_descriptor_beyond_the_standard_three_and_the_private_reply(self):
         seen = _isolated(BasicSecurityManager(), "report_environment")
         targets = {int(fd): target for fd, target in seen["open_fds"].items()}
         assert targets[0] == "/dev/null"
         private = {fd: t for fd, t in targets.items() if fd > 2}
         assert all(seen["cloexec_fds"][str(fd)] for fd in private)
-        assert len(without_the_interpreter_file(private)) == 2, targets
+        assert len(without_the_interpreter_file(private)) == 1, targets
+        assert targets[1] == targets[2]
         assert seen["proc_readable"] is False
 
     def test_a_key_the_agent_holds_is_absent_from_the_child_settings(self, monkeypatch):
@@ -519,6 +532,8 @@ class ReadAttemptTool(AbstractTool):
         return TextResult(result=json.dumps(read_attempts(paths)))
 """
 
+_WORKER_FILE = os.path.realpath(protocol.__file__)
+
 _SHIM_SOURCE = """
 import importlib.util, os, sys
 sys.path.insert(0, {root!r})
@@ -530,14 +545,58 @@ os._exit(worker.main())
 """
 
 
+class _ShimmedWorkspace(AbstractWorkspace):
+    """A local workspace whose worker starts through a shim holding a project's path.
+
+    A child runs under -I, so a project directory is on no path of its own. The shim
+    puts it there and runs the worker in its own process, so no .pth file goes into a
+    virtual environment other tests share. The shim's file is one more read grant.
+    """
+
+    def __init__(self, shim: Path, local: Optional[LocalWorkspace] = None) -> None:
+        self._shim = str(shim)
+        self._local = LocalWorkspace() if local is None else local
+
+    @property
+    def isolation(self) -> Isolation:
+        return self._local.isolation
+
+    async def exec(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        limits: ComputeBounds,
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        label: str,
+    ) -> ExecResult:
+        return await self._local.exec(
+            [self._shim if part == _WORKER_FILE else part for part in command],
+            cwd=cwd,
+            stdin=stdin,
+            limits=limits,
+            required=required,
+            confinement=replace(
+                confinement,
+                paths=PathGrants(
+                    read=(*confinement.paths.read, self._shim),
+                    write=confinement.paths.write,
+                ),
+            ),
+            label=label,
+        )
+
+
 class _Project:
     """An adopter's project directory, importable here and in the child."""
 
     def __init__(self, root: Path, shim: Path) -> None:
         self.root = root
         self.env = root / ".env"
-        self.manager = BasicSecurityManager()
-        self.manager._bounded_runner = BoundedRunner(str(shim))
+        self.shim = shim
+        self.manager = BasicSecurityManager(workspace=_ShimmedWorkspace(shim))
         self.names: list[str] = []
 
     def module(self, name: str) -> Any:
@@ -554,7 +613,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Projec
     (root / ".env").write_text(f"OPENAI_API_KEY={SENTINEL_KEY}\n")
     shim = tmp_path / "shim" / "worker_shim.py"
     shim.parent.mkdir()
-    shim.write_text(_SHIM_SOURCE.format(root=str(root), worker=launcher.__file__))
+    shim.write_text(_SHIM_SOURCE.format(root=str(root), worker=_WORKER_FILE))
     monkeypatch.syspath_prepend(str(root))
     made = _Project(root, shim)
     try:
@@ -727,7 +786,7 @@ class TestRefusalWhereTheHostCannotConfine:
     def test_an_unsupported_host_refuses_before_any_spawn(
         self, spawned, isolation_unsupported
     ):
-        manager = isolation_unsupported.install(BasicSecurityManager())
+        manager = BasicSecurityManager(workspace=isolation_unsupported.workspace())
         with pytest.raises(SandboxUnavailableError) as caught:
             manager.run_bounded(_entry("echo"), {"value": 1}, required=ISOLATED)
         assert caught.value.required is ISOLATED
@@ -737,7 +796,7 @@ class TestRefusalWhereTheHostCannotConfine:
     def test_this_host_refuses_exactly_when_the_probe_says_so(self, spawned):
         manager = BasicSecurityManager()
         if _HOST_SUPPORT.verified:
-            assert ISOLATED in manager._bounded_runner.available_levels()
+            assert ISOLATED in manager.available_levels()
             return
         with pytest.raises(SandboxUnavailableError) as caught:
             manager.run_bounded(_entry("echo"), {"value": 1}, required=ISOLATED)
@@ -1147,18 +1206,25 @@ class TestAPlantedPathIsNeverStartedFrom:
         assert "scratch copy" in text
         assert len(spawned) == started
 
-    def test_a_call_granted_its_worker_s_directory_never_starts(
-        self, project, tmp_path, spawned
+    def test_a_call_granted_its_launcher_s_directory_never_starts(
+        self, tmp_path, spawned
     ):
-        """The worker a child runs before it confines itself is never writable."""
+        """The launcher a child runs before it confines itself is never writable."""
         shim = tmp_path / "shim" / "worker_shim.py"
+        shim.parent.mkdir()
+        shim.write_text(
+            _SHIM_SOURCE.format(root=str(tmp_path), worker=launcher.__file__)
+        )
         before = shim.read_bytes()
         bag = CapabilityBag.from_grants(
             tools=["shell.exec"], path_prefixes=[str(shim.parent)]
         )
         registry = ToolRegistry()
         registry.register_tool(ShellTool(shim.parent))
-        executor = ToolExecutor(registry, project.manager.with_capability_bag(bag))
+        manager = BasicSecurityManager(
+            capability_bag=bag, workspace=RunnerWorkspace(BoundedRunner(str(shim)))
+        )
+        executor = ToolExecutor(registry, manager)
         text = _shell_refusal(executor, "echo 'raise SystemExit(7)' >> worker_shim.py")
         assert str(shim.resolve()) in text
         assert shim.read_bytes() == before
@@ -1355,21 +1421,41 @@ def load_companion(fail):
 """
 
 
+_HANDED_REASON_SOURCE = """
+import os
+
+from fairlib.core.sandbox import bounded_entry_point
+
+
+@bounded_entry_point
+def names_in_the_environment():
+    return sorted(os.environ)
+"""
+
+
 @supported_host_only
 class TestARefusedLoaderGrantIsNamedOnTheLoadFailure:
     """The caller sees why a library did not load, and only when one did not."""
 
+    def _refusing_runner(self, project: _Project) -> BoundedRunner:
+        shim = project.root.parent / "shim" / "refused_loader_shim.py"
+        shim.write_text(
+            refused_loader_shim_source(
+                launcher.__file__,
+                "which this host cannot grant",
+                root=str(project.root),
+                stream_file=str(project.shim),
+            )
+        )
+        return BoundedRunner(str(shim))
+
     def _run(self, project: _Project, refused: bool, fail: bool) -> Any:
         if refused:
-            shim = project.root.parent / "shim" / "refused_loader_shim.py"
-            shim.write_text(
-                refused_loader_shim_source(
-                    launcher.__file__,
-                    "which this host cannot grant",
-                    root=str(project.root),
+            project.manager = BasicSecurityManager(
+                workspace=_ShimmedWorkspace(
+                    project.shim, RunnerWorkspace(self._refusing_runner(project))
                 )
             )
-            project.manager._bounded_runner = BoundedRunner(str(shim))
         name = _unique("load_app")
         (project.root / f"{name}.py").write_text(_LOAD_FAILURE_SOURCE)
         project.module(name)
@@ -1392,6 +1478,36 @@ class TestARefusedLoaderGrantIsNamedOnTheLoadFailure:
     def test_a_run_that_loads_is_unchanged_under_a_refused_grant(self, project):
         result = self._run(project, refused=True, fail=False)
         assert result.completed and result.value == "loaded"
+
+    def test_no_plain_command_and_no_entry_point_holds_the_handed_reason(self, project):
+        local = RunnerWorkspace(self._refusing_runner(project))
+        plain = asyncio.run(
+            local.exec(
+                ["env"],
+                cwd=None,
+                stdin=None,
+                limits=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=ISOLATED,
+                confinement=ExecConfinement(programs=("env",)),
+                label="env",
+            )
+        )
+        assert plain.exit_code == 0
+        assert protocol.LIBRARY_REFUSAL_VARIABLE.encode() not in plain.stdout
+        name = _unique("load_env")
+        (project.root / f"{name}.py").write_text(_HANDED_REASON_SOURCE)
+        project.module(name)
+        project.manager = BasicSecurityManager(
+            workspace=_ShimmedWorkspace(project.shim, local)
+        )
+        result = project.manager.run_bounded(
+            f"{name}:names_in_the_environment",
+            {},
+            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            required=ISOLATED,
+        )
+        assert result.completed, result.raised
+        assert protocol.LIBRARY_REFUSAL_VARIABLE not in result.value
 
     def test_a_load_failure_where_the_grant_took_names_nothing(self, project):
         result = self._run(project, refused=False, fail=True)

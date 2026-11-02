@@ -47,7 +47,7 @@ from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_tool import run_tool
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.dispatching import dispatch_one
-from tests.modules.conftest import linux_only, supported_host_only
+from tests.modules.conftest import RunnerWorkspace, linux_only, supported_host_only
 from tests.test_no_inprocess_exec import (
     IMPORT_FUNCTIONS,
     _file_loads,
@@ -1316,9 +1316,13 @@ class TestAGrantThatDoesNotExist:
             capability_bag=_bag(
                 tools=["read_file"], path_prefixes=[str(granted_tree), str(missing)]
             ),
-        )
-        manager._bounded_runner = BoundedRunner(
-            isolation_probe=lambda: confinement.assess_support("x86_64", 4, True)
+            workspace=RunnerWorkspace(
+                BoundedRunner(
+                    isolation_probe=lambda: confinement.assess_support(
+                        "x86_64", 4, True
+                    )
+                )
+            ),
         )
         reader = ReadFileTool(root=granted_tree)
         reader.isolation = IsolationLevel.ISOLATED
@@ -1409,9 +1413,15 @@ class TestAProgramThatDoesNotResolve:
         from fairlib.modules.security.bounded_runner import BoundedRunner
 
         bus, _denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(events=bus)
-        manager._bounded_runner = BoundedRunner(
-            isolation_probe=lambda: confinement.assess_support("x86_64", 4, True)
+        manager = BasicSecurityManager(
+            events=bus,
+            workspace=RunnerWorkspace(
+                BoundedRunner(
+                    isolation_probe=lambda: confinement.assess_support(
+                        "x86_64", 4, True
+                    )
+                )
+            ),
         )
         tool = SelftestTool()
         tool.isolation = IsolationLevel.ISOLATED
@@ -1860,7 +1870,6 @@ def test_a_bounded_run_inside_a_bounded_child_is_refused(entry) -> None:
 
     with pytest.raises(SandboxUnavailableError) as caught:
         contextvars.copy_context().run(in_child)
-    assert "limits.compute.tools" in str(caught.value)
     assert "inside a bounded child" in str(caught.value)
 
 

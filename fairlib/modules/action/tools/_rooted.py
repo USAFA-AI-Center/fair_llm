@@ -199,8 +199,10 @@ class _RootedTool(AbstractTool):
 
     Holds the per-instance root and the resolve and relativize helpers. It
     declares no side effect or capability; the read-only and mutating bases
-    below name those.
+    below name those. Each tool's body reads the host's files under its root.
     """
+
+    reads_host = True
 
     def __init__(self, root: "str | Path | None") -> None:
         """Confine the tool to root, an existing directory the caller grants.
@@ -445,6 +447,7 @@ class RootedCodeTool(RootedContentTool):
 
     side_effect = SideEffect.MUTATING
     required_capability = "code_execution"
+    exec_isolation = IsolationLevel.ISOLATED
 
     def __init__(self, root: "str | Path | None", wall_seconds: float) -> None:
         """Confine the tool to root and bound each run by wall_seconds.
@@ -513,13 +516,13 @@ class RootedCodeTool(RootedContentTool):
         """Run a driver entry point of fairlib's own in an isolated child and return its result.
 
         entry_point names a function registered with bounded_entry_point
-        that checks its own confinement; arguments are its keyword
+        that reads the level it runs at; arguments are its keyword
         arguments, as plain JSON data. It runs through the bound manager's
         arun_bounded at IsolationLevel.ISOLATED under this tool's bounds and
         named for this tool, and a result that reports a weaker level is
         refused (require_reached_level). That needs fairlib's isolated
-        worker, as ShellTool does: the driver refuses in a child it finds
-        unconfined.
+        worker, as ShellTool does: only that worker binds the level the driver
+        reads, and the driver refuses below it.
 
         Raises:
             SandboxUnavailableError: No manager is bound, it cannot run a

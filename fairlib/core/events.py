@@ -657,9 +657,10 @@ class BoundedRunEvent(FairlibEvent):
     A request the manager refuses to accept at all, because
     its bounds cannot be computed or an argument has the wrong type, raises
     ConfigurationError before a run exists and emits nothing. A
-    ManagedWorkspace that holds a bus emits exactly one per call of exec, on
-    every outcome from the point the call has a level and bounds to name; a
-    tool declaring no level and bounds that cannot be computed emit nothing.
+    ManagedWorkspace that holds a bus emits exactly one per call of exec or
+    run_entry_point, on every outcome from the point the call has a level and
+    bounds to name; a call with no level and bounds that cannot be computed
+    emit nothing.
     The event names the entry point and never carries its arguments or its
     result.
 

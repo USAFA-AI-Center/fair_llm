@@ -185,19 +185,29 @@ plain top-level module exposes only its own file.
 
 The grant checks authorize resources at cooperating framework call sites.
 In-process they do not isolate arbitrary Python or intercept every network
-connection. fairlib runs model-written code only in an isolated child that
-has checked its own confinement: `sandbox_code_execution` runs it there,
+connection. fairlib runs model-written code only in a child at
+`IsolationLevel.ISOLATED`: `sandbox_code_execution` runs it there,
 and `CodeExecutionTool` runs a pytest test file against the code beside it
 and `RunPythonTool` a script, each through a driver of fairlib's own that
 the tool runs with the manager's `arun_bounded` at `IsolationLevel.ISOLATED`;
 each works on copies of the files of its root (the child is never granted
-the root). Each driver checks Landlock and seccomp in its own process, as
-`sandbox_code_execution`'s entry point does, so both tools need fairlib's
-isolated worker, as `ShellTool` does, and a manager that reaches isolation
-by another mechanism by overriding `sandbox_code_execution` does not serve
-them. `ShellTool` runs
-every command there as `sh -c`. See the [threat model](THREAT_MODEL.md) for boundaries and
-deployment responsibilities.
+the root). Each driver reads `current_isolation()` and refuses below that level,
+as `sandbox_code_execution`'s entry point does, so both tools need fairlib's
+isolated worker, which alone binds that level, as `ShellTool` does. `ShellTool`
+runs every command there as `sh -c`. See the [threat model](THREAT_MODEL.md) for
+boundaries and deployment responsibilities.
+
+A bounded run reaches its child through one seam. `BasicSecurityManager(workspace=)`
+takes an `AbstractWorkspace`, the contract of where a run executes, and builds a
+`LocalWorkspace` when none is given. `ManagedWorkspace` is the driver above it:
+`arun_bounded`, `arun_tool_bounded` and `asandbox_code_execution` go through its
+`run_entry_point`, which holds the bounds, the frames, the walk and the event, so a
+backend writes only `isolation` and `exec`, and `available_levels` is what the
+backend declares. `LocalWorkspace`'s launcher proves its own confinement from the
+kernel after it confines itself and before anything runs, at `ISOLATED`, and a
+check that fails refuses the run; another backend holds its level by the
+conformance suite's escape rows, since a backend that lies cannot be caught at run
+time.
 
 A tool's `executables` names the host programs its isolated child may
 execute beyond the interpreter. It is a read and execute grant of each

@@ -376,8 +376,8 @@ class TestThroughTheRealChild:
         with pytest.raises(ResourceExhaustedError) as info:
             _run(executor, "sandbox_selftest_tool", "tick:30")
         assert info.value.bound is Bound.CPU
-        assert info.value.stdout is not None
-        assert info.value.stdout.startswith("tick 1\n")
+        assert info.value.stderr is not None
+        assert info.value.stderr.startswith("tick 1\n")
         assert "tick 1" in info.value.render_observation()
 
     def test_a_file_written_past_its_bound_reaches_the_agent_as_resource_exhausted(
@@ -630,7 +630,7 @@ class TestTheDispatchIsForwarded:
     def test_an_isolated_tool_under_the_basic_manager_is_refused_typed(
         self, spawned, isolation_unsupported
     ) -> None:
-        manager = isolation_unsupported.install(BasicSecurityManager())
+        manager = BasicSecurityManager(workspace=isolation_unsupported.workspace())
         with pytest.raises(ToolInvocationError, match="isolated") as info:
             _run(
                 _executor(_IsolatedDeclared(), manager),
@@ -760,7 +760,7 @@ class TestAvailableLevels:
 
     @linux_only
     def test_basic_answers_from_its_runner(self, isolation_unsupported) -> None:
-        manager = isolation_unsupported.install(BasicSecurityManager())
+        manager = BasicSecurityManager(workspace=isolation_unsupported.workspace())
         assert manager.available_levels() == frozenset({IsolationLevel.BOUNDED})
 
     @linux_only
@@ -773,7 +773,7 @@ class TestAvailableLevels:
     def test_a_refusal_carries_the_same_set(
         self, spawned, isolation_unsupported
     ) -> None:
-        manager = isolation_unsupported.install(BasicSecurityManager())
+        manager = BasicSecurityManager(workspace=isolation_unsupported.workspace())
         with pytest.raises(ToolInvocationError) as info:
             _run(_executor(_IsolatedDeclared(), manager), "isolated_tool", "x")
         cause = info.value.__cause__

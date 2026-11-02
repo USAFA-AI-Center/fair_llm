@@ -49,7 +49,7 @@ SANDBOX_CODE_IN_CORE = ("sandbox", "sandbox_worker", "bounded_io")
 DRIVER_FILE = Path("modules/security/code_drivers.py")
 DRIVER_IMPORTS = frozenset({"runpy", "pytest"})
 DRIVER_FILE_LOADS = frozenset({".run_path"})
-DRIVER_CHECK = "_refuse_unconfined"
+DRIVER_CHECK = "_refuse_below_isolated"
 IMPORT_FUNCTIONS = frozenset({"__import__", "import_module"})
 BANNED_IN_SANDBOX_CODE = frozenset({"pickle", "marshal"})
 

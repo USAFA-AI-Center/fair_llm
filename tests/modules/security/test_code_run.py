@@ -11,6 +11,7 @@ confines, limits or signals the pytest process.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 from dataclasses import replace
 from pathlib import Path
@@ -39,10 +40,10 @@ from fairlib.core.sandbox import (
     JsonValue,
     RaisedInChild,
 )
-from fairlib.modules.security import confinement
-from fairlib.modules.security import sandbox_launcher as launcher
+from fairlib.core.security_context import _bind_isolation
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_runner import BoundedRunner
+from fairlib.modules.security.code_run import run_code
 from tests.modules.conftest import PATIENCE_SECONDS, linux_only, supported_host_only
 
 ISOLATED = IsolationLevel.ISOLATED
@@ -256,7 +257,7 @@ class TestIsolatedRuns:
         assert result.raised is not None
         assert result.raised.type_name == "ValueError"
         assert result.raised.text == "boom"
-        assert result.stdout == "before\n"
+        assert result.stderr == "before\n"
 
     def test_what_the_code_prints_comes_back_on_stdout_with_its_value(
         self, manager: BasicSecurityManager
@@ -280,14 +281,15 @@ class TestIsolatedRuns:
         assert result.value == 7
         assert result.stdout == "printed\n"
 
-    def test_what_reaches_the_descriptor_itself_follows_what_it_printed(
+    def test_what_reaches_the_descriptor_itself_is_the_merged_stream(
         self, manager: BasicSecurityManager
     ) -> None:
         result = manager.sandbox_code_execution(
             "import os\nprint('printed')\nos.write(1, b'written')\nresult = 7",
             bounds=BOUNDS,
         )
-        assert result.stdout == "printed\nwritten"
+        assert result.stdout == "printed\n"
+        assert result.stderr == "written"
 
     def test_a_print_flood_past_the_output_bound_is_held_in_the_child(
         self, manager: BasicSecurityManager
@@ -444,7 +446,7 @@ class TestModelCodeNeverRunsUnconfined:
     def test_a_host_without_isolation_refuses_before_any_spawn(
         self, isolation_unsupported: Any, spawned: list
     ) -> None:
-        manager = isolation_unsupported.install(BasicSecurityManager())
+        manager = BasicSecurityManager(workspace=isolation_unsupported.workspace())
         with pytest.raises(SandboxUnavailableError) as info:
             manager.sandbox_code_execution("result = 1")
         assert info.value.required is ISOLATED
@@ -462,56 +464,27 @@ class TestModelCodeNeverRunsUnconfined:
         assert result.isolation is IsolationLevel.BOUNDED
         assert result.raised is not None
         assert result.raised.type_name == "SandboxUnavailableError"
-        assert "seccomp" in result.raised.text
+        assert "isolated level" in result.raised.text
         assert dict(result.artifacts) == {}
 
-    @supported_host_only
-    def test_the_entry_point_refuses_in_a_seccomp_only_child(
-        self, tmp_path: Path
+    def test_the_entry_point_reads_its_level_and_nothing_of_the_kernel(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # A shim confines the worker with no_new_privs and the seccomp filter
-        # and no Landlock ruleset, then serves a bounded request: the kernel
-        # checks pass, so only the Landlock denial probe can refuse.
-        shim = tmp_path / "seccomp_only_worker.py"
-        shim.write_text(
-            _SECCOMP_ONLY_SHIM.format(
-                confinement=confinement.__file__, worker=launcher.__file__
-            )
-        )
-        result = BoundedRunner(str(shim)).run(
-            CODE_RUN_ENTRY_POINT,
-            {"code": "open('ran.txt', 'w').write('ran')\nresult = 1", "bindings": {}},
-            BOUNDS,
-            required=IsolationLevel.BOUNDED,
-        )
-        assert result.raised is not None
-        assert result.raised.type_name == "SandboxUnavailableError"
-        assert "Landlock" in result.raised.text
-        assert dict(result.artifacts) == {}
+        """In an unconfined process, the level bound is all the entry point asks."""
+        monkeypatch.chdir(tmp_path)
 
+        def at(level: Optional[IsolationLevel]) -> Any:
+            if level is not None:
+                _bind_isolation(level)
+            return run_code("open('ran.txt', 'w').close()\nresult = 1", {})
 
-_SECCOMP_ONLY_SHIM = """
-import importlib.util, os, resource, sys
-core = 0 if resource.getrlimit(resource.RLIMIT_CORE)[1] == 0 else 1
-resource.setrlimit(resource.RLIMIT_CORE, (core, core))
-spec = importlib.util.spec_from_file_location("_seccomp_only_confinement", {confinement!r})
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)
-support = module.probe_support()
-table = module.table_for_machine(support.arch)
-program = module.build_seccomp_program(table, None, os.getpid())
-for step in (lambda: module.set_no_new_privs(table), lambda: module.apply_seccomp(table, program)):
-    failure = step()
-    if failure is not None:
-        sys.stderr.write(str(failure) + "\\n")
-        os._exit(70)
-spec = importlib.util.spec_from_file_location("_fairlib_worker_via_shim", {worker!r})
-worker = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = worker
-spec.loader.exec_module(worker)
-os._exit(worker.main())
-"""
+        for level in (IsolationLevel.BOUNDED, None):
+            with pytest.raises(SandboxUnavailableError, match="isolated level"):
+                contextvars.copy_context().run(at, level)
+            assert not (tmp_path / "ran.txt").exists()
+        ran = contextvars.copy_context().run(at, IsolationLevel.ISOLATED)
+        assert ran[CODE_RUN_VALUE] == 1
+        assert (tmp_path / "ran.txt").exists()
 
 
 class _LyingManager(_RecordingManager):

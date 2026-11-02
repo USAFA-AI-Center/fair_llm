@@ -7,16 +7,17 @@ their paths, never through the fairlib package, whose import reads
 configuration before the child has confined itself. It then serves the
 worker's run, with the isolated level the worker leaves to a launcher, and a
 request that names a command becomes that command: the process confines itself,
-attests on its result pipe and execs, so it keeps its pid, and its standard
-output and error are the command's. A forked watcher holds the liveness channel
-in the watchdog thread's place, since no thread of this process survives the
-exec.
+checks from the kernel that the confinement is in force, attests on its result
+pipe and execs, so it keeps its pid, and its standard output and error are the
+command's. A forked watcher holds the liveness channel in the watchdog thread's
+place, since no thread of this process survives the exec.
 
 This file runs unconfined, so it imports the standard library only. The worker
 it loads is a module of its own, apart from fairlib.core.sandbox_worker, which
 exists too once the entry point imports fairlib.
 """
 
+import errno
 import importlib.util
 import os
 import select
@@ -90,6 +91,40 @@ blocked by then, so nothing else ends this wait when a watcher is stuck."""
 
 _NO_BYTECODE_VARIABLE = "PYTHONDONTWRITEBYTECODE"
 
+_PR_GET_SECCOMP = 21
+_PR_GET_NO_NEW_PRIVS = 39
+_SECCOMP_MODE_FILTER = 2
+
+_DENIED_PROBE = "/"
+"""A path no rule of the isolated level ever grants, the worker's rule_refusal
+saying so. Opening it succeeds in any process Landlock does not confine, so a
+denial proves the ruleset is in force for this thread."""
+
+
+def _landlock_denies() -> bool:
+    """Whether opening a path outside every rule is denied, as confinement makes it."""
+    try:
+        fd = os.open(_DENIED_PROBE, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as exc:
+        return exc.errno == errno.EACCES
+    os.close(fd)
+    return False
+
+
+def _confinement_gap(module: Any) -> Optional[str]:
+    """Why the kernel does not hold this process confined; None when it does.
+
+    The module is the loaded confinement module, whose prctl this asks with. What
+    the steps of the confinement reported is not read: the kernel's own answers are.
+    """
+    if module.prctl(_PR_GET_SECCOMP)[0] != _SECCOMP_MODE_FILTER:
+        return "the seccomp filter is not installed"
+    if module.prctl(_PR_GET_NO_NEW_PRIVS)[0] != 1:
+        return "no_new_privs is not set"
+    if not _landlock_denies():
+        return "the Landlock ruleset is not in force"
+    return None
+
 
 def _lies_within(path: str, roots: tuple[str, ...]) -> bool:
     return any(
@@ -125,7 +160,10 @@ class _Launcher(_worker._Worker):
         signal scope names that group. Every step is checked, and a step
         that does not take refuses the run: nothing runs half confined. A
         loader directory the rule set could not grant refuses nothing; its
-        reason is kept for the handshake.
+        reason is kept for the handshake. Once every step has reported, the kernel
+        is asked whether the confinement is in force, for every run at this level
+        whatever it runs: that is what the level promises, and a check that fails
+        refuses before the handshake attests the level and before any exec.
         """
         if not sys.platform.startswith("linux"):
             return "The isolated level runs on Linux only."
@@ -186,7 +224,8 @@ class _Launcher(_worker._Worker):
             failure = step()
             if failure is not None:
                 return str(failure)
-        return None
+        gap = _confinement_gap(module)
+        return None if gap is None else f"The confinement is not in force: {gap}."
 
     def _exec_command(self, request: Any, command: Any) -> Any:
         """Become the request's command, with a watcher in the group; return why not.
@@ -234,6 +273,14 @@ class _Launcher(_worker._Worker):
                 # a Python program's short bytecode file breaks every later
                 # import of that module, this run's or anyone's.
                 os.environ[_NO_BYTECODE_VARIABLE] = "1"
+            loader = _worker.attested_library_refusal(self._library_refusal)
+            if (
+                loader is not None
+                and command.argv[1:] == _worker.STREAM_WORKER_ARGUMENTS
+            ):
+                # The worker this process becomes attests it in its own handshake,
+                # and no other command's environment holds it, whatever its arguments.
+                os.environ[_worker.LIBRARY_REFUSAL_VARIABLE] = loader
             os.execvpe(command.argv[0], command.argv, dict(os.environ))
         except (OSError, ValueError) as exc:
             name, text = _worker.describe_exception(exc, 200)

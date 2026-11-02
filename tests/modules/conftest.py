@@ -31,9 +31,10 @@ from typing import Any, Callable, Iterator, Optional
 import pytest
 
 import fairlib.core.config as config_mod
-import fairlib.modules.security.basic_security_manager as manager_mod
+from fairlib.core.sandbox import Isolation
 from fairlib.modules.security import bounded_runner, confinement
 from fairlib.modules.security.bounded_runner import BoundedRunner
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 # Generous on purpose: a loaded machine must not fail a test that is about
 # what happened, not how fast.
@@ -141,15 +142,27 @@ def _force_kill(pids: list[int]) -> None:
             pass
 
 
+class RunnerWorkspace(LocalWorkspace):
+    """A LocalWorkspace on a runner a test built: a forged launcher, or a chosen probe.
+
+    It reaches LocalWorkspace's private fields on purpose. BoundedRunner is nothing an
+    adopter holds, so no public argument takes one, and a test that must swap the
+    launcher does it here and nowhere else.
+    """
+
+    def __init__(self, runner: BoundedRunner) -> None:
+        self._runner = runner
+        self._isolation = Isolation(
+            levels=self._runner.available_levels(), fairlib_inside=True
+        )
+
+
 class _IsolationHost:
     """A host whose isolation probe gives the answer the test chose.
 
     runner() builds a BoundedRunner through its private isolation_probe
-    parameter. install(manager) sets such a runner on the manager's private
-    _bounded_runner attribute, the one runner every bounded run of that
-    manager goes through; a manager has no public parameter for it, so a
-    manager-level test injects the probe this way and no other. calls counts
-    the probe's answers.
+    parameter, and workspace() a backend holding such a runner, which a
+    manager-level test passes as workspace=. calls counts the probe's answers.
     """
 
     def __init__(self, support: confinement.ConfinementSupport) -> None:
@@ -163,11 +176,8 @@ class _IsolationHost:
     def runner(self, worker_path: Optional[str] = None) -> BoundedRunner:
         return BoundedRunner(worker_path, isolation_probe=self.probe)
 
-    def install(
-        self, manager: manager_mod.BasicSecurityManager
-    ) -> manager_mod.BasicSecurityManager:
-        manager._bounded_runner = self.runner()
-        return manager
+    def workspace(self) -> RunnerWorkspace:
+        return RunnerWorkspace(self.runner())
 
 
 @pytest.fixture
@@ -176,7 +186,7 @@ def isolation_unsupported() -> _IsolationHost:
 
     A test that uses the isolated level as its refusal trigger takes this,
     so it keeps refusing on a host that can confine. Its runner or its
-    installed manager sees a probe naming a kernel without Landlock.
+    workspace sees a probe naming a kernel without Landlock.
     """
     return _IsolationHost(confinement.assess_support(platform.machine(), 0, False))
 
@@ -327,13 +337,16 @@ def host_loader() -> str:
 
 _REFUSED_LOADER_SHIM_SOURCE = """
 import importlib.util, os, sys
-WORKER, REASON, ROOT = {worker!r}, {reason!r}, {root!r}
+WORKER, REASON, ROOT, STREAM_FILE = {worker!r}, {reason!r}, {root!r}, {stream_file!r}
 if ROOT is not None:
     sys.path.insert(0, ROOT)
 spec = importlib.util.spec_from_file_location("bounded_worker_under_test", WORKER)
 worker = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = worker
 spec.loader.exec_module(worker)
+if STREAM_FILE is not None:
+    arguments = worker._worker.STREAM_WORKER_ARGUMENTS
+    worker._worker.STREAM_WORKER_ARGUMENTS = (*arguments[:2], STREAM_FILE, *arguments[3:])
 real_load = worker._load_confinement
 
 def load():
@@ -350,13 +363,20 @@ os._exit(worker.main())
 
 
 def refused_loader_shim_source(
-    worker: str, reason: str, root: Optional[str] = None
+    worker: str,
+    reason: str,
+    root: Optional[str] = None,
+    stream_file: Optional[str] = None,
 ) -> str:
     """Source that runs the worker at worker as a child whose loader grant reads as refused.
 
     Only the reason the child attests is replaced, by one that ends in
     reason; the directories the child is granted are the host's real ones,
     so the child loads what it needs on any interpreter layout. root, when
-    given, leads the child's import path.
+    given, leads the child's import path. stream_file, when given, is the file a
+    test backend starts its stream worker from in the worker file's place, which
+    the launcher then takes as that worker's command.
     """
-    return _REFUSED_LOADER_SHIM_SOURCE.format(worker=worker, reason=reason, root=root)
+    return _REFUSED_LOADER_SHIM_SOURCE.format(
+        worker=worker, reason=reason, root=root, stream_file=stream_file
+    )

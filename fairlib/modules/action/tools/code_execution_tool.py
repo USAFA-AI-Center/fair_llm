@@ -8,7 +8,7 @@ the code the root holds. The tool itself runs in the agent's process: it
 reads every file of its root there and runs fairlib's driver,
 code_drivers.run_tests, through the security manager's arun_bounded at
 IsolationLevel.ISOLATED. The files reach the driver as its arguments, plain
-data. The driver checks its own confinement, writes the files as copies in
+data. The driver reads its level, writes the files as copies in
 a run directory of its own, runs pytest in-process on the test module there
 with OutcomeCounter, a plugin that counts the test outcomes, and returns the
 exit code, the counts and the report, which become a CodeTestReport here.
@@ -232,8 +232,8 @@ class CodeExecutionTool(RootedCodeTool):
     child through the security manager bound for the dispatch (the executor
     binds its own): its arun_bounded runs fairlib's driver,
     code_drivers.run_tests, at IsolationLevel.ISOLATED, which runs on Linux
-    x86_64 with Landlock ABI 4 or later and seccomp. The driver checks its
-    own confinement, so the run needs fairlib's isolated worker, as
+    x86_64 with Landlock ABI 4 or later and seccomp. The driver reads the
+    level it runs at, so the run needs fairlib's isolated worker, as
     ShellTool does. The driver runs pytest on the test file as python -m
     pytest <test_file> would from the root, so the test imports the code
     under test by its own module name. The child is never granted the root,

@@ -199,6 +199,7 @@ __all__ = [
     "ISOLATION_BOUNDED",
     "ISOLATION_ISOLATED",
     "ISOLATION_LEVELS",
+    "LIBRARY_REFUSAL_VARIABLE",
     "MAX_FRAME_BYTES",
     "MAX_REQUEST_BYTES",
     "ORIGIN_FIELDS",
@@ -210,6 +211,7 @@ __all__ = [
     "SETTINGS_FILE",
     "SETTINGS_VARIABLE",
     "STATUSES",
+    "STREAM_WORKER_ARGUMENTS",
     "CollectedArtifacts",
     "FrameDecoder",
     "LinkWalk",
@@ -240,6 +242,21 @@ REPLY_STREAM_ARGUMENT = "--reply=stream"
 
 SETTINGS_VARIABLE = "FAIR_LLM_SETTINGS"
 """The variable fairlib's configuration reads its settings file from."""
+
+STREAM_WORKER_ARGUMENTS = (
+    "-I",
+    "-B",
+    os.path.realpath(__file__),
+    REPLY_STREAM_ARGUMENT,
+)
+"""What follows the interpreter on the command line of a stream worker in this file.
+
+-I isolates the interpreter. -B is there because -I ignores the variable that would say
+the same, and a file bound can cut short a bytecode file of the worker's own imports.
+"""
+
+LIBRARY_REFUSAL_VARIABLE = "FAIR_LLM_LIBRARY_REFUSAL"
+"""The variable a launcher that confined a stream worker hands its library_refusal in."""
 
 SETTINGS_DIRECTORY = ".fairlib"
 SETTINGS_FILE = "settings.yml"
@@ -1820,6 +1837,7 @@ class _Worker:
                 # the stream, and what is written to descriptor 1 lands on 2.
                 self._result_fd = os.dup(1)
                 os.dup2(2, 1)
+                self._library_refusal = os.environ.pop(LIBRARY_REFUSAL_VARIABLE, None)
             self._work_dir = os.getcwd()
             request = self._read_request()
             if self._result_fd < 0:

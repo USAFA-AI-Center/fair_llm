@@ -103,14 +103,12 @@ def test_allowed_egress_accepts_yaml_list_shape():
 # ends. Nothing here limits, signals or confines the pytest process.
 
 import asyncio
-import logging
+import inspect
 import subprocess
 import threading
 import time
-from concurrent.futures import Future
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
-import fairlib.modules.security.basic_security_manager as manager_mod
 from fairlib.core.errors import (
     ConfigurationError,
     ResourceBoundExceededError,
@@ -120,12 +118,20 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.sandbox import (
     Bound,
+    BoundedDispatch,
     BoundedResult,
     ComputeBounds,
+    ExecConfinement,
+    ExecResult,
+    Isolation,
     IsolationLevel,
 )
+from fairlib.core.types import StringInput
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.modules.conftest import (
     OUTLIVES_THE_TEST,
     PATIENCE_SECONDS,
@@ -134,6 +140,7 @@ from tests.modules.conftest import (
     supported_host_only,
     task_scope_only,
 )
+from tests.tool_context import call_context
 
 # Every test here may start a child, so every work directory goes under the
 # test's own directory and one left behind fails the test that left it.
@@ -256,7 +263,9 @@ class TestRunBounded:
         self, spawned, isolation_unsupported
     ):
         bus, events = _bus()
-        manager = isolation_unsupported.install(BasicSecurityManager(events=bus))
+        manager = BasicSecurityManager(
+            events=bus, workspace=isolation_unsupported.workspace()
+        )
         with pytest.raises(SandboxUnavailableError) as info:
             manager.run_bounded(
                 _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
@@ -302,6 +311,20 @@ class TestARequestTheManagerRefuses:
             )
         assert spawned == []
         assert events == []
+
+    def test_what_is_refused_is_named_as_the_caller_named_it(self, spawned):
+        manager = BasicSecurityManager()
+        not_a_level: Any = "bounded"
+        not_bounds: Any = "tight"
+        with pytest.raises(ConfigurationError) as level:
+            manager.run_bounded(_entry("echo"), {}, required=not_a_level)
+        assert str(level.value) == "required must be an IsolationLevel, not a str."
+        with pytest.raises(ConfigurationError) as bounds:
+            manager.run_bounded(_entry("echo"), {}, bounds=not_bounds)
+        assert str(bounds.value) == (
+            "Requested bounds must be a ComputeBounds or None, not a str."
+        )
+        assert spawned == []
 
 
 def _check_event(event: BoundedRunEvent, name: str, passed: Optional[ComputeBounds]):
@@ -371,7 +394,9 @@ class TestOneEventPerRun:
 
     def test_refused(self, spawned, isolation_unsupported):
         bus, events = _bus()
-        manager = isolation_unsupported.install(BasicSecurityManager(events=bus))
+        manager = BasicSecurityManager(
+            events=bus, workspace=isolation_unsupported.workspace()
+        )
         with pytest.raises(SandboxUnavailableError):
             manager.run_bounded(
                 _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
@@ -438,7 +463,7 @@ class TestWithoutABus:
     def test_every_path_returns_or_raises_the_same(
         self, spawned, tmp_path, isolation_unsupported
     ):
-        manager = isolation_unsupported.install(BasicSecurityManager())
+        manager = BasicSecurityManager(workspace=isolation_unsupported.workspace())
         assert manager.run_bounded(_entry("echo"), {"value": 7}).value == 7
         raised = manager.run_bounded(_entry("raise_error"), {"message": "m"})
         assert raised.raised is not None
@@ -540,7 +565,9 @@ class TestArunBounded:
         self, spawned, bounded_pool, tmp_path, isolation_unsupported
     ):
         bus, events = _bus()
-        manager = isolation_unsupported.install(BasicSecurityManager(events=bus))
+        manager = BasicSecurityManager(
+            events=bus, workspace=isolation_unsupported.workspace()
+        )
         with pytest.raises(SandboxUnavailableError):
             asyncio.run(
                 manager.arun_bounded(
@@ -688,7 +715,7 @@ class TestArunBounded:
         assert event.bound is None
         assert event.duration_seconds > 0.0
 
-    def test_a_run_cancelled_while_queued_emits_no_event(self, spawned, bounded_pool):
+    def test_a_run_cancelled_while_queued_emits_one_failed(self, spawned, bounded_pool):
         bounded_pool(1)
         bus, events = _bus()
         manager = BasicSecurityManager(events=bus)
@@ -706,100 +733,17 @@ class TestArunBounded:
             with pytest.raises(asyncio.CancelledError):
                 await second
             result = await first
-            # A late emission for the cancelled call would land here.
+            # A second event for the cancelled call would land here.
             await asyncio.sleep(0.2)
             return result
 
         result = asyncio.run(scenario())
         assert result.completed
         assert len(spawned) == 1
-        assert [event.outcome for event in events] == [Outcome.COMPLETED]
-
-
-def _completed(value: Any) -> BoundedResult:
-    return BoundedResult(
-        value=value,
-        raised=None,
-        stdout="",
-        stderr="",
-        truncated=frozenset(),
-        isolation=IsolationLevel.BOUNDED,
-        exit_status=0,
-        duration_seconds=0.1,
-    )
-
-
-def _report(name: str = "echo") -> Any:
-    return manager_mod._BoundedReport(
-        _completed(1),
-        BoundedRunEvent(
-            entry_point=_entry(name),
-            required=IsolationLevel.BOUNDED,
-            achieved=IsolationLevel.BOUNDED,
-            bounds=ComputeBounds(),
-            outcome=Outcome.COMPLETED,
-            duration_seconds=0.1,
-        ),
-    )
-
-
-class TestEmitLate:
-    """The hand-off of a cancelled run's event, driven without a child."""
-
-    def test_a_loop_closed_before_the_run_ended_is_logged_once(self, caplog):
-        bus, events = _bus()
-        manager = BasicSecurityManager(events=bus)
-        pending: Future = Future()
-        pending.set_result(_report())
-        loop = asyncio.new_event_loop()
-        loop.close()
-        caplog.set_level(logging.WARNING, logger=manager_mod.__name__)
-        manager._emit_late(loop, pending)
-        records = [r for r in caplog.records if r.name == manager_mod.__name__]
-        assert len(records) == 1
-        assert records[0].levelno == logging.WARNING
-        message = records[0].getMessage()
-        assert "closed" in message
-        assert _entry("echo") in message
-        assert "outcome=completed" in message
-        assert events == []
-
-    def test_a_live_loop_receives_the_event_on_its_own_thread(self):
-        seen: list[int] = []
-        bus = AgentEventBus()
-        bus.subscribe(BoundedRunEvent, lambda event: seen.append(threading.get_ident()))
-        manager = BasicSecurityManager(events=bus)
-        pending: Future = Future()
-        pending.set_result(_report())
-
-        async def scenario() -> int:
-            manager._emit_late(asyncio.get_running_loop(), pending)
-            await asyncio.sleep(0)
-            return threading.get_ident()
-
-        loop_ident = asyncio.run(scenario())
-        assert seen == [loop_ident]
-
-    def test_a_cancelled_or_failed_future_and_no_bus_emit_nothing(self, caplog):
-        caplog.set_level(logging.WARNING, logger=manager_mod.__name__)
-        bus, events = _bus()
-        manager = BasicSecurityManager(events=bus)
-        loop = asyncio.new_event_loop()
-        try:
-            cancelled: Future = Future()
-            cancelled.cancel()
-            manager._emit_late(loop, cancelled)
-            failed: Future = Future()
-            failed.set_exception(SandboxWorkerError("a defect on the pool thread"))
-            manager._emit_late(loop, failed)
-            done: Future = Future()
-            done.set_result(_report())
-            BasicSecurityManager()._emit_late(loop, done)
-            loop.run_until_complete(asyncio.sleep(0))
-        finally:
-            loop.close()
-        assert events == []
-        assert caplog.records == []
+        assert [event.outcome for event in events] == [
+            Outcome.FAILED,
+            Outcome.COMPLETED,
+        ]
 
 
 @linux_only
@@ -1007,3 +951,115 @@ def test_a_non_integer_ceiling_is_a_configuration_error(site, value, tmp_path) -
             )
         else:
             ReadFileTool(tmp_path, max_bytes=value)
+
+
+class _Passing(AbstractWorkspace):
+    """A backend of an adopter's: it counts each call and hands it to a local one."""
+
+    def __init__(self, levels: Optional[frozenset[IsolationLevel]] = None) -> None:
+        self._local = LocalWorkspace()
+        self._levels = self._local.isolation.levels if levels is None else levels
+        self.calls: list[str] = []
+
+    @property
+    def isolation(self) -> Isolation:
+        return Isolation(levels=self._levels, fairlib_inside=True)
+
+    async def exec(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        limits: ComputeBounds,
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        label: str,
+    ) -> ExecResult:
+        self.calls.append(label)
+        return await self._local.exec(
+            command,
+            cwd=cwd,
+            stdin=stdin,
+            limits=limits,
+            required=required,
+            confinement=confinement,
+            label=label,
+        )
+
+
+class TestTheWorkspaceItRunsOn:
+    def test_the_keyword_comes_after_the_star(self):
+        parameter = inspect.signature(BasicSecurityManager).parameters["workspace"]
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        assert parameter.default is None
+
+    def test_what_is_no_workspace_is_refused(self):
+        with pytest.raises(ConfigurationError, match="workspace must be"):
+            BasicSecurityManager(workspace="here")  # type: ignore[arg-type]
+
+    def test_no_workspace_is_a_local_one(self):
+        assert BasicSecurityManager().available_levels() == (
+            LocalWorkspace().isolation.levels
+        )
+
+    def test_available_levels_is_what_the_backend_declares(self):
+        only = frozenset({IsolationLevel.ISOLATED})
+        manager = BasicSecurityManager(workspace=_Passing(only))
+        assert manager.available_levels() == only
+
+    @linux_only
+    def test_each_way_in_goes_to_the_backends_exec(self, spawned):
+        backend = _Passing()
+        bus, events = _bus()
+        manager = BasicSecurityManager(workspace=backend, events=bus)
+        assert (
+            asyncio.run(manager.arun_bounded(_entry("echo"), {"value": 1})).value == 1
+        )
+        assert manager.run_bounded(_entry("echo"), {"value": 2}).value == 2
+        assert len(backend.calls) == 2
+        assert [event.outcome for event in events] == [Outcome.COMPLETED] * 2
+
+    @supported_host_only
+    def test_a_code_run_goes_to_the_backends_exec_on_both_forms(self, spawned):
+        backend = _Passing()
+        manager = BasicSecurityManager(workspace=backend)
+        ran = asyncio.run(manager.asandbox_code_execution("result = 4"))
+        assert ran.value == 4
+        assert manager.sandbox_code_execution("result = 5").value == 5
+        assert len(backend.calls) == 2
+
+    @linux_only
+    def test_a_tool_dispatch_goes_to_the_backends_exec(self, spawned):
+        backend = _Passing()
+        manager = BasicSecurityManager(workspace=backend)
+        tool = SelftestTool()
+        dispatch = BoundedDispatch(
+            bounds=ComputeBounds(wall_seconds=60),
+            required=IsolationLevel.BOUNDED,
+        )
+        output = asyncio.run(
+            manager.arun_tool_bounded(
+                tool, StringInput(input="echo:hello"), dispatch, call_context(tool)
+            )
+        )
+        assert output.render() == "hello"
+        assert backend.calls == [f"tool {tool.name!r}"]
+
+    def test_a_derived_manager_keeps_the_backend(self):
+        backend = _Passing(frozenset({IsolationLevel.ISOLATED}))
+        derived = BasicSecurityManager(workspace=backend).with_capability_bag(None)
+        assert derived.available_levels() == backend.isolation.levels
+
+    @linux_only
+    def test_a_sync_run_on_a_thread_with_a_running_loop_still_runs(self, spawned):
+        async def scenario() -> int:
+            return (
+                BasicSecurityManager()
+                .run_bounded(
+                    _entry("echo"), {"value": 6}, bounds=ComputeBounds(wall_seconds=60)
+                )
+                .value
+            )
+
+        assert asyncio.run(asyncio.wait_for(scenario(), 90)) == 6

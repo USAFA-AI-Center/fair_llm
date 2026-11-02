@@ -9,10 +9,8 @@ import contextvars
 import copy
 import re
 import threading
-import time
-from concurrent.futures import Future
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -22,7 +20,6 @@ from typing import (
     Pattern,
     Sequence,
     Tuple,
-    Union,
 )
 
 from fairlib.core.bounded_dispatch import dispatch_bounds
@@ -32,51 +29,27 @@ from fairlib.core.errors import (
     BudgetExceededError,
     ConfigurationError,
     EgressPolicyDeniedError,
-    ResourceBoundExceededError,
-    SandboxUnavailableError,
-    SandboxWorkerError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
+from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.limits import bounded, exact_int, type_name
+from fairlib.core.interfaces.workspace import AbstractWorkspace
+from fairlib.core.limits import exact_int, type_name
 from fairlib.core.log import get_logger
+from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
-    CODE_RUN_ENTRY_POINT,
     BoundedDispatch,
     BoundedResult,
     ComputeBounds,
     IsolationLevel,
     JsonValue,
 )
-from fairlib.modules.security.bounded_runner import BoundedRunner, bounded_pool
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractTool
 
 logger = get_logger(__name__)
-
-# Characters of an entry-point name kept in a log line.
-_LOG_ENTRY_POINT_CHARS = 200
-
-_BoundedFailure = Union[
-    ResourceBoundExceededError,
-    SandboxUnavailableError,
-    SandboxWorkerError,
-    ConfigurationError,
-]
-
-
-@dataclass(frozen=True)
-class _BoundedReport:
-    """What one bounded run produced and the event that describes it.
-
-    Built on whichever thread ran the child; delivered (the event emitted,
-    the result returned or the error raised) on the caller's thread.
-    """
-
-    outcome: Union[BoundedResult, _BoundedFailure]
-    event: BoundedRunEvent
 
 
 def _normalize_allowed_egress(
@@ -138,12 +111,13 @@ class BasicSecurityManager(AbstractSecurityManager):
     """
     Validates text input against regular-expression patterns to catch simple
     prompt-injection attempts, enforces an optional network-egress
-    allowlist, and runs bounded and isolated children through its runner.
-    Model-written code runs only in an isolated child that has checked its
-    own confinement, through the sandbox_code_execution the base class
-    implements or a code tool's driver; nothing runs in this process.
-    It confines a child at the isolated level on Linux x86_64 with Landlock
-    ABI 4 or later and seccomp, and refuses such a run anywhere else.
+    allowlist, and runs bounded and isolated children on its workspace.
+    Model-written code runs only in an isolated child, through the
+    sandbox_code_execution the base class implements or a code tool's driver;
+    nothing runs in this process. The workspace decides what the levels reach:
+    the LocalWorkspace it holds when given none confines a child at the isolated
+    level on Linux x86_64 with Landlock ABI 4 or later and seccomp, and refuses
+    such a run anywhere else.
 
     Capability enforcement is opt-in by design for 1.0. With capability_bag=None,
     grants are not enforced. Supplying any bag enables default-deny checks;
@@ -161,6 +135,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         events: Optional[AgentEventBus] = None,
         compute_bounds: Optional[ComputeBounds] = None,
         bounded_tools: Optional[Mapping[str, ComputeBounds]] = None,
+        workspace: Optional[AbstractWorkspace] = None,
     ) -> None:
         """
         Args:
@@ -187,6 +162,8 @@ class BasicSecurityManager(AbstractSecurityManager):
                 whether or not the tool declares an isolation level; its
                 bounds are clamped to the ceiling. None means the settings
                 map alone applies.
+            workspace: Where every bounded and isolated run goes. None means a
+                LocalWorkspace, on this host.
         """
         if compute_bounds is not None and type(compute_bounds) is not ComputeBounds:
             raise ConfigurationError(
@@ -205,6 +182,11 @@ class BasicSecurityManager(AbstractSecurityManager):
                         "bounded_tools maps a str tool name to a ComputeBounds; got "
                         f"{type_name(name)} -> {type_name(value)}."
                     )
+        if workspace is not None and not isinstance(workspace, AbstractWorkspace):
+            raise ConfigurationError(
+                "workspace must be an AbstractWorkspace or None, not a "
+                f"{type_name(workspace)}."
+            )
         self._compute_bounds = compute_bounds
         self._bounded_tools = dict(bounded_tools) if bounded_tools is not None else None
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
@@ -219,10 +201,10 @@ class BasicSecurityManager(AbstractSecurityManager):
         # reset it when a worker agent begins its own arun().
         self._owns_external_run = True
         self._events = events
-        # A runner holds no per-run state, so the shallow copy that
+        # A workspace holds no per-run state, so the shallow copy that
         # with_capability_bag makes shares it correctly. The manager stores
         # no bounds: the effective bounds are computed at each call.
-        self._bounded_runner = BoundedRunner()
+        self._workspace = LocalWorkspace() if workspace is None else workspace
         logger.info("BasicSecurityManager initialized.")
 
     @classmethod
@@ -437,12 +419,12 @@ class BasicSecurityManager(AbstractSecurityManager):
     def available_levels(self) -> frozenset[IsolationLevel]:
         """Return the isolation levels a run of this manager reaches on this host.
 
-        The answer of the runner every bounded run of this manager goes
-        through: BOUNDED on a verified platform, ISOLATED beside it where
-        the kernel probe finds the confinement the isolated level needs,
+        What the workspace every bounded run of this manager goes to declares.
+        On a LocalWorkspace: BOUNDED on a verified platform, ISOLATED beside it
+        where the kernel probe finds the confinement the isolated level needs,
         and the empty set elsewhere.
         """
-        return self._bounded_runner.available_levels()
+        return ManagedWorkspace(self._workspace, None).isolation.levels
 
     def compute_bounds_for(
         self, tool: "AbstractTool", *, tool_name: Optional[str] = None
@@ -473,43 +455,24 @@ class BasicSecurityManager(AbstractSecurityManager):
     ) -> BoundedResult:
         """Run a registered entry point in a bounded child and wait for it.
 
-        The effective bounds are the per-call value clamped to limits.compute
-        at call time. A request the manager cannot accept, because required
-        is not an IsolationLevel or the bounds cannot be computed, raises
-        ConfigurationError before a run exists and emits nothing. Every
-        accepted run, whatever its outcome, emits one BoundedRunEvent on
-        this thread to the bus this manager holds (events= at construction,
-        or bind_event_bus); a manager with no bus emits nothing. A request
-        accepted and then refused before any child starts - the code-run
-        entry point asked for below IsolationLevel.ISOLATED, a capability
-        bag grant that does not exist, a level or a task scope this host
-        does not reach - raises its error with a REFUSED event.
+        The synchronous form of arun_bounded, with the same parameters, event,
+        result and errors. On a thread with a running loop it blocks that loop
+        and the run takes a thread of its own, where its event is emitted.
         """
-        effective = self._accept_bounded_request(bounds, required, tool_name)
-        report = self._bounded_report(
-            entry_point, arguments, effective, required, None, tool_name
+        call = self.arun_bounded(
+            entry_point,
+            arguments,
+            bounds=bounds,
+            required=required,
+            tool_name=tool_name,
         )
-        return self._deliver_bounded(report)
-
-    @staticmethod
-    def _accept_bounded_request(
-        bounds: Optional[ComputeBounds], required: object, tool_name: object = None
-    ) -> ComputeBounds:
-        """Validate a bounded request and return its effective bounds.
-
-        This runs before anything else, and its ConfigurationError carries
-        no event: the event describes an accepted run and carries the
-        effective bounds, so a request that fails here never became a run.
-        """
-        if type(required) is not IsolationLevel:
-            raise ConfigurationError(
-                f"required must be an IsolationLevel, not a {type_name(required)}."
-            )
-        if tool_name is not None and type(tool_name) is not str:
-            raise ConfigurationError(
-                f"tool_name must be a str or None, not a {type_name(tool_name)}."
-            )
-        return ComputeBounds.effective(bounds)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(call)
+        with ThreadPoolExecutor(1) as thread:
+            context = contextvars.copy_context()
+            return thread.submit(context.run, asyncio.run, call).result()
 
     async def arun_bounded(
         self,
@@ -520,207 +483,32 @@ class BasicSecurityManager(AbstractSecurityManager):
         required: IsolationLevel = IsolationLevel.BOUNDED,
         tool_name: Optional[str] = None,
     ) -> BoundedResult:
-        """Run a registered entry point in a bounded child off the event loop.
+        """Run a registered entry point on this manager's workspace, off the event loop.
 
-        The synchronous core runs on one process-wide thread pool of its
-        own, so bounded calls never share asyncio's default to_thread
-        executor. The wall clock starts when the child is spawned, so time
-        spent queued for a pool thread is outside the bound. A child running
-        with wall 0 keeps its thread until it ends and blocks interpreter
-        exit, as any unbounded thread does.
+        The effective bounds are the per-call value clamped to limits.compute
+        at call time. A request the manager cannot accept, because required
+        is not an IsolationLevel, tool_name is not text or the bounds cannot be
+        computed, raises ConfigurationError before a run exists and emits nothing.
+        Every accepted run, whatever its outcome, emits one BoundedRunEvent on
+        this loop to the bus this manager holds when the call starts (events= at
+        construction, or bind_event_bus); a manager with no bus emits nothing. A
+        request accepted and then refused before any child starts - the code-run
+        entry point asked for below IsolationLevel.ISOLATED, a capability bag
+        grant that does not exist, a level or a task scope the workspace does not
+        reach - raises its error with a REFUSED event.
 
-        The run's one BoundedRunEvent goes to the bus this manager holds
-        (events= at construction, or bind_event_bus); a manager with no bus
-        emits nothing. It is emitted on the loop thread after the await, and
-        the result or error is delivered exactly as by run_bounded.
-
-        A cancelled await stops the child: the runner's cancel event is set
-        and the runner kills the whole process group inside its own finally,
-        so the pool thread ends on its own. A cancel that arrives while the
-        call is still queued cancels it before it starts: nothing is spawned
-        and no event is emitted. A cancel after the start still emits the
-        run's event, handed to the loop by the pool thread once the run has
-        ended; a loop closed by then leaves the audit log line as the only
-        record.
+        A cancelled await stops the child and returns once the whole process group
+        is dead, as AbstractWorkspace.exec states, and the run's one event, a
+        FAILED one, is emitted before the cancel reaches the caller. The wall
+        clock starts when the child is spawned. A child running with wall 0 keeps
+        its thread until it ends and blocks interpreter exit, as any unbounded
+        thread does.
         """
-        effective = self._accept_bounded_request(bounds, required, tool_name)
-        cancel = threading.Event()
-        loop = asyncio.get_running_loop()
-        # The run reads the caller's context (the level a bounded child is
-        # confined at), so the pool thread runs it in a copy of that context.
-        pending = bounded_pool().submit(
-            contextvars.copy_context().run,
-            self._bounded_report,
-            entry_point,
-            arguments,
-            effective,
-            required,
-            cancel,
-            tool_name,
+        driver = ManagedWorkspace(
+            self._workspace,
+            None,
+            events=self._events,
+            required=required,
+            tool_name=tool_name,
         )
-        try:
-            report = await asyncio.wrap_future(pending, loop=loop)
-        except asyncio.CancelledError:
-            # A queued run is cancelled before it starts and spawns nothing.
-            # A started run keeps its thread until the group is dead and the
-            # report is built; the report's event is then handed to this
-            # loop, so the run's one event is still emitted, on the loop
-            # thread, although its caller is gone.
-            cancel.set()
-            pending.add_done_callback(partial(self._emit_late, loop))
-            raise
-        return self._deliver_bounded(report)
-
-    def _emit_late(
-        self, loop: asyncio.AbstractEventLoop, pending: "Future[_BoundedReport]"
-    ) -> None:
-        """Emit the event of a run whose caller was cancelled; runs on the pool thread."""
-        if pending.cancelled() or self._events is None:
-            return
-        if pending.exception() is not None:
-            # A raw exception from the runner is a defect of its own; the
-            # thread's log line already carries it, and no run was reported.
-            return
-        event = pending.result().event
-        try:
-            loop.call_soon_threadsafe(self._events.emit, event)
-        except RuntimeError:
-            # The loop closed before the run ended: nothing can hear the
-            # event, so the audit line is the record of it.
-            logger.warning(
-                "The event loop closed before the bounded run of %r ended; its "
-                "BoundedRunEvent (outcome=%s) has no loop to be emitted on.",
-                bounded(event.entry_point, _LOG_ENTRY_POINT_CHARS),
-                event.outcome.value,
-            )
-
-    def _bounded_report(
-        self,
-        entry_point: str,
-        arguments: Mapping[str, JsonValue],
-        effective: ComputeBounds,
-        required: IsolationLevel,
-        cancel: Optional[threading.Event],
-        tool_name: Optional[str] = None,
-    ) -> _BoundedReport:
-        """Run the child and describe what happened, without emitting anything.
-
-        Shared by the sync and async forms: the event is built here, on the
-        thread that ran the child, and emitted by the caller on its own.
-        """
-        # For the three error outcomes the event names no achieved level:
-        # the parent holds no handshake it trusts for a run that produced
-        # no result. The measured duration includes the pre-spawn lookup;
-        # the runner's own measure is on the result only.
-        started = time.monotonic()
-        try:
-            _refuse_code_below_isolated(entry_point, required)
-            result = self._bounded_runner.run(
-                entry_point,
-                arguments,
-                effective,
-                required=required,
-                cancel=cancel,
-                label=tool_name,
-            )
-        except ResourceBoundExceededError as exc:
-            return _BoundedReport(
-                exc,
-                BoundedRunEvent(
-                    entry_point=entry_point,
-                    tool_name=tool_name,
-                    required=required,
-                    achieved=None,
-                    bounds=effective,
-                    outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
-                    duration_seconds=time.monotonic() - started,
-                    bound=exc.bound,
-                ),
-            )
-        except SandboxUnavailableError as exc:
-            # Refused before any spawn, or by a child before its entry point
-            # was imported: no entry point ran, so the run is reported as
-            # taking no time.
-            return _BoundedReport(
-                exc,
-                BoundedRunEvent(
-                    entry_point=entry_point,
-                    tool_name=tool_name,
-                    required=required,
-                    achieved=None,
-                    bounds=effective,
-                    outcome=BoundedRunEvent.Outcome.REFUSED,
-                    duration_seconds=0.0,
-                ),
-            )
-        except ConfigurationError as exc:
-            # Refused before any child started, for a reason of the request
-            # itself: no entry point ran.
-            return _BoundedReport(
-                exc,
-                BoundedRunEvent(
-                    entry_point=entry_point,
-                    tool_name=tool_name,
-                    required=required,
-                    achieved=None,
-                    bounds=effective,
-                    outcome=BoundedRunEvent.Outcome.REFUSED,
-                    duration_seconds=0.0,
-                ),
-            )
-        except SandboxWorkerError as exc:
-            return _BoundedReport(
-                exc,
-                BoundedRunEvent(
-                    entry_point=entry_point,
-                    tool_name=tool_name,
-                    required=required,
-                    achieved=None,
-                    bounds=effective,
-                    outcome=BoundedRunEvent.Outcome.FAILED,
-                    duration_seconds=time.monotonic() - started,
-                ),
-            )
-        if result.completed:
-            outcome = BoundedRunEvent.Outcome.COMPLETED
-        else:
-            outcome = BoundedRunEvent.Outcome.RAISED
-        return _BoundedReport(
-            result,
-            BoundedRunEvent(
-                entry_point=entry_point,
-                tool_name=tool_name,
-                required=required,
-                achieved=result.isolation,
-                bounds=effective,
-                outcome=outcome,
-                duration_seconds=result.duration_seconds,
-            ),
-        )
-
-    def _deliver_bounded(self, report: _BoundedReport) -> BoundedResult:
-        """Emit the report's event on this thread, then return its result or raise its error."""
-        if self._events is not None:
-            self._events.emit(report.event)
-        outcome = report.outcome
-        if isinstance(outcome, BoundedResult):
-            return outcome
-        raise outcome
-
-
-def _refuse_code_below_isolated(entry_point: str, required: IsolationLevel) -> None:
-    """Refuse a run of the code-run entry point at any level but the isolated one.
-
-    Model-written code runs only in an isolated child that has checked its
-    own confinement, through sandbox_code_execution, which always asks for
-    IsolationLevel.ISOLATED, or through a code tool's driver. The code-run
-    entry point refuses in a child that is not confined as well, but a
-    request for it at a weaker level is the caller's mistake, refused here
-    before any child starts.
-    """
-    if entry_point == CODE_RUN_ENTRY_POINT and required is not IsolationLevel.ISOLATED:
-        raise ConfigurationError(
-            f"{CODE_RUN_ENTRY_POINT} runs model-written code and runs only at the "
-            f"{IsolationLevel.ISOLATED.value} level, not {required.value}; run the "
-            "code through sandbox_code_execution."
-        )
+        return await driver.run_entry_point(entry_point, arguments, limits=bounds)

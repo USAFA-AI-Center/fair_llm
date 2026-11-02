@@ -369,11 +369,16 @@ answer = result.value if result.completed else result.raised.text
 ```
 
 - `sandbox_code_execution` (and its async twin `asandbox_code_execution`) runs
-  model-written code only at `ISOLATED`, and the child proves from the kernel
-  that it is confined before the code runs. Data reaches the code through
+  model-written code only at `ISOLATED`, and the code runs only where it reads
+  that level; `LocalWorkspace`'s child proves from the kernel that it is confined
+  before anything runs. Data reaches the code through
   `bindings`, never by formatting it into the source; the JSON value the code
   leaves in `result` is `result.value`, and files it writes in its working
   directory come back as `result.artifacts`.
+- `BasicSecurityManager(workspace=)` takes an `AbstractWorkspace`, where a bounded
+  run executes, and builds a `LocalWorkspace` when none is given; a backend
+  implements `isolation` and `exec`, and fairlib's `ManagedWorkspace` drives it.
+  Its levels are what `available_levels` answers.
 - `ISOLATED` runs on Linux x86_64 with Landlock ABI 4 or later (kernel 6.7+)
   and seccomp. Everywhere else, and on aarch64 until it is verified, a run that
   requires it raises `SandboxUnavailableError`; it never runs at a weaker
@@ -634,7 +639,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `action/`: The `ToolExecutor`, `ToolRegistry` (fed by any `ToolSource`, such as MCP, tool search or per-step filtering), and the tool library - built-in tools (`SafeCalculatorTool`, the rooted file tools `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`, `WriteFileTool` (creates a new file), `EditFileTool` (replaces one exact, unique substring of an existing file) and `ReplaceFileTool` (replaces an existing file's whole text), and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and fed to its registry by an `MCPToolSource`.
       * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
-      * `security/`: The `BasicSecurityManager` and the bounded and isolated child runner behind it (the runner, the launcher a child starts on, Landlock and seccomp confinement, and the code-run entry point; the child worker is `core/sandbox_worker.py`).
+      * `security/`: The `BasicSecurityManager` and `LocalWorkspace`, the backend it uses when given none, with the bounded and isolated child runner behind it (the runner, the launcher a child starts on, Landlock and seccomp confinement, and the code-run entry point; the child worker is `core/sandbox_worker.py`, and the driver over any backend is `core/managed_workspace.py` with `core/stream_run.py`).
   * `config/`: Centralized YAML configuration (`settings.yml`).
   * `utils/`: Utility code - `document_processor`, `chunking` and `response_pool`.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
@@ -664,12 +669,14 @@ fair_llm/
 |   |   |   `-- workspace.py
 |   |   |-- config.py
 |   |   |-- config_schemas.py      (includes MCPServerConfig)
+|   |   |-- managed_workspace.py   (ManagedWorkspace: what drives a backend)
 |   |   |-- mcp_specs.py           (MCPPromptArgument, MCPPromptSpec, MCPResourceSpec)
 |   |   |-- message.py
 |   |   |-- tool_executor.py
 |   |   |-- tool_registry.py
 |   |   |-- prompts/               (prompt items + builders + wire models)
 |   |   |-- sandbox_worker.py      (the child process)
+|   |   |-- stream_run.py          (a named Python run in frames over exec)
 |   |   `-- types.py
 |   |-- evaluation/                (arun_cell, write_report, the grid command line)
 |   |-- modules/

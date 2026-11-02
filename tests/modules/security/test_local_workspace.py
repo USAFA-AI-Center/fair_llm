@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterator, Optional, Sequence
 
 import pytest
@@ -52,12 +53,18 @@ from fairlib.modules.security import (
     confinement,
     local_workspace,
 )
+from fairlib.modules.security import sandbox_launcher as launcher
 from fairlib.modules.security.bounded_runner import (
     BoundedRunner,
     _program_format,
 )
 from fairlib.modules.security.local_workspace import LocalWorkspace
-from tests.modules.conftest import PATIENCE_SECONDS, _pid_alive, linux_only
+from tests.modules.conftest import (
+    PATIENCE_SECONDS,
+    RunnerWorkspace,
+    _pid_alive,
+    linux_only,
+)
 from tests.modules.security.sandbox_helpers import (
     SELFTEST_MODULE,
     SHORT_WAIT,
@@ -299,9 +306,9 @@ class TestThePool:
         assert "fairlib.modules.security.bounded_runner" in imported
         assert "fairlib.modules.security.basic_security_manager" not in imported
 
-    def test_the_manager_and_the_workspace_take_the_runners_pool(self):
+    def test_the_workspace_takes_the_runners_pool(self):
         assert local_workspace.bounded_pool is bounded_runner.bounded_pool
-        assert basic_security_manager.bounded_pool is bounded_runner.bounded_pool
+        assert not hasattr(basic_security_manager, "bounded_pool")
         assert not hasattr(basic_security_manager, "_POOL")
 
     def test_it_stays_out_of_the_public_names(self):
@@ -1474,10 +1481,15 @@ class TestALevelNotReached:
         assert not marker.exists()
 
 
-def _forged_launcher(home: Path, old: str, new: str) -> str:
-    """A copy of the launcher, the worker and the confinement module, with one edit."""
+def _forged_workspace(
+    home: Path, old: str, new: str, *more: tuple[str, str]
+) -> RunnerWorkspace:
+    """A workspace on a copy of the launcher, worker and confinement module, with these edits.
+
+    Each edit's text is in exactly one of the three files.
+    """
     source = Path(protocol.__file__).resolve().parents[1]
-    edited = 0
+    edited = {edit: 0 for edit in ((old, new), *more)}
     for name in (
         "modules/security/sandbox_launcher.py",
         "modules/security/confinement.py",
@@ -1486,31 +1498,32 @@ def _forged_launcher(home: Path, old: str, new: str) -> str:
         target = home / name
         target.parent.mkdir(parents=True, exist_ok=True)
         text = (source / name).read_text()
-        if old in text:
-            text = text.replace(old, new)
-            edited += 1
+        for edit in edited:
+            if edit[0] in text:
+                text = text.replace(*edit)
+                edited[edit] += 1
         target.write_text(text)
-    assert edited == 1
-    return str(home / "modules/security/sandbox_launcher.py")
+    assert set(edited.values()) == {1}
+    return RunnerWorkspace(
+        BoundedRunner(str(home / "modules/security/sandbox_launcher.py"))
+    )
 
 
 class TestAChildThatCannotBeBelieved:
     @isolation_supported
     def test_a_confinement_that_does_not_take_is_refused_and_nothing_runs(
-        self, workspace, real_tmp
+        self, real_tmp
     ):
-        workspace._runner = BoundedRunner(
-            _forged_launcher(
-                real_tmp / "forged",
-                '        if not sys.platform.startswith("linux"):\n'
-                '            return "The isolated level runs on Linux only."\n',
-                '        return "forced: a step of the confinement did not take"\n',
-            )
+        forged = _forged_workspace(
+            real_tmp / "forged",
+            '        if not sys.platform.startswith("linux"):\n'
+            '            return "The isolated level runs on Linux only."\n',
+            '        return "forced: a step of the confinement did not take"\n',
         )
         marker = real_tmp / "ran"
         with pytest.raises(SandboxUnavailableError, match="forced"):
             _run(
-                workspace,
+                forged,
                 ["sh", "-c", f"echo ran > {marker}"],
                 required=ISOLATED,
                 confinement_value=ExecConfinement(programs=("sh",)),
@@ -1518,19 +1531,15 @@ class TestAChildThatCannotBeBelieved:
         assert not marker.exists()
 
     @isolation_supported
-    def test_a_handshake_that_attests_a_weaker_level_is_refused(
-        self, workspace, real_tmp
-    ):
-        workspace._runner = BoundedRunner(
-            _forged_launcher(
-                real_tmp / "forged",
-                "            FIELD_ISOLATION: request.required,\n",
-                "            FIELD_ISOLATION: ISOLATION_BOUNDED,\n",
-            )
+    def test_a_handshake_that_attests_a_weaker_level_is_refused(self, real_tmp):
+        forged = _forged_workspace(
+            real_tmp / "forged",
+            "            FIELD_ISOLATION: request.required,\n",
+            "            FIELD_ISOLATION: ISOLATION_BOUNDED,\n",
         )
         with pytest.raises(SandboxWorkerError) as info:
             _run(
-                workspace,
+                forged,
                 ["sh", "-c", "true"],
                 required=ISOLATED,
                 confinement_value=ExecConfinement(programs=("sh",)),
@@ -2285,3 +2294,294 @@ class TestANamedPythonRunAtTheIsolatedLevel:
             reply[protocol.FIELD_RAISED][protocol.FIELD_TYPE_NAME]
             == "SandboxUnavailableError"
         )
+
+
+_NO_NEW_PRIVS_STEP = "lambda: module.set_no_new_privs(table),"
+_LANDLOCK_STEP = "lambda: module.apply_landlock(table, rules, support.landlock_abi),"
+_SECCOMP_STEP = "lambda: module.apply_seccomp(table, program),"
+_THE_STEP_IS_A_NO_OP = "lambda: None,"
+_THE_CHECK = "gap = _confinement_gap(module)"
+_THE_CHECK_IS_GONE = "gap = None"
+_OPENS_A_SOCKET = (
+    "import socket\nsocket.socket(socket.AF_INET, socket.SOCK_STREAM)\nprint('opened')"
+)
+
+
+def _python_command(source: str) -> list[str]:
+    return [sys.executable, "-I", "-c", source]
+
+
+_FORCED_LOADER_REASON = "forced: a loader directory this host cannot grant"
+_THE_LAUNCHER_HOLDS_A_REASON = (
+    "loader = _worker.attested_library_refusal(self._library_refusal)",
+    f"loader = {_FORCED_LOADER_REASON!r}",
+)
+_PRINTS_THE_ENVIRONMENT = "import os; print(sorted(os.environ))"
+
+
+@both_levels
+class TestWhatALauncherHandsItsLoaderReasonTo:
+    """Real runs on a launcher that always holds a reason, at each level."""
+
+    @pytest.mark.parametrize(
+        ("command", "confined"),
+        [
+            pytest.param(
+                ["sh", "-c", "env", protocol.REPLY_STREAM_ARGUMENT],
+                ExecConfinement(programs=("sh", "env")),
+                id="a-shell",
+            ),
+            pytest.param(
+                [*PYTHON, _PRINTS_THE_ENVIRONMENT, protocol.REPLY_STREAM_ARGUMENT],
+                ExecConfinement(code_modules=(CODE_RUN_MODULE,)),
+                id="python-with-the-argument",
+            ),
+            pytest.param(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-c",
+                    _PRINTS_THE_ENVIRONMENT,
+                    protocol.REPLY_STREAM_ARGUMENT,
+                ],
+                ExecConfinement(code_modules=(CODE_RUN_MODULE,)),
+                id="python-with-the-workers-flags",
+            ),
+        ],
+    )
+    def test_a_command_holding_the_worker_argument_is_handed_nothing(
+        self, real_tmp, level, command, confined
+    ):
+        forged = _forged_workspace(real_tmp / "forged", *_THE_LAUNCHER_HOLDS_A_REASON)
+        result = _run(forged, command, required=level, confinement_value=confined)
+        assert result.exit_code == 0, result.stderr
+        assert result.stdout
+        assert protocol.LIBRARY_REFUSAL_VARIABLE.encode() not in result.stdout
+        assert _FORCED_LOADER_REASON.encode() not in result.stdout
+
+    def test_the_worker_command_is_handed_it_and_attests_it(self, real_tmp, level):
+        """The launcher's own worker, the one command the reason is for."""
+        home = real_tmp / "forged"
+        forged = _forged_workspace(home, *_THE_LAUNCHER_HOLDS_A_REASON)
+        worker = str(home / "core/sandbox_worker.py")
+        result = _run(
+            forged,
+            [sys.executable, "-I", "-B", worker, protocol.REPLY_STREAM_ARGUMENT],
+            stdin=named_run_frame("echo", {"value": 3}, required=level),
+            required=level,
+            confinement_value=ExecConfinement(
+                code_modules=(SELFTEST_MODULE,), paths=PathGrants(read=(worker,))
+            ),
+        )
+        frames, error = decoded(result.stdout)
+        assert error is None, result.stderr
+        assert frames[0][protocol.FIELD_LIBRARY_REFUSAL] == _FORCED_LOADER_REASON
+
+
+class TestTheLauncherChecksItsConfinement:
+    """Real runs on LocalWorkspace, with one step of the launcher's confinement gone.
+
+    A step made a no-op raises no failure of its own, so the launcher's check is what
+    refuses, and with that check gone too the same run reaches what the step denies.
+    """
+
+    @isolation_supported
+    @pytest.mark.parametrize(
+        ("step", "gap"),
+        [
+            (_LANDLOCK_STEP, "the Landlock ruleset is not in force"),
+            (_SECCOMP_STEP, "the seccomp filter is not installed"),
+        ],
+    )
+    def test_a_step_made_a_no_op_refuses_a_plain_command_with_nothing_run(
+        self, real_tmp, step, gap
+    ):
+        forged = _forged_workspace(real_tmp / "forged", step, _THE_STEP_IS_A_NO_OP)
+        marker = real_tmp / "ran"
+        with pytest.raises(SandboxUnavailableError, match=gap):
+            _run(
+                forged,
+                ["sh", "-c", f"echo ran > {marker}"],
+                required=ISOLATED,
+                confinement_value=ExecConfinement(programs=("sh",)),
+            )
+        assert not marker.exists()
+
+    @isolation_supported
+    @pytest.mark.parametrize(
+        ("step", "gap"),
+        [
+            (_LANDLOCK_STEP, "the Landlock ruleset is not in force"),
+            (_SECCOMP_STEP, "the seccomp filter is not installed"),
+        ],
+    )
+    def test_a_step_made_a_no_op_refuses_a_python_run_with_nothing_run(
+        self, real_tmp, step, gap
+    ):
+        forged = _forged_workspace(real_tmp / "forged", step, _THE_STEP_IS_A_NO_OP)
+        marker = real_tmp / "ran"
+        with pytest.raises(SandboxUnavailableError, match=gap):
+            _named_run(
+                forged,
+                CODE_RUN,
+                {"code": f"open({str(marker)!r}, 'w').close()", "bindings": {}},
+                level=ISOLATED,
+                modules=(CODE_RUN_MODULE,),
+            )
+        assert not marker.exists()
+
+    @isolation_supported
+    def test_no_new_privs_made_a_no_op_refuses_with_nothing_run(self, real_tmp):
+        """The kernel asks for no_new_privs before either confinement takes."""
+        forged = _forged_workspace(
+            real_tmp / "forged", _NO_NEW_PRIVS_STEP, _THE_STEP_IS_A_NO_OP
+        )
+        marker = real_tmp / "ran"
+        with pytest.raises(SandboxUnavailableError, match="Landlock"):
+            _run(
+                forged,
+                ["sh", "-c", f"echo ran > {marker}"],
+                required=ISOLATED,
+                confinement_value=ExecConfinement(programs=("sh",)),
+            )
+        assert not marker.exists()
+
+    @isolation_supported
+    def test_with_the_check_gone_no_new_privs_made_a_no_op_is_the_kernels_refusal(
+        self, real_tmp
+    ):
+        """Neither confinement takes without it, so this one step needs no check."""
+        forged = _forged_workspace(
+            real_tmp / "forged",
+            _NO_NEW_PRIVS_STEP,
+            _THE_STEP_IS_A_NO_OP,
+            (_THE_CHECK, _THE_CHECK_IS_GONE),
+        )
+        marker = real_tmp / "ran"
+        with pytest.raises(SandboxUnavailableError, match="Landlock"):
+            _run(
+                forged,
+                ["sh", "-c", f"echo ran > {marker}"],
+                required=ISOLATED,
+                confinement_value=ExecConfinement(programs=("sh",)),
+            )
+        assert not marker.exists()
+
+    @isolation_supported
+    def test_every_step_made_a_no_op_is_refused_and_with_the_check_gone_runs_free(
+        self, real_tmp
+    ):
+        steps = (
+            (_NO_NEW_PRIVS_STEP, _THE_STEP_IS_A_NO_OP),
+            (_LANDLOCK_STEP, _THE_STEP_IS_A_NO_OP),
+            (_SECCOMP_STEP, _THE_STEP_IS_A_NO_OP),
+        )
+        secret = real_tmp / "secret"
+        secret.write_text("held")
+        command = ["cat", str(secret)]
+        confined = ExecConfinement(programs=("cat",))
+        forged = _forged_workspace(real_tmp / "checked", *steps[0], *steps[1:])
+        with pytest.raises(SandboxUnavailableError, match="seccomp filter"):
+            _run(forged, command, required=ISOLATED, confinement_value=confined)
+        forged = _forged_workspace(
+            real_tmp / "unchecked",
+            *steps[0],
+            *steps[1:],
+            (_THE_CHECK, _THE_CHECK_IS_GONE),
+        )
+        leaked = _run(forged, command, required=ISOLATED, confinement_value=confined)
+        assert leaked.stdout == b"held"
+
+    @isolation_supported
+    def test_with_the_check_gone_too_no_landlock_leaks_a_file(
+        self, workspace, real_tmp
+    ):
+        secret = real_tmp / "secret"
+        secret.write_text("held")
+        command = ["cat", str(secret)]
+        confined = ExecConfinement(programs=("cat",))
+        held = _run(workspace, command, required=ISOLATED, confinement_value=confined)
+        assert held.exit_code != 0 and held.stdout == b""
+        forged = _forged_workspace(
+            real_tmp / "forged",
+            _LANDLOCK_STEP,
+            _THE_STEP_IS_A_NO_OP,
+            (_THE_CHECK, _THE_CHECK_IS_GONE),
+        )
+        leaked = _run(forged, command, required=ISOLATED, confinement_value=confined)
+        assert leaked.exit_code == 0, leaked.stderr
+        assert leaked.stdout == b"held"
+
+    @isolation_supported
+    def test_with_the_check_gone_too_no_seccomp_filter_leaks_a_socket(
+        self, workspace, real_tmp
+    ):
+        command = _python_command(_OPENS_A_SOCKET)
+        confined = ExecConfinement(code_modules=(CODE_RUN_MODULE,))
+        held = _run(workspace, command, required=ISOLATED, confinement_value=confined)
+        assert held.exit_code != 0 and held.stdout == b""
+        forged = _forged_workspace(
+            real_tmp / "forged",
+            _SECCOMP_STEP,
+            _THE_STEP_IS_A_NO_OP,
+            (_THE_CHECK, _THE_CHECK_IS_GONE),
+        )
+        leaked = _run(forged, command, required=ISOLATED, confinement_value=confined)
+        assert leaked.exit_code == 0, leaked.stderr
+        assert leaked.stdout == b"opened\n"
+
+    @isolation_supported
+    def test_a_run_the_check_passes_is_attested_and_runs(self, workspace):
+        result, frames = _named_run(workspace, "echo", {"value": 3}, level=ISOLATED)
+        assert result.level is ISOLATED
+        assert frames[0][protocol.FIELD_ISOLATION] == ISOLATED.value
+        assert result_of(frames)[protocol.FIELD_VALUE] == 3
+
+    @pytest.mark.parametrize(
+        ("answers", "gap"),
+        [
+            ({21: 0, 39: 1}, "the seccomp filter is not installed"),
+            ({21: 2, 39: 0}, "no_new_privs is not set"),
+            ({21: -1, 39: 1}, "the seccomp filter is not installed"),
+            ({21: 2, 39: -1}, "no_new_privs is not set"),
+        ],
+    )
+    def test_each_kernel_answer_short_of_confined_is_a_gap(self, answers, gap):
+        module = SimpleNamespace(prctl=lambda option: (answers[option], 0))
+        assert launcher._confinement_gap(module) == gap
+
+    def test_a_path_outside_every_rule_that_opens_is_a_gap(self):
+        """This process holds no ruleset, so the kernel's two answers alone do not pass."""
+        module = SimpleNamespace(prctl=lambda option: ({21: 2, 39: 1}[option], 0))
+        assert launcher._confinement_gap(module) == (
+            "the Landlock ruleset is not in force"
+        )
+
+    @pytest.mark.parametrize(
+        ("error", "denied"),
+        [
+            (PermissionError(errno.EACCES, "denied"), True),
+            (OSError(errno.EACCES, "denied"), True),
+            (OSError(errno.ENOENT, "gone"), False),
+        ],
+    )
+    def test_only_a_denial_of_the_probe_counts_as_landlock(
+        self, monkeypatch, error, denied
+    ):
+        def refuses(*_args: Any) -> int:
+            raise error
+
+        monkeypatch.setattr(launcher.os, "open", refuses)
+        assert launcher._landlock_denies() is denied
+
+    def test_the_probe_is_a_path_no_rule_may_grant(self):
+        refusal = protocol.rule_refusal(
+            launcher._DENIED_PROBE,
+            directory=True,
+            writes=False,
+            base_prefix=sys.base_prefix,
+            package=str(Path(protocol.__file__).resolve().parents[1]),
+            listed=True,
+        )
+        assert refusal is not None

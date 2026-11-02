@@ -8,7 +8,7 @@ python <file> would from the root. The tool itself runs in the agent's
 process: it reads every file of its root there and runs fairlib's driver,
 code_drivers.run_script, through the security manager's arun_bounded at
 IsolationLevel.ISOLATED. The files reach the driver as its arguments, plain
-data. The driver checks its own confinement, writes the files as copies in a
+data. The driver reads its level, writes the files as copies in a
 run directory of its own, runs the entry file there with runpy, and returns
 its exit code and its captured output, which become a PythonRunResult here.
 """
@@ -150,7 +150,7 @@ class RunPythonTool(RootedCodeTool):
     manager bound for the dispatch (the executor binds its own): its
     arun_bounded runs fairlib's driver, code_drivers.run_script, at
     IsolationLevel.ISOLATED, which runs on Linux x86_64 with Landlock ABI 4
-    or later and seccomp. The driver checks its own confinement, so the
+    or later and seccomp. The driver reads the level it runs at, so the
     run needs fairlib's isolated worker, as ShellTool does. Where no
     manager is bound, or it cannot reach that level, the call raises
     SandboxUnavailableError.
