@@ -42,7 +42,8 @@ class AbstractTool(ABC):
     production; it passes a validated instance of input_schema and renders
     the returned output, so a tool never sees a raw string and never returns
     one. ToolRegistry refuses a tool that does not hold name, description,
-    input_schema, output_schema and side_effect (validate_tool_declarations).
+    input_schema, output_schema and side_effect, or that holds an exec_isolation
+    or a reads_host of another kind (validate_tool_declarations).
     A class an agent document names is built as cls(), so it requires no argument.
 
     name is the key the planner dispatches on and the text the model writes
@@ -120,6 +121,17 @@ class AbstractTool(ABC):
     # level, never lower it: the executor refuses an instance whose level
     # does not satisfy the class declaration.
     isolation: Optional[IsolationLevel] = None
+    # The isolation each command this tool runs through
+    # ManagedWorkspace.exec runs under, while acall itself stays in the
+    # agent's process. A class attribute: exec reads it from the tool's type,
+    # so an instance cannot lower it, and None, the default, refuses every
+    # call of exec. It reads executables and path_grants from the instance,
+    # and path_grants and the capability bag's cut apply at
+    # IsolationLevel.ISOLATED only.
+    exec_isolation: Optional[IsolationLevel] = None
+    # True when acall reads this host's files itself. Such a tool needs a
+    # workspace whose Isolation.fairlib_inside is True.
+    reads_host: bool = False
     executables: Tuple[str, ...] = ()
     """Host programs this tool's isolated child may execute beyond the interpreter.
 

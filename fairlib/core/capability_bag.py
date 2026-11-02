@@ -49,6 +49,24 @@ def _path_covered_by_prefix(resolved: str, prefix: str) -> bool:
     return resolved.startswith(prefix + os.sep)
 
 
+def cut_to_prefixes(paths: Iterable[str], prefixes: Iterable[str]) -> Tuple[str, ...]:
+    """The intersection of declared paths with bag prefixes, never wider than either.
+
+    A declared path a prefix covers is kept; a prefix a declared path covers
+    is kept in its place, so a declaration wider than the bag is cut to the
+    bag; a declared path no prefix meets is dropped.
+    """
+    held = tuple(prefixes)
+    kept: set[str] = set()
+    for path in paths:
+        for prefix in held:
+            if _path_covered_by_prefix(path, prefix):
+                kept.add(path)
+            elif _path_covered_by_prefix(prefix, path):
+                kept.add(prefix)
+    return tuple(sorted(kept))
+
+
 def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
     """Split a host grant into (name, port).
 

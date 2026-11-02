@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextvars
+import ctypes
 import errno
 import inspect
 import json
@@ -56,7 +57,7 @@ from fairlib.modules.security.bounded_runner import (
     _program_format,
 )
 from fairlib.modules.security.local_workspace import LocalWorkspace
-from tests.modules.conftest import PATIENCE_SECONDS, linux_only
+from tests.modules.conftest import PATIENCE_SECONDS, _pid_alive, linux_only
 from tests.modules.security.sandbox_helpers import (
     SELFTEST_MODULE,
     SHORT_WAIT,
@@ -79,6 +80,9 @@ CODE_RUN_MODULE = "fairlib.modules.security.code_run"
 CODE_RUN = f"{CODE_RUN_MODULE}:run_code"
 SHELL_PROGRAMS = ("sh", "cat", "sleep", "echo", "ls", "pwd", "env", "mv", "rm", "kill")
 PYTHON = (sys.executable, "-I", "-c")
+SLOW_TO_DIE_BYTES = 128 << 20
+SLOW_TO_DIE_WALL_SECONDS = 3.0
+PR_SET_CHILD_SUBREAPER = 36
 WORKER_COMMAND = [
     sys.executable,
     "-I",
@@ -171,15 +175,6 @@ def _sh(
         ),
         label=label,
     )
-
-
-def _alive(pid: int) -> bool:
-    """Whether a process is alive, read from /proc; a zombie is not alive."""
-    try:
-        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as file:
-            return file.read().rpartition(")")[2].split()[0] != "Z"
-    except OSError:
-        return False
 
 
 @pytest.fixture(autouse=True)
@@ -496,12 +491,12 @@ class TestAProcessLeftBehind:
         assert result.exit_code == 4
         assert time.monotonic() - started < 150
         background = int(result.stdout)
-        assert not _alive(background)
+        assert not _pid_alive(background)
 
     def test_a_double_forked_process_dies_at_return_too(self, workspace, level):
         result = _sh(workspace, level, "(sleep 300 & echo $!) ; exit 0")
         assert result.exit_code == 0
-        assert not _alive(int(result.stdout))
+        assert not _pid_alive(int(result.stdout))
 
     def test_output_written_before_the_leader_exits_is_kept(self, workspace, level):
         result = _sh(workspace, level, "echo kept; sleep 300 & exit 0")
@@ -526,8 +521,212 @@ class TestAProcessLeftBehind:
         )
         assert result.timed_out is True
         background = int((real_tmp / "bg").read_text())
-        assert not _alive(background)
+        assert not _pid_alive(background)
         assert group_members(int((real_tmp / "me").read_text())) == []
+
+
+def _slow_to_die(after_ready: str) -> str:
+    """A leader whose child holds enough memory that its kernel teardown takes a while.
+
+    A killed process stays runnable until the kernel has unmapped its memory, so this
+    child is alive for many milliseconds after its SIGKILL, on an idle host too.
+    """
+    return (
+        "import os, time\n"
+        "ready, told = os.pipe()\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        f"    held = b'x' * {SLOW_TO_DIE_BYTES}\n"
+        "    os.write(told, b'1')\n"
+        "    time.sleep(300)\n"
+        "    os._exit(0)\n"
+        "os.read(ready, 1)\n"
+        f"{after_ready}"
+    )
+
+
+@both_levels
+class TestAProcessSlowToDie:
+    """The group is dead at return, not only signalled, however the run ended."""
+
+    def test_when_the_leader_exits(self, workspace, level):
+        code = _slow_to_die("print(pid, flush=True)\n")
+        result = _run(workspace, [*PYTHON, code], required=level)
+        assert result.exit_code == 0, result.stderr
+        assert not _pid_alive(int(result.stdout))
+
+    def test_when_the_wall_clock_ends_it(self, workspace, level):
+        """A wall that ends before the pid is printed proves nothing, so it doubles."""
+        code = _slow_to_die("print(pid, flush=True)\ntime.sleep(300)\n")
+        wall = SLOW_TO_DIE_WALL_SECONDS
+        while True:
+            result = _run(
+                workspace,
+                [*PYTHON, code],
+                required=level,
+                limits=ComputeBounds(wall_seconds=wall),
+            )
+            assert result.timed_out is True, result.stderr
+            if result.stdout or wall >= PATIENCE_SECONDS:
+                break
+            wall = min(wall * 2, PATIENCE_SECONDS)
+        assert not _pid_alive(int(result.stdout))
+
+    def test_when_the_await_is_cancelled(self, workspace, level, real_tmp):
+        marker = real_tmp / "pid"
+        code = _slow_to_die(
+            f"open({str(marker)!r}, 'w').write(str(pid) + '\\n')\ntime.sleep(300)\n"
+        )
+
+        async def main() -> None:
+            task = asyncio.create_task(
+                workspace.exec(
+                    [*PYTHON, code],
+                    cwd=None,
+                    stdin=None,
+                    limits=WALL,
+                    required=level,
+                    confinement=_shell_confinement(level, write=(str(real_tmp),)),
+                    label="the cancelled run",
+                )
+            )
+            pid = int(await _until_file(marker))
+            await _cancelled(task)
+            assert not _pid_alive(pid)
+
+        asyncio.run(main())
+
+    def test_when_its_main_thread_has_exited(self, workspace, level):
+        """The kernel calls such a process a zombie while its other thread still runs."""
+        code = (
+            "import ctypes, os, threading, time\n"
+            "ready, told = os.pipe()\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            f"    held = b'x' * {SLOW_TO_DIE_BYTES}\n"
+            "    threading.Thread(target=time.sleep, args=(300,)).start()\n"
+            "    os.write(told, b'1')\n"
+            "    ctypes.CDLL(None).pthread_exit(0)\n"
+            "os.read(ready, 1)\n"
+            "time.sleep(1)\n"
+            "print(pid, flush=True)\n"
+        )
+        result = _run(workspace, [*PYTHON, code], required=level)
+        assert result.exit_code == 0, result.stderr
+        assert not _pid_alive(int(result.stdout))
+
+
+def _members_of(group: int) -> list[tuple[int, str]]:
+    """Each process of a group with its state, read from /proc, zombies included."""
+    members = []
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                with open(f"/proc/{name}/stat", encoding="ascii") as file:
+                    fields = file.read().rpartition(")")[2].split()
+            except OSError:
+                continue
+            if int(fields[2]) == group:
+                members.append((int(name), fields[0]))
+    return members
+
+
+class TestTheWaitForTheGroup:
+    def test_a_zombie_with_another_thread_is_alive_until_that_thread_is_gone(self):
+        """The state of a process is its main thread's, and /proc/pid/task lists the rest."""
+        code = (
+            "import ctypes, threading, time\n"
+            "threading.Thread(target=time.sleep, args=(300,)).start()\n"
+            "ctypes.CDLL(None).pthread_exit(0)\n"
+        )
+        child = subprocess.Popen([*PYTHON, code], start_new_session=True)
+        group = child.pid
+        try:
+            assert wait_for(lambda: _members_of(group) == [(group, "Z")])
+            assert bounded_runner._has_a_live_member(group)
+            assert _pid_alive(group)
+            assert group_members(group) == [group]
+            os.killpg(group, signal.SIGKILL)
+            assert wait_for(lambda: not bounded_runner._has_a_live_member(group))
+            assert _members_of(group) == [(group, "Z")]
+            assert not _pid_alive(group)
+            assert group_members(group) == []
+        finally:
+            os.killpg(group, signal.SIGKILL)
+            child.wait(PATIENCE_SECONDS)
+
+    def test_a_dead_process_its_reaper_never_takes_does_not_hold_the_call(
+        self, workspace
+    ):
+        """On a host whose init reaps no orphan, the kernel lists the group for good."""
+        libc = ctypes.CDLL(None, use_errno=True)
+        code = (
+            "import os, time\n"
+            "pid = os.fork()\n"
+            "if pid == 0:\n"
+            "    time.sleep(300)\n"
+            "    os._exit(0)\n"
+            "print(os.getpgrp(), pid, flush=True)\n"
+        )
+        assert libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+        try:
+            started = time.monotonic()
+            result = _run(workspace, [*PYTHON, code])
+            took = time.monotonic() - started
+        finally:
+            libc.prctl(PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
+        group, orphan = (int(part) for part in result.stdout.split())
+        members = _members_of(group)
+        try:
+            assert result.exit_code == 0, result.stderr
+            assert (orphan, "Z") in members
+            assert {state for _, state in members} == {"Z"}
+            assert took < PATIENCE_SECONDS / 2
+        finally:
+            for pid, _ in members:
+                os.waitpid(pid, 0)
+
+    def test_a_process_that_outlasts_the_bound_fails_the_call_typed(
+        self, workspace, monkeypatch
+    ):
+        """A process the kernel holds past the bound is said, and never hangs the call."""
+        monkeypatch.setattr(bounded_runner, "_REAP_SECONDS", 0.2)
+        monkeypatch.setattr(bounded_runner, "_has_a_live_member", lambda group: True)
+        real_killpg = os.killpg
+
+        def killpg(group: int, number: int) -> None:
+            if number != 0:
+                real_killpg(group, number)
+
+        monkeypatch.setattr(os, "killpg", killpg)
+        started = time.monotonic()
+        with pytest.raises(SandboxWorkerError, match="still alive") as caught:
+            _run(workspace, [*PYTHON, "print('done')"])
+        assert caught.value.kind is SandboxWorkerError.Kind.INTERNAL
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+
+    @pytest.mark.parametrize("alive", [True, False], ids=["alive", "dead"])
+    def test_a_process_no_signal_of_ours_reaches_is_not_waited_for(
+        self, workspace, monkeypatch, alive
+    ):
+        """A process under another user cannot be killed, so waiting would change nothing."""
+        monkeypatch.setattr(bounded_runner, "_has_a_live_member", lambda group: alive)
+        real_killpg = os.killpg
+
+        def killpg(group: int, number: int) -> None:
+            if number != 0:
+                real_killpg(group, number)
+                return
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+
+        monkeypatch.setattr(os, "killpg", killpg)
+        started = time.monotonic()
+        if alive:
+            with pytest.raises(SandboxWorkerError, match="another user"):
+                _run(workspace, [*PYTHON, "print('done')"])
+        else:
+            assert _run(workspace, [*PYTHON, "print('done')"]).exit_code == 0
+        assert time.monotonic() - started < bounded_runner._REAP_SECONDS / 2
 
 
 class TestAnEscapee:
@@ -545,7 +744,7 @@ class TestAnEscapee:
         )
         result = _run(workspace, [*PYTHON, code])
         assert result.exit_code == 0, result.stderr
-        assert wait_for(lambda: not _alive(int(result.stdout)), SHORT_WAIT)
+        assert wait_for(lambda: not _pid_alive(int(result.stdout)), SHORT_WAIT)
 
     @isolation_supported
     def test_at_the_isolated_level_a_new_session_is_refused_or_dies_at_return(
@@ -565,7 +764,7 @@ class TestAnEscapee:
         )
         result = _run(workspace, [*PYTHON, code], required=ISOLATED)
         assert result.exit_code == 0, result.stderr
-        assert not _alive(int(result.stdout))
+        assert not _pid_alive(int(result.stdout))
 
 
 class TestABoundThisBackendCannotHold:
@@ -1855,11 +2054,11 @@ class TestAnAgentThatDies:
             assert wait_for((home / "me").exists, SHORT_WAIT)
             leader = int((home / "me").read_text())
             background = int((home / "bg").read_text())
-            assert _alive(leader) and _alive(background)
+            assert _pid_alive(leader) and _pid_alive(background)
             agent.kill()
             agent.wait(PATIENCE_SECONDS)
             assert wait_for(lambda: not group_members(leader), SHORT_WAIT)
-            assert not _alive(background)
+            assert not _pid_alive(background)
             # Nobody is left to remove the run's work directory.
             (left,) = temp.iterdir()
             assert left.is_dir()

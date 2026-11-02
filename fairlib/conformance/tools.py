@@ -120,6 +120,7 @@ from fairlib.core.prompts.schema_render import (
     render_schema_fields,
 )
 from fairlib.core.sandbox import IsolationLevel, PathGrants, is_json_value
+from fairlib.core.sandbox_worker import rule_refusal
 from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
@@ -809,13 +810,14 @@ def _check_path_grants(case: ToolConformanceCase) -> ConformanceFinding:
     if sys.platform.startswith("linux"):
         from fairlib.modules.security import confinement
 
-        layout = confinement.InterpreterLayout.current()
+        base_prefix = os.path.realpath(sys.base_prefix)
         for path in paths:
-            refusal = confinement.reached_grant_refusal(
+            refusal = rule_refusal(
                 path,
-                layout,
                 directory=os.path.isdir(path),
                 writes=path in declared.write,
+                base_prefix=base_prefix,
+                package=confinement.FAIRLIB_ROOT,
             )
             if refusal is not None:
                 return failed(

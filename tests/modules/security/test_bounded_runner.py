@@ -3562,7 +3562,7 @@ def _made(path: Path) -> Path:
 def foreign_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Library roots of an interpreter that keeps its own libraries, as uv's does."""
     own = _made(tmp_path / "interpreter-lib").resolve()
-    monkeypatch.setattr(confinement, "library_roots", lambda layout: [str(own)])
+    monkeypatch.setattr(confinement, "library_roots", lambda layout, refuse: [str(own)])
     return own
 
 
@@ -3589,7 +3589,9 @@ class TestALoaderOutsideTheInterpretersLibraries:
         self, search_dir, monkeypatch
     ):
         within = _loader_directory()
-        monkeypatch.setattr(confinement, "library_roots", lambda layout: [within])
+        monkeypatch.setattr(
+            confinement, "library_roots", lambda layout, refuse: [within]
+        )
         _elf(search_dir / "fairlib-probe-elf", _loader())
         programs = bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
         assert programs.library_dirs == ()
@@ -3630,9 +3632,11 @@ class TestALoaderOutsideTheInterpretersLibraries:
         self, search_dir, foreign_roots, monkeypatch
     ):
         monkeypatch.setattr(
-            confinement,
-            "directory_grant_refusal",
-            lambda path, layout: f"The read root {path} is never granted.",
+            protocol,
+            "rule_refusal",
+            lambda path, directory, **facts: (
+                f"The read root {path} is never granted." if directory else None
+            ),
         )
         _elf(search_dir / "fairlib-probe-elf", _loader())
         with pytest.raises(ConfigurationError) as info:
@@ -3643,15 +3647,25 @@ class TestALoaderOutsideTheInterpretersLibraries:
         assert "/usr is not merged" in text
 
     def test_the_directory_refusal_is_the_read_roots(self):
-        layout = confinement.InterpreterLayout.current()
-        assert confinement.directory_grant_refusal("/", layout) is not None
-        assert confinement.directory_grant_refusal("/usr", layout) is not None
-        assert confinement.directory_grant_refusal("/proc/self", layout) is not None
-        config = os.path.join(confinement.FAIRLIB_ROOT, "config")
-        assert confinement.directory_grant_refusal(config, layout) is not None
-        assert confinement.directory_grant_refusal(_loader_directory(), layout) is None
-        package = os.path.dirname(os.path.realpath(confinement.FAIRLIB_ROOT))
-        assert confinement.directory_grant_refusal(package, layout) is None
+        base_prefix = os.path.realpath(
+            confinement.InterpreterLayout.current().base_prefix
+        )
+
+        def refusal(path):
+            return protocol.rule_refusal(
+                path,
+                directory=True,
+                writes=False,
+                base_prefix=base_prefix,
+                package=confinement.FAIRLIB_ROOT,
+            )
+
+        assert refusal("/") is not None
+        assert refusal("/usr") is not None
+        assert refusal("/proc/self") is not None
+        assert refusal(os.path.join(confinement.FAIRLIB_ROOT, "config")) is not None
+        assert refusal(_loader_directory()) is None
+        assert refusal(os.path.dirname(confinement.FAIRLIB_ROOT)) is None
 
     def test_a_loader_directory_under_a_write_grant_is_refused(
         self, search_dir, foreign_roots
@@ -3982,7 +3996,7 @@ class TestTheLookupWalk:
         base = tmp_path.resolve()
         target = _made(base / "a") / "b"
         target.write_text("x")
-        entries, real, _ = confinement.lookup_entries(str(target))
+        entries, real, _ = protocol.lookup_entries(str(target))
         assert entries[-2:] == (str(base / "a"), str(target))
         assert real == str(target)
 
@@ -3991,7 +4005,7 @@ class TestTheLookupWalk:
         target = _made(base / "opt") / "tool"
         target.write_text("x")
         link = _planted_link(base / "bin", "tool", target)
-        entries, real, _ = confinement.lookup_entries(str(link))
+        entries, real, _ = protocol.lookup_entries(str(link))
         assert str(link) in entries
         assert str(target) in entries
         assert real == str(target)
@@ -4002,7 +4016,7 @@ class TestTheLookupWalk:
         target.write_text("x")
         _made(base / "bin")
         (base / "bin" / "tool").symlink_to(Path("..") / "opt" / "tool")
-        entries, real, _ = confinement.lookup_entries(str(base / "bin" / "tool"))
+        entries, real, _ = protocol.lookup_entries(str(base / "bin" / "tool"))
         assert str(base / "bin" / "tool") in entries
         assert real == str(target)
 
@@ -4011,9 +4025,7 @@ class TestTheLookupWalk:
         tool = _made(base / "opt" / "v1") / "tool"
         tool.write_text("x")
         _planted_link(base / "p", "current", base / "opt" / "v1")
-        entries, real, _ = confinement.lookup_entries(
-            str(base / "p" / "current" / "tool")
-        )
+        entries, real, _ = protocol.lookup_entries(str(base / "p" / "current" / "tool"))
         assert str(base / "p" / "current") in entries
         assert str(tool) in entries
         assert str(base / "p" / "current" / "tool") not in entries
@@ -4024,7 +4036,7 @@ class TestTheLookupWalk:
         _made(base / "x" / "y")
         (base / "x" / "z").write_text("x")
         (base / "l").symlink_to(base / "x" / "y")
-        entries, real, _ = confinement.lookup_entries(str(base / "l" / ".." / "z"))
+        entries, real, _ = protocol.lookup_entries(str(base / "l" / ".." / "z"))
         assert real == str(base / "x" / "z")
         assert str(base / "x" / "z") in entries
         assert str(base / "z") not in entries
@@ -4037,7 +4049,7 @@ class TestTheLookupWalk:
             link = base / f"hop{index}"
             link.symlink_to(previous)
             previous = link
-        found = confinement.lookup_entries(str(previous))
+        found = protocol.lookup_entries(str(previous))
         assert isinstance(found, str)
         assert "40" in found
 
@@ -4049,18 +4061,18 @@ class TestTheLookupWalk:
             link = base / f"hop{index}"
             link.symlink_to(previous)
             previous = link
-        found = confinement.lookup_entries(str(previous))
+        found = protocol.lookup_entries(str(previous))
         assert not isinstance(found, str)
         assert found[1] == str(base / "end")
 
     def test_a_missing_tail_is_still_looked_up(self, tmp_path):
         base = tmp_path.resolve()
-        entries, real, _ = confinement.lookup_entries(str(base / "nope" / "f"))
+        entries, real, _ = protocol.lookup_entries(str(base / "nope" / "f"))
         assert entries[-2:] == (str(base / "nope"), str(base / "nope" / "f"))
         assert real == str(base / "nope" / "f")
 
     def test_a_relative_path_is_a_reason(self):
-        assert isinstance(confinement.lookup_entries("bin/python"), str)
+        assert isinstance(protocol.lookup_entries("bin/python"), str)
 
 
 def _writing_dispatch(runner: BoundedRunner, *prefixes: str) -> BoundedResult:
@@ -4130,14 +4142,18 @@ class TestAWriteGrantOnWhatAChildStartsFrom:
         self, tmp_path, spawned, monkeypatch
     ):
         roots = _made(tmp_path / "site-packages").resolve()
-        monkeypatch.setattr(confinement, "library_roots", lambda layout: [str(roots)])
+        monkeypatch.setattr(
+            confinement, "library_roots", lambda layout, refuse: [str(roots)]
+        )
         _refused_before_the_spawn(spawned, str(roots), str(roots))
 
     def test_a_directory_that_holds_a_library_root(
         self, tmp_path, spawned, monkeypatch
     ):
         roots = _made(tmp_path / "lib" / "site-packages").resolve()
-        monkeypatch.setattr(confinement, "library_roots", lambda layout: [str(roots)])
+        monkeypatch.setattr(
+            confinement, "library_roots", lambda layout, refuse: [str(roots)]
+        )
         _refused_before_the_spawn(spawned, str(tmp_path / "lib"), str(roots))
 
     @pytest.mark.parametrize("where", ["prefix", "bin"])
@@ -4600,7 +4616,7 @@ class TestALinkOnAGrantsPath:
 def _granted_link_refusal(path: str, roots: list[str]) -> Optional[str]:
     """The refusal the parent gives a granted path, from its one checked walk."""
     return bounded_runner._walk_refusal(
-        "the granted path", confinement.link_walk(path, ()).against(roots)
+        "the granted path", protocol.link_walk(path, ()).against(roots)
     )
 
 
@@ -4803,18 +4819,18 @@ class TestAToolModuleThroughALinkIsNamedAsTheModule:
 
 @linux_only
 class TestTheParentAndTheChildShareTheWrittenLinkTest:
-    """The link check of a granted path is confinement's link_beneath."""
+    """The link check of a granted path is the worker's link_beneath."""
 
     @pytest.fixture
     def spied(self, monkeypatch) -> list[tuple[str, ...]]:
-        real = confinement.link_beneath
+        real = protocol.link_beneath
         seen: list[tuple[str, ...]] = []
 
         def spy(entries, roots):
             seen.append(tuple(entries))
             return real(entries, roots)
 
-        monkeypatch.setattr(confinement, "link_beneath", spy)
+        monkeypatch.setattr(protocol, "link_beneath", spy)
         return seen
 
     def test_a_granted_link_keeps_its_wording(self, tmp_path, spied):
@@ -4858,7 +4874,7 @@ def _swap_after_lookup(
     monkeypatch: pytest.MonkeyPatch, swapped: Path, target: Path
 ) -> list[str]:
     """Replace swapped with a link to target right after the parent's first lookup of it."""
-    real_lookup = confinement.lookup_entries
+    real_lookup = protocol.lookup_entries
     done: list[str] = []
 
     def lookup_then_swap(path: str) -> object:
@@ -4869,7 +4885,7 @@ def _swap_after_lookup(
             done.append(path)
         return answer
 
-    monkeypatch.setattr(confinement, "lookup_entries", lookup_then_swap)
+    monkeypatch.setattr(protocol, "lookup_entries", lookup_then_swap)
     return done
 
 
@@ -4905,7 +4921,7 @@ class TestTheParentSendsThePathItsCheckedWalkReached:
         (outside / "swapped_origin_tool.py").write_text("VALUE = 2\n")
         monkeypatch.syspath_prepend(str(real))
         importlib.invalidate_caches()
-        real_lookup = confinement.lookup_entries
+        real_lookup = protocol.lookup_entries
         done: list[str] = []
 
         def lookup_then_swap(path: str) -> object:
@@ -4916,7 +4932,7 @@ class TestTheParentSendsThePathItsCheckedWalkReached:
                 done.append(path)
             return answer
 
-        monkeypatch.setattr(confinement, "lookup_entries", lookup_then_swap)
+        monkeypatch.setattr(protocol, "lookup_entries", lookup_then_swap)
         try:
             seen = _report(
                 tmp_path,
@@ -4964,7 +4980,7 @@ class TestTheParentSendsThePathItsCheckedWalkReached:
         base, outside = linked_grants["base"], linked_grants["outside"]
         alias = base / "alias"
         alias.symlink_to(outside)
-        real_lookup = confinement.lookup_entries
+        real_lookup = protocol.lookup_entries
         walked: list[str] = []
 
         def counting(path: str) -> object:
@@ -4972,7 +4988,7 @@ class TestTheParentSendsThePathItsCheckedWalkReached:
                 walked.append(path)
             return real_lookup(path)
 
-        monkeypatch.setattr(confinement, "lookup_entries", counting)
+        monkeypatch.setattr(protocol, "lookup_entries", counting)
         real_realpath = os.path.realpath
         resolved: list[str] = []
 
@@ -4991,14 +5007,14 @@ class TestTheParentSendsThePathItsCheckedWalkReached:
     ):
         module = importlib.import_module(_READER.partition(":")[0])
         origin = os.path.dirname(os.path.realpath(module.__file__ or ""))
-        real_lookup = confinement.lookup_entries
+        real_lookup = protocol.lookup_entries
 
         def unfinished_for_the_origin(path: str) -> object:
             if path == origin:
                 return f"{path} passes through more than 40 links"
             return real_lookup(path)
 
-        monkeypatch.setattr(confinement, "lookup_entries", unfinished_for_the_origin)
+        monkeypatch.setattr(protocol, "lookup_entries", unfinished_for_the_origin)
         runner = BoundedRunner(isolation_probe=_supported)
         with pytest.raises(ConfigurationError) as info:
             runner.run(

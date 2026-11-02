@@ -321,6 +321,7 @@ _LAZY_LOAD_MAP = {
     "Isolation": "fairlib.core.sandbox",
     "AbstractWorkspace": "fairlib.core.interfaces.workspace",
     "LocalWorkspace": "fairlib.modules.security.local_workspace",
+    "ManagedWorkspace": "fairlib.core.managed_workspace",
     "RaisedInChild": "fairlib.core.sandbox",
     "BoundedResult": "fairlib.core.sandbox",
     "bounded_entry_point": "fairlib.core.sandbox",
@@ -705,6 +706,7 @@ __all__ = [
     "Isolation",
     "AbstractWorkspace",
     "LocalWorkspace",
+    "ManagedWorkspace",
     "RaisedInChild",
     "BoundedResult",
     "bounded_entry_point",
@@ -870,6 +872,7 @@ if TYPE_CHECKING:
     )
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.interfaces.workspace import AbstractWorkspace
+    from fairlib.core.managed_workspace import ManagedWorkspace
     from fairlib.modules.security.local_workspace import LocalWorkspace
     from fairlib.core.sandbox import (
         Bound,

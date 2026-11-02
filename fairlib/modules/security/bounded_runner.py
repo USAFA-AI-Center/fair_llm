@@ -10,8 +10,9 @@ leader is found stopped. A stopped leader cannot end itself, since every
 thread of it stops, its watchdog and its timers included, so a stop is a
 failed child whatever sent it: a process of the child's own group can send
 one at every isolation level. However the run ends, the child's whole
-process group is killed before anything else happens, so nothing the entry
-point started outlives the call while it stays in the group.
+process group is killed before anything else happens and the call returns
+once it is dead, so nothing the entry point started outlives the call while
+it stays in the group.
 
 At the bounded level this gives a resource bound and nothing more. The child
 runs as the same user: it can read that user's files, open sockets and
@@ -126,7 +127,7 @@ from fairlib.core.bounded_io import (
     ReplyReader,
     RequestPump,
 )
-from fairlib.core.capability_bag import bag_from_wire
+from fairlib.core.capability_bag import bag_from_wire, cut_to_prefixes
 from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
@@ -221,9 +222,19 @@ platform has no process descriptor. Short enough to be prompt, long enough
 to cost nothing."""
 
 _REAP_SECONDS = 30.0
-"""How long the killed leader is waited for. A killed process exits at once
-unless the kernel holds it in an uninterruptible wait; the call then fails
-typed instead of hanging with it."""
+"""How long the killed group is waited for, its leader first. A killed process
+exits soon unless the kernel holds it in an uninterruptible wait; the call
+then fails typed instead of hanging with it."""
+
+_GROUP_FIRST_PAUSE_SECONDS = 0.0002
+"""The first pause while a killed group empties; each next one is twice as long,
+up to _POLL_SECONDS. SIGKILL only marks a process, which is alive until the
+kernel has run it and unmapped its memory, and no call waits for a group."""
+
+_GROUP_LOOK_AFTER_PAUSE_SECONDS = 0.003
+"""The pause from which the process table is read as well. The kernel lists a dead
+process in its group until its reaper takes it, which an init is quick to do;
+one that reaps no orphan would otherwise hold the call to the whole bound."""
 
 _STDERR_EXCERPT_CHARS = 400
 """Characters of the child's standard error quoted in an error about a
@@ -601,7 +612,7 @@ def _file_of(spec: ModuleSpec, subject: str) -> str:
     return os.path.abspath(spec.origin)
 
 
-def _walk_each(paths: Iterable[str]) -> dict[str, confinement.LinkWalk]:
+def _walk_each(paths: Iterable[str]) -> dict[str, protocol.LinkWalk]:
     """One walk of each path, checked against no root yet; a path named twice is walked once.
 
     Every path the parent sends is taken from its walk here: the rule is
@@ -609,15 +620,15 @@ def _walk_each(paths: Iterable[str]) -> dict[str, confinement.LinkWalk]:
     later checked against the dispatch's writable paths, never those of a
     second lookup.
     """
-    walks: dict[str, confinement.LinkWalk] = {}
+    walks: dict[str, protocol.LinkWalk] = {}
     for path in paths:
         if path not in walks:
-            walks[path] = confinement.link_walk(path, ())
+            walks[path] = protocol.link_walk(path, ())
     return walks
 
 
 def _reached(
-    rules: Mapping[str, Sequence[str]], walks: Mapping[str, confinement.LinkWalk]
+    rules: Mapping[str, Sequence[str]], walks: Mapping[str, protocol.LinkWalk]
 ) -> dict[str, tuple[str, ...]]:
     """rules with each path replaced by the path its walk reached, the path a child's rule is opened at.
 
@@ -781,23 +792,6 @@ def _carried_path_grants(
     return found[0], found[1]
 
 
-def _cut_to(declared: Sequence[str], prefixes: Sequence[str]) -> tuple[str, ...]:
-    """The intersection of declared paths with bag prefixes, never wider than either.
-
-    A declared path a prefix covers is kept; a prefix a declared path covers
-    is kept in its place, so a declaration wider than the bag is cut to the
-    bag; a declared path no prefix meets is dropped.
-    """
-    kept: set[str] = set()
-    for path in declared:
-        for prefix in prefixes:
-            if _within_any(path, (prefix,)) is not None:
-                kept.add(path)
-            elif _within_any(prefix, (path,)) is not None:
-                kept.add(prefix)
-    return tuple(sorted(kept))
-
-
 def _rules_of(
     read: Sequence[str], write: Sequence[str], subject: str, source: str
 ) -> dict[str, tuple[str, ...]]:
@@ -841,7 +835,8 @@ def _path_grants(
     if declared is not None:
         read, write = _carried_path_grants(declared, subject)
         if prefixes is not None:
-            read, write = _cut_to(read, prefixes), _cut_to(write, prefixes)
+            read = cut_to_prefixes(read, prefixes)
+            write = cut_to_prefixes(write, prefixes)
         return _rules_of(read, write, subject, f"{subject} declares the path grant")
     if prefixes is None:
         return dict(_NO_GRANTS)
@@ -1077,7 +1072,7 @@ def _written_grant(
     return None
 
 
-def _walk_refusal(label: str, walk: confinement.LinkWalk) -> Optional[str]:
+def _walk_refusal(label: str, walk: protocol.LinkWalk) -> Optional[str]:
     """Why the checked walk of the path label names gives no rule; None when it gives one."""
     if walk.unfinished is not None:
         return f"{label} {walk.path} cannot be checked: {walk.unfinished}"
@@ -1106,7 +1101,7 @@ def _dependency_refusal(
     """
     grants = list(write_grants)
     for dependency in dependencies:
-        walked = confinement.lookup_entries(dependency.path)
+        walked = protocol.lookup_entries(dependency.path)
         if isinstance(walked, str):
             return f"{dependency.label} {dependency.path} cannot be checked: {walked}"
         entries, reached, _ = walked
@@ -1173,7 +1168,7 @@ def _startup_dependencies(
         _Dependency("the worker", os.path.realpath(protocol.__file__)),
         _Dependency("the confinement module", os.path.realpath(confinement.__file__)),
     ]
-    roots = confinement.library_roots(layout)
+    roots = confinement.library_roots(layout, refuse=protocol.rule_refusal)
     found += [
         _Dependency("the interpreter's library directory", root, tree=True)
         for root in roots
@@ -1188,7 +1183,7 @@ def _startup_dependencies(
     )
     found += [
         _Dependency("the interpreter's library directory", path)
-        for path in confinement.library_paths(layout)
+        for path in confinement.library_paths(layout, refuse=protocol.rule_refusal)
     ]
     return found
 
@@ -1243,7 +1238,7 @@ def _environment_homes(config: str) -> list[str]:
 def _refuse_a_moved_declaration(
     subject: str,
     grants: Mapping[str, tuple[str, ...]],
-    walks: Mapping[str, confinement.LinkWalk],
+    walks: Mapping[str, protocol.LinkWalk],
 ) -> None:
     """Refuse a declared path whose walk now follows a link, before any child starts.
 
@@ -1276,7 +1271,7 @@ def _refuse_over_wide_grants(
     write. declared says whether the rules come from the tool's declared
     path grants or from its capability bag, which the refusal names.
     """
-    layout = confinement.InterpreterLayout.current()
+    base_prefix = os.path.realpath(confinement.InterpreterLayout.current().base_prefix)
     kinds = (
         (protocol.FIELD_READ_DIRS, True, False),
         (protocol.FIELD_READ_FILES, False, False),
@@ -1285,8 +1280,12 @@ def _refuse_over_wide_grants(
     )
     for field, directory, writes in kinds:
         for path in grants.get(field, ()):
-            refusal = confinement.reached_grant_refusal(
-                path, layout, directory=directory, writes=writes
+            refusal = protocol.rule_refusal(
+                path,
+                directory=directory,
+                writes=writes,
+                base_prefix=base_prefix,
+                package=confinement.FAIRLIB_ROOT,
             )
             if refusal is not None:
                 granted = (
@@ -1350,7 +1349,13 @@ def _checked_program(
 ) -> str:
     """The file where resolves to, refused unless it may be granted as a program."""
     real = os.path.realpath(where)
-    refusal = confinement.file_grant_refusal(real, layout)
+    refusal = protocol.rule_refusal(
+        real,
+        directory=False,
+        writes=False,
+        base_prefix=os.path.realpath(layout.base_prefix),
+        package=confinement.FAIRLIB_ROOT,
+    )
     if refusal is not None:
         raise ConfigurationError(
             f"{subject} declares the program {name!r}, found at {where}: {refusal}"
@@ -1547,7 +1552,7 @@ def _program_rules(
     child can start it and names the loader directory it is granted.
     """
     granted = frozenset({interpreter, *(p.real for p in found)} - {""})
-    roots = confinement.library_roots(layout)
+    roots = confinement.library_roots(layout, refuse=protocol.rule_refusal)
     library_dirs: list[str] = []
     dependencies: list[_Dependency] = []
     for name, where, real, _ in found:
@@ -1588,7 +1593,9 @@ def _library_dirs_for(
     """The loader directories a program read as form needs granted, or why it cannot run."""
     if form.loader is None:
         return ()
-    return confinement.loader_directories(form.loader, layout, roots)
+    return confinement.loader_directories(
+        form.loader, layout, roots, refuse=protocol.rule_refusal
+    )
 
 
 def _collects_artifacts(entry_point: str) -> bool:
@@ -1655,6 +1662,38 @@ class _Audit:
     pid: Optional[int] = None
     stdout_bytes: int = 0
     stderr_bytes: int = 0
+
+
+def _has_another_task(pid: str) -> bool:
+    """Whether a process /proc calls a zombie still runs: its main thread alone has exited."""
+    try:
+        return len(os.listdir(f"/proc/{pid}/task")) > 1
+    except OSError:
+        return False
+
+
+def _has_a_live_member(group: int) -> bool:
+    """Whether a process of group is alive, read from /proc; a dead one its reaper holds is not.
+
+    The state /proc gives is the main thread's, so a zombie with another task is alive.
+    With no /proc to read the answer is yes, so the kernel's list of the group decides.
+    """
+    wanted = str(group).encode("ascii")
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return True
+    for name in names:
+        if name.isdigit():
+            try:
+                with open(f"/proc/{name}/stat", "rb") as file:
+                    fields = file.read().rpartition(b")")[2].split()
+            except OSError:
+                continue
+            if fields[2:3] == [wanted] and fields[0] != b"X":
+                if fields[0] != b"Z" or _has_another_task(name):
+                    return True
+    return False
 
 
 class _Run:
@@ -2175,7 +2214,9 @@ class _Run:
             self._drain()
         self._close_descriptors()
         if self._proc is not None:
+            deadline = time.monotonic() + _REAP_SECONDS
             self._reap(self._proc)
+            self._await_the_group(self._proc.pid, deadline)
         if self._ended_at is None:
             self._ended_at = time.monotonic()
         self._remove_work_dir()
@@ -2267,6 +2308,40 @@ class _Run:
             return
         if not self._status_lost:
             self._exit_status = status
+
+    def _await_the_group(self, group: int, deadline: float) -> None:
+        """Return once nothing of the killed group is alive, or keep why it is not so."""
+        pause = _GROUP_FIRST_PAUSE_SECONDS
+        while True:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                if _has_a_live_member(group):
+                    self._problems.append(
+                        "a process of its group runs as another user, so the kill "
+                        "did not reach it"
+                    )
+                return
+            except OSError as exc:
+                self._problems.append(
+                    f"its process group could not be looked at "
+                    f"({exception_type_name(exc)}: {exception_text(exc)})"
+                )
+                return
+            out_of_time = time.monotonic() >= deadline
+            looks = out_of_time or pause >= _GROUP_LOOK_AFTER_PAUSE_SECONDS
+            if looks and not _has_a_live_member(group):
+                return
+            if out_of_time:
+                self._problems.append(
+                    f"a process of its group was still alive {_REAP_SECONDS} seconds "
+                    "after the kill"
+                )
+                return
+            time.sleep(pause)
+            pause = min(pause * 2, _POLL_SECONDS)
 
     def _remove_work_dir(self) -> None:
         """Remove the work directory, including a tree the child made unreadable."""
@@ -2909,7 +2984,7 @@ class BoundedRunner:
         """Run a command in a bounded child that confines itself and becomes it.
 
         The call blocks until the command's leader has exited or the run was
-        stopped, and the whole process group has been killed. Nothing of fairlib
+        stopped, and the whole process group is dead. Nothing of fairlib
         is imported in the child unless the command does so itself. At the
         isolated level the confinement goes through the walks and refusals a
         tool dispatch's declarations go through; below it the value makes no
@@ -2936,53 +3011,6 @@ class BoundedRunner:
             SandboxWorkerError: A cancel, a command that could not start, or a
                 child that died or broke the protocol.
         """
-        audit = _Audit()
-        started = time.monotonic()
-        try:
-            result = self._run_command(
-                argv,
-                bounds,
-                cwd,
-                stdin,
-                required,
-                confinement,
-                cancel,
-                label,
-                audit,
-            )
-            audit.outcome = "timed_out" if result.timed_out else "completed"
-            return result
-        except ResourceBoundExceededError as exc:
-            audit.outcome = f"bound_tripped:{exc.bound.value}"
-            raise
-        except FairlibError as exc:
-            audit.outcome = exception_type_name(exc)
-            raise
-        finally:
-            logger.info(
-                "Bounded command: label=%s bounds=(%s) pid=%s outcome=%s "
-                "stdout_bytes=%d stderr_bytes=%d seconds=%.3f",
-                bounded(repr(label), _LOG_TEXT_CHARS),
-                self._describe(bounds),
-                audit.pid,
-                audit.outcome,
-                audit.stdout_bytes,
-                audit.stderr_bytes,
-                time.monotonic() - started,
-            )
-
-    def _run_command(
-        self,
-        argv: Sequence[str],
-        bounds: ComputeBounds,
-        cwd: Optional[str],
-        stdin: Optional[bytes],
-        required: IsolationLevel,
-        confinement: ExecConfinement,
-        cancel: threading.Event,
-        label: str,
-        audit: _Audit,
-    ) -> ExecResult:
         if type(label) is not str or not label:
             raise ConfigurationError(
                 f"label must be text that is not empty, not a {type_name(label)}."
@@ -3039,7 +3067,7 @@ class BoundedRunner:
             self.available_levels(),
             _Knobs.read(),
             cancel,
-            audit,
+            _Audit(),
             None,
             scope,
             programs,

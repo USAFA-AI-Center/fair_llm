@@ -73,15 +73,29 @@ task_scope_only = pytest.mark.skipif(
 def _stat_fields(pid: int) -> Optional[list[str]]:
     """The fields of /proc/pid/stat after the command name: state, ppid, pgrp, ..."""
     try:
-        text = Path(f"/proc/{pid}/stat").read_text()
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
     except OSError:
         return None
     return text.rsplit(")", 1)[1].split()
 
 
+def _fields_say_alive(pid: int, fields: list[str]) -> bool:
+    """Whether a process is alive; a zombie is dead only when it has no other task.
+
+    The state is the main thread's, so a process whose main thread has exited
+    reads Z while its other threads run, and a dead one its reaper holds has one task.
+    """
+    if fields[0] != "Z":
+        return fields[0] != "X"
+    try:
+        return len(os.listdir(f"/proc/{pid}/task")) > 1
+    except OSError:
+        return False
+
+
 def _pid_alive(pid: int) -> bool:
     fields = _stat_fields(pid)
-    return fields is not None and fields[0] != "Z"
+    return fields is not None and _fields_say_alive(pid, fields)
 
 
 def _group_members(pgid: int) -> list[int]:
@@ -91,7 +105,11 @@ def _group_members(pgid: int) -> list[int]:
         if not name.isdigit():
             continue
         fields = _stat_fields(int(name))
-        if fields is not None and fields[0] != "Z" and int(fields[2]) == pgid:
+        if (
+            fields is not None
+            and int(fields[2]) == pgid
+            and _fields_say_alive(int(name), fields)
+        ):
             members.append(int(name))
     return members
 
@@ -321,7 +339,7 @@ real_load = worker._load_confinement
 def load():
     module = real_load()
     if not isinstance(module, str):
-        def refusal(layout):
+        def refusal(layout, refuse):
             return "it is loaded by " + str(layout.loader) + ", " + REASON
         module.interpreter_loader_refusal = refusal
     return module

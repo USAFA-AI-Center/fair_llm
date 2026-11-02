@@ -23,6 +23,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
+from fairlib.core.sandbox import IsolationLevel
 from fairlib.core.text_hygiene import LONE_SURROGATE
 from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.core.types import (
@@ -209,6 +210,14 @@ def _is_side_effect(value: object) -> bool:
     return exact_isinstance(value, SideEffect)
 
 
+def _is_exec_isolation(value: object) -> bool:
+    return value is None or exact_isinstance(value, IsolationLevel)
+
+
+def _is_reads_host(value: object) -> bool:
+    return exact_isinstance(value, bool)
+
+
 # The members AbstractTool requires, what each must be, and how that is told.
 _REQUIRED_TOOL_DECLARATIONS: Tuple[Tuple[str, str, Callable[[object], bool]], ...] = (
     ("name", "a non-empty str", _is_tool_name),
@@ -216,6 +225,8 @@ _REQUIRED_TOOL_DECLARATIONS: Tuple[Tuple[str, str, Callable[[object], bool]], ..
     ("input_schema", "a BaseModel subclass", _is_input_schema),
     ("output_schema", "a ToolOutput subclass", _is_output_schema),
     ("side_effect", "a SideEffect member", _is_side_effect),
+    ("exec_isolation", "an IsolationLevel member or None", _is_exec_isolation),
+    ("reads_host", "a bool", _is_reads_host),
 )
 
 
@@ -231,12 +242,13 @@ def _type_lacks(tool: object, member: str) -> bool:
 def validate_tool_declarations(tool: object) -> None:
     """Refuse a tool that does not hold what AbstractTool requires of it.
 
-    Each of name, description, input_schema, output_schema and side_effect
-    must be present and of its kind, so code handed a checked tool reads
-    these members directly. The tool's own objects are classified by their
-    real types. A member that neither the tool nor its type holds is reported
-    as missing, and a read that raises, an AttributeError from inside a
-    property included, is reported with what it raised.
+    Each of name, description, input_schema, output_schema, side_effect,
+    exec_isolation and reads_host must be present and of its kind, so code
+    handed a checked tool reads these members directly. The tool's own
+    objects are classified by their real types. A member that neither the
+    tool nor its type holds is reported as missing, and a read that raises,
+    an AttributeError from inside a property included, is reported with what
+    it raised.
 
     Raises:
         ConfigurationError: Naming the tool's type and the member.

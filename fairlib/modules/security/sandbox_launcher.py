@@ -150,6 +150,8 @@ class _Launcher(_worker._Worker):
         rules = module.build_rule_set(
             request.work_dir,
             layout,
+            walk=_worker.link_walk,
+            refuse=_worker.rule_refusal,
             read_dirs=(*request.origin_read_dirs, *request.grant_read_dirs),
             read_files=(*request.origin_read_files, *request.grant_read_files),
             list_dirs=request.origin_list_dirs,
@@ -164,7 +166,9 @@ class _Launcher(_worker._Worker):
         )
         if isinstance(rules, str):
             return rules
-        self._library_refusal = module.interpreter_loader_refusal(layout)
+        self._library_refusal = module.interpreter_loader_refusal(
+            layout, refuse=_worker.rule_refusal
+        )
         scope = (
             module.SignalScope(pid=os.getpid(), pgid=os.getpid())
             if module.signal_scope_needed(support.landlock_abi)

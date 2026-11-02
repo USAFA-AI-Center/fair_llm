@@ -656,11 +656,17 @@ class BoundedRunEvent(FairlibEvent):
     whatever asked for the run; a manager with no bus bound emits nothing.
     A request the manager refuses to accept at all, because
     its bounds cannot be computed or an argument has the wrong type, raises
-    ConfigurationError before a run exists and emits nothing. The event
-    names the entry point and never carries its arguments or its result.
+    ConfigurationError before a run exists and emits nothing. A
+    ManagedWorkspace that holds a bus emits exactly one per call of exec, on
+    every outcome from the point the call has a level and bounds to name; a
+    tool declaring no level and bounds that cannot be computed emit nothing.
+    The event names the entry point and never carries its arguments or its
+    result.
 
     Attributes:
-        entry_point: The package.module:function string the run named.
+        entry_point: The package.module:function string the run named, or
+            exec:<argv0> for a ManagedWorkspace.exec, argv0 cut to 200
+            characters.
         required: The isolation level the caller required of the run.
         achieved: The level the child attested in its handshake, which
             satisfies required; None when the run produced no result
@@ -673,7 +679,9 @@ class BoundedRunEvent(FairlibEvent):
         duration_seconds: Wall-clock seconds from spawn to the end of the
             run; 0.0 for a refused run, whose entry point never ran: refused
             before any child was spawned, by an isolated child that could
-            not confine itself, or by a task scope that did not start.
+            not confine itself, or by a task scope that did not start. An
+            exec whose reached level is refused is 0.0 as well, its audit
+            line holding what the run took.
         tool_name: The name of the tool this run was a dispatch of, when the
             executor ran a tool bounded; None for a run of compute that is
             not a tool. Every bounded tool dispatch runs the same shipped
@@ -686,12 +694,16 @@ class BoundedRunEvent(FairlibEvent):
     class Outcome(Enum):
         """How a bounded run ended.
 
-        COMPLETED: the entry point returned. RAISED: the entry point
-        raised inside the child. BOUND_TRIPPED: a resource bound stopped
-        the run. REFUSED: the run was refused before its entry point was
-        called. FAILED: the child failed for a reason that is neither a
-        bound nor a refusal; it could not be spawned, it died, or its reply
-        was missing, malformed or over its cap (a SandboxWorkerError).
+        COMPLETED: the entry point returned, or an exec's command ran to its
+        end, whatever its exit code. RAISED: the entry point raised inside
+        the child. BOUND_TRIPPED: a resource bound stopped the run, an exec's
+        own timeout reading the wall bound. REFUSED: the run was refused
+        before its entry point was called, or an exec answered with a weaker
+        level or a wrong type. FAILED: the child failed for a reason that is
+        neither a bound nor a refusal; it could not be spawned, it died, or
+        its reply was missing, malformed or over its cap (a
+        SandboxWorkerError), or an exec was cancelled, queued or running, or
+        its backend raised outside its contract.
         """
 
         COMPLETED = "completed"

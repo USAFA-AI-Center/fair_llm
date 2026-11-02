@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import os
 import sys
 import time
 from typing import Any
@@ -1115,6 +1116,113 @@ class TestTheBagPathsTheWorkerNamesToTheRuleSet:
         )
         assert "/o/site-packages" in seen["list_dirs"]
         assert "/o/dir" in seen["read_dirs"]
+        assert seen["walk"].__name__ == "link_walk"
+        assert seen["refuse"].__name__ == "rule_refusal"
+
+
+_PACKAGE = "/opt/lib/fairlib"
+_BASE_PREFIX = "/opt/py"
+
+
+def _path_refusal(path: str, *, directory: bool, writes: bool, **more: Any) -> Any:
+    return protocol.rule_refusal(
+        path,
+        directory=directory,
+        writes=writes,
+        base_prefix=_BASE_PREFIX,
+        package=_PACKAGE,
+        **more,
+    )
+
+
+class TestRuleRefusal:
+    """Which path no rule may be on, from the facts it is handed and nothing else."""
+
+    @pytest.mark.parametrize(
+        ("path", "directory", "read_refused", "write_refused"),
+        [
+            ("/", True, True, True),
+            ("/usr", True, True, True),
+            ("/proc", True, True, True),
+            ("/proc/self", True, True, True),
+            ("/dev/shm", True, True, True),
+            ("/dev", True, True, True),
+            (_BASE_PREFIX, True, True, True),
+            (_PACKAGE, True, True, True),
+            (f"{_PACKAGE}/config", True, True, True),
+            (f"{_PACKAGE}/config/settings.yml", False, True, True),
+            (f"{_PACKAGE}/core", True, False, False),
+            ("/opt/lib", True, False, True),
+            ("/etc", True, False, False),
+            ("/etc/hosts", False, False, False),
+        ],
+    )
+    def test_its_answer_on_each_path(
+        self, path: str, directory: bool, read_refused: bool, write_refused: bool
+    ) -> None:
+        read = _path_refusal(path, directory=directory, writes=False)
+        written = _path_refusal(path, directory=directory, writes=True)
+        assert (read is not None) is read_refused
+        assert (written is not None) is write_refused
+
+    @pytest.mark.parametrize(
+        ("path", "directory", "writes", "listed", "words"),
+        [
+            ("/", True, False, False, "The read root / would grant the whole of it."),
+            ("/", True, False, True, "The list root / would grant the whole of it."),
+            ("/usr", True, True, False, "The write root /usr would grant the whole"),
+            ("/proc/1", False, False, False, "The file /proc/1 lies inside /proc"),
+            ("/proc/1", False, True, False, "The written file /proc/1 lies inside"),
+            ("/dev", True, False, False, "The read root /dev holds /dev/shm"),
+        ],
+    )
+    def test_its_refusal_names_the_rule_and_the_reason(
+        self, path: str, directory: bool, writes: bool, listed: bool, words: str
+    ) -> None:
+        refusal = _path_refusal(path, directory=directory, writes=writes, listed=listed)
+        assert refusal is not None
+        assert refusal.startswith(words)
+
+    def test_a_directory_holding_the_package_is_read_as_a_list_root(self) -> None:
+        assert _path_refusal("/opt/lib", directory=True, writes=False) is None
+        assert _path_refusal("/opt", directory=True, writes=False) is None
+
+    def test_a_list_root_may_hold_what_is_never_granted_and_a_file_holds_nothing(
+        self,
+    ) -> None:
+        assert (
+            _path_refusal(_PACKAGE, directory=True, writes=False, listed=True) is None
+        )
+        assert _path_refusal("/dev", directory=False, writes=False) is None
+
+    def test_the_package_and_the_prefix_are_the_ones_handed_in(self) -> None:
+        moved = protocol.rule_refusal(
+            f"{_PACKAGE}/config",
+            directory=True,
+            writes=False,
+            base_prefix="/elsewhere/py",
+            package="/elsewhere/fairlib",
+        )
+        assert moved is None
+        assert protocol.rule_refusal(
+            "/elsewhere/py",
+            directory=True,
+            writes=False,
+            base_prefix="/elsewhere/py",
+            package="/elsewhere/fairlib",
+        )
+
+    def test_it_looks_nothing_up(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The path is what a walk reached: a second lookup could follow a link put since."""
+
+        def refused(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError(f"a lookup of {args}")
+
+        for name in ("stat", "lstat", "readlink", "scandir", "listdir"):
+            monkeypatch.setattr(os, name, refused)
+        monkeypatch.setattr(os.path, "realpath", refused)
+        assert _path_refusal("/nothing/here", directory=True, writes=True) is None
+        assert _path_refusal("/proc/1", directory=False, writes=False) is not None
 
 
 _LOADER_REASON = (
@@ -1242,3 +1350,8 @@ class TestTheLoaderRefusalOnAChildsLoadFailure:
         assert protocol.attested_library_refusal(None) is None
         assert protocol.attested_library_refusal("r") == "r"
         assert len(protocol.attested_library_refusal("z" * (cap * 3)) or "") == cap
+
+
+def test_the_names_the_guards_import_from_the_worker_are_public() -> None:
+    names = {"LinkWalk", "link_beneath", "link_walk", "lookup_entries", "rule_refusal"}
+    assert names <= set(protocol.__all__)

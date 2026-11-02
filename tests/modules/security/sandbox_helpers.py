@@ -7,7 +7,6 @@ backend's parent would write and read the frames it would read back.
 
 from __future__ import annotations
 
-import os
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -19,7 +18,7 @@ from fairlib.core.sandbox import IsolationLevel
 from fairlib.core.sandbox_worker import FrameDecoder, build_request, encode_frame
 from fairlib.modules.security import confinement
 from fairlib.modules.security.bounded_runner import _child_settings_text
-from tests.modules.conftest import PATIENCE_SECONDS
+from tests.modules.conftest import PATIENCE_SECONDS, _group_members
 
 WORKER = Path(protocol.__file__).resolve()
 SELFTEST_MODULE = "fairlib.modules.security.sandbox_selftest"
@@ -34,19 +33,8 @@ isolation_supported = pytest.mark.skipif(
 
 
 def group_members(group: int) -> list[int]:
-    """Every live process of a group, read from /proc; a zombie is not alive."""
-    members = []
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        try:
-            with open(f"/proc/{name}/stat", encoding="ascii", errors="replace") as file:
-                fields = file.read().rpartition(")")[2].split()
-        except OSError:
-            continue
-        if int(fields[2]) == group and fields[0] != "Z":
-            members.append(int(name))
-    return members
+    """Every live process of a group, read from /proc; a dead one its reaper holds is not."""
+    return _group_members(group)
 
 
 def wait_for(check: Any, seconds: float = PATIENCE_SECONDS) -> bool:

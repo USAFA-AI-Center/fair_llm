@@ -38,6 +38,7 @@ from typing import Any, Iterator, Optional
 import pytest
 
 import fairlib.core.config as config_mod
+from fairlib.core import sandbox_worker as protocol
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import (
@@ -646,11 +647,17 @@ class TestAnAdoptersPackage:
 
 _LANDLOCK_ONLY_SOURCE = """
 import errno, importlib.util, json, socket, sys
-path, port, work = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-spec = importlib.util.spec_from_file_location("_landlock_only", path)
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)
+path, port, work, worker_path = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, file)
+    loaded = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = loaded
+    spec.loader.exec_module(loaded)
+    return loaded
+
+module = load("_landlock_only", path)
+worker = load("_landlock_worker", worker_path)
 
 def connect():
     peer = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -666,7 +673,10 @@ def connect():
 support = module.probe_support()
 table = module.table_for_machine(support.arch)
 before = connect()
-rules = module.build_rule_set(work, module.InterpreterLayout.current())
+rules = module.build_rule_set(
+    work, module.InterpreterLayout.current(),
+    walk=worker.link_walk, refuse=worker.rule_refusal
+)
 failure = rules if isinstance(rules, str) else module.set_no_new_privs(table)
 if failure is None:
     failure = module.apply_landlock(table, rules, support.landlock_abi)
@@ -693,6 +703,7 @@ class TestLandlockAlone:
                     confinement.__file__,
                     str(listener.getsockname()[1]),
                     str(work),
+                    protocol.__file__,
                 ],
                 capture_output=True,
                 text=True,
@@ -1306,7 +1317,7 @@ class TestAGrantSwappedRightAfterTheParentsWalk:
             nested_grant["out"],
             nested_grant["outside"],
         )
-        real_lookup = confinement.lookup_entries
+        real_lookup = protocol.lookup_entries
         swapped: list[str] = []
 
         def lookup_then_swap(path: str) -> object:
@@ -1316,7 +1327,7 @@ class TestAGrantSwappedRightAfterTheParentsWalk:
                 swapped.append(path)
             return answer
 
-        monkeypatch.setattr(confinement, "lookup_entries", lookup_then_swap)
+        monkeypatch.setattr(protocol, "lookup_entries", lookup_then_swap)
         raised, text = _raised_text(
             _nested_executor(root, out), f"echo x > {out}/pwned"
         )

@@ -19,6 +19,7 @@ from types import FunctionType, MappingProxyType
 from typing import (
     Any,
     Callable,
+    Iterable,
     Mapping,
     Optional,
     TypeAlias,
@@ -606,6 +607,18 @@ class PathGrants:
     def __post_init__(self) -> None:
         object.__setattr__(self, "read", _granted_paths("read", self.read))
         object.__setattr__(self, "write", _granted_paths("write", self.write))
+
+
+def _walked_grants(read: Iterable[str], write: Iterable[str]) -> PathGrants:
+    """PathGrants of paths one walk has already reached, taken as given.
+
+    PathGrants resolves its paths when it is built, and a second lookup here
+    would follow a link swapped in after the walk that checked them.
+    """
+    grants = object.__new__(PathGrants)
+    object.__setattr__(grants, "read", tuple(sorted(set(read))))
+    object.__setattr__(grants, "write", tuple(sorted(set(write))))
+    return grants
 
 
 _EXEC_STREAMS: frozenset[str] = frozenset({"stdout", "stderr"})

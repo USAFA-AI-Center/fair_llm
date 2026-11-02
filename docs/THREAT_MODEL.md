@@ -434,6 +434,13 @@ What stays open:
   writes to the stream and then sleeps runs until its wall clock. The worker has
   no liveness channel in this mode, so its group outlives a dead parent unless
   the backend kills it, as `LocalWorkspace`'s launcher does.
+- `LocalWorkspace`'s call returns once its killed group is dead, not at the kill,
+  so nothing of the group can finish a system call it was in after the call
+  returned. A process stays alive until the kernel has run it after SIGKILL and
+  unmapped its memory. The wait is bounded at 30 seconds, for a process the kernel
+  holds in an uninterruptible wait, and the call then fails typed. At `ISOLATED`
+  the filter refuses `setsid` and `setpgid`, so no process leaves the group the
+  kill reaches; at `BOUNDED` a process that leaves it with `setsid` survives the call.
 - `AbstractWorkspace` declares the levels a backend reaches and runs a command at
   one. fairlib reads the level a backend reports and cannot check it: a backend
   that lies cannot be caught at run time, and the conformance suite's escape rows
@@ -443,6 +450,27 @@ What stays open:
   which sits in its group. A killed agent leaves behind a work directory it made.
   A Python run through it, one that names its modules, also reads
   `/etc/ld.so.cache` and those modules' files.
+- A tool never holds a backend: it calls `ManagedWorkspace.exec`, which does the
+  walk for every backend. At `ISOLATED` it cuts the tool's `path_grants` to the
+  bag, walks each path and the working directory once, and refuses before anything
+  runs a walk that cannot finish, a declared path that now passes any link, and a
+  working directory reached through a link a write grant of the dispatch or any
+  path of its bag holds, whether this dispatch writes or only reads, or one no
+  granted path covers. It also refuses a path left after the cut and the walk that
+  does not exist, or that an isolated child is never granted, a bag prefix the cut
+  put in a declared path's place included: the filesystem root, `/usr`, the
+  interpreter's prefix, and a path that holds or lies inside fairlib's settings,
+  `/proc` or `/dev/shm`. A link nothing under the bag can write resolves once, and
+  the backend is sent the real paths that walk reached, never a second lookup of
+  them. A swap after the walk is each backend's window: `LocalWorkspace` walks the
+  paths it is sent again and adds each rule without following a link, so a swap
+  refuses the run instead of moving the grant, and another backend answers for its
+  own. Since the driver hands over only what the cut left, a backend that ignores
+  the bag is told nothing outside it; whether it keeps to what it is told is the
+  suite's to hold. A bag does not bound a `BOUNDED` `exec`, which reads the user's
+  files by definition. An instance cannot lower its tool's level, since the driver
+  reads `exec_isolation` from the tool's type. The audit line of a call comes from
+  the driver on every backend and holds no pid.
 - A command under a file bound runs with `PYTHONDONTWRITEBYTECODE=1`. A write past
   the bound is cut short with no error, so a Python program would otherwise leave
   a short bytecode file, in any directory it can write at `BOUNDED`, that breaks
