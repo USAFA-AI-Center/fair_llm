@@ -16,6 +16,7 @@ the test ends; nothing here limits, signals or confines the pytest process.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import platform
 import shutil
@@ -26,12 +27,14 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 import pytest
 
 import fairlib.core.config as config_mod
-from fairlib.core.sandbox import Isolation
+from fairlib.core.interfaces.workspace import AbstractWorkspace
+from fairlib.core.managed_workspace import ManagedWorkspace
+from fairlib.core.sandbox import BoundedResult, ComputeBounds, Isolation, IsolationLevel
 from fairlib.modules.security import bounded_runner, confinement
 from fairlib.modules.security.bounded_runner import BoundedRunner
 from fairlib.modules.security.local_workspace import LocalWorkspace
@@ -155,6 +158,39 @@ class RunnerWorkspace(LocalWorkspace):
         self._isolation = Isolation(
             levels=self._runner.available_levels(), fairlib_inside=True
         )
+
+
+def run_named(
+    target: "BoundedRunner | AbstractWorkspace",
+    entry: str,
+    arguments: Mapping[str, Any],
+    bounds: Optional[ComputeBounds] = None,
+    *,
+    required: IsolationLevel = IsolationLevel.BOUNDED,
+    label: Optional[str] = None,
+    patience: Optional[float] = None,
+) -> BoundedResult:
+    """Run entry the way a tool's run goes: the driver over a backend, its exec beneath.
+
+    target is a backend, or a runner a test built, which a RunnerWorkspace wraps. The
+    call has a bound of its own, patience, so a run that never ends fails its test and
+    is stopped rather than holding the session. Left unset it is PATIENCE_SECONDS past
+    the run's wall, so a wall that never trips reads as a failure of the row that set
+    it, and OUTLIVES_THE_TEST for a run with no wall of its own.
+    """
+    backend = RunnerWorkspace(target) if isinstance(target, BoundedRunner) else target
+    driver = ManagedWorkspace(backend, None, required=required, tool_name=label)
+    wall = bounds.wall_seconds if isinstance(bounds, ComputeBounds) else 0
+    limit = patience
+    if limit is None:
+        limit = wall + PATIENCE_SECONDS if wall else OUTLIVES_THE_TEST
+
+    async def bounded_call() -> BoundedResult:
+        return await asyncio.wait_for(
+            driver.run_entry_point(entry, arguments, limits=bounds), limit
+        )
+
+    return asyncio.run(bounded_call())
 
 
 class _IsolationHost:

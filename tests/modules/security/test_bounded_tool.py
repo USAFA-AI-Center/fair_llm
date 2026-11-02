@@ -26,6 +26,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
     Bound,
@@ -48,6 +49,7 @@ from fairlib.modules.security.bounded_tool import run_tool
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.dispatching import dispatch_one
 from tests.modules.conftest import RunnerWorkspace, linux_only, supported_host_only
+from tests.modules.security.sandbox_helpers import named_request
 from tests.test_no_inprocess_exec import (
     IMPORT_FUNCTIONS,
     _file_loads,
@@ -490,22 +492,15 @@ class TestAThreadThatCannotStart:
         assert not protocol.is_thread_start_failure(_Posing("can't start new thread"))
 
     def test_under_a_memory_bound_it_is_the_memory_status(self, monkeypatch) -> None:
-        worker = protocol._Worker()
+        worker = protocol.Worker()
 
         def failing(*args: Any, **kwargs: Any) -> object:
             raise RuntimeError("can't start new thread")
 
         monkeypatch.setattr(protocol, "resolve_entry_point", lambda *a: failing)
-        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
-        request = protocol.WorkerRequest(
-            **{
-                **_request_fields(),
-                "memory_bytes": 1,
-            }
-        )
-        assert worker._serve(request).status == protocol.STATUS_MEMORY
-        unbounded = protocol.WorkerRequest(**{**_request_fields(), "memory_bytes": 0})
-        reply = worker._serve(unbounded)
+        monkeypatch.setattr(worker, "limit_cpu", lambda seconds: None)
+        assert worker.serve(_echo_request(1)).status == protocol.STATUS_MEMORY
+        reply = worker.serve(_echo_request(0))
         assert reply.status == protocol.STATUS_RAISED
         assert reply.type_name == "RuntimeError"
 
@@ -526,27 +521,11 @@ class TestAThreadThatCannotStart:
         assert value == {"result": "loop"}
 
 
-def _request_fields() -> dict[str, Any]:
-    fields = inspect.signature(protocol.WorkerRequest).parameters
-    values: dict[str, Any] = {}
-    for name, parameter in fields.items():
-        if parameter.default is not parameter.empty:
-            values[name] = parameter.default
-        elif name in ("module", "function", "entry_point"):
-            values[name] = (
-                "fairlib.modules.security.sandbox_selftest:echo"
-                if name == "entry_point"
-                else name
-            )
-        elif name == "arguments":
-            values[name] = {}
-        elif name == "required":
-            values[name] = protocol.ISOLATION_BOUNDED
-        elif name.endswith("_seconds"):
-            values[name] = 0.0
-        else:
-            values[name] = 0
-    return values
+def _echo_request(memory_bytes: int) -> protocol.WorkerRequest:
+    """A worker's request as parsed, under this memory bound."""
+    parsed = protocol.parse_request(named_request("echo", memory_bytes=memory_bytes))
+    assert type(parsed) is protocol.WorkerRequest, parsed
+    return parsed
 
 
 class _ForgedPath(_Echo):
@@ -717,22 +696,6 @@ class TestRequestEdges:
         cls.__module__ = 7  # type: ignore[assignment]
         with pytest.raises(ConfigurationError, match="no importable class path"):
             bounded_tool_request(cls(), StringInput(input="x"), call_context(cls()))
-
-    def test_a_queued_run_cancelled_before_it_starts_names_the_tool(
-        self, work_root
-    ) -> None:
-        import threading
-
-        from fairlib.modules.security.bounded_runner import BoundedRunner
-
-        cancel = threading.Event()
-        cancel.set()
-        with pytest.raises(SandboxWorkerError) as info:
-            BoundedRunner().run(
-                BOUNDED_TOOL_ENTRY_POINT, {}, _WALL, cancel=cancel, label="my_tool"
-            )
-        assert "tool 'my_tool'" in str(info.value)
-        assert "bounded_tool:run_tool" not in str(info.value)
 
 
 class TestTheDispatchReachesTheRun:
@@ -1767,15 +1730,14 @@ class TestTheChildRendersExceptionsByTheirRealType:
         class _PosingMemory(MemoryError):
             pass
 
-        worker = protocol._Worker()
+        worker = protocol.Worker()
 
         def failing(*args: Any, **kwargs: Any) -> object:
             raise _PosingMemory("posing")
 
         monkeypatch.setattr(protocol, "resolve_entry_point", lambda *a: failing)
-        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
-        request = protocol.WorkerRequest(**{**_request_fields(), "memory_bytes": 1})
-        reply = worker._serve(request)
+        monkeypatch.setattr(worker, "limit_cpu", lambda seconds: None)
+        reply = worker.serve(_echo_request(1))
         assert reply.status == protocol.STATUS_RAISED
         assert reply.type_name == "_PosingMemory"
 
@@ -1909,7 +1871,7 @@ class TestThePathGrantsInTheRequest:
 
 
 class TestTheRuleSetOfADeclaration:
-    """The runner's rules for a declared tool: the declaration, cut to the bag."""
+    """The rules a declared tool's child gets: the declaration, cut to the bag by the driver."""
 
     @staticmethod
     def _rules(tmp_path, declared: dict, prefixes: Optional[list] = None) -> dict:
@@ -1919,44 +1881,48 @@ class TestTheRuleSetOfADeclaration:
         arguments: dict[str, Any] = {"tool": "x.y:Z"}
         if prefixes is not None:
             arguments["capability_bag"] = bag_to_wire(_bag(path_prefixes=prefixes))
-        return bounded_runner._path_grants(
-            arguments,
-            {"read": [], "write": [], **declared},
+        paths = ManagedWorkspace(
+            None, None, required=IsolationLevel.ISOLATED, tool_name="the tool"
+        )._named_grants(
             "the tool",
-            bounded_runner._carried_prefixes(arguments, "the tool"),
+            arguments,
+            (tuple(declared.get("read", ())), tuple(declared.get("write", ()))),
+            ("fairlib.modules.security.sandbox_selftest",),
+            True,
         )
+        return bounded_runner._rules_of(paths.read, paths.write, "the tool")
 
     @linux_only
     def test_an_isolated_dispatch_rebuilds_the_carried_bag_once(
         self, tmp_path, monkeypatch
     ) -> None:
+        from fairlib.core import managed_workspace
         from fairlib.core.capability_bag import bag_to_wire
-        from fairlib.core.sandbox import BOUNDED_TOOL_ENTRY_POINT
-        from fairlib.modules.security import bounded_runner
 
         ws = tmp_path / "ws"
         ws.mkdir()
         rebuilt: list = []
-        real = bounded_runner.bag_from_wire
+        real = managed_workspace.bag_from_wire
 
         def counting(wire: Any) -> CapabilityBag:
             rebuilt.append(wire)
             return real(wire)
 
-        monkeypatch.setattr(bounded_runner, "bag_from_wire", counting)
+        monkeypatch.setattr(managed_workspace, "bag_from_wire", counting)
         arguments = {
             "tool": "fairlib.modules.security.sandbox_selftest:SelftestTool",
             "capability_bag": bag_to_wire(_bag(path_prefixes=[str(ws)])),
         }
-        _, grants, _ = bounded_runner.BoundedRunner()._isolated_rules(
-            BOUNDED_TOOL_ENTRY_POINT,
-            bounded_runner._module_of(BOUNDED_TOOL_ENTRY_POINT),
-            arguments,
-            bounded_runner._Declared(None, False, {"read": [str(ws)], "write": []}),
+        paths = ManagedWorkspace(
+            None, None, required=IsolationLevel.ISOLATED, tool_name="the tool"
+        )._named_grants(
             "the tool",
-            None,
+            arguments,
+            ((str(ws),), ()),
+            ("fairlib.modules.security.sandbox_selftest",),
+            True,
         )
-        assert grants[protocol.FIELD_READ_DIRS] == (os.path.realpath(ws),)
+        assert paths.read == (os.path.realpath(ws),)
         assert len(rebuilt) == 1
 
     def test_a_declaration_is_attenuated_under_the_bag(self, tmp_path) -> None:

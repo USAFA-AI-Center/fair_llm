@@ -5,12 +5,23 @@ The child starts on this file under -I, with no fairlib package on its path.
 It loads the worker from core and the confinement module beside this file by
 their paths, never through the fairlib package, whose import reads
 configuration before the child has confined itself. It then serves the
-worker's run, with the isolated level the worker leaves to a launcher, and a
-request that names a command becomes that command: the process confines itself,
-checks from the kernel that the confinement is in force, attests on its result
-pipe and execs, so it keeps its pid, and its standard output and error are the
-command's. A forked watcher holds the liveness channel in the watchdog thread's
-place, since no thread of this process survives the exec.
+worker's run, with the isolated level the worker leaves to a launcher, and
+becomes the command its request names: the process confines itself, checks from
+the kernel that the confinement is in force, attests on its attest pipe and
+execs, so it keeps its pid, and its standard output and error are the command's.
+
+Channels. The parent starts the child with descriptors 0, 1 and 2, and the write end
+of an attest pipe handed over by number in the command. Descriptor 0 carries the
+request and then stays open as the liveness channel: the parent never closes its end
+while the run is wanted, and the end of that stream means the parent is gone. A forked
+watcher reads it and ends the group, since no thread of this process survives the
+exec. The attest pipe moves to a private close-on-exec descriptor and the number it
+was handed is closed, so the command never holds it and it reaches its end at the
+exec. A request that gives the child no usable attest pipe, a malformed frame or an
+attest_fd that is missing, out of range or not open, leaves no reply channel: the
+child writes one line of reason to descriptor 2, writes no frame, and exits with the
+bad_request code. A failure of the launcher itself before it has a pipe does the same
+and exits with the internal code.
 
 This file runs unconfined, so it imports the standard library only. The worker
 it loads is a module of its own, apart from fairlib.core.sandbox_worker, which
@@ -132,29 +143,74 @@ def _lies_within(path: str, roots: tuple[str, ...]) -> bool:
     )
 
 
-class _Launcher(_worker._Worker):
+class _Launcher(_worker.Worker):
     """The worker's run, with the confinement and the command the worker leaves to a launcher."""
 
     def __init__(self) -> None:
         super().__init__()
         self._confinement_module: Optional[Union[ModuleType, str]] = None
+        self._liveness_fd = -1
 
-    def _confine(self, request: Any) -> Any:
-        """Load the confinement module for an isolated run, then apply the worker's bounds.
+    def take_stream(self) -> None:
+        """Leave standard output to the command: the reply goes on the attest pipe."""
+
+    def accept(self, frame: Any) -> Any:
+        """Take the attest pipe a frame names, then read the frame as a launcher's request.
+
+        The pipe comes first, as a refusal needs somewhere to be written. The duplicate
+        is close-on-exec and the inherited number is closed, so the command never holds
+        the pipe.
+        """
+        number = _worker.attest_fd_of(frame)
+        if number is None:
+            return "The request's attest_fd is not a descriptor number of 3 or more."
+        try:
+            self.reply_fd = os.dup(number)
+            os.close(number)
+        except OSError:
+            self.reply_fd = -1
+            return f"The request's attest_fd {number} is not an open descriptor."
+        return _worker.parse_launcher_request(frame)
+
+    def send(self, reply: Any) -> int:
+        """Write the reply on the attest pipe; with no pipe, say why on descriptor 2."""
+        if self.reply_fd >= 0:
+            return super().send(reply)
+        line = _worker.bounded_text(reply.text or "", 200).encode("ascii", "replace")
+        try:
+            os.write(2, line + b"\n")
+        except OSError:
+            pass
+        return _worker.EXIT_CODES[reply.status]
+
+    def confine(self, request: Any) -> Any:
+        """Load the confinement module for an isolated run, then apply the request's terms.
 
         The load comes before any limit: a write past a file size limit is cut
         short with no error, and a short bytecode file breaks every later import
         of the module.
         """
-        if request.required == _worker.ISOLATION_ISOLATED:
+        if request.terms.required == _worker.ISOLATION_ISOLATED:
             self._confinement()
-        return super()._confine(request)
+        return self.apply_terms(request)
 
-    def _isolate(self, request: Any) -> Optional[str]:
+    def hide_request_pipe(self) -> Any:
+        """Keep the request pipe as the liveness channel, on a descriptor of its own."""
+        try:
+            self._liveness_fd = os.dup(0)
+        except OSError as exc:
+            name, text = _worker.describe_exception(exc, 200)
+            return _worker.Reply(
+                _worker.STATUS_CONFINEMENT_FAILED,
+                f"The liveness watch could not be armed: {name}: {text}",
+            )
+        return super().hide_request_pipe()
+
+    def isolate(self, request: Any) -> Optional[str]:
         """Confine this process to the isolated level; return why it could not be.
 
-        The request is the worker's WorkerRequest. The ruleset grants the interpreter, its libraries, the fairlib code
-        packages, the origins and the path grants the request names and the
+        The request is the worker's LauncherRequest. The ruleset grants the interpreter, its libraries, the fairlib code
+        packages, the origins and the path grants its command names and the
         work directory it names, which must be the directory this child runs
         in. The child must lead its own process group, because the
         signal scope names that group. Every step is checked, and a step
@@ -167,7 +223,7 @@ class _Launcher(_worker._Worker):
         """
         if not sys.platform.startswith("linux"):
             return "The isolated level runs on Linux only."
-        if not self._owns_group:
+        if not self.owns_group:
             return (
                 "The isolated child does not lead its own process group, so "
                 "its signal scope cannot be drawn."
@@ -175,36 +231,37 @@ class _Launcher(_worker._Worker):
         module = self._confinement()
         if isinstance(module, str):
             return module
+        command = request.command
         support = module.probe_support()
         if not support.verified:
             return f"This host cannot confine the child: {support.reason}"
         table = module.table_for_machine(support.arch)
         if table is None:
             return f"The {support.arch} architecture has no syscall table."
-        refusal = module.work_root_refusal(table, request.work_dir)
+        refusal = module.work_root_refusal(table, command.work_dir)
         if refusal is not None:
             return refusal
         layout = module.InterpreterLayout.current()
         rules = module.build_rule_set(
-            request.work_dir,
+            command.work_dir,
             layout,
             walk=_worker.link_walk,
             refuse=_worker.rule_refusal,
-            read_dirs=(*request.origin_read_dirs, *request.grant_read_dirs),
-            read_files=(*request.origin_read_files, *request.grant_read_files),
-            list_dirs=request.origin_list_dirs,
-            write_dirs=request.grant_write_dirs,
-            write_files=request.grant_write_files,
+            read_dirs=(*command.origin_read_dirs, *command.grant_read_dirs),
+            read_files=(*command.origin_read_files, *command.grant_read_files),
+            list_dirs=command.origin_list_dirs,
+            write_dirs=command.grant_write_dirs,
+            write_files=command.grant_write_files,
             bag_paths=(
-                *request.grant_read_dirs,
-                *request.grant_read_files,
-                *request.grant_write_dirs,
-                *request.grant_write_files,
+                *command.grant_read_dirs,
+                *command.grant_read_files,
+                *command.grant_write_dirs,
+                *command.grant_write_files,
             ),
         )
         if isinstance(rules, str):
             return rules
-        self._library_refusal = module.interpreter_loader_refusal(
+        self.library_refusal = module.interpreter_loader_refusal(
             layout, refuse=_worker.rule_refusal
         )
         scope = (
@@ -227,25 +284,26 @@ class _Launcher(_worker._Worker):
         gap = _confinement_gap(module)
         return None if gap is None else f"The confinement is not in force: {gap}."
 
-    def _exec_command(self, request: Any, command: Any) -> Any:
+    def serve(self, request: Any) -> Any:
         """Become the request's command, with a watcher in the group; return why not.
 
-        The request is the worker's WorkerRequest and the command its
-        WorkerCommand. A command that cannot run is the not_runnable status: a
-        working directory that cannot be entered or, at the isolated level,
-        lies outside the rules the child holds, and a program exec refuses,
-        which at that level is any the rules do not grant. A watcher that
+        The request is the worker's LauncherRequest. A command that cannot run is the
+        not_runnable status: a working directory that cannot be entered or, at the
+        isolated level, lies outside the rules the child holds, and a program exec
+        refuses, which at that level is any the rules do not grant. A watcher that
         cannot start is the confinement_failed status.
         """
-        refusal = self._limit_cpu(request.cpu_seconds)
+        command = request.command
+        terms = request.terms
+        refusal = self.limit_cpu(terms.cpu_seconds)
         if refusal is None:
-            refusal = self._arm_file_size_signal(request.file_bytes)
+            refusal = self.arm_file_size_signal(terms.file_bytes)
         if refusal is not None:
             return refusal
         reason = self._enter(request, command.cwd)
         if reason is not None:
             return _worker.Reply(_worker.STATUS_NOT_RUNNABLE, reason)
-        if not self._owns_group:
+        if not self.owns_group:
             return _worker.Reply(
                 _worker.STATUS_CONFINEMENT_FAILED,
                 "The child does not lead its own process group, so a watcher "
@@ -268,12 +326,12 @@ class _Launcher(_worker._Worker):
                 if signal.getsignal(number) == signal.SIG_IGN:
                     signal.signal(number, signal.SIG_DFL)
             signal.pthread_sigmask(signal.SIG_SETMASK, ())
-            if request.file_bytes != 0:
+            if terms.file_bytes != 0:
                 # A write past a file size limit is cut short with no error, and
                 # a Python program's short bytecode file breaks every later
                 # import of that module, this run's or anyone's.
                 os.environ[_NO_BYTECODE_VARIABLE] = "1"
-            loader = _worker.attested_library_refusal(self._library_refusal)
+            loader = _worker.attested_library_refusal(self.library_refusal)
             if (
                 loader is not None
                 and command.argv[1:] == _worker.STREAM_WORKER_ARGUMENTS
@@ -288,7 +346,7 @@ class _Launcher(_worker._Worker):
                 _worker.STATUS_NOT_RUNNABLE,
                 _worker.bounded_text(
                     f"{command.argv[0]} could not start: {name}: {text}",
-                    request.text_chars,
+                    terms.text_chars,
                 ),
             )
 
@@ -304,9 +362,13 @@ class _Launcher(_worker._Worker):
         except (OSError, ValueError) as exc:
             name, text = _worker.describe_exception(exc, 200)
             return f"The working directory {cwd} could not be entered: {name}: {text}"
-        if request.required == _worker.ISOLATION_ISOLATED and not _lies_within(
+        if request.terms.required == _worker.ISOLATION_ISOLATED and not _lies_within(
             reached,
-            (request.work_dir, *request.grant_read_dirs, *request.grant_write_dirs),
+            (
+                request.command.work_dir,
+                *request.command.grant_read_dirs,
+                *request.command.grant_write_dirs,
+            ),
         ):
             return (
                 f"The working directory {reached} lies outside the rules this "
@@ -384,7 +446,7 @@ class _Launcher(_worker._Worker):
                 os.chdir("/")
             except OSError:
                 pass
-            for fd in (0, 1, 2, self._result_fd, command.stdin_fd, ready_read):
+            for fd in (0, 1, 2, self.reply_fd, command.stdin_fd, ready_read):
                 if fd is not None:
                     try:
                         os.close(fd)
@@ -395,6 +457,21 @@ class _Launcher(_worker._Worker):
             self._watch(self._liveness_fd)
         finally:
             os._exit(1)
+
+    def _watch(self, liveness_fd: int) -> None:
+        """Block until the parent's end of the request pipe is gone, then end the group.
+
+        Bytes that arrive are ignored. A read that fails means the descriptor was
+        taken away, which is treated like the end of the stream.
+        """
+        while True:
+            try:
+                if not os.read(liveness_fd, _worker.READ_CHUNK_BYTES):
+                    break
+            except OSError:
+                break
+        os.killpg(os.getpgrp(), signal.SIGKILL)
+        os.kill(os.getpid(), signal.SIGKILL)
 
     def _confinement(self) -> Union[ModuleType, str]:
         """The confinement module, loaded once, or why it could not be."""

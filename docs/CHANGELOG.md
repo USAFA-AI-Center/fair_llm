@@ -18,8 +18,8 @@ project follows Semantic Versioning 2.0.0 as
 - `ManagedWorkspace(backend, None, required=, tool_name=)` serves a run with no tool: `run_entry_point` runs at that level under that name, its bounds read no entry under the name, and `exec` raises `ConfigurationError`. A driver with a tool takes neither keyword.
 - `ManagedWorkspace.exec` leaves one `BoundedRunEvent` and one audit line per call: a completed or failing exit is `COMPLETED`, `timed_out` is `BOUND_TRIPPED` with `Bound.WALL`, a refusal, a weaker level and a wrong type are `REFUSED`, and a cancelled await or a raw backend error, which it raises as `SandboxWorkerError`, are `FAILED`. A tool declaring no level and bounds that cannot be computed have no event to name them, and the audit line is the record. The audit line holds the entry point, the label, the bounds, the levels, the outcome with its bound, the exit code, the byte counts and the duration. The entry point on both is `exec:` and the program name on one line, with control characters removed and cut to 200 characters, since a model may have written the name.
 - `AbstractTool` declares `exec_isolation` (default None) and `reads_host` (default False), and `validate_tool_declarations` refuses another kind for either. A registered tool that sets them to something else is refused with `ConfigurationError`.
-- A bounded child's request may name a command in place of an entry point: `sandbox_launcher.py` confines itself, attests on its result pipe and execs the command, which keeps the leader's pid and owns its standard output and error. A forked watcher in the group holds the liveness channel and kills the group when the parent is gone, and ignores the signals a command sends its group, so `kill 0` and a firing `timeout` end the command at exit -15 with its output so far. A watcher that dies starting refuses the run with the `confinement_failed` status and the command never runs, and a command inherits no ignored signal, so a run under `nohup` hands it what any other run does.
-- `core/sandbox_worker.py`, started with `--reply=stream` (`REPLY_STREAM_ARGUMENT`), reads its request on standard input and replies in frames on standard output, with no result pipe and no watchdog. What the entry point and its children write to descriptor 1 lands on standard error, so partial output holds no frame. Bytes on the stream it did not write, a noisy `.pth` file's included, refuse the reply when the run ends. It confines nothing: the level its request names is the backend's word.
+- `LocalWorkspace` runs a command through `sandbox_launcher.py`, private to it, which reads a request naming that command, confines itself, attests on a pipe of its own and execs the command, which keeps the leader's pid and owns its standard output and error. A forked watcher in the group holds the liveness channel and kills the group when the parent is gone, and ignores the signals a command sends its group, so `kill 0` and a firing `timeout` end the command at exit -15 with its output so far. A watcher that dies starting refuses the run with the `confinement_failed` status and the command never runs, and a command inherits no ignored signal, so a run under `nohup` hands it what any other run does.
+- `core/sandbox_worker.py` is what a named run starts, by `stream_run.worker_command()`. It reads its request on standard input and replies in frames on standard output. What the entry point and its children write to descriptor 1 lands on standard error, so partial output holds no frame. Bytes on the stream it did not write, a noisy `.pth` file's included, refuse the reply when the run ends. It confines nothing. Started with `--backend-holds-level` (`BACKEND_HOLDS_LEVEL_ARGUMENT`), as `worker_command()` starts it, the level its request names is the backend's word; started without it, a request for the isolated level is refused with the `isolation_failed` status. A backend passes the command it is given and names neither.
 - A request's `settings_text` is written as the child's settings file before any limit.
 - `AbstractWorkspace` (`core/interfaces/workspace.py`) is the contract of where a bounded run executes: `isolation`, an `Isolation(levels, fairlib_inside)`, and async `exec(command, *, cwd, stdin, limits, required, confinement, label)`, which returns an `ExecResult(exit_code, stdout, stderr, timed_out, level, truncated, duration_seconds)`. `ExecConfinement(programs, code_modules, stdout_cap, paths)` states what a run may reach at `IsolationLevel.ISOLATED`. `isolation` is an abstract property, so a backend with neither is refused at construction; a class attribute is accepted at run time only. A backend that lies cannot be caught at run time, which `docs/THREAT_MODEL.md` states. `AbstractWorkspace`, `Isolation`, `ExecConfinement` and `ExecResult` are exported from `fairlib`.
 - `LocalWorkspace` is the backend that runs each command on this host in a child of its own, at the levels the host reaches. The wall clock is `ExecResult.timed_out` with the output read by then, an output bound raises `ResourceBoundExceededError`, a stream with no bound keeps a 64 MiB head, and a cancelled `exec` returns once the process group is dead. A command under a file bound runs with `PYTHONDONTWRITEBYTECODE=1`, since a short bytecode file breaks every later import of its module. It is exported from `fairlib`. The manager's route does not use it.
@@ -723,9 +723,9 @@ project follows Semantic Versioning 2.0.0 as
   `ComputeBounds` and return a `BoundedResult`; `BasicSecurityManager`
   implements both and computes the effective bounds from `limits.compute` at
   call time. The child starts in its own session with a scratch environment
-  and no inherited descriptors, and ends itself when its parent goes away
-  (through a watchdog thread, so an entry point inside one long C call delays
-  that until the call returns; a wall clock is the backstop). A tripped bound
+  and no inherited descriptors, and ends when its parent goes away
+  (through a watcher process in its group, with a wall clock as the backstop).
+  A tripped bound
   kills the whole process group (SIGTERM, the configured grace, then SIGKILL)
   and raises `ResourceBoundExceededError`. Each run emits one
   `BoundedRunEvent` on the caller's side, on the bus the manager holds
@@ -874,13 +874,13 @@ project follows Semantic Versioning 2.0.0 as
   is granted beside the entry point's. A child that cannot confine itself
   refuses the run with `SandboxUnavailableError` carrying its reason, a
   `REFUSED` run; only a step of the confinement says so. A bound the child
-  cannot apply, its watchdog thread included, is a `SandboxWorkerError`, and a
+  cannot apply, its watcher included, is a `SandboxWorkerError`, and a
   `MemoryError` under a memory bound before the entry point is imported is the
   memory bound (`ResourceBoundExceededError`), never a host that cannot
   isolate. Known limits: below Landlock ABI 6 the child may signal only its
   own process group, so `Popen.kill()` and `subprocess.run(timeout=)` inside
   it fail with EPERM; `multiprocessing` fails (no `/dev/shm`). If the agent
-  process dies, isolated code that disables its own watchdog thread and
+  process dies, isolated code that ends its own watcher and resets its
   interval timer runs on until something outside ends it; only
   `limits.compute.max_tasks` (the systemd scope, whose runtime limit is the
   wall clock) ends it without the agent.
@@ -950,7 +950,7 @@ project follows Semantic Versioning 2.0.0 as
 
 - `ComputeBounds.max_tasks` and `limits.compute.max_tasks` (also a field of a
   `limits.compute.tools` entry) bound the processes AND threads a bounded or
-  isolated child's whole tree holds at once, the child's watchdog thread and
+  isolated child's whole tree holds at once, the child's watcher and
   any thread a library starts included; 0 = unlimited, the shipped value. A
   run with it set starts its child through `systemd-run --user --scope`
   (looked up in `/usr/bin` and `/bin` only, never the agent's `PATH`, and
@@ -961,7 +961,7 @@ project follows Semantic Versioning 2.0.0 as
   is the entry point's own raise, and no bound trips. With a wall clock set,
   the scope also stops the tree at the wall clock plus the kill grace
   (`RuntimeMaxSec`, then SIGKILL after the grace), a backstop behind the
-  parent's own deadline that also ends a tree whose watchdog was disabled;
+  parent's own deadline that also ends a tree whose watcher was killed;
   that stop is the wall bound. The scope needs a user systemd session with the
   pids controller delegated to it; without one, a run with a task bound raises
   `SandboxUnavailableError` before any process starts, and never runs without
@@ -998,10 +998,11 @@ project follows Semantic Versioning 2.0.0 as
   to many times its size.
 
 - `ComputeBounds.max_tasks`, `limits.compute.max_tasks` and a
-  `limits.compute.tools` entry's `max_tasks` refuse 1 with
+  `limits.compute.tools` entry's `max_tasks` refuse 1 and 2 with
   `ConfigurationError` (a settings validation error in the schema): a
-  child's leader and its watchdog thread are two tasks before its entry
-  point starts any.
+  child's leader, its watcher and the fork that starts the watcher are
+  three tasks at once, so no run starts under fewer. Migration: a bound of
+  2, which failed every run, becomes 3 or more.
 
 - `current_request_index(messages)` in `fairlib.core.message`: the index of the request
   of the turn in progress (the latest user message holding no
@@ -1088,7 +1089,7 @@ project follows Semantic Versioning 2.0.0 as
 - A cancelled `arun_bounded` returns once the process group is dead, and its one `FAILED` `BoundedRunEvent` is emitted by then. A run cancelled while queued emits one `FAILED` too and starts nothing. The event goes to the bus the manager held when the call started.
 - A bounded run requested inside a bounded child is refused with `SandboxUnavailableError` reading "No bounded run can start here: this call is inside a bounded child". A dispatch payload's malformed `tool` is `SandboxWorkerError` kind `REQUEST` before any child at both levels, a malformed entry point refuses with kind `ENTRY_POINT` before a backend's level refusal, and a memory bound of 28 MiB or under reads as `Bound.MEMORY`.
 - `run_bounded` on a thread with a running loop blocks that loop as before; the run takes a thread of its own and its `BoundedRunEvent` is emitted there.
-- A launcher hands a stream worker the reason its loader directory could not be granted in `LIBRARY_REFUSAL_VARIABLE`, which the worker removes before an entry point runs. Only a command whose arguments after the interpreter are exactly the worker's holds it, whatever else carries `REPLY_STREAM_ARGUMENT`, so a load failure in a named run still names it.
+- A launcher hands a stream worker the reason its loader directory could not be granted in `LIBRARY_REFUSAL_VARIABLE`, which the worker removes before an entry point runs. Only a command whose arguments after the interpreter are exactly the worker's holds it, whatever else carries `BACKEND_HOLDS_LEVEL_ARGUMENT`, so a load failure in a named run still names it.
 - A named run whose backend reports a timed out run with no wall bound set raises `ResourceBoundExceededError` with `bound` `WALL` and `limit` 0, and its message names the backend's own clock, not a bound of 0.
 - **Breaking:** `confinement_gap` is not in `fairlib.modules.security.code_run`. `LocalWorkspace`'s launcher makes that check itself, once it has confined itself and before it attests the level or execs anything, for every run at `ISOLATED`, a plain command included: a seccomp filter mode other than the filter, no_new_privs unset, or a path outside every Landlock rule that opens is `SandboxUnavailableError` with nothing run. Migration: code that called it reads `current_isolation()`.
 - `run_code`, `run_script` and `run_tests` read `current_isolation()` and refuse with `SandboxUnavailableError`, naming the level they read, anywhere below `IsolationLevel.ISOLATED`, and read nothing of the kernel, so a backend that shares this host's filesystem and reaches the level can run them; only `LocalWorkspace` has been measured.
@@ -1105,7 +1106,10 @@ project follows Semantic Versioning 2.0.0 as
 - `BoundedRunEvent.entry_point` holds `exec:<argv0>` for a `ManagedWorkspace.exec`, and `Outcome` states what each value means for one.
 - `LinkWalk`, `link_walk`, `lookup_entries`, `link_beneath` and `rule_refusal`, the one check of which reached path no rule may be on, live in `fairlib.core.sandbox_worker`. `confinement.build_rule_set` takes `walk=`, the worker's `link_walk`, and `refuse=`, the worker's `rule_refusal`, as required keywords, and `confinement.loader_directories`, `library_paths`, `library_roots` and `interpreter_loader_refusal` take `refuse=` the same way: the child loads that file with no fairlib import, so the launcher hands in its own load. `confinement.reached_grant_refusal`, `directory_grant_refusal` and `file_grant_refusal` are gone. Migration: read the five names from the worker, pass the keywords, and call `rule_refusal` with `directory=`, `writes=`, `base_prefix=` and `package=`, the paths resolved by the caller.
 - `BoundedRunner.run_command` writes no audit line of its own, since the driver above any backend writes the one for each call.
-- **Breaking:** the bounded protocol is version 11. A request carries `command` and `settings_text`, `entry_point` is null when `command` is set, and `result_fd` is null when the reply travels on the stream. The status set gains `not_runnable` (exit code 73), which a parent reports as `SandboxWorkerError` of kind `START`. Migration: a forged worker or a hand-built frame states version 11 and the two fields; `build_request` defaults them.
+- **Breaking:** `RunTerms` is one value on the wire's builders and readers: `build_request(terms, *, entry_point, arguments, collect_artifacts, settings_text=None)` and `build_launcher_request(terms, *, command)` take it, and `WorkerRequest` and `LauncherRequest` hold it as `terms`. Building one judges nothing; `parse_request` and `parse_launcher_request` judge what reaches the child. Migration: pass a `RunTerms` and read a bound as `request.terms.memory_bytes`.
+- `fairlib.core.sandbox.task_bound_refusal(max_tasks)` says why no run can start under a task bound, or `None`; `ComputeBounds` and the settings schema both refuse with its words.
+- **Breaking:** the bounded protocol is version 12, with two request shapes. A worker's request holds `entry_point`, `arguments`, `collect_artifacts` and `settings_text`; a launcher's holds `command`, which is everything it confines itself to or attests on; each refuses the other's fields. Both hold `protocol`, `bounds`, `kill_grace_seconds`, `int_max_str_digits`, `text_chars` and `required`, and neither holds `result_fd`, `work_dir`, `origins` or `grants`. `bounds` holds no `output_bytes`, since the parent holds that bound. The status set gains `not_runnable` (exit code 73), which a parent reports as `SandboxWorkerError` of kind `START`. Migration: a forged worker or a hand-built frame states version 12 and takes its shape from `build_request` or `build_launcher_request`; `parse_request(frame)` reads a worker's request and `parse_launcher_request(frame)` a launcher's.
+- `limits.compute.request_bytes` holds the frame of a named run. A plain `exec` has no frame of its own to hold, so the setting bounds neither its argv nor its `stdin`.
 - **Breaking:** the code-run entry point returns `{"value": ..., "stdout": ...}`: it keeps what the code prints through `sys.stdout` in the child and returns it with the code's value. `sandbox_code_execution` and `asandbox_code_execution` hand the two to `BoundedResult.value` and `.stdout`, so their results are unchanged but for a print flood, which meets the memory bound rather than `limits.compute.output_bytes`. Migration: a caller that names `CODE_RUN_ENTRY_POINT` itself passes its result to `code_run_result`, in `fairlib.core.sandbox`; a manager double answers with the two fields.
 - The seccomp filter accepts `prctl(PR_SET_DUMPABLE)` only when both words of its argument are 0, so a process under it can clear its dumpable flag and cannot set it. `confinement.PRCTL_REFUSED_OPTIONS` is gone; `confinement.PR_SET_DUMPABLE` names the option. `exec` sets the flag again, and the core size limit still holds for a program a child executes.
 - A bounded child starts on `fairlib/modules/security/sandbox_launcher.py`, a script private to the runner that imports the standard library only, loads the worker and the confinement module by path, and reaches the isolated level. `core/sandbox_worker.py` loads no file by path, makes its own `prctl` and `close_range` calls, and refuses a run at the isolated level when started with no launcher. What a run does at either level is unchanged.
@@ -4040,6 +4044,7 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Fixed
 
+- A shared library the memory bound would not let map, at either level, reads the memory bound (`ResourceBoundExceededError`, `Bound.MEMORY`). The worker reads the dynamic loader's `ImportError` as exhaustion under a memory bound only, for fairlib's own import, the entry point's module and the entry point's body; with no memory bound the same text stays the failure of the install or the module. The loader's `ImportError` holds a `path` and its words name the shared object refused, the extension or a library it links; an `ImportError` holding those words without a `path`, or with no shared object named before them, a tool's own included, reads as what it is, and one with both reads as the bound whoever raised it. A library on a noexec mount gives the loader the same words, so under a memory bound it reads as the bound too.
 - A bounded child under a file size bound writes no bytecode file. A write past the limit was cut short with no error, so a run with `file_bytes=16` left a 16-byte `.pyc` of each module it imported for the first time and succeeded, and the next run of that module failed `not_importable: EOFError`.
 - **Breaking:** `PathArtifactReGrounder` keeps the head and the tail of a file over its byte cap, reading only the
   two ends, and marks every cut, below the cap as above it, as `[truncated N bytes]` with N the exact bytes left out

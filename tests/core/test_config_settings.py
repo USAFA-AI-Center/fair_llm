@@ -421,16 +421,19 @@ def test_the_task_bound_is_a_whole_number_of_tasks(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("model_name", ["ComputeLimits", "ComputeToolLimits"])
-def test_a_task_bound_of_one_is_refused_by_the_schema(model_name: str) -> None:
+def test_a_task_bound_no_run_can_start_under_is_refused_by_the_schema(
+    model_name: str,
+) -> None:
     import pydantic
 
     from fairlib.core import config_schemas
 
     model = getattr(config_schemas, model_name)
-    with pytest.raises(pydantic.ValidationError, match="max_tasks"):
-        model(max_tasks=1)
+    for value in (1, 2):
+        with pytest.raises(pydantic.ValidationError, match="at least 3"):
+            model(max_tasks=value)
     assert model(max_tasks=0).max_tasks == 0
-    assert model(max_tasks=2).max_tasks == 2
+    assert model(max_tasks=3).max_tasks == 3
 
 
 @pytest.mark.parametrize("field", ["default_timeout_seconds", "max_timeout_seconds"])

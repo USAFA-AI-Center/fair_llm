@@ -57,6 +57,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     PathGrants,
 )
+from fairlib.core.stream_run import child_settings_text
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import StringInput, TextResult
@@ -482,7 +483,7 @@ class TestTheSettingsFileTheParentWrites:
         monkeypatch.setattr(
             config_mod.settings.api_keys, "gemini_api_key", SENTINEL_KEY
         )
-        text = bounded_runner._child_settings_text()
+        text = child_settings_text()
         document = json.loads(text)
         assert set(document) == {"limits", "api_keys", "models", "default_model"}
         assert document["api_keys"] == {} and document["models"] == {}

@@ -23,22 +23,21 @@ from typing import Any, Iterator, Optional
 import pytest
 
 from fairlib.core import sandbox_worker as protocol
-from fairlib.core.sandbox_worker import build_request, encode_frame
+from fairlib.core.sandbox_worker import encode_frame
+from fairlib.core.stream_run import origin_rules
 from fairlib.modules.security import confinement
-from fairlib.modules.security.bounded_runner import (
-    _origin_rules,
-    resolve_executables,
-)
+from fairlib.modules.security.bounded_runner import resolve_executables
 from tests.modules.conftest import PATIENCE_SECONDS, expected_core_limit, linux_only
 from tests.modules.security.sandbox_helpers import (
     SELFTEST_MODULE,
     SHORT_WAIT,
     WORKER,
+    command_field,
     decoded,
     group_members,
     isolation_supported,
-    named_fields,
-    request_fields,
+    launcher_request,
+    named_request,
     result_of,
     wait_for,
 )
@@ -63,7 +62,7 @@ class _Child:
         stdin_bytes: Optional[bytes] = None,
     ) -> None:
         self.home = os.path.realpath(home)
-        self.result_fd = -1
+        self.attest_fd = -1
         self.stdin_fd = -1
         self._result = bytearray()
         self.stdout_bytes = bytearray()
@@ -73,8 +72,8 @@ class _Child:
         stdin_write = -1
         pass_fds: list[int] = []
         if result:
-            result_read, self.result_fd = os.pipe()
-            pass_fds.append(self.result_fd)
+            result_read, self.attest_fd = os.pipe()
+            pass_fds.append(self.attest_fd)
         if stdin_bytes is not None:
             self.stdin_fd, stdin_write = os.pipe()
             pass_fds.append(self.stdin_fd)
@@ -229,6 +228,8 @@ def _start_command(
     stdin: Optional[bytes] = None,
     env: Optional[dict[str, str]] = None,
     start: Optional[list[str]] = None,
+    origins: Optional[dict[str, list[str]]] = None,
+    grants: Optional[dict[str, list[str]]] = None,
     **fields: Any,
 ) -> _Child:
     """Start the launcher and hand it a command, the request pipe left open."""
@@ -240,25 +241,16 @@ def _start_command(
         stdin_bytes=stdin,
     )
     children.append(child)
-    command = {
-        protocol.FIELD_ARGV: argv,
-        protocol.FIELD_CWD: child.home if cwd is None else cwd,
-        protocol.FIELD_STDIN_FD: None if stdin is None else child.stdin_fd,
-    }
-    child.send(
-        encode_frame(
-            build_request(
-                **request_fields(
-                    **{
-                        "command": command,
-                        "result_fd": child.result_fd,
-                        "work_dir": child.home,
-                        **fields,
-                    }
-                )
-            )
-        )
+    command = command_field(
+        argv,
+        child.home if cwd is None else cwd,
+        child.attest_fd,
+        stdin_fd=None if stdin is None else child.stdin_fd,
+        work_dir=child.home,
+        origins=origins,
+        grants=grants,
     )
+    child.send(encode_frame(launcher_request(command, **fields)))
     return child
 
 
@@ -290,13 +282,12 @@ def _start_stream(
     """Start the worker with its reply on the stream, as a backend with no launcher does."""
     child = _Child(
         home,
-        argv or [sys.executable, "-I", str(WORKER), protocol.REPLY_STREAM_ARGUMENT],
+        argv
+        or [sys.executable, "-I", str(WORKER), protocol.BACKEND_HOLDS_LEVEL_ARGUMENT],
         env=env,
     )
     children.append(child)
-    child.send(
-        encode_frame(build_request(**named_fields(function, arguments, **fields)))
-    )
+    child.send(encode_frame(named_request(function, arguments, **fields)))
     return child
 
 
@@ -319,7 +310,7 @@ def _isolated(
     """The request fields and PATH of a command the isolated level confines."""
     resolved = resolve_executables(list(programs), "the test")
     assert not resolved.script_names
-    origins = _origin_rules(list(modules), "the test")
+    origins = origin_rules(list(modules), "the test")
     return {
         "required": "isolated",
         "env": {"PATH": resolved.search_path},
@@ -436,46 +427,13 @@ class TestACommand:
         assert child.exit_code == -signal.SIGKILL
         assert wait_for(lambda: not group_members(child.pid), SHORT_WAIT)
 
-    def test_a_worker_with_no_launcher_starts_no_command(self, children, tmp_path):
-        child = _Child(tmp_path, [sys.executable, "-I", str(WORKER)], result=True)
-        children.append(child)
-        child.send(
-            encode_frame(
-                build_request(
-                    **request_fields(
-                        command={
-                            protocol.FIELD_ARGV: ["true"],
-                            protocol.FIELD_CWD: child.home,
-                            protocol.FIELD_STDIN_FD: None,
-                        },
-                        result_fd=child.result_fd,
-                        work_dir=child.home,
-                    )
-                )
-            )
-        )
-        child.wait_exit()
-        child.end()
-        assert (
-            result_of(child.frames)[protocol.FIELD_STATUS]
-            == protocol.STATUS_NOT_RUNNABLE
-        )
-
     def test_a_request_of_another_version_is_refused_and_runs_nothing(
         self, children, tmp_path
     ):
         child = _Child(tmp_path, [sys.executable, "-I", str(LAUNCHER)], result=True)
         children.append(child)
-        request = build_request(
-            **request_fields(
-                command={
-                    protocol.FIELD_ARGV: _shell("echo ran > ran.txt"),
-                    protocol.FIELD_CWD: child.home,
-                    protocol.FIELD_STDIN_FD: None,
-                },
-                result_fd=child.result_fd,
-                work_dir=child.home,
-            )
+        request = launcher_request(
+            command_field(_shell("echo ran > ran.txt"), child.home, child.attest_fd)
         )
         request[protocol.FIELD_PROTOCOL] = protocol.PROTOCOL_VERSION - 1
         child.send(encode_frame(request))
@@ -484,29 +442,6 @@ class TestACommand:
         assert child.exit_code == protocol.EXIT_CODES[protocol.STATUS_BAD_REQUEST]
         assert child.frames[0][protocol.FIELD_STATUS] == protocol.STATUS_BAD_REQUEST
         assert not (tmp_path / "ran.txt").exists()
-
-    def test_the_entry_point_mode_of_the_launcher_still_serves(
-        self, children, tmp_path
-    ):
-        child = _Child(tmp_path, [sys.executable, "-I", str(LAUNCHER)], result=True)
-        children.append(child)
-        child.send(
-            encode_frame(
-                build_request(
-                    **named_fields(
-                        "print_then_return",
-                        {"text": "old"},
-                        result_fd=child.result_fd,
-                        work_dir=child.home,
-                    )
-                )
-            )
-        )
-        child.wait_exit()
-        child.end()
-        assert child.exit_code == 0
-        assert result_of(child.frames)[protocol.FIELD_VALUE] == "old"
-        assert child.stdout == b"old\n"
 
 
 _LAUNCHER_WITH_A_WATCHER_THAT_DIES = """
@@ -707,8 +642,8 @@ time.sleep(600)
 
 
 class TestAnAgentThatDies:
-    def _agent(self, tmp_path: Path, fields: dict[str, Any]) -> tuple[Any, int]:
-        frame = encode_frame(build_request(**fields))
+    def _agent(self, tmp_path: Path, request: dict[str, Any]) -> tuple[Any, int]:
+        frame = encode_frame(request)
         assert frame is not None
         frame_path = tmp_path / "frame"
         frame_path.write_bytes(frame)
@@ -735,16 +670,8 @@ class TestAnAgentThatDies:
         marker = tmp_path / "bg.pid"
         agent, leader = self._agent(
             tmp_path,
-            request_fields(
-                command={
-                    protocol.FIELD_ARGV: _shell(
-                        f"sleep 300 & echo $! > {marker}; wait"
-                    ),
-                    protocol.FIELD_CWD: home,
-                    protocol.FIELD_STDIN_FD: None,
-                },
-                result_fd=9,
-                work_dir=home,
+            launcher_request(
+                command_field(_shell(f"sleep 300 & echo $! > {marker}; wait"), home, 9)
             ),
         )
         try:
@@ -849,7 +776,7 @@ class TestAnIsolatedCommand:
 
 
 class TestTheStreamReply:
-    """A named run replying in frames on standard output, with no result pipe."""
+    """A named run replying in frames on standard output."""
 
     def test_a_run_replies_in_two_frames_and_nothing_else_on_the_stream(
         self, children, tmp_path
@@ -891,7 +818,7 @@ class TestTheStreamReply:
         assert child.exit_code == 0, child.stderr
         assert result_of(child.stream_frames)[protocol.FIELD_STATUS] == "ok"
 
-    def test_no_watchdog_thread_runs_in_a_stream_run(self, children, tmp_path):
+    def test_the_worker_starts_no_thread_of_its_own(self, children, tmp_path):
         probe = _probe_module(tmp_path)
         child = _run_stream(
             children,
@@ -914,7 +841,7 @@ class TestTheStreamReply:
     def test_a_malformed_request_is_answered_on_the_stream(self, children, tmp_path):
         child = _Child(
             tmp_path,
-            [sys.executable, "-I", str(WORKER), protocol.REPLY_STREAM_ARGUMENT],
+            [sys.executable, "-I", str(WORKER), protocol.BACKEND_HOLDS_LEVEL_ARGUMENT],
         )
         children.append(child)
         child.send(b"zzzzzzzz{}")
@@ -928,23 +855,15 @@ class TestTheStreamReply:
     def test_a_request_of_another_version_is_refused(self, children, tmp_path):
         child = _Child(
             tmp_path,
-            [sys.executable, "-I", str(WORKER), protocol.REPLY_STREAM_ARGUMENT],
+            [sys.executable, "-I", str(WORKER), protocol.BACKEND_HOLDS_LEVEL_ARGUMENT],
         )
         children.append(child)
-        request = build_request(**named_fields("echo", {"value": 1}))
+        request = named_request("echo", {"value": 1})
         request[protocol.FIELD_PROTOCOL] = protocol.PROTOCOL_VERSION + 1
         child.send(encode_frame(request))
         child.wait_exit()
         child.end()
         assert child.exit_code == protocol.EXIT_CODES[protocol.STATUS_BAD_REQUEST]
-        assert (
-            child.stream_frames[0][protocol.FIELD_STATUS] == protocol.STATUS_BAD_REQUEST
-        )
-
-    def test_a_result_descriptor_in_a_stream_request_is_refused(
-        self, children, tmp_path
-    ):
-        child = _run_stream(children, tmp_path, "echo", {"value": 1}, result_fd=5)
         assert (
             child.stream_frames[0][protocol.FIELD_STATUS] == protocol.STATUS_BAD_REQUEST
         )
@@ -1058,26 +977,6 @@ class TestTheStreamReply:
         assert [frame["frame"] for frame in frames] == [protocol.FRAME_RESULT]
         assert frames[0][protocol.FIELD_STATUS] == protocol.STATUS_INTERNAL
 
-    def test_the_descriptor_mode_keeps_stdout_on_its_own_pipe(self, children, tmp_path):
-        child = _Child(tmp_path, [sys.executable, "-I", str(WORKER)], result=True)
-        children.append(child)
-        child.send(
-            encode_frame(
-                build_request(
-                    **named_fields(
-                        "write_both",
-                        {"out_text": "OUT", "err_text": "ERR"},
-                        result_fd=child.result_fd,
-                        work_dir=child.home,
-                    )
-                )
-            )
-        )
-        child.wait_exit()
-        child.end()
-        assert child.stdout == b"OUT"
-        assert child.stderr == b"ERR"
-
 
 def _start_composite(
     children: list[_Child],
@@ -1090,7 +989,7 @@ def _start_composite(
     **fields: Any,
 ) -> _Child:
     """A named run the way a backend carries it: a command that is the stream worker."""
-    worker = [sys.executable, "-I", str(WORKER), protocol.REPLY_STREAM_ARGUMENT]
+    worker = [sys.executable, "-I", str(WORKER), protocol.BACKEND_HOLDS_LEVEL_ARGUMENT]
     options: dict[str, Any] = {}
     env: dict[str, str] = {}
     text = None
@@ -1099,10 +998,8 @@ def _start_composite(
         env = options.pop("env")
         text = json.dumps({"api_keys": {}, "models": {}, "default_model": ""})
     frame = encode_frame(
-        build_request(
-            **named_fields(
-                function, arguments, required=required, settings_text=text, **fields
-            )
+        named_request(
+            function, arguments, required=required, settings_text=text, **fields
         )
     )
     assert frame is not None
@@ -1179,7 +1076,7 @@ spec = importlib.util.spec_from_file_location("worker_under_test", worker_path)
 worker = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = worker
 spec.loader.exec_module(worker)
-os._exit(worker._Worker(stream=True).run())
+os._exit(worker.Worker(backend_holds_level=True).run())
 """
 
 

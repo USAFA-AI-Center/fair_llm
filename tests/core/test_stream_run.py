@@ -29,6 +29,7 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
+    BOUNDED_TOOL_ENTRY_POINT,
     Bound,
     BoundedResult,
     ComputeBounds,
@@ -195,7 +196,7 @@ class TestTheCommand:
             "-I",
             "-B",
             os.path.realpath(protocol.__file__),
-            protocol.REPLY_STREAM_ARGUMENT,
+            protocol.BACKEND_HOLDS_LEVEL_ARGUMENT,
         ]
 
     def test_an_interpreter_that_does_not_know_itself_is_a_start_failure(
@@ -213,13 +214,12 @@ class TestTheFrame:
     def test_it_is_the_request_the_stream_worker_parses(self) -> None:
         backend = _Scripted(_answer(_handshake() + _result()))
         _run(backend)
-        parsed = protocol.parse_request(_sent_frame(backend), True)
+        parsed = protocol.parse_request(_sent_frame(backend))
         assert type(parsed) is protocol.WorkerRequest
         assert parsed.entry_point == ECHO
         assert parsed.arguments == {"value": 3}
-        assert parsed.required == "bounded"
-        assert parsed.result_fd is None
-        assert parsed.command is None
+        assert parsed.terms.required == "bounded"
+        assert protocol.FIELD_COMMAND not in _sent_frame(backend)
 
     def test_the_kill_grace_comes_from_its_key(self, settings: Any) -> None:
         settings.limits.compute.kill_grace_seconds = 1.5
@@ -344,6 +344,19 @@ class TestTheFrame:
         _run(backend)
         assert _sent_frame(backend)[protocol.FIELD_COLLECT_ARTIFACTS] is True
 
+    def test_a_tool_dispatch_collects_no_files(self) -> None:
+        backend = _Scripted(_answer(_handshake() + _result()))
+        _run(
+            backend,
+            entry=BOUNDED_TOOL_ENTRY_POINT,
+            payload={
+                "tool": f"{SELFTEST_MODULE}:SelftestTool",
+                "construction": {},
+                "tool_input": {},
+            },
+        )
+        assert _sent_frame(backend)[protocol.FIELD_COLLECT_ARTIFACTS] is False
+
     def test_the_memory_cpu_and_file_bounds_cross_in_the_frame_alone(self) -> None:
         attested = _handshake(
             **{
@@ -363,6 +376,7 @@ class TestTheFrame:
             ),
         )
         sent = _sent_frame(backend)[protocol.FIELD_BOUNDS]
+        assert "output_bytes" not in sent
         assert sent[protocol.FIELD_CPU_SECONDS] == 7
         assert sent[protocol.FIELD_MEMORY_BYTES] == 1 << 30
         assert sent[protocol.FIELD_FILE_BYTES] == 1 << 20

@@ -24,6 +24,7 @@ from fairlib.core.sandbox import (
     bounded_entry_point,
     is_bounded_entry_point,
     isolation_satisfies,
+    task_bound_refusal,
 )
 
 _BASE_SETTINGS = """\
@@ -140,7 +141,7 @@ class TestComputeBoundsConstruction:
             {"wall_seconds": 0.5},
             {"output_bytes": 1},
             {"file_bytes": 1},
-            {"max_tasks": 2},
+            {"max_tasks": 3},
         ],
     )
     def test_any_set_field_is_a_bound(self, kwargs: dict[str, Any]) -> None:
@@ -886,7 +887,7 @@ class TestTheHelpersFollowTheFields:
 
     @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
     def test_one_field_set_is_bounded(self, name: str) -> None:
-        assert _one_field(name, 2).is_unbounded() is False
+        assert _one_field(name, 3).is_unbounded() is False
         assert ComputeBounds().is_unbounded() is True
 
     @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
@@ -907,9 +908,9 @@ class TestTheHelpersFollowTheFields:
         self, name: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            config_mod.settings.limits.compute, "tools", {"t": {name: 2}}
+            config_mod.settings.limits.compute, "tools", {"t": {name: 3}}
         )
-        assert ComputeBounds.named_in_settings("t") == _one_field(name, 2)
+        assert ComputeBounds.named_in_settings("t") == _one_field(name, 3)
 
     @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
     def test_the_settings_are_read_for_each_field(
@@ -917,8 +918,8 @@ class TestTheHelpersFollowTheFields:
     ) -> None:
         compute = config_mod.settings.limits.compute
         monkeypatch.setattr(compute, "wall_seconds", 7)
-        monkeypatch.setattr(compute, name, 2)
-        expected = ComputeBounds(**{"wall_seconds": 7, name: 2})
+        monkeypatch.setattr(compute, name, 3)
+        expected = ComputeBounds(**{"wall_seconds": 7, name: 3})
         assert ComputeBounds.from_settings() == expected
 
 
@@ -1126,12 +1127,33 @@ class TestCodeRunEntryPoint:
 
 
 class TestTheTaskBoundFloor:
-    def test_one_task_is_refused_because_the_leader_and_its_watchdog_are_two(self):
-        with pytest.raises(ConfigurationError, match="max_tasks"):
-            ComputeBounds(max_tasks=1)
+    @pytest.mark.parametrize("value", [1, 2])
+    def test_the_floor_and_its_words_are_one_name_both_refusals_read(self, value: int):
+        import pydantic
 
-    @pytest.mark.parametrize("value", [0, 2, 64])
-    def test_zero_and_two_or_more_are_accepted(self, value: int):
+        from fairlib.core.config_schemas import ComputeLimits
+
+        words = task_bound_refusal(value)
+        assert words is not None
+        assert words.startswith("max_tasks must be 0 (unlimited) or at least 3:")
+        with pytest.raises(ConfigurationError) as refused:
+            ComputeBounds(max_tasks=value)
+        assert str(refused.value) == f"ComputeBounds.{words}"
+        with pytest.raises(pydantic.ValidationError) as schema:
+            ComputeLimits(max_tasks=value)
+        assert words in str(schema.value)
+
+    @pytest.mark.parametrize("value", [0, 3, 64])
+    def test_no_refusal_for_a_bound_a_run_can_start_under(self, value: int):
+        assert task_bound_refusal(value) is None
+
+    @pytest.mark.parametrize("value", [1, 2])
+    def test_a_bound_no_run_can_start_under_is_refused(self, value: int):
+        with pytest.raises(ConfigurationError, match="max_tasks.*at least 3"):
+            ComputeBounds(max_tasks=value)
+
+    @pytest.mark.parametrize("value", [0, 3, 64])
+    def test_zero_and_three_or_more_are_accepted(self, value: int):
         assert ComputeBounds(max_tasks=value).max_tasks == value
 
 

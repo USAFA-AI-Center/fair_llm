@@ -64,6 +64,7 @@ from tests.modules.conftest import (
     RunnerWorkspace,
     _pid_alive,
     linux_only,
+    run_named,
 )
 from tests.modules.security.sandbox_helpers import (
     SELFTEST_MODULE,
@@ -95,7 +96,7 @@ WORKER_COMMAND = [
     "-I",
     "-B",
     str(WORKER),
-    protocol.REPLY_STREAM_ARGUMENT,
+    protocol.BACKEND_HOLDS_LEVEL_ARGUMENT,
 ]
 
 both_levels = pytest.mark.parametrize(
@@ -1534,7 +1535,7 @@ class TestAChildThatCannotBeBelieved:
     def test_a_handshake_that_attests_a_weaker_level_is_refused(self, real_tmp):
         forged = _forged_workspace(
             real_tmp / "forged",
-            "            FIELD_ISOLATION: request.required,\n",
+            "            FIELD_ISOLATION: terms.required,\n",
             "            FIELD_ISOLATION: ISOLATION_BOUNDED,\n",
         )
         with pytest.raises(SandboxWorkerError) as info:
@@ -1607,12 +1608,82 @@ class TestAnArgumentOfTheWrongType:
             _run(workspace, ["sh", "-c", "true"], confinement_value={"programs": ()})
 
 
+@isolation_supported
+class TestAPathALinkWasPutOnSinceItWasWalked:
+    """A sent path is a real path, so a link on one is a swap: the child refuses, typed."""
+
+    def _granted_then_swapped(
+        self, workspace: LocalWorkspace, secret: Path, grant: Path, link_at: Path
+    ) -> None:
+        """Build the grant on the real path, swap link_at for a link to secret, run."""
+        grants = PathGrants(read=(str(grant),))
+        if link_at.is_dir():
+            shutil.rmtree(link_at)
+        else:
+            link_at.unlink()
+        link_at.symlink_to(secret)
+        ran = link_at.parent / "ran"
+        with pytest.raises(SandboxUnavailableError, match="The rule path"):
+            _run(
+                workspace,
+                ["sh", "-c", f"cat {link_at} > {ran}"],
+                required=ISOLATED,
+                confinement_value=ExecConfinement(programs=("sh", "cat"), paths=grants),
+            )
+        assert not ran.exists()
+
+    def test_a_directory_grant(self, workspace, real_tmp):
+        secret = real_tmp / "secret"
+        secret.mkdir()
+        (real_tmp / "granted").mkdir()
+        self._granted_then_swapped(
+            workspace, secret, real_tmp / "granted", real_tmp / "granted"
+        )
+
+    def test_a_file_grant(self, workspace, real_tmp):
+        secret = real_tmp / "secret.txt"
+        secret.write_text("the secret\n")
+        granted = real_tmp / "granted.txt"
+        granted.write_text("public\n")
+        self._granted_then_swapped(workspace, secret, granted, granted)
+
+    def test_a_link_on_the_way_to_a_grant(self, workspace, real_tmp):
+        secret = real_tmp / "secret"
+        (secret / "inner").mkdir(parents=True)
+        inner = real_tmp / "granted" / "inner"
+        inner.mkdir(parents=True)
+        self._granted_then_swapped(workspace, secret, inner, real_tmp / "granted")
+
+
 class TestTheRequestCap:
-    def test_it_holds_the_frame_and_not_stdin(self, workspace, compute):
+    def test_a_named_run_over_it_is_refused_with_no_child_started(
+        self, workspace, compute, spawned
+    ):
+        compute(request_bytes=2048)
+        with pytest.raises(SandboxWorkerError) as info:
+            run_named(workspace, f"{SELFTEST_MODULE}:echo", {"value": "x" * 4096})
+        assert info.value.kind is SandboxWorkerError.Kind.REQUEST
+        assert "limits.compute.request_bytes" in str(info.value)
+        assert spawned == []
+        small = run_named(workspace, f"{SELFTEST_MODULE}:echo", {"value": "x"})
+        assert small.value == "x"
+        assert len(spawned) == 1
+
+    def test_it_holds_neither_a_commands_stdin_nor_its_arguments(
+        self, workspace, compute
+    ):
         compute(request_bytes=2048)
         result = _run(workspace, ["sh", "-c", "cat"], stdin=b"x" * (1 << 20))
         assert result.stdout == b"x" * (1 << 20)
-        with pytest.raises(SandboxWorkerError, match="request_bytes") as info:
+        result = _run(workspace, ["sh", "-c", "true", "x" * 4096])
+        assert result.exit_code == 0
+
+    def test_the_parent_refuses_a_command_longer_than_the_launcher_reads(
+        self, workspace, monkeypatch
+    ):
+        """The patch moves the parent's number alone, so this is the parent's refusal."""
+        monkeypatch.setattr(protocol, "MAX_REQUEST_BYTES", 2048)
+        with pytest.raises(SandboxWorkerError, match="does not fit") as info:
             _run(workspace, ["sh", "-c", "x" * 4096], label="the labelled run")
         assert info.value.kind is SandboxWorkerError.Kind.REQUEST
         assert "the labelled run" in str(info.value)
@@ -2313,7 +2384,7 @@ def _python_command(source: str) -> list[str]:
 
 _FORCED_LOADER_REASON = "forced: a loader directory this host cannot grant"
 _THE_LAUNCHER_HOLDS_A_REASON = (
-    "loader = _worker.attested_library_refusal(self._library_refusal)",
+    "loader = _worker.attested_library_refusal(self.library_refusal)",
     f"loader = {_FORCED_LOADER_REASON!r}",
 )
 _PRINTS_THE_ENVIRONMENT = "import os; print(sorted(os.environ))"
@@ -2327,12 +2398,16 @@ class TestWhatALauncherHandsItsLoaderReasonTo:
         ("command", "confined"),
         [
             pytest.param(
-                ["sh", "-c", "env", protocol.REPLY_STREAM_ARGUMENT],
+                ["sh", "-c", "env", protocol.BACKEND_HOLDS_LEVEL_ARGUMENT],
                 ExecConfinement(programs=("sh", "env")),
                 id="a-shell",
             ),
             pytest.param(
-                [*PYTHON, _PRINTS_THE_ENVIRONMENT, protocol.REPLY_STREAM_ARGUMENT],
+                [
+                    *PYTHON,
+                    _PRINTS_THE_ENVIRONMENT,
+                    protocol.BACKEND_HOLDS_LEVEL_ARGUMENT,
+                ],
                 ExecConfinement(code_modules=(CODE_RUN_MODULE,)),
                 id="python-with-the-argument",
             ),
@@ -2343,7 +2418,7 @@ class TestWhatALauncherHandsItsLoaderReasonTo:
                     "-B",
                     "-c",
                     _PRINTS_THE_ENVIRONMENT,
-                    protocol.REPLY_STREAM_ARGUMENT,
+                    protocol.BACKEND_HOLDS_LEVEL_ARGUMENT,
                 ],
                 ExecConfinement(code_modules=(CODE_RUN_MODULE,)),
                 id="python-with-the-workers-flags",
@@ -2367,7 +2442,7 @@ class TestWhatALauncherHandsItsLoaderReasonTo:
         worker = str(home / "core/sandbox_worker.py")
         result = _run(
             forged,
-            [sys.executable, "-I", "-B", worker, protocol.REPLY_STREAM_ARGUMENT],
+            [sys.executable, "-I", "-B", worker, protocol.BACKEND_HOLDS_LEVEL_ARGUMENT],
             stdin=named_run_frame("echo", {"value": 3}, required=level),
             required=level,
             confinement_value=ExecConfinement(

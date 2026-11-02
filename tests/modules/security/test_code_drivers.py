@@ -24,7 +24,6 @@ from fairlib.core.errors import SandboxUnavailableError
 from fairlib.core.sandbox import ComputeBounds, IsolationLevel, is_bounded_entry_point
 from fairlib.core.security_context import _bind_isolation
 from fairlib.modules.security import code_drivers, code_run
-from fairlib.modules.security.bounded_runner import BoundedRunner
 from fairlib.modules.security.code_drivers import (
     REPORT_CAP_CHARS,
     TRUNCATED,
@@ -33,7 +32,8 @@ from fairlib.modules.security.code_drivers import (
     run_script,
     tail,
 )
-from tests.modules.conftest import PATIENCE_SECONDS, linux_only
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.modules.conftest import PATIENCE_SECONDS, linux_only, run_named
 
 _SCRIPT_DRIVER = "fairlib.modules.security.code_drivers:run_script"
 
@@ -279,7 +279,8 @@ def test_files_that_are_not_base64_are_a_raise_before_the_run(
 @linux_only
 @pytest.mark.usefixtures("work_root")
 def test_in_a_bounded_child_it_refuses_and_leaves_no_artifact() -> None:
-    result = BoundedRunner().run(
+    result = run_named(
+        LocalWorkspace(),
         _SCRIPT_DRIVER,
         {
             "files": _files(main="open('ran.txt', 'w').write('ran')\n"),
@@ -327,7 +328,8 @@ def test_unconfined_the_test_driver_refuses_and_writes_nothing(
 @linux_only
 @pytest.mark.usefixtures("work_root")
 def test_in_a_bounded_child_the_test_driver_refuses_and_leaves_no_artifact() -> None:
-    result = BoundedRunner().run(
+    result = run_named(
+        LocalWorkspace(),
         _TESTS_DRIVER,
         {
             "files": _files(

@@ -1,18 +1,17 @@
 # <NOT_REVIEWED>
-"""The parent side of a bounded run: start the child, hold it to its bounds, end its group.
+"""The parent side of a command's bounded run: start the child, hold it to its bounds, end its group.
 
 BoundedRunner starts the bounded child as a script under an isolated
 interpreter, in a session of its own, with a scratch environment, a private
-work directory and no descriptor of the parent's but its four pipes. It
-sends one request, then serves the pipes from a single loop until the
-child's leader process exits, a bound trips, the caller cancels, or the
-leader is found stopped. A stopped leader cannot end itself, since every
-thread of it stops, its watchdog and its timers included, so a stop is a
-failed child whatever sent it: a process of the child's own group can send
-one at every isolation level. However the run ends, the child's whole
-process group is killed before anything else happens and the call returns
-once it is dead, so nothing the entry point started outlives the call while
-it stays in the group.
+work directory and no descriptor of the parent's but its pipes. The script
+is the launcher, which reads one request and becomes the command the request
+names. The parent serves the pipes from a single loop until the child's leader
+process exits, a bound trips, the caller cancels, or the leader is found
+stopped. A stopped leader cannot end itself, so a stop is a failed child
+whatever sent it: a process of the child's own group can send one at every
+isolation level. However the run ends, the child's whole process group is
+killed before anything else happens and the call returns once it is dead, so
+nothing the command started outlives the call while it stays in the group.
 
 At the bounded level this gives a resource bound and nothing more. The child
 runs as the same user: it can read that user's files, open sockets and
@@ -20,56 +19,46 @@ signal other processes, and a process that leaves the process group, with
 setpgid or setsid, survives the kill. The number of processes the child
 creates is bounded only by the task bound: without it, a child that forks in
 a loop fills the process table until the wall clock ends it. A child notices
-its parent's death through a watchdog thread, so an entry point inside one
-long C call outlives the parent until that call returns unless a wall clock
-ends it first, and the processes it started outlive it as long; the child's
-own wall-clock timer is displaced by an entry point that uses SIGALRM or the
-real-time interval timer itself, and an entry point can disable the watchdog
-or the timer, because it shares the process. Disk is bounded only per file,
-by the file size bound when one is set: a write past it kills the leader and
-the run trips that bound, but a child that writes many files uses the cap
-once per file, so the removal of the work directory after the kill takes as
-long as the tree the child left takes to remove. It is for fairlib's own
-compute, never for code a model wrote.
+its parent's death through a watcher process in its group, which a command
+can kill; the wall-clock timer is displaced by a command that resets the
+real-time interval timer itself. Disk is bounded only per file, by the file
+size bound when one is set: a write past it kills the leader, but a child that
+writes many files uses the cap once per file, so the removal of the work
+directory after the kill takes as long as the tree the child left takes to
+remove. It is for fairlib's own compute, never for code a model wrote.
 
 The isolated level adds kernel confinement where the confinement probe
 verifies the host (Linux x86_64, Landlock ABI 4 or later, the seccomp
 filter mode). The child then reads only the interpreter, its libraries,
 the fairlib code packages (never fairlib/config) and the code of the
-module it runs, and writes only its work directory; it cannot open a
-socket, leave its process group or signal a process outside it, and
-anything it starts inherits all of that. For that module the parent
+modules the confinement names, and writes only its work directory; it cannot
+open a socket, leave its process group or signal a process outside it, and
+anything it starts inherits all of that. For a named module the parent
 resolves what the child may read: a plain top-level module is one file
 and its directory's names; a module inside a package is that package's
-directory, with each enclosing package's __init__ file and names. A tool
-dispatch also reaches the paths its capability bag grants, and may
-execute the host programs its tool declares in executables: the parent
+directory, with each enclosing package's __init__ file and names. The
+confinement's paths are the real paths its caller walked, each a rule, and a
+path a link has been put on since is the child's no-follow open's to refuse.
+The child may execute the host programs the confinement names: the parent
 resolves each on a fixed search path, refuses one the child could not be
-granted or could not start and one under a path the dispatch may write,
-grants the directory of a system loader the interpreter's own libraries
-do not hold, and sets the child's PATH to where they were found, in the
-order of the search; the dispatch's arguments reach the entry point
-without them. The child's settings come from a file the parent writes
-into the work directory with the limits section and no key. A child that
-cannot confine itself refuses the run before its entry point is imported,
-and that refusal is a SandboxUnavailableError, never a run at a weaker
-level. Only a step of the confinement itself says so: a bound the child
-could not apply is a failed child, and running out of memory under a
-memory bound, at any step, is the memory bound.
+granted or could not start and one under a path the run may write, grants the
+directory of a system loader the interpreter's own libraries do not hold, and
+sets the child's PATH to where they were found, in the order of the search.
+A child that cannot confine itself refuses the run before the command starts,
+and that refusal is a SandboxUnavailableError, never a run at a weaker level.
+Only a step of the confinement itself says so: a bound the child could not
+apply is a failed child, and running out of memory under a memory bound, at
+any step, is the memory bound.
 
-Scratch and files. The child's home, temporary and plot-cache directories
-are one subdirectory of its work directory, so what a library caches there
-never sits beside the files the entry point leaves. Those files, the
-regular files at the top level of the work directory, come back as the
-result's artifacts from every run except a tool dispatch, whose output is
-its value alone.
+The child's home, temporary and plot-cache directories are one subdirectory
+of its work directory, removed with it.
 
 The task bound. A run whose bounds set max_tasks starts its child through
 systemd-run as a transient scope of the user's service manager, whose
 TasksMax holds every process and thread of the child's tree, whatever
 session or group it moves to; with a wall clock set, the scope's
 RuntimeMaxSec is the wall clock plus the kill grace, a backstop behind the
-parent's own deadline that also ends a tree whose watchdog was disabled,
+parent's own deadline that also ends a tree whose watcher was killed,
 and its TimeoutStopSec is the kill grace. systemd-run is looked up in
 /usr/bin and /bin, never on this process's PATH, and started by its
 resolved path, with the runtime directory that reaches the user's bus added
@@ -79,11 +68,9 @@ with a task bound is refused before any process starts, never run without
 it. The child reads the task limit of its cgroup back into its handshake,
 and a handshake that does not state one within the bound is refused.
 
-Trust. The handshake frame is written by the child's own code before any
-code of the entry point's module runs, so the isolation level a result
-reports is taken from it. Everything after it is untrusted: the result
-frame and both output streams are read under byte budgets, and a result
-frame is believed only from a run the parent did not stop.
+Trust. The handshake frame is written by the launcher before the command
+starts, so the isolation level a result reports is taken from it. Both output
+streams are the command's, read under byte budgets.
 
 Nothing POSIX-only is touched at import, so this module imports on any
 platform; a platform that cannot enforce a bound is refused when a run is
@@ -108,9 +95,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import (
     Callable,
-    Iterable,
     Mapping,
     NamedTuple,
+    NoReturn,
     Optional,
     Sequence,
     Union,
@@ -125,7 +112,6 @@ from fairlib.core.bounded_io import (
     RequestPump,
 )
 from fairlib.core.bounded_request import program_names_refusal
-from fairlib.core.capability_bag import bag_from_wire, cut_to_prefixes
 from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
@@ -142,40 +128,17 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.managed_workspace import (
-    _grant_link_refusal,
-    _walk_refusal,
-)
 from fairlib.core.sandbox import (
-    BOUNDED_TOOL_ENTRY_POINT,
     Bound,
-    BoundedResult,
     ComputeBounds,
     ExecConfinement,
     ExecResult,
     IsolationLevel,
-    JsonValue,
-    RaisedInChild,
     is_plain_name,
     isolation_satisfies,
 )
 from fairlib.core.security_context import current_isolation
-from fairlib.core.stream_run import (
-    child_settings_text as _child_settings_text,
-)
-from fairlib.core.stream_run import (
-    exit_text as _exit_text,
-)
-from fairlib.core.stream_run import (
-    module_of as _module_of,
-)
-from fairlib.core.stream_run import (
-    origin_rules as _origin_rules,
-)
-from fairlib.core.stream_run import (
-    subject_of as _subject_of,
-)
-from fairlib.core.types import SideEffect
+from fairlib.core.stream_run import exit_text, origin_rules
 from fairlib.modules.security import confinement
 
 __all__ = ["VERIFIED_PLATFORMS", "BoundedRunner"]
@@ -266,9 +229,7 @@ scratch subdirectory of the work directory."""
 
 _SCRATCH_DIRECTORY = ".cache"
 """The subdirectory of the work directory that home, temporary files and
-library caches go to, so they are never taken for the entry point's files."""
-
-_OWNER_READ_WRITE = 0o600
+library caches go to, so the command finds its working directory as it left it."""
 
 _INTERPRETER_SCRIPTS = ".bin"
 """The subdirectory of the work directory holding the scripts that start the
@@ -279,8 +240,6 @@ first."""
 _SCRIPT_MODE = 0o755
 
 _OWNER_ONLY = 0o700
-
-_MAIN_MODULE = "__main__"
 
 _TASK_LAUNCHER = "systemd-run"
 """The program that starts a child with a task bound inside a transient scope."""
@@ -318,7 +277,7 @@ _LOADER_CACHE = "/etc/ld.so.cache"
 extension modules need; a host with no such file gets no rule for it."""
 
 _COMMAND_HEAD_BYTES = 64 << 20
-"""The most of one output stream a command run with no output bound keeps in
+"""The most of one output stream a run with no output bound keeps in
 this process: what follows is read and dropped, and truncated says so. A run
 that fills both streams holds at worst twice this, and the room a buffer keeps
 to grow, an eighth of it, until its result is dropped."""
@@ -326,7 +285,7 @@ to grow, an eighth of it, until its result is dropped."""
 
 @dataclass(frozen=True)
 class _Command:
-    """What a command run starts in place of an entry point."""
+    """What a run starts."""
 
     argv: tuple[str, ...]
     cwd: Optional[str]
@@ -548,146 +507,34 @@ def _platform_supports_bounds() -> bool:
     return hasattr(signal, "SIGKILL") and hasattr(signal, "SIGTERM")
 
 
-def _walk_each(paths: Iterable[str]) -> dict[str, protocol.LinkWalk]:
-    """One walk of each path, checked against no root yet; a path named twice is walked once.
-
-    Every path the parent sends is taken from its walk here: the rule is
-    on the path this walk reached, and the links it followed are the ones
-    later checked against the dispatch's writable paths, never those of a
-    second lookup.
-    """
-    walks: dict[str, protocol.LinkWalk] = {}
-    for path in paths:
-        if path not in walks:
-            walks[path] = protocol.link_walk(path, ())
-    return walks
-
-
-def _reached(
-    rules: Mapping[str, Sequence[str]], walks: Mapping[str, protocol.LinkWalk]
-) -> dict[str, tuple[str, ...]]:
-    """rules with each path replaced by the path its walk reached, the path a child's rule is opened at.
-
-    BoundedRunner._isolated_rules refuses an unfinished walk before it asks,
-    so each walk reached a path; one that did not is refused here rather than sent as named.
-    """
-    reached: dict[str, tuple[str, ...]] = {}
-    for kind, paths in rules.items():
-        ends: list[str] = []
-        for path in paths:
-            end = walks[path].reached
-            if end is None:
-                raise SandboxWorkerError(
-                    f"internal: the walk of {path} reached no path to send.",
-                    kind=SandboxWorkerError.Kind.INTERNAL,
-                )
-            ends.append(end)
-        reached[kind] = tuple(ends)
-    return reached
-
-
 _NO_ORIGINS: Mapping[str, tuple[str, ...]] = {
     name: () for name in protocol.ORIGIN_FIELDS
 }
 
 _NO_GRANTS: Mapping[str, tuple[str, ...]] = {name: () for name in protocol.GRANT_FIELDS}
 
-_CARRIED_BAG = "capability_bag"
-"""The argument of a tool dispatch that carries the manager's capability bag."""
 
-
-def _modules_to_grant(
-    entry_point: str, module: str, arguments: Mapping[str, JsonValue]
-) -> list[str]:
-    """The entry point's module, and for a tool dispatch the tool's class module."""
-    modules = [module]
-    if entry_point == BOUNDED_TOOL_ENTRY_POINT:
-        tool = arguments.get("tool")
-        if (
-            type(tool) is not str
-            or protocol.ENTRY_POINT_PATTERN.fullmatch(tool) is None
-        ):
-            raise SandboxWorkerError(
-                "A bounded tool dispatch names its tool as package.module:ClassName; "
-                f"got {bounded(repr(tool), _LOG_TEXT_CHARS)}.",
-                kind=SandboxWorkerError.Kind.REQUEST,
-            )
-        modules.append(tool.partition(":")[0])
-    return modules
-
-
-def _tool_mutates(tool: str) -> bool:
-    """Whether the tool class a dispatch names declares SideEffect.MUTATING.
-
-    The class is the one the parent already imported to build the request;
-    one that cannot be found here is taken as not mutating, the narrower
-    grant.
-    """
-    module_name, _, qualname = tool.partition(":")
-    cls = getattr(sys.modules.get(module_name), qualname, None)
-    return getattr(cls, "side_effect", None) is SideEffect.MUTATING
-
-
-_CARRIED_PATH_GRANTS = "path_grants"
-"""The argument of a tool dispatch that carries the tool's declared path
-grants. The runner takes it out of the arguments, so the entry point never
-receives it."""
-
-_PATH_GRANT_KEYS = ("read", "write")
-
-
-def _carried_prefixes(
-    arguments: Mapping[str, JsonValue], subject: str
-) -> Optional[tuple[str, ...]]:
-    """The path prefixes of the carried bag, sorted; None when no bag is carried."""
-    carried = arguments.get(_CARRIED_BAG)
-    if carried is None:
-        return None
-    try:
-        return tuple(sorted(bag_from_wire(carried).path_prefixes))
-    except ConfigurationError as exc:
-        raise SandboxWorkerError(
-            f"The capability bag carried by {subject} is not one a child can "
-            f"rebuild: {exception_text(exc)}",
-            kind=SandboxWorkerError.Kind.REQUEST,
-        ) from exc
-
-
-def _carried_path_grants(
-    carried: JsonValue, subject: str
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The read and write paths of a carried path_grants entry, as sent.
-
-    The paths are taken as given and never resolved here: the declaration
-    resolved them when it was built, and the walk of each is what the
-    rule is taken from.
-    """
-    if type(carried) is not dict or sorted(carried) != list(_PATH_GRANT_KEYS):
-        raise ConfigurationError(
-            f"The path_grants of {subject} must be a mapping of read and write "
-            "to lists of absolute paths."
-        )
-    found: list[tuple[str, ...]] = []
-    for key in _PATH_GRANT_KEYS:
-        entry = carried[key]
-        paths = (
-            [path for path in entry if type(path) is str] if type(entry) is list else []
-        )
-        if (
-            type(entry) is not list
-            or len(paths) != len(entry)
-            or not all(os.path.isabs(path) and "\0" not in path for path in paths)
-        ):
-            raise ConfigurationError(
-                f"The path_grants {key} entry of {subject} must be a list of "
-                "absolute paths holding no NUL byte."
-            )
-        found.append(tuple(paths))
-    return found[0], found[1]
+def _reached_origins(
+    origins: Mapping[str, Sequence[str]], subject: str
+) -> dict[str, tuple[str, ...]]:
+    """origins with each path replaced by the path its walk reached, the path a rule opens."""
+    reached: dict[str, tuple[str, ...]] = {}
+    for kind, paths in origins.items():
+        ends: list[str] = []
+        for path in paths:
+            walk = protocol.link_walk(path, ())
+            if walk.reached is None:
+                raise ConfigurationError(
+                    f"The module path {path} of {subject} cannot be checked: "
+                    f"{walk.reason}."
+                )
+            ends.append(walk.reached)
+        reached[kind] = tuple(ends)
+    return reached
 
 
 def _rules_of(
-    read: Sequence[str], write: Sequence[str], subject: str, source: str
+    read: Sequence[str], write: Sequence[str], subject: str
 ) -> dict[str, tuple[str, ...]]:
     """Read and write rules on existing paths, a directory or a file rule by what each is now."""
     rules: dict[str, list[str]] = {name: [] for name in protocol.GRANT_FIELDS}
@@ -698,7 +545,8 @@ def _rules_of(
         for path in paths:
             if not os.path.exists(path):
                 raise ConfigurationError(
-                    f"{source} {path}, which does not exist; at the "
+                    f"{subject} declares the path grant {path}, which does not "
+                    "exist; at the "
                     f"{IsolationLevel.ISOLATED.value} level each granted path is a "
                     f"kernel rule in the child of {subject}, and a rule needs an "
                     "existing path. Create it, or remove the grant."
@@ -706,48 +554,6 @@ def _rules_of(
             rules[dirs if os.path.isdir(path) else files].append(path)
     return {name: tuple(paths) for name, paths in rules.items()}
 
-
-def _path_grants(
-    arguments: Mapping[str, JsonValue],
-    declared: Optional[JsonValue],
-    subject: str,
-    prefixes: Optional[tuple[str, ...]],
-) -> dict[str, tuple[str, ...]]:
-    """The kernel rules an isolated tool dispatch gets, as named.
-
-    A tool that declares path grants gets its declaration with no bag, and
-    under a bag the intersection of its declaration and the bag's path
-    prefixes, a write path a write rule and a read path a read rule. A tool
-    that declares none gets each bag prefix as a rule: read for a tool that
-    does not mutate, read and write for one that does; with no bag it gets
-    no rule. A rule needs an existing path, so a path that does not exist is
-    refused here, before any child starts; nothing is created for it. The
-    paths are the declaration's and the bag's own, so the links on the way
-    to each can be checked; the child is sent their real paths. prefixes
-    are the carried bag's (_carried_prefixes), None when no bag is carried.
-    """
-    if declared is not None:
-        read, write = _carried_path_grants(declared, subject)
-        if prefixes is not None:
-            read = cut_to_prefixes(read, prefixes)
-            write = cut_to_prefixes(write, prefixes)
-        return _rules_of(read, write, subject, f"{subject} declares the path grant")
-    if prefixes is None:
-        return dict(_NO_GRANTS)
-    tool = arguments.get("tool")
-    mutates = type(tool) is str and _tool_mutates(tool)
-    return _rules_of(
-        () if mutates else prefixes,
-        prefixes if mutates else (),
-        subject,
-        "The capability bag grants",
-    )
-
-
-_CARRIED_EXECUTABLES = "executables"
-"""The argument of a tool dispatch that names the host programs its tool
-declares. The runner takes it out of the arguments, so the entry point never
-receives it."""
 
 _SEARCH_DIRECTORIES: tuple[str, ...] = ("/usr/local/bin", "/usr/bin", "/bin")
 """Where a declared program's name is looked up, after the interpreter's own
@@ -786,19 +592,6 @@ class _Dependency:
     label: str
     path: str
     tree: bool = False
-
-
-@dataclass(frozen=True)
-class _Declared:
-    """What a tool dispatch carried beside its arguments.
-
-    programs is the executables entry and carries_programs whether there
-    was one; paths is the path_grants entry, None when there was none.
-    """
-
-    programs: Optional[JsonValue]
-    carries_programs: bool
-    paths: Optional[JsonValue]
 
 
 @dataclass(frozen=True)
@@ -1112,41 +905,14 @@ def _environment_homes(config: str) -> list[str]:
     return homes
 
 
-def _refuse_a_moved_declaration(
-    subject: str,
-    grants: Mapping[str, tuple[str, ...]],
-    walks: Mapping[str, protocol.LinkWalk],
-) -> None:
-    """Refuse a declared path whose walk now follows a link, before any child starts.
-
-    A declaration resolves its paths when it is built, so a link on the way
-    to one since then was put there, and whoever wrote it could point it
-    elsewhere and move the grant.
-    """
-    for paths in grants.values():
-        for path in paths:
-            walk = walks[path]
-            if walk.links:
-                raise ConfigurationError(
-                    f"{subject} declares the path grant {path}, which is now "
-                    f"reached through a link ({walk.links[0]}); a declared path is "
-                    "resolved when the declaration is built, so the link was put "
-                    "there since and could move the grant. Declare the real path "
-                    "again, or remove the link."
-                )
-
-
 def _refuse_over_wide_grants(
-    subject: str, grants: Mapping[str, tuple[str, ...]], *, declared: bool
+    subject: str, grants: Mapping[str, tuple[str, ...]]
 ) -> None:
     """Refuse a granted path the child's rules never grant, before any child starts.
 
-    grants are the dispatch's path rules on the paths their checked walks
-    reached; each is held to the check the child's rule build applies, on
-    that same path: the filesystem root, the interpreter's prefix, the
-    fairlib package and its configuration are never granted, read or
-    write. declared says whether the rules come from the tool's declared
-    path grants or from its capability bag, which the refusal names.
+    Each path rule is held to the check the child's rule build applies: the
+    filesystem root, the interpreter's prefix, the fairlib package and its
+    configuration are never granted, read or write.
     """
     base_prefix = os.path.realpath(confinement.InterpreterLayout.current().base_prefix)
     kinds = (
@@ -1165,14 +931,9 @@ def _refuse_over_wide_grants(
                 package=confinement.FAIRLIB_ROOT,
             )
             if refusal is not None:
-                granted = (
-                    f"{subject} declares the path grant {path}"
-                    if declared
-                    else f"The capability bag of {subject} grants {path}"
-                )
                 raise ConfigurationError(
-                    f"{granted}, which an isolated child is never granted: "
-                    f"{refusal} Grant a narrower path."
+                    f"{subject} declares the path grant {path}, which an isolated "
+                    f"child is never granted: {refusal} Grant a narrower path."
                 )
 
 
@@ -1464,23 +1225,12 @@ def _library_dirs_for(
     )
 
 
-def _collects_artifacts(entry_point: str) -> bool:
-    """Whether a run of entry_point returns the files it leaves.
-
-    A tool dispatch returns its output_schema value and nothing else, so
-    the files a tool writes to its working directory stay there; every
-    other entry point's files are its result's artifacts.
-    """
-    return entry_point != BOUNDED_TOOL_ENTRY_POINT
-
-
 @dataclass(frozen=True)
 class _Knobs:
     """The settings one run reads, taken once when the run starts."""
 
     grace_seconds: float
     reply_bytes: int
-    request_bytes: int
     text_chars: int
 
     @classmethod
@@ -1494,19 +1244,8 @@ class _Knobs:
         return cls(
             grace_seconds=limit_float("limits", "compute", "kill_grace_seconds"),
             reply_bytes=limit("limits", "compute", "reply_bytes"),
-            request_bytes=limit("limits", "compute", "request_bytes"),
             text_chars=limit("limits", "observation", "max_result_chars"),
         )
-
-
-@dataclass
-class _Audit:
-    """What one audit log line says about a run."""
-
-    outcome: str = "interrupted"
-    pid: Optional[int] = None
-    stdout_bytes: int = 0
-    stderr_bytes: int = 0
 
 
 def _has_another_task(pid: str) -> bool:
@@ -1542,7 +1281,7 @@ def _has_a_live_member(group: int) -> bool:
 
 
 class _Run:
-    """One bounded run, from the result pipe to the removed work directory.
+    """One bounded run, from the attest pipe to the removed work directory.
 
     execute starts the child and serves its pipes; end kills the group and
     releases everything and is safe to call whatever execute did; outcome
@@ -1552,20 +1291,17 @@ class _Run:
     def __init__(
         self,
         worker_path: str,
-        entry_point: str,
-        arguments: Mapping[str, JsonValue],
+        subject: str,
         bounds: ComputeBounds,
         required: IsolationLevel,
         origins: Mapping[str, tuple[str, ...]],
         grants: Mapping[str, tuple[str, ...]],
         available: frozenset[IsolationLevel],
         knobs: _Knobs,
-        cancel: Optional[threading.Event],
-        audit: _Audit,
-        label: Optional[str] = None,
-        scope: Optional[_TaskScope] = None,
-        programs: Optional[_Programs] = None,
-        command: Optional[_Command] = None,
+        cancel: threading.Event,
+        scope: Optional[_TaskScope],
+        programs: Optional[_Programs],
+        command: _Command,
     ) -> None:
         self._command = command
         self._stdin_read = -1
@@ -1574,9 +1310,7 @@ class _Run:
         self._worker_path = worker_path
         self._scope = scope
         self._programs = programs
-        self._entry_point = entry_point
-        self._subject = _subject_of(entry_point, label)
-        self._arguments = arguments
+        self._subject = subject
         self._bounds = bounds
         self._required = required
         self._origins = origins
@@ -1584,11 +1318,9 @@ class _Run:
         self._available = available
         self._knobs = knobs
         self._cancel = cancel
-        self._audit = audit
-        self._result_read = -1
-        self._result_write = -1
+        self._attest_read = -1
+        self._attest_write = -1
         self._work_dir: Optional[str] = None
-        self._settings_path: Optional[str] = None
         self._proc: Optional[subprocess.Popen[bytes]] = None
         self._selector: Optional[selectors.BaseSelector] = None
         self._process_fd = -1
@@ -1609,7 +1341,7 @@ class _Run:
 
     def execute(self) -> None:
         """Start the child and serve it until its leader exits or the run is stopped."""
-        self._open_result_pipe()
+        self._open_attest_pipe()
         self._make_work_dir()
         frame = self._request_frame()
         self._spawn()
@@ -1626,24 +1358,18 @@ class _Run:
             return None
         return self._spawned_at + self._bounds.wall_seconds
 
-    def _open_result_pipe(self) -> None:
+    def _open_attest_pipe(self) -> None:
         try:
-            self._result_read, self._result_write = os.pipe()
-            os.set_blocking(self._result_read, False)
-            if self._command is not None and self._command.stdin is not None:
+            self._attest_read, self._attest_write = os.pipe()
+            os.set_blocking(self._attest_read, False)
+            if self._command.stdin is not None:
                 self._stdin_read, self._stdin_write = os.pipe()
                 os.set_blocking(self._stdin_write, False)
         except OSError as exc:
-            raise self._os_failure("The result pipe could not be made", exc) from exc
+            raise self._os_failure("The attest pipe could not be made", exc) from exc
 
     def _request_frame(self) -> bytes:
-        """Encode the request, or refuse one the child could not take."""
-        if any(type(name) is not str for name in self._arguments):
-            raise SandboxWorkerError(
-                f"The arguments of {self._subject} are not plain JSON data: "
-                "an argument name is not text.",
-                kind=SandboxWorkerError.Kind.REQUEST,
-            )
+        """Encode the launcher's request, or refuse one it could not take."""
         work_dir = self._work_dir
         if work_dir is None:
             raise SandboxWorkerError(
@@ -1651,59 +1377,41 @@ class _Run:
                 kind=SandboxWorkerError.Kind.INTERNAL,
             )
         frame = protocol.encode_frame(
-            protocol.build_request(
-                entry_point=None if self._command is not None else self._entry_point,
-                arguments=self._arguments,
-                cpu_seconds=self._bounds.cpu_seconds,
-                memory_bytes=self._bounds.memory_bytes,
-                wall_seconds=self._bounds.wall_seconds,
-                output_bytes=self._bounds.output_bytes,
-                file_bytes=self._bounds.file_bytes,
-                max_tasks=self._bounds.max_tasks,
-                kill_grace_seconds=self._knobs.grace_seconds,
-                int_max_str_digits=sys.get_int_max_str_digits(),
-                text_chars=self._knobs.text_chars,
-                origins=self._origins,
-                grants=self._grants,
-                required=self._required.value,
-                collect_artifacts=(
-                    self._command is None and _collects_artifacts(self._entry_point)
+            protocol.build_launcher_request(
+                protocol.RunTerms(
+                    cpu_seconds=self._bounds.cpu_seconds,
+                    memory_bytes=self._bounds.memory_bytes,
+                    wall_seconds=self._bounds.wall_seconds,
+                    file_bytes=self._bounds.file_bytes,
+                    max_tasks=self._bounds.max_tasks,
+                    kill_grace_seconds=self._knobs.grace_seconds,
+                    int_max_str_digits=sys.get_int_max_str_digits(),
+                    text_chars=self._knobs.text_chars,
+                    required=self._required.value,
                 ),
-                result_fd=self._result_write,
-                work_dir=work_dir,
                 command=self._command_field(work_dir),
             )
         )
-        if frame is None:
+        if frame is None or len(frame) - protocol.PREFIX_DIGITS > (
+            protocol.MAX_REQUEST_BYTES
+        ):
             raise SandboxWorkerError(
-                f"The arguments of {self._subject} are not plain JSON data "
-                "that fits one request.",
-                kind=SandboxWorkerError.Kind.REQUEST,
-            )
-        cap = self._knobs.request_bytes
-        if cap != 0 and len(frame) > cap:
-            raise SandboxWorkerError(
-                f"The request for {self._subject} is {len(frame)} bytes, over "
-                f"the cap of {cap} (limits.compute.request_bytes).",
-                kind=SandboxWorkerError.Kind.REQUEST,
-            )
-        longest = protocol.MAX_REQUEST_BYTES
-        if len(frame) - protocol.PREFIX_DIGITS > longest:
-            raise SandboxWorkerError(
-                f"The request for {self._subject} is longer than the "
-                f"{longest} bytes the bounded child reads.",
+                f"The command of {self._subject} does not fit the "
+                f"{protocol.MAX_REQUEST_BYTES} bytes the bounded child reads.",
                 kind=SandboxWorkerError.Kind.REQUEST,
             )
         return frame
 
-    def _command_field(self, work_dir: str) -> Optional[dict[str, object]]:
-        """The request's command field; None for a run of an entry point."""
-        if self._command is None:
-            return None
+    def _command_field(self, work_dir: str) -> dict[str, object]:
+        """The request's command field: what the launcher runs and confines itself to."""
         return {
             protocol.FIELD_ARGV: list(self._command.argv),
             protocol.FIELD_CWD: self._command.cwd or work_dir,
             protocol.FIELD_STDIN_FD: None if self._stdin_read < 0 else self._stdin_read,
+            protocol.FIELD_ATTEST_FD: self._attest_write,
+            protocol.FIELD_WORK_DIR: work_dir,
+            protocol.FIELD_ORIGINS: {k: list(v) for k, v in self._origins.items()},
+            protocol.FIELD_GRANTS: {k: list(v) for k, v in self._grants.items()},
         }
 
     def _make_work_dir(self) -> None:
@@ -1711,8 +1419,8 @@ class _Run:
 
         The request names that path and the child refuses to confine itself
         unless it runs in the object there. No write grant of an isolated
-        dispatch holds the temp directory it is made in, so no call of one
-        can rename it or put a link in its place.
+        run holds the temp directory it is made in, so no call of one can
+        rename it or put a link in its place.
         """
         try:
             self._work_dir = os.path.realpath(tempfile.mkdtemp(prefix=_WORK_DIR_PREFIX))
@@ -1727,8 +1435,6 @@ class _Run:
         programs = self._programs
         if programs is not None and programs.script_names:
             self._write_interpreter_scripts(self._work_dir, programs)
-        if self._required is IsolationLevel.ISOLATED and self._command is None:
-            self._write_settings(self._work_dir)
 
     def _write_interpreter_scripts(self, work_dir: str, programs: _Programs) -> None:
         """Write the script each interpreter name that needs one starts the interpreter through.
@@ -1769,29 +1475,6 @@ class _Run:
                 "The interpreter scripts could not be written", exc
             ) from exc
 
-    def _write_settings(self, work_dir: str) -> None:
-        """Write the key-free settings file an isolated child imports fairlib under."""
-        try:
-            text = _child_settings_text()
-        except ValueError as exc:
-            raise SandboxWorkerError(
-                f"The settings of {self._subject}'s isolated child could not be "
-                f"written as JSON: {exception_text(exc)}",
-                kind=SandboxWorkerError.Kind.INTERNAL,
-            ) from exc
-        directory = os.path.join(work_dir, protocol.SETTINGS_DIRECTORY)
-        path = os.path.join(directory, protocol.SETTINGS_FILE)
-        try:
-            os.mkdir(directory, _OWNER_ONLY)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _OWNER_READ_WRITE)
-            with os.fdopen(fd, "w", encoding="ascii") as handle:
-                handle.write(text)
-        except OSError as exc:
-            raise self._os_failure(
-                "The isolated child's settings file could not be written", exc
-            ) from exc
-        self._settings_path = path
-
     def _spawn(self) -> None:
         """Start the child in its own session with nothing of the parent's but its pipes."""
         executable = sys.executable
@@ -1820,9 +1503,9 @@ class _Run:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 pass_fds=(
-                    (self._result_write,)
+                    (self._attest_write,)
                     if self._stdin_read < 0
-                    else (self._result_write, self._stdin_read)
+                    else (self._attest_write, self._stdin_read)
                 ),
                 close_fds=True,
                 start_new_session=True,
@@ -1834,16 +1517,13 @@ class _Run:
                 "The bounded child could not be started", exc
             ) from exc
         finally:
-            self._close(self._result_write)
+            self._close(self._attest_write)
             self._close(self._stdin_read)
-            self._result_write = self._stdin_read = -1
-        self._audit.pid = self._proc.pid
+            self._attest_write = self._stdin_read = -1
 
     def _environment(self, work_dir: str) -> dict[str, str]:
         scratch = os.path.join(work_dir, _SCRATCH_DIRECTORY)
         environment = {name: scratch for name in _SCRATCH_VARIABLES}
-        if self._settings_path is not None:
-            environment[protocol.SETTINGS_VARIABLE] = self._settings_path
         if self._scope is not None:
             environment[_RUNTIME_VARIABLE] = self._scope.runtime_dir
         programs = self._programs
@@ -1852,7 +1532,7 @@ class _Run:
             if programs.script_names:
                 directories.insert(0, os.path.join(work_dir, _INTERPRETER_SCRIPTS))
             environment[_PATH_VARIABLE] = os.pathsep.join(directories)
-        elif self._command is not None and self._required is IsolationLevel.BOUNDED:
+        elif self._required is IsolationLevel.BOUNDED:
             # Nothing confines the lookup at this level, and it reads the path
             # the isolated level resolves on, never the agent's.
             environment[_PATH_VARIABLE] = os.pathsep.join(_search_path())
@@ -1879,10 +1559,10 @@ class _Run:
             selector = selectors.DefaultSelector()
             self._selector = selector
             self._request = RequestPump(self._request_fd, frame)
-            self._reply = ReplyPump(self._result_read, self._knobs.reply_bytes)
+            self._reply = ReplyPump(self._attest_read, self._knobs.reply_bytes)
             selector.register(self._request_fd, selectors.EVENT_WRITE)
-            selector.register(self._result_read, selectors.EVENT_READ)
-            self._watched = {self._request_fd, self._result_read}
+            selector.register(self._attest_read, selectors.EVENT_READ)
+            self._watched = {self._request_fd, self._attest_read}
             for fd, name in streams:
                 self._outputs[fd] = self._output_pump(fd, name)
                 selector.register(fd, selectors.EVENT_READ)
@@ -1895,17 +1575,15 @@ class _Run:
             ) from exc
 
     def _output_pump(self, fd: int, name: str) -> OutputPump:
-        """The pump of one output stream; a command run keeps a bounded head."""
+        """The pump of one output stream, which keeps a bounded head."""
         cap = self._bounds.output_bytes
-        if self._command is None:
-            return OutputPump(fd, name, cap)
         if name == _STDOUT and self._command.stdout_cap is not None:
             cap = self._command.stdout_cap
         return OutputPump(fd, name, cap, head=_COMMAND_HEAD_BYTES)
 
     def _watch_stdin(self, selector: selectors.BaseSelector) -> None:
         """Pump the command's standard input, closing the pipe when all is written."""
-        if self._stdin_write < 0 or self._command is None:
+        if self._stdin_write < 0:
             return
         self._stdin_pump = RequestPump(self._stdin_write, self._command.stdin or b"")
         if self._stdin_pump.done:
@@ -1985,7 +1663,7 @@ class _Run:
                     self._stop = _Stop.OUTPUT
                 if pump.finished:
                     self._unwatch(fd)
-            elif fd == self._result_read and self._reply is not None:
+            elif fd == self._attest_read and self._reply is not None:
                 self._reply.pump()
                 if self._reply.problem is not None and self._stop is None:
                     self._stop = _Stop.REPLY
@@ -2065,17 +1743,12 @@ class _Run:
         if self._ended_at is None:
             self._ended_at = time.monotonic()
         self._remove_work_dir()
-        for pump in self._outputs.values():
-            if pump.name == _STDOUT:
-                self._audit.stdout_bytes = pump.kept_bytes
-            else:
-                self._audit.stderr_bytes = pump.kept_bytes
         if self._problems:
             # outcome raises these only when nothing ranks above them, and an
             # interrupt never reaches outcome, so they are always logged.
             logger.warning(
                 "Bounded run of %s did not end cleanly: %s",
-                self._entry_point,
+                self._subject,
                 bounded("; ".join(self._problems), _LOG_TEXT_CHARS * 2),
             )
 
@@ -2111,13 +1784,13 @@ class _Run:
                 pass
         for fd in (
             self._process_fd,
-            self._result_read,
-            self._result_write,
+            self._attest_read,
+            self._attest_write,
             self._stdin_read,
             self._stdin_write,
         ):
             self._close(fd)
-        self._process_fd = self._result_read = self._result_write = -1
+        self._process_fd = self._attest_read = self._attest_write = -1
         self._stdin_read = self._stdin_write = -1
         if self._proc is not None:
             for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
@@ -2204,66 +1877,8 @@ class _Run:
 
     # Saying what happened
 
-    def outcome(self) -> BoundedResult:
-        """Return the result, or raise the typed error the run amounts to.
-
-        What the parent itself saw comes first, then how the leader died,
-        then what the child said: a result frame is believed only from a
-        run the parent did not stop.
-        """
-        bounds = self._bounds
-        status = self._exit_status
-        if (
-            self._stop == _Stop.WALL
-            or self._backstop_ended_it(status)
-            or self._scope_ended_it(status)
-        ):
-            raise self._tripped(Bound.WALL, bounds.wall_seconds, "seconds")
-        if self._stop == _Stop.OUTPUT or (
-            self._stop is None and any(p.over_budget for p in self._outputs.values())
-        ):
-            raise self._tripped(Bound.OUTPUT, bounds.output_bytes, "bytes")
-        if bounds.cpu_seconds != 0 and status == -signal.SIGXCPU:
-            raise self._tripped(Bound.CPU, bounds.cpu_seconds, "seconds")
-        if bounds.file_bytes != 0 and status == -signal.SIGXFSZ:
-            raise self._tripped(Bound.FILE_SIZE, bounds.file_bytes, "bytes")
-        if self._stop == _Stop.CANCEL:
-            raise SandboxWorkerError(
-                f"The bounded run of {self._subject} was cancelled and its "
-                "process group was killed.",
-                kind=SandboxWorkerError.Kind.CANCELLED,
-            )
-        if self._stop == _Stop.STOPPED:
-            raise SandboxWorkerError(
-                f"The bounded child running {self._subject} was stopped by a "
-                "signal (SIGSTOP or another stop signal, which a process of its "
-                "own group can send), so it could not end on its own; its "
-                "process group was killed.",
-                kind=SandboxWorkerError.Kind.DIED,
-            )
-        problem = None if self._reply is None else self._reply.problem
-        if self._stop == _Stop.REPLY and problem is not None:
-            raise SandboxWorkerError(
-                f"The bounded child's reply to {self._subject} was refused: "
-                f"{problem}. Its process group was killed.",
-                kind=SandboxWorkerError.Kind.BAD_REPLY,
-            )
-        if self._status_lost and not self._problems:
-            self._problems.append(
-                "another part of this process reaped it first, so its exit "
-                "status is unknown (a host that ignores SIGCHLD does this)"
-            )
-        if self._problems:
-            raise SandboxWorkerError(
-                f"The bounded run of {self._subject} could not be verified: "
-                + "; ".join(self._problems)
-                + ".",
-                kind=SandboxWorkerError.Kind.INTERNAL,
-            )
-        return self._judge(problem)
-
-    def command_outcome(self) -> ExecResult:
-        """Return what a command run produced, or raise the typed error it amounts to.
+    def outcome(self) -> ExecResult:
+        """Return what the command produced, or raise the typed error it amounts to.
 
         The wall clock is the timed_out field with the output read by then, and
         it holds the level required when it ended the run before the handshake,
@@ -2342,7 +1957,7 @@ class _Run:
             launcher = self._launcher_failure(self._exit_status)
             if launcher is not None:
                 raise launcher
-            raise self._died(f"{_exit_text(self._exit_status)} and wrote no reply")
+            raise self._died(f"{exit_text(self._exit_status)} and wrote no reply")
         proc = self._proc
         reader = ReplyReader(
             self._subject,
@@ -2352,7 +1967,7 @@ class _Run:
             -1 if proc is None else proc.pid,
         )
         if frames[0].get(protocol.FIELD_FRAME) != protocol.FRAME_HANDSHAKE:
-            self._judge_lone(reader, frames[0])
+            self._refuse_a_lone_frame(reader, frames[0])
         level = reader.handshake(frames[0])
         if len(frames) > 1:
             raise reader.failure(reader.status(frames[1]), frames[1])
@@ -2433,67 +2048,19 @@ class _Run:
             return error
         return self._bound_error(str(error), error.bound, error.limit)
 
-    def _judge(self, problem: Optional[str]) -> BoundedResult:
-        """Read the frames of a run the parent did not stop."""
-        proc, reply = self._proc, self._reply
-        if proc is None or reply is None:
-            raise SandboxWorkerError(
-                "The bounded child was never started.",
-                kind=SandboxWorkerError.Kind.INTERNAL,
-            )
-        status = self._exit_status
-        if status is not None and status < 0:
-            raise self._died(f"{_exit_text(status)} and gave no usable result")
-        reader = ReplyReader(
-            self._subject,
-            self._bounds,
-            self._required,
-            self._knobs.text_chars,
-            proc.pid,
-        )
-        if problem is not None:
-            raise self._died(f"{problem}; {_exit_text(status)}")
-        frames = reply.frames
-        if not frames:
-            launcher = self._launcher_failure(status)
-            if launcher is not None:
-                raise launcher
-            raise self._died(f"{_exit_text(status)} and wrote no reply")
-        if len(frames) == 1:
-            return self._judge_lone(reader, frames[0])
-        level = reader.handshake(frames[0])
-        verdict = reader.status(frames[1])
-        if verdict not in (protocol.STATUS_OK, protocol.STATUS_RAISED):
-            raise self._with_partial_output(reader.failure(verdict, frames[1]))
-        if status != protocol.EXIT_CODES[verdict]:
-            raise self._died(
-                f"its result says {verdict} but {_exit_text(status)}, so the "
-                "result is not believed"
-            )
-        raised = None
-        value: JsonValue = None
-        if verdict == protocol.STATUS_RAISED:
-            raised = reader.raised(frames[1])
-        else:
-            value = reader.value(frames[1])
-        return self._result(level, value, raised, reader.artifacts(frames[1]))
-
-    def _judge_lone(
+    def _refuse_a_lone_frame(
         self, reader: ReplyReader, frame: Mapping[str, object]
-    ) -> BoundedResult:
-        """One frame alone is a failure before the handshake, or a death after it.
+    ) -> NoReturn:
+        """Raise what one frame with no handshake before it comes to.
 
-        Of the failures before the handshake, two are the host's answer, a
-        refusal rather than a failed child, since only the child's own code
-        had run: seal_failed at any level, written when the child could not
-        mark its descriptors close-on-exec, which leaves no level available;
-        and isolation_failed from a run that required the isolated level,
-        written when a step of the confinement did not take. Every other
-        status is a failed child, or the memory bound.
+        Two failures before the handshake are the host's answer, a refusal
+        rather than a failed child, since only the child's own code had run:
+        seal_failed at any level, written when the child could not mark its
+        descriptors close-on-exec, which leaves no level available; and
+        isolation_failed from a run that required the isolated level, written
+        when a step of the confinement did not take. Every other status is a
+        failed child, or the memory bound.
         """
-        if frame.get(protocol.FIELD_FRAME) == protocol.FRAME_HANDSHAKE:
-            reader.handshake(frame)
-            raise self._died(f"{_exit_text(self._exit_status)} and wrote no result")
         verdict = reader.status(frame)
         if verdict in (protocol.STATUS_OK, protocol.STATUS_RAISED):
             raise self._died("its result came with no handshake before it")
@@ -2555,27 +2122,6 @@ class _Run:
             kind=SandboxWorkerError.Kind.DIED,
         )
 
-    def _result(
-        self,
-        level: IsolationLevel,
-        value: JsonValue,
-        raised: Optional[RaisedInChild],
-        artifacts: Mapping[str, bytes],
-    ) -> BoundedResult:
-        texts = {pump.name: pump.text() for pump in self._outputs.values()}
-        ended = self._spawned_at if self._ended_at is None else self._ended_at
-        return BoundedResult(
-            value=value,
-            raised=raised,
-            stdout=texts.get(_STDOUT, ""),
-            stderr=texts.get(_STDERR, ""),
-            truncated=frozenset(p.name for p in self._outputs.values() if p.cut),
-            isolation=level,
-            exit_status=self._exit_status,
-            duration_seconds=max(0.0, ended - self._spawned_at),
-            artifacts=artifacts,
-        )
-
     def _os_failure(self, what: str, exc: BaseException) -> SandboxWorkerError:
         return SandboxWorkerError(
             f"{what} for the bounded run of {self._subject}: "
@@ -2584,9 +2130,7 @@ class _Run:
         )
 
 
-def _refuse_a_nested_run(
-    entry_point: str, label: Optional[str], required: IsolationLevel
-) -> None:
+def _refuse_a_nested_run(label: str, required: IsolationLevel) -> None:
     """Refuse a bounded run requested inside a bounded child.
 
     The running code is inside a bounded child when current_isolation() is
@@ -2597,11 +2141,9 @@ def _refuse_a_nested_run(
     if level is None:
         return
     raise SandboxUnavailableError(
-        f"The bounded run of {bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)} "
-        f"was requested inside a bounded child (confined at the {level.value} "
-        "level), and a bounded child does not start another. A tool that runs "
-        "its own bounded run, such as CodeExecutionTool, is not named under "
-        "limits.compute.tools.",
+        f"The bounded run of {bounded(label, _LOG_TEXT_CHARS)} was requested inside a "
+        f"bounded child (confined at the {level.value} level), and a bounded child "
+        "does not start another.",
         required=required,
         available=(),
     )
@@ -2657,11 +2199,11 @@ def _real_directory(cwd: Optional[str], label: str) -> Optional[str]:
 
 
 class BoundedRunner:
-    """Runs an entry point or a command in a bounded child process and waits for it.
+    """Runs a command in a bounded child process and waits for it.
 
-    This is the synchronous core a security manager's bounded run is built
-    on. One runner serves any number of runs, from any number of threads at
-    once: a run keeps all of its state to itself.
+    This is the synchronous core LocalWorkspace is built on. One runner serves
+    any number of runs, from any number of threads at once: a run keeps all of
+    its state to itself.
 
     Args:
         worker_path: The script the child starts on. None means the sandbox
@@ -2722,98 +2264,6 @@ class BoundedRunner:
                 self._isolation_support = answer
             return self._isolation_support
 
-    def run(
-        self,
-        entry_point: str,
-        arguments: Mapping[str, JsonValue],
-        bounds: ComputeBounds,
-        *,
-        required: IsolationLevel = IsolationLevel.BOUNDED,
-        cancel: Optional[threading.Event] = None,
-        label: Optional[str] = None,
-    ) -> BoundedResult:
-        """Run entry_point with arguments in a bounded child; return what it produced.
-
-        The call blocks until the child's leader process has exited and its
-        whole process group has been killed. The wall clock starts when the
-        child is spawned. A call that completes never waits the kill grace;
-        a stopped one waits it only while the leader is still running.
-
-        Args:
-            entry_point: A package.module:function constant naming a
-                function registered with bounded_entry_point in an installed
-                package. It is never derived from a model's or a tool's
-                input: looking it up imports its parent packages here.
-            arguments: The keyword arguments, as plain JSON data.
-            bounds: The effective bounds, already clamped to the settings.
-                The kill grace, the reply cap and the request cap are read
-                from limits.compute when the call starts.
-            label: The name of the tool this run is a dispatch of, when the
-                executor runs a tool bounded; it names the run in every
-                text the run produces in place of the entry point, which is
-                then fairlib's own. None names the run by its entry point.
-            required: The isolation level the caller needs.
-            cancel: Set it to stop the run: the group is killed and the call
-                raises. Set before the call, nothing is started.
-
-        Raises:
-            SandboxUnavailableError: The run is requested inside a bounded
-                child (current_isolation() is not None; checked first),
-                this platform cannot enforce a bound,
-                required is a level this runner does not reach, the bounds
-                set a task bound and no user systemd scope can be started,
-                or an isolated child could not confine itself before its
-                entry point was imported.
-            ConfigurationError: required, bounds or label is not of its
-                type, or an isolated tool dispatch carries a capability bag
-                that grants a path that does not exist, or a path its child
-                is never granted (the filesystem root, the interpreter's
-                prefix, the fairlib package or its configuration, read or
-                write), declares a program
-                that does not resolve to one its child may be granted, or
-                may write a path a child starts from or a declared program's
-                lookup reads, or grants a path, or runs a tool whose module
-                is, reached through a link that a path of its bag or a write
-                grant holds, or may write the temp directory its child's work
-                directory is made in, or declares an interpreter name that
-                needs a script while the work directory's mount executes
-                nothing; refused before any child starts.
-            ResourceBoundExceededError: A bound stopped the run; bound says
-                which.
-            SandboxWorkerError: Anything else: a refusal before the spawn,
-                an operating-system failure, a cancel, an entry point the
-                child could not import or does not know, a reply that is
-                missing, malformed or over its cap, a child that died, or a
-                child whose leader was stopped by a signal.
-        """
-        audit = _Audit()
-        started = time.monotonic()
-        try:
-            result = self._run(
-                entry_point, arguments, bounds, required, cancel, audit, label
-            )
-            audit.outcome = "completed" if result.completed else "raised"
-            return result
-        except ResourceBoundExceededError as exc:
-            audit.outcome = f"bound_tripped:{exc.bound.value}"
-            raise
-        except FairlibError as exc:
-            audit.outcome = exception_type_name(exc)
-            raise
-        finally:
-            logger.info(
-                "Bounded run: entry_point=%s label=%s bounds=(%s) pid=%s outcome=%s "
-                "stdout_bytes=%d stderr_bytes=%d seconds=%.3f",
-                bounded(repr(entry_point), _LOG_TEXT_CHARS),
-                bounded(repr(label), _LOG_TEXT_CHARS),
-                self._describe(bounds),
-                audit.pid,
-                audit.outcome,
-                audit.stdout_bytes,
-                audit.stderr_bytes,
-                time.monotonic() - started,
-            )
-
     def run_command(
         self,
         argv: Sequence[str],
@@ -2830,11 +2280,9 @@ class BoundedRunner:
 
         The call blocks until the command's leader has exited or the run was
         stopped, and the whole process group is dead. Nothing of fairlib
-        is imported in the child unless the command does so itself. At the
-        isolated level the confinement goes through the walks and refusals a
-        tool dispatch's declarations go through; below it the value makes no
-        rule. A bound the host cannot hold and a level it cannot reach are
-        refused, as run refuses them.
+        is imported in the child unless the command does so itself. Below the
+        isolated level the confinement makes no rule. A bound the host cannot hold
+        and a level it cannot reach are refused.
 
         Args:
             argv: The command, its first item a bare program name or a path.
@@ -2860,16 +2308,16 @@ class BoundedRunner:
             raise ConfigurationError(
                 f"label must be text that is not empty, not a {type_name(label)}."
             )
-        # A command has no entry point, so its label stands where a run's texts
-        # name one. First, as for an entry point: a bounded child starts no other.
-        _refuse_a_nested_run(label, None, required)
+        # First, before any platform or level check: a bounded child does not
+        # start another, so the refusal reads the same on every host.
+        _refuse_a_nested_run(label, required)
         self._require(required)
         command = _checked_command(argv, cwd, stdin, confinement, label)
         if type(bounds) is not ComputeBounds:
             raise ConfigurationError(
                 f"bounds must be a ComputeBounds, not a {type_name(bounds)}."
             )
-        scope = self._scope_for(label, None, bounds, required)
+        scope = self._scope_for(label, bounds, required)
         if cancel.is_set():
             raise SandboxWorkerError(
                 f"The bounded run of {bounded(label, _LOG_TEXT_CHARS)} was cancelled "
@@ -2904,7 +2352,6 @@ class BoundedRunner:
         run = _Run(
             self._worker_path,
             label,
-            {},
             bounds,
             required,
             origins,
@@ -2912,8 +2359,6 @@ class BoundedRunner:
             self.available_levels(),
             _Knobs.read(),
             cancel,
-            _Audit(),
-            None,
             scope,
             programs,
             command,
@@ -2922,7 +2367,7 @@ class BoundedRunner:
             run.execute()
         finally:
             run.end()
-        return run.command_outcome()
+        return run.outcome()
 
     def _command_rules(
         self, subject: str, value: ExecConfinement, scope: Optional[_TaskScope]
@@ -2931,237 +2376,41 @@ class BoundedRunner:
         Mapping[str, tuple[str, ...]],
         Optional[_Programs],
     ]:
-        """The origin rules, path grants and resolved programs of an isolated command."""
-        declared: JsonValue = {
-            "read": list(value.paths.read),
-            "write": list(value.paths.write),
-        }
-        origins = _origin_rules(value.code_modules, subject)
-        if value.code_modules and os.path.isfile(_LOADER_CACHE):
-            origins[protocol.FIELD_READ_FILES] += (_LOADER_CACHE,)
-        return self._checked_rules(
-            subject,
-            origins,
-            _path_grants({}, declared, subject, None),
-            (),
+        """The origin rules, path grants and resolved programs of an isolated command.
+
+        The paths are the real paths the confinement's caller walked and are sent as
+        they came, so a link put on one since is the child's no-follow open's to refuse.
+        A named module crosses by name and is resolved here, each path taken from its
+        walk, the one the child's rule opens. The refusals are raised before any process
+        starts: a declared program that does not resolve, a grant an isolated child is
+        never given, a write grant over what a child starts from or a declared program's
+        lookup reads, and a write grant over the temp directory. Two pre-spawn refusals
+        are raised elsewhere: a work directory on a noexec mount, as _Run makes it, and
+        a worker script that is not a file, in run_command.
+        """
+        declared = _rules_of(value.paths.read, value.paths.write, subject)
+        programs = (
             resolve_executables(list(value.programs), subject)
             if value.programs
-            else None,
-            True,
-            scope,
+            else None
         )
-
-    @staticmethod
-    def _describe(bounds: object) -> str:
-        if type(bounds) is not ComputeBounds:
-            return type_name(bounds)
-        return (
-            f"cpu={bounds.cpu_seconds} memory={bounds.memory_bytes} "
-            f"wall={bounds.wall_seconds} output={bounds.output_bytes} "
-            f"file={bounds.file_bytes} tasks={bounds.max_tasks}"
-        )
-
-    def _run(
-        self,
-        entry_point: str,
-        arguments: Mapping[str, JsonValue],
-        bounds: ComputeBounds,
-        required: IsolationLevel,
-        cancel: Optional[threading.Event],
-        audit: _Audit,
-        label: Optional[str] = None,
-    ) -> BoundedResult:
-        # First, before any platform or level check: a bounded child does not
-        # start another, so the refusal reads the same on every host.
-        _refuse_a_nested_run(entry_point, label, required)
-        self._require(required)
-        if label is not None and type(label) is not str:
-            raise ConfigurationError(
-                f"label must be a str or None, not a {type_name(label)}."
-            )
-        if type(bounds) is not ComputeBounds:
-            raise ConfigurationError(
-                f"bounds must be a ComputeBounds, not a {type_name(bounds)}."
-            )
-        scope = self._scope_for(entry_point, label, bounds, required)
-        if cancel is not None and cancel.is_set():
-            raise SandboxWorkerError(
-                f"The bounded run of {bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)} "
-                "was cancelled before it started; no process was started.",
-                kind=SandboxWorkerError.Kind.CANCELLED,
-            )
-        module = _module_of(entry_point)
-        is_tool = entry_point == BOUNDED_TOOL_ENTRY_POINT
-        carries_programs = is_tool and _CARRIED_EXECUTABLES in arguments
-        declared: Optional[JsonValue] = None
-        declared_paths: Optional[JsonValue] = None
-        if is_tool:
-            declared = arguments.get(_CARRIED_EXECUTABLES)
-            declared_paths = arguments.get(_CARRIED_PATH_GRANTS)
-            arguments = {
-                name: value
-                for name, value in arguments.items()
-                if name not in (_CARRIED_EXECUTABLES, _CARRIED_PATH_GRANTS)
+        grants: Mapping[str, tuple[str, ...]] = declared
+        if programs is not None and programs.files:
+            grants = {
+                **grants,
+                protocol.FIELD_READ_DIRS: (
+                    *grants[protocol.FIELD_READ_DIRS],
+                    *programs.library_dirs,
+                ),
+                protocol.FIELD_READ_FILES: (
+                    *grants[protocol.FIELD_READ_FILES],
+                    *programs.files,
+                ),
             }
-        origins = _NO_ORIGINS
-        grants = _NO_GRANTS
-        programs: Optional[_Programs] = None
-        if required is IsolationLevel.ISOLATED:
-            origins, grants, programs = self._isolated_rules(
-                entry_point,
-                module,
-                arguments,
-                _Declared(declared, carries_programs, declared_paths),
-                label,
-                scope,
-            )
-        if not os.path.isfile(self._worker_path):
-            raise SandboxWorkerError(
-                f"The bounded child's script is not a file: {self._worker_path}",
-                kind=SandboxWorkerError.Kind.INTERNAL,
-            )
-        run = _Run(
-            self._worker_path,
-            entry_point,
-            arguments,
-            bounds,
-            required,
-            origins,
-            grants,
-            self.available_levels(),
-            _Knobs.read(),
-            cancel,
-            audit,
-            label,
-            scope,
-            programs,
-        )
-        try:
-            run.execute()
-        finally:
-            run.end()
-        return run.outcome()
-
-    def _isolated_rules(
-        self,
-        entry_point: str,
-        module: str,
-        arguments: Mapping[str, JsonValue],
-        declared: "_Declared",
-        label: Optional[str],
-        scope: Optional[_TaskScope],
-    ) -> tuple[
-        Mapping[str, tuple[str, ...]],
-        Mapping[str, tuple[str, ...]],
-        Optional[_Programs],
-    ]:
-        """The origin rules, path grants and resolved programs of an isolated run.
-
-        Each path sent is the path its one checked walk reached. The
-        refusals of an isolated run's paths and programs are raised here,
-        before any process starts: a declared program that does not resolve,
-        a path whose walk cannot finish or passes a link the dispatch or its
-        bag may write, a declared path that now passes any link, a grant
-        an isolated child is never given, a write grant over what a child
-        starts from or a
-        declared program's lookup reads, and a write grant over the temp
-        directory. Two pre-spawn refusals are raised elsewhere: a work
-        directory on a noexec mount, as _Run makes it, and a worker script
-        that is not a file, in _run. programs is None when the dispatch
-        declares none.
-        """
-        subject = _subject_of(entry_point, label)
-        origins = _origin_rules(
-            _modules_to_grant(entry_point, module, arguments), subject
-        )
-        grants = _NO_GRANTS
-        bag_paths: tuple[str, ...] = ()
-        if entry_point == BOUNDED_TOOL_ENTRY_POINT:
-            prefixes = _carried_prefixes(arguments, subject)
-            grants = _path_grants(arguments, declared.paths, subject, prefixes)
-            # Every existing prefix of the bag: a tool that declares no path
-            # grants and mutates writes each of them under the same bag.
-            bag_paths = tuple(p for p in prefixes or () if os.path.lexists(p))
-        programs: Optional[_Programs] = None
-        if declared.carries_programs:
-            programs = resolve_executables(declared.programs, subject)
-        return self._checked_rules(
-            subject,
-            origins,
-            grants,
-            bag_paths,
-            programs,
-            declared.paths is not None,
-            scope,
-        )
-
-    def _checked_rules(
-        self,
-        subject: str,
-        origins: Mapping[str, tuple[str, ...]],
-        path_grants: Mapping[str, tuple[str, ...]],
-        bag_paths: tuple[str, ...],
-        programs: Optional[_Programs],
-        declared_paths: bool,
-        scope: Optional[_TaskScope],
-    ) -> tuple[
-        Mapping[str, tuple[str, ...]],
-        Mapping[str, tuple[str, ...]],
-        Optional[_Programs],
-    ]:
-        """Refuse what an isolated run may not be given, and name each path as walked."""
-        grants = path_grants
-        if programs is not None:
-            if programs.files:
-                grants = {
-                    **grants,
-                    protocol.FIELD_READ_DIRS: (
-                        *grants[protocol.FIELD_READ_DIRS],
-                        *programs.library_dirs,
-                    ),
-                    protocol.FIELD_READ_FILES: (
-                        *grants[protocol.FIELD_READ_FILES],
-                        *programs.files,
-                    ),
-                }
-        # Every path sent is the path its one checked walk reached: the
-        # startup, link and temp-directory checks read those same paths,
-        # and nothing resolves one again before the send. A swap after
-        # the walk is the child's no-follow open's to refuse.
-        labelled = [
-            *(
-                ("the tool's module path", path)
-                for paths in origins.values()
-                for path in paths
-            ),
-            *(
-                ("the granted path", path)
-                for paths in grants.values()
-                for path in paths
-            ),
-        ]
-        walks = _walk_each((*(path for _, path in labelled), *bag_paths))
-        for what, path in labelled:
-            # Walked against no roots, so only a walk that cannot finish
-            # has a reason here.
-            reason = _walk_refusal(what, walks[path])
-            if reason is not None:
-                raise _grant_link_refusal(subject, reason)
-        origins = _reached(origins, walks)
-        grants = _reached(grants, walks)
-        bag_reached = tuple(
-            reached
-            for reached in (walks[path].reached for path in bag_paths)
-            if reached is not None
-        )
-        if declared_paths:
-            _refuse_a_moved_declaration(subject, path_grants, walks)
         # The never-granted refusal comes before the write checks below: a
         # path both refuse (the base prefix, the fairlib configuration) is
         # refused by it on every host.
-        _refuse_over_wide_grants(
-            subject, _reached(path_grants, walks), declared=declared_paths
-        )
+        _refuse_over_wide_grants(subject, declared)
         write_grants = (
             *grants[protocol.FIELD_WRITE_DIRS],
             *grants[protocol.FIELD_WRITE_FILES],
@@ -3183,25 +2432,17 @@ class BoundedRunner:
             )
             if reason is not None:
                 raise _write_refusal(subject, reason)
-        # A mutating tool dispatched under the same bag writes every one of
-        # its paths, so a link under any of them is movable even when this
-        # dispatch only reads.
-        writable = (*write_grants, *bag_reached)
-        if writable:
-            for what, path in labelled:
-                reason = _walk_refusal(what, walks[path].against(writable))
-                if reason is not None:
-                    raise _grant_link_refusal(subject, reason)
-        if write_grants:
             refusal = _temp_directory_refusal(subject, write_grants)
             if refusal is not None:
                 raise refusal
+        origins = _reached_origins(origin_rules(value.code_modules, subject), subject)
+        if value.code_modules and os.path.isfile(_LOADER_CACHE):
+            origins[protocol.FIELD_READ_FILES] += (_LOADER_CACHE,)
         return origins, grants, programs
 
     @staticmethod
     def _scope_for(
-        entry_point: str,
-        label: Optional[str],
+        label: str,
         bounds: ComputeBounds,
         required: IsolationLevel,
     ) -> Optional[_TaskScope]:
@@ -3210,7 +2451,7 @@ class BoundedRunner:
             return None
         found = _task_scope()
         if isinstance(found, str):
-            subject = bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)
+            subject = bounded(label, _LOG_TEXT_CHARS)
             raise SandboxUnavailableError(
                 f"The bounded run of {subject} has a task bound of "
                 f"{bounds.max_tasks} (max_tasks, limits.compute.max_tasks), which a "

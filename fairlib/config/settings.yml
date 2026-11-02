@@ -249,10 +249,12 @@ limits:
     # still write many files, each under the bound, until wall_seconds.
     #
     # max_tasks is the systemd TasksMax of a user scope the child runs in,
-    # and it counts THREADS as well as processes: the child's own watchdog
-    # thread and every thread a library starts (a BLAS pool, a thread pool)
-    # count against it, so leave room above the processes you expect. A
-    # fork or thread start past it fails inside the child. It needs
+    # and it counts THREADS as well as processes: the child's own watcher
+    # process and every thread a library starts (a BLAS pool, a thread pool)
+    # count against it, so leave room above the processes you expect. 1 and 2
+    # are refused, since a child starts with three tasks at once: its leader,
+    # its watcher and the fork that starts the watcher. A fork or thread start
+    # past it fails inside the child. It needs
     # systemd-run and a user systemd session with the pids controller, which
     # a login session has (a service account needs lingering enabled);
     # without one a run with max_tasks set is refused with

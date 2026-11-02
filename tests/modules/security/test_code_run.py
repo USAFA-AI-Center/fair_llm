@@ -36,15 +36,22 @@ from fairlib.core.sandbox import (
     Bound,
     BoundedResult,
     ComputeBounds,
+    ExecConfinement,
     IsolationLevel,
     JsonValue,
     RaisedInChild,
 )
 from fairlib.core.security_context import _bind_isolation
+from fairlib.core.stream_run import worker_command
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from fairlib.modules.security.bounded_runner import BoundedRunner
 from fairlib.modules.security.code_run import run_code
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.modules.conftest import PATIENCE_SECONDS, linux_only, supported_host_only
+from tests.modules.security.sandbox_helpers import (
+    decoded,
+    named_run_frame,
+    result_of,
+)
 
 ISOLATED = IsolationLevel.ISOLATED
 BOUNDS = ComputeBounds(wall_seconds=PATIENCE_SECONDS)
@@ -453,19 +460,37 @@ class TestModelCodeNeverRunsUnconfined:
         assert spawned == []
 
     def test_the_entry_point_refuses_in_a_bounded_child(self) -> None:
-        # The runner is driven directly: the manager refuses this request
-        # before any spawn, so only a runner reaches the in-child check.
-        result = BoundedRunner().run(
-            CODE_RUN_ENTRY_POINT,
-            {"code": "open('ran.txt', 'w').write('ran')\nresult = 1", "bindings": {}},
-            BOUNDS,
-            required=IsolationLevel.BOUNDED,
+        # The backend is driven directly: the driver refuses this request before
+        # any spawn, so only the worker's own frame reaches the in-child check.
+        answer = asyncio.run(
+            asyncio.wait_for(
+                LocalWorkspace().exec(
+                    worker_command(),
+                    cwd=None,
+                    stdin=named_run_frame(
+                        CODE_RUN_ENTRY_POINT,
+                        {
+                            "code": "open('ran.txt', 'w').write('ran')\nresult = 1",
+                            "bindings": {},
+                        },
+                        required=IsolationLevel.BOUNDED,
+                        collect_artifacts=True,
+                    ),
+                    limits=BOUNDS,
+                    required=IsolationLevel.BOUNDED,
+                    confinement=ExecConfinement(),
+                    label="the code run",
+                ),
+                PATIENCE_SECONDS,
+            )
         )
-        assert result.isolation is IsolationLevel.BOUNDED
-        assert result.raised is not None
-        assert result.raised.type_name == "SandboxUnavailableError"
-        assert "isolated level" in result.raised.text
-        assert dict(result.artifacts) == {}
+        assert answer.level is IsolationLevel.BOUNDED
+        reply = result_of(decoded(answer.stdout)[0])
+        assert reply[protocol.FIELD_STATUS] == protocol.STATUS_RAISED
+        raised = reply[protocol.FIELD_RAISED]
+        assert raised[protocol.FIELD_TYPE_NAME] == "SandboxUnavailableError"
+        assert "isolated level" in raised[protocol.FIELD_TEXT]
+        assert reply.get(protocol.FIELD_ARTIFACTS, {}) == {}
 
     def test_the_entry_point_reads_its_level_and_nothing_of_the_kernel(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

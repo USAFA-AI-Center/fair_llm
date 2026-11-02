@@ -84,21 +84,12 @@ _MAIN_MODULE = "__main__"
 _STDOUT = "stdout"
 _STDERR = "stderr"
 
-_NO_ORIGINS: Mapping[str, tuple[str, ...]] = {
-    name: () for name in protocol.ORIGIN_FIELDS
-}
-_NO_GRANTS: Mapping[str, tuple[str, ...]] = {name: () for name in protocol.GRANT_FIELDS}
-
-_STREAM_WORK_DIR = "/"
-"""A stream worker runs where its command started and reads no work directory, though a
-request must name one."""
-
 
 def worker_command() -> list[str]:
     """The command that starts fairlib's worker with its reply on its standard output.
 
     The worker is a file of the standard library alone, started under an isolated
-    interpreter.
+    interpreter, and told that the backend running this command holds the level.
 
     Raises:
         SandboxWorkerError: This interpreter does not know its own executable.
@@ -326,23 +317,20 @@ class StreamRun:
             )
         frame = protocol.encode_frame(
             protocol.build_request(
+                protocol.RunTerms(
+                    cpu_seconds=self._bounds.cpu_seconds,
+                    memory_bytes=self._bounds.memory_bytes,
+                    wall_seconds=self._bounds.wall_seconds,
+                    file_bytes=self._bounds.file_bytes,
+                    max_tasks=0,
+                    kill_grace_seconds=self._grace_seconds,
+                    int_max_str_digits=sys.get_int_max_str_digits(),
+                    text_chars=self._text_chars,
+                    required=self._required.value,
+                ),
                 entry_point=self._entry_point,
                 arguments=arguments,
-                cpu_seconds=self._bounds.cpu_seconds,
-                memory_bytes=self._bounds.memory_bytes,
-                wall_seconds=self._bounds.wall_seconds,
-                output_bytes=self._bounds.output_bytes,
-                file_bytes=self._bounds.file_bytes,
-                max_tasks=0,
-                kill_grace_seconds=self._grace_seconds,
-                int_max_str_digits=sys.get_int_max_str_digits(),
-                text_chars=self._text_chars,
-                origins=_NO_ORIGINS,
-                grants=_NO_GRANTS,
-                required=self._required.value,
                 collect_artifacts=self._entry_point != BOUNDED_TOOL_ENTRY_POINT,
-                result_fd=None,
-                work_dir=_STREAM_WORK_DIR,
                 settings_text=self._settings_text(),
             )
         )

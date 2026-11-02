@@ -29,6 +29,7 @@ from fairlib.core.limits import (
     exception_text,
     optional_float,
 )
+from fairlib.core.sandbox import task_bound_refusal
 
 """Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
@@ -529,12 +530,11 @@ class ShellLimits(BaseModel):
 
 
 def _task_bound(value: int) -> int:
-    """Refuse a task bound of 1: a child's leader and its watchdog thread are two."""
-    if value == 1:
+    """Refuse a task bound no child can start under."""
+    refusal = task_bound_refusal(value)
+    if refusal is not None:
         raise PydanticCustomError(
-            "task_bound_too_small",
-            "max_tasks must be 0 (unlimited) or at least 2: the child's leader "
-            "and its watchdog thread are two tasks",
+            "task_bound_too_small", "{reason}", {"reason": refusal}
         )
     return value
 
@@ -620,7 +620,8 @@ class ComputeLimits(BaseModel):
     unlimited. A user systemd scope enforces it, so a run with it set is
     refused where no user systemd session with the pids controller is
     available. A fork or a thread past it fails inside the child. The
-    child's leader and its watchdog thread are two tasks, so 1 is refused."""
+    child's leader, its watcher and the fork that starts the watcher are three
+    tasks at once, so 1 and 2 are refused."""
 
     @field_validator("max_tasks")
     @classmethod

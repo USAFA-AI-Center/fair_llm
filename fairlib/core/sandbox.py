@@ -67,6 +67,7 @@ __all__ = [
     "code_run_result",
     "is_bounded_entry_point",
     "isolation_satisfies",
+    "task_bound_refusal",
 ]
 
 
@@ -243,9 +244,20 @@ never missed by one helper while another handles it. A field with no row is
 refused when a ComputeBounds is built.
 """
 
-_MIN_TASKS = 2
-"""The smallest task bound a child can run under: its leader and its
-watchdog thread."""
+_MIN_TASKS = 3
+"""The smallest task bound a child can start under."""
+
+
+def task_bound_refusal(max_tasks: int) -> Optional[str]:
+    """Why no run can start under this task bound, or None when one can."""
+    if 0 < max_tasks < _MIN_TASKS:
+        return (
+            f"max_tasks must be 0 (unlimited) or at least {_MIN_TASKS}: the child's "
+            "leader, its watcher and the fork that starts the watcher are three "
+            "tasks at once, so no run starts under fewer."
+        )
+    return None
+
 
 _KIND_TEXT: Mapping[str, str] = MappingProxyType(
     {
@@ -311,21 +323,22 @@ class ComputeBounds:
             signal sees the write fail instead, and that failure is its
             own raise.
         max_tasks: The processes and threads the child's whole tree may
-            hold at once, the watchdog thread and any thread a library
+            hold at once, the watcher and any thread a library
             starts included. A user systemd scope holds the tree to it, so
             the run is refused with SandboxUnavailableError where no user
             systemd session with the pids controller is available. A fork
             or a thread past it fails inside the child, which is the entry
-            point's own raise; no bound trips. The child's leader and its
-            watchdog thread are two tasks before the entry point starts
-            any, so a bound of 1 is refused.
+            point's own raise; no bound trips. The child's leader, its
+            watcher and the fork that starts the watcher are three tasks at
+            once before the entry point starts any, so a bound of 1 or 2 is
+            refused.
 
     A seconds field takes an int or a float and is stored as an exact
     float; a byte or task count takes an int no wider than a machine word
     and is stored as an exact int. A negative value, NaN, an infinity (it would
     be a second spelling of 0), a bool, and any other type are refused
-    with ConfigurationError, and so is a max_tasks of 1, below the two
-    tasks every child holds. A count is at most the largest signed 64-bit
+    with ConfigurationError, and so is a max_tasks of 1 or 2, below the three
+    tasks every child starts with. A count is at most the largest signed 64-bit
     integer and a seconds field at most the largest signed 32-bit one, the
     ceilings the settings schema holds the same fields to, so no value
     reaches a kernel call it overflows.
@@ -359,12 +372,9 @@ class ComputeBounds:
                     f"that is at most {ceiling}."
                 )
             object.__setattr__(self, item.name, value)
-        if self.max_tasks == 1:
-            raise ConfigurationError(
-                "ComputeBounds.max_tasks must be 0 (unlimited) or at least "
-                f"{_MIN_TASKS}: the child's leader and its watchdog thread are "
-                f"{_MIN_TASKS} tasks before the entry point starts any."
-            )
+        refusal = task_bound_refusal(self.max_tasks)
+        if refusal is not None:
+            raise ConfigurationError(f"ComputeBounds.{refusal}")
 
     def is_unbounded(self) -> bool:
         """True when every field is 0, so nothing about the run is bounded."""

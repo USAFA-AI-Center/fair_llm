@@ -413,9 +413,9 @@ What stays open:
   standard library only and a test holds it there. It loads
   `core/sandbox_worker.py` and `modules/security/confinement.py` by path; the
   worker loads no file by path and starts no process, and refuses the isolated
-  level when no launcher overrides that.
-- A request may name a command, which only the launcher runs: the child
-  confines itself, attests on its result pipe and execs, so the command keeps
+  level when it has neither a launcher nor a backend's word for it.
+- A request to the launcher names a command, which only the launcher runs: the
+  child confines itself, attests on a pipe private to it and execs, so the command keeps
   the leader's pid and its standard output and error are the command's own. A
   command that cannot start is the `not_runnable` status, and at `ISOLATED` so is
   a working directory outside the child's rules, since Landlock does not govern
@@ -424,19 +424,20 @@ What stays open:
   ignores the signals a command sends its group (`kill 0`, the `timeout` program)
   and stays not dumpable. A process of the group can still end it at `BOUNDED`,
   and at a Landlock ABI that scopes signals, where the filter does not limit
-  which pid `kill` names; from there the group outlives its agent, as code that
-  disables its own watchdog does. A group stopped whole by `kill -STOP 0` holds
+  which pid `kill` names; from there the group outlives its agent. A group stopped whole by `kill -STOP 0` holds
   the watcher stopped too: its parent finds the stopped leader and ends it, and
   with the parent gone it stays stopped until something outside ends it.
-- A named run may reply on the worker's standard output instead of a result
-  pipe, for a backend that carries only a command's streams: the worker takes the
-  stream for itself and points descriptor 1 at descriptor 2 before it reads
-  anything. It confines nothing and states the level its request names, so that
-  level is the backend's word, which cannot be checked at run time. Bytes on the
+- A named run replies on the worker's standard output, since a backend carries
+  only a command's streams: the worker takes the stream for itself and points
+  descriptor 1 at descriptor 2 before it reads anything. It confines nothing.
+  Started by `ManagedWorkspace.run_entry_point`, whose command says a backend holds
+  the level, it states the level its request names, so that level is the backend's
+  word, which cannot be checked at run time. Started without that argument it
+  refuses the isolated level. Bytes on the
   stream it did not write refuse the reply when the run ends, not before: a
   `.pth` file that writes at interpreter start refuses every run, and a run that
   writes to the stream and then sleeps runs until its wall clock. The worker has
-  no liveness channel in this mode, so its group outlives a dead parent unless
+  no liveness channel, so its group outlives a dead parent unless
   the backend kills it, as `LocalWorkspace`'s launcher does.
 - `LocalWorkspace`'s call returns once its killed group is dead, not at the kill,
   so nothing of the group can finish a system call it was in after the call
@@ -511,13 +512,17 @@ What stays open:
   inheritable descriptor after it imports ctypes on such a Python; fairlib's
   own spawns all close descriptors, but a program an adopter starts from the
   agent process with `close_fds=False` inherits it.
-- If the agent process dies, the in-process watchdog thread and the
+- If the agent process dies, the forked watcher holding the request pipe and the
   child's own interval timer are what end an isolated child, and model code
-  that shares that process can disable both: it then keeps running, with
+  in that group can reset the timer and, where the filter does not limit which pid
+  `kill` names, end the watcher: it then keeps running, with
   its process group, until something outside ends it, and its working
   directory stays. Only `limits.compute.max_tasks`, whose systemd scope
   carries the wall clock as its runtime limit when `wall_seconds` is set,
   ends such a child without the agent.
+- `limits.compute.memory_bytes` bounds the child's address space. A memory bound
+  below about 72 MiB may stop the interpreter while it starts, and such a run fails
+  typed, though not always naming the bound; a bound of 28 MiB or under does name it.
 - `limits.compute.file_bytes` bounds each file a child writes, not the total;
   a child can write many files, each under the bound, until the wall clock
   ends it. `limits.compute.max_tasks` bounds the processes and threads of the

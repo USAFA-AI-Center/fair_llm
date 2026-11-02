@@ -29,7 +29,6 @@ import pytest
 from fairlib.core import sandbox_worker as protocol
 from fairlib.core.sandbox_worker import (
     FrameDecoder,
-    build_request,
     encode_frame,
 )
 from fairlib.modules.security import confinement, sandbox_selftest
@@ -39,55 +38,27 @@ from tests.modules.conftest import (
     _pid_alive,
     expected_core_limit,
     linux_only,
-    refused_loader_shim_source,
     without_the_interpreter_file,
 )
+from tests.modules.security.sandbox_helpers import worker_request
 
-WORKER_PATH = Path(launcher.__file__).resolve()
-"""What the runner starts: the launcher, which serves the worker's run."""
-CORE_WORKER_PATH = Path(protocol.__file__).resolve()
+LAUNCHER_PATH = Path(launcher.__file__).resolve()
+"""What a backend starts, which confines itself and becomes the worker."""
+WORKER_PATH = Path(protocol.__file__).resolve()
 SELFTEST = "fairlib.modules.security.sandbox_selftest"
 
 
-_CHILD_HOME = "/the-child-s-own-home"
-"""A request's work_dir that _Child.send replaces with the directory the child runs in."""
-
-
 def _request(function: str, arguments: Optional[dict[str, Any]] = None, **fields: Any):
-    values: dict[str, Any] = {
-        "entry_point": function if ":" in function else f"{SELFTEST}:{function}",
-        "arguments": {} if arguments is None else arguments,
-        "cpu_seconds": 0.0,
-        "memory_bytes": 0,
-        "wall_seconds": 0.0,
-        "output_bytes": 0,
-        "file_bytes": 0,
-        "max_tasks": 0,
-        "kill_grace_seconds": 0.0,
-        "int_max_str_digits": 4300,
-        "text_chars": 0,
-        "origins": {"read_dirs": [], "read_files": [], "list_dirs": []},
-        "grants": {
-            "read_dirs": [],
-            "read_files": [],
-            "write_dirs": [],
-            "write_files": [],
-        },
-        "required": "bounded",
-        "collect_artifacts": True,
-        "result_fd": 3,
-        "work_dir": _CHILD_HOME,
-    }
-    values.update(fields)
-    return build_request(**values)
+    fields.setdefault("collect_artifacts", True)
+    entry = function if ":" in function else f"{SELFTEST}:{function}"
+    return worker_request(entry, {} if arguments is None else arguments, **fields)
 
 
 class _Child:
-    """One worker process and the four pipes a parent holds to it.
+    """One stream worker and the three pipes a parent holds to it.
 
-    The result pipe is made here and its write end is handed over by number;
-    this side closes its own copy of that end once the child exists, so the
-    end of the result stream is observable.
+    Its frames arrive on its standard output, and whatever it or its entry point
+    prints on its standard error.
     """
 
     def __init__(
@@ -98,52 +69,39 @@ class _Child:
     ) -> None:
         self.started = time.monotonic()
         self.home = os.path.realpath(home)
-        self.result_read, self.result_fd = os.pipe()
         env = {"HOME": str(home), "TMPDIR": str(home), "OMP_NUM_THREADS": "8"}
         env.update(extra_env or {})
-        try:
-            self.proc = subprocess.Popen(
-                command or [sys.executable, "-I", str(WORKER_PATH)],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-                close_fds=True,
-                pass_fds=(self.result_fd,),
-                cwd=str(home),
-                env=env,
-            )
-        finally:
-            os.close(self.result_fd)
+        self.proc = subprocess.Popen(
+            command or [sys.executable, *protocol.STREAM_WORKER_ARGUMENTS],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            close_fds=True,
+            cwd=str(home),
+            env=env,
+        )
+        assert self.proc.stdout is not None
+        self.result_read = self.proc.stdout.fileno()
         self.decoder = FrameDecoder()
         self.frames: list[dict[str, Any]] = []
         self.result_at_end = False
         self.extra_pids: list[int] = []
-        self._captured = {"stdout": bytearray(), "stderr": bytearray()}
-        self._drains = [
-            threading.Thread(target=self._drain, args=(name,), daemon=True)
-            for name in self._captured
-        ]
-        for thread in self._drains:
-            thread.start()
+        self._captured = bytearray()
+        self._drain_thread = threading.Thread(target=self._drain, daemon=True)
+        self._drain_thread.start()
 
-    def _drain(self, name: str) -> None:
-        stream = getattr(self.proc, name)
+    def _drain(self) -> None:
+        stream = self.proc.stderr
         assert stream is not None
         while True:
             chunk = os.read(stream.fileno(), 65536)
             if not chunk:
                 return
-            self._captured[name].extend(chunk)
+            self._captured.extend(chunk)
 
-    def send(
-        self, payload: "bytes | dict[str, Any]", own_result_fd: bool = False
-    ) -> None:
+    def send(self, payload: "bytes | dict[str, Any]") -> None:
         if isinstance(payload, dict):
-            if not own_result_fd:
-                payload["result_fd"] = self.result_fd
-            if payload.get("work_dir") == _CHILD_HOME:
-                payload["work_dir"] = self.home
             encoded = encode_frame(payload)
             assert encoded is not None
             payload = encoded
@@ -152,11 +110,12 @@ class _Child:
         try:
             stream.write(payload)
             stream.flush()
+            stream.close()
         except BrokenPipeError:
             pass
 
     def read_frames(self, count: int, timeout: float = PATIENCE_SECONDS) -> None:
-        """Read the result pipe until count frames arrived, EOF, or the deadline."""
+        """Read the stream until count frames arrived, EOF, or the deadline."""
         deadline = time.monotonic() + timeout
         with selectors.DefaultSelector() as selector:
             selector.register(self.result_read, selectors.EVENT_READ)
@@ -172,25 +131,15 @@ class _Child:
                 self.frames.extend(self.decoder.feed(chunk))
 
     def finish(self, timeout: float = PATIENCE_SECONDS) -> int:
-        """Read the result pipe to its end and wait for the leader to exit."""
+        """Read the stream to its end and wait for the leader to exit."""
         self.read_frames(sys.maxsize, timeout)
         code = self.proc.wait(timeout)
-        for thread in self._drains:
-            thread.join(timeout)
+        self._drain_thread.join(timeout)
         return code
-
-    def close_request_pipe(self) -> None:
-        stream = self.proc.stdin
-        assert stream is not None
-        stream.close()
-
-    @property
-    def stdout(self) -> str:
-        return bytes(self._captured["stdout"]).decode("utf-8", "replace")
 
     @property
     def stderr(self) -> str:
-        return bytes(self._captured["stderr"]).decode("utf-8", "replace")
+        return bytes(self._captured).decode("utf-8", "replace")
 
     def destroy(self) -> None:
         for pid in self.extra_pids:
@@ -203,7 +152,6 @@ class _Child:
         except (ProcessLookupError, PermissionError):
             pass
         self.proc.wait(PATIENCE_SECONDS)
-        os.close(self.result_read)
         for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
             if stream is not None:
                 try:
@@ -300,7 +248,7 @@ class TestImportIsInert:
         assert done.returncode == 0, done.stderr
         assert done.stdout == f"imported {dotted}"
 
-    @pytest.mark.parametrize("path", [CORE_WORKER_PATH, WORKER_PATH])
+    @pytest.mark.parametrize("path", [WORKER_PATH, LAUNCHER_PATH])
     def test_the_worker_file_imports_the_standard_library_only(self, path):
         code = (
             "import importlib.util, sys\n"
@@ -358,23 +306,21 @@ class TestHandshakeAndResult:
         child.read_frames(1)
         assert [f["frame"] for f in child.frames] == [protocol.FRAME_HANDSHAKE]
 
-    def test_text_written_to_stdout_arrives_on_stdout_and_the_frames_stay_clean(
+    def test_text_written_to_stdout_lands_on_stderr_and_the_frames_stay_clean(
         self, spawn
     ):
         child, code = _run(spawn, _request("print_then_return", {"text": "chatter"}))
         assert code == 0 and child.decoder.finish() is None
         assert len(child.frames) == 2
         assert child.frames[1]["value"] == "chatter"
-        assert child.stdout == "chatter\n"
-        assert child.stderr == ""
+        assert child.stderr == "chatter\n"
 
-    def test_stdout_and_stderr_each_arrive_on_their_own_pipe(self, spawn):
+    def test_stdout_and_stderr_arrive_on_the_one_pipe(self, spawn):
         child, code = _run(
             spawn, _request("write_both", {"out_text": "to out", "err_text": "to err"})
         )
         assert code == 0 and len(child.frames) == 2
-        assert child.stdout == "to out"
-        assert child.stderr == "to err"
+        assert child.stderr == "to outto err"
 
     def test_a_json_null_return_is_a_value(self, spawn):
         child, code = _run(spawn, _request("echo", {"value": None}))
@@ -442,14 +388,6 @@ class TestRefusals:
         assert set(failure) == {"frame", "status", "text"}
         assert failure["text"]
         return failure
-
-    def _no_channel_failure(self, child: _Child, code: int) -> None:
-        """No frame at all: the exit code and one line on stderr carry the refusal."""
-        assert code == protocol.EXIT_CODES[protocol.STATUS_BAD_REQUEST], child.stderr
-        assert child.frames == [] and child.result_at_end
-        assert child.decoder.finish() is None
-        assert child.stderr.endswith("\n") and child.stderr.count("\n") == 1
-        assert "Traceback" not in child.stderr
 
     def test_an_unregistered_stdlib_function_is_never_called(self, spawn):
         child, code = _run(spawn, _request("os:getcwd"))
@@ -521,41 +459,20 @@ class TestRefusals:
             b'0000000c{"a": "\xff\xfe\xfd"}',
         ],
     )
-    def test_a_frame_the_decoder_refuses_has_no_reply_channel(self, spawn, payload):
+    def test_a_frame_the_decoder_refuses_is_one_error_frame(self, spawn, payload):
         child, code = _run(spawn, payload)
-        self._no_channel_failure(child, code)
+        self._single_failure(child, code, protocol.STATUS_BAD_REQUEST)
+        assert len(child.frames) == 1
 
     def test_a_request_pipe_closed_mid_frame_is_a_bad_request(self, spawn):
         child = spawn()
         child.send(b"00000040{")
-        child.close_request_pipe()
-        self._no_channel_failure(child, child.finish())
-
-    @pytest.mark.parametrize("result_fd", [None, True, 0, 1, 2, -1, "3", 3.0, 1000])
-    def test_a_result_descriptor_that_cannot_be_used_has_no_reply_channel(
-        self, spawn, result_fd
-    ):
-        request = _request("echo", {"value": 1})
-        if result_fd is None:
-            del request["result_fd"]
-        else:
-            request["result_fd"] = result_fd
-        child = spawn()
-        child.send(request, own_result_fd=True)
-        self._no_channel_failure(child, child.finish())
-
-    def test_the_handed_over_descriptor_number_is_closed_in_the_child(self, spawn):
-        child, code = _run(spawn, _request("report_environment"))
-        assert code == 0, child.stderr
-        seen = child.frames[1]["value"]
-        inherited = str(child.result_fd)
-        assert seen["cloexec_fds"].get(inherited, True) is True
+        self._single_failure(child, child.finish(), protocol.STATUS_BAD_REQUEST)
+        assert len(child.frames) == 1
 
     def test_bytes_after_the_request_frame_are_refused(self, spawn):
         child = spawn()
-        encoded = encode_frame(
-            _request("echo", {"value": 1}, result_fd=child.result_fd)
-        )
+        encoded = encode_frame(_request("echo", {"value": 1}))
         assert encoded is not None
         child.send(encoded + encoded)
         code = child.finish()
@@ -660,8 +577,7 @@ class TestTargetOutcomes:
         )
         assert code == 0 and len(child.frames) == 2
         assert child.frames[1]["value"] == 2 * 1024 * 1024
-        assert len(child.stdout) == 2 * 1024 * 1024
-        assert child.stderr == ""
+        assert len(child.stderr) == 2 * 1024 * 1024
 
 
 class TestAFairlibThatDoesNotImportInTheChild:
@@ -712,7 +628,7 @@ class TestAFairlibThatDoesNotImportInTheChild:
 
 
 class _ResultChannel:
-    """A pipe standing in for the result pipe of a worker driven in-process."""
+    """A pipe standing in for the reply stream of a worker driven in-process."""
 
     def __init__(self) -> None:
         self.read_fd, self.write_fd = os.pipe()
@@ -750,6 +666,19 @@ def channel() -> Iterator[_ResultChannel]:
         pipe.destroy()
 
 
+def _run_on(worker: Any, channel: "_ResultChannel", monkeypatch: Any) -> int:
+    """Run a stream worker in this process with channel as its stream.
+
+    Its first two calls move this process's standard output, so here they lend it
+    the pipe and move nothing, by patching os.dup and os.dup2 for the whole run: a row
+    using this proves the run's logic, and a row that spawns a child proves the swap.
+    """
+    with monkeypatch.context() as patch:
+        patch.setattr(protocol.os, "dup", lambda fd: channel.write_fd)
+        patch.setattr(protocol.os, "dup2", lambda fd, onto: None)
+        return worker.run()
+
+
 def _memory_frame() -> bytes:
     frame = encode_frame(
         protocol.Reply(protocol.STATUS_MEMORY, protocol._MEMORY_TEXT).message()
@@ -768,8 +697,8 @@ class TestTheWorkerObjectInProcess:
     """
 
     def test_out_of_memory_sends_the_frame_encoded_while_memory_was_free(self, channel):
-        worker = protocol._Worker()
-        worker._result_fd = channel.write_fd
+        worker = protocol.Worker()
+        worker.reply_fd = channel.write_fd
         worker._memory_frame = _memory_frame()
         code = worker._send_out_of_memory()
         assert code == protocol.EXIT_CODES[protocol.STATUS_MEMORY]
@@ -784,8 +713,8 @@ class TestTheWorkerObjectInProcess:
     def test_out_of_memory_before_the_frame_exists_is_the_internal_status(
         self, channel
     ):
-        worker = protocol._Worker()
-        worker._result_fd = channel.write_fd
+        worker = protocol.Worker()
+        worker.reply_fd = channel.write_fd
         code = worker._send_out_of_memory()
         assert code == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
         (frame,) = channel.frames()
@@ -796,23 +725,24 @@ class TestTheWorkerObjectInProcess:
         self, channel
     ):
         channel.close(channel.read_fd)
-        worker = protocol._Worker()
-        worker._result_fd = channel.write_fd
+        worker = protocol.Worker()
+        worker.reply_fd = channel.write_fd
         worker._memory_frame = _memory_frame()
         assert (
             worker._send_out_of_memory()
             == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
         )
 
-    def test_a_defect_of_the_worker_itself_is_the_internal_status(self, channel):
-        worker = protocol._Worker()
-        worker._result_fd = channel.write_fd
+    def test_a_defect_of_the_worker_itself_is_the_internal_status(
+        self, channel, monkeypatch
+    ):
+        worker = protocol.Worker()
 
         def defect() -> Any:
             raise RuntimeError("a defect of this file")
 
         worker._read_request = defect  # type: ignore[method-assign]
-        code = worker.run()
+        code = _run_on(worker, channel, monkeypatch)
         assert code == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
         (frame,) = channel.frames()
         assert frame == {
@@ -823,10 +753,9 @@ class TestTheWorkerObjectInProcess:
 
     @pytest.mark.parametrize("armed", [False, True])
     def test_running_out_of_memory_anywhere_in_the_run_is_reported(
-        self, channel, armed
+        self, channel, armed, monkeypatch
     ):
-        worker = protocol._Worker()
-        worker._result_fd = channel.write_fd
+        worker = protocol.Worker()
         if armed:
             worker._memory_frame = _memory_frame()
 
@@ -834,7 +763,7 @@ class TestTheWorkerObjectInProcess:
             raise MemoryError
 
         worker._read_request = exhausted  # type: ignore[method-assign]
-        code = worker.run()
+        code = _run_on(worker, channel, monkeypatch)
         (frame,) = channel.frames()
         if armed:
             assert code == protocol.EXIT_CODES[protocol.STATUS_MEMORY]
@@ -844,9 +773,9 @@ class TestTheWorkerObjectInProcess:
             assert frame["status"] == protocol.STATUS_INTERNAL
 
     def test_a_reply_that_does_not_encode_is_the_not_serializable_status(self, channel):
-        worker = protocol._Worker()
-        worker._result_fd = channel.write_fd
-        code = worker._send(protocol.Reply(protocol.STATUS_OK, value=object()))
+        worker = protocol.Worker()
+        worker.reply_fd = channel.write_fd
+        code = worker.send(protocol.Reply(protocol.STATUS_OK, value=object()))
         assert code == protocol.EXIT_CODES[protocol.STATUS_NOT_SERIALIZABLE]
         (frame,) = channel.frames()
         assert frame["status"] == protocol.STATUS_NOT_SERIALIZABLE
@@ -863,7 +792,7 @@ class TestTheWorkerObjectInProcess:
             raise ValueError("not permitted here")
 
         monkeypatch.setattr(resource, "setrlimit", refuse)
-        reply = protocol._Worker()._apply_limits(1 << 30, 1 << 20)
+        reply = protocol.Worker()._apply_limits(1 << 30, 1 << 20)
         assert isinstance(reply, protocol.Reply)
         assert reply.status == protocol.STATUS_CONFINEMENT_FAILED
         assert "A resource limit could not be set" in reply.text
@@ -883,9 +812,9 @@ class TestTheWorkerObjectInProcess:
             raise OSError(errno.EPERM, "not permitted here")
 
         monkeypatch.setattr(resource, "setrlimit", refuse)
-        worker = protocol._Worker()
-        assert worker._limit_cpu(0.0) is None
-        reply = worker._limit_cpu(2.0)
+        worker = protocol.Worker()
+        assert worker.limit_cpu(0.0) is None
+        reply = worker.limit_cpu(2.0)
         assert isinstance(reply, protocol.Reply)
         assert reply.status == protocol.STATUS_CONFINEMENT_FAILED
         assert "The CPU bound could not be applied" in reply.text
@@ -940,11 +869,11 @@ class TestWhatTheTargetSees:
         targets = {int(fd): target for fd, target in seen["open_fds"].items()}
         assert targets[0] == "/dev/null"
         assert targets[1].startswith("pipe:") and targets[2].startswith("pipe:")
-        assert len({targets[1], targets[2]}) == 2
+        assert targets[1] == targets[2]
         private = {fd: t for fd, t in targets.items() if fd > 2}
         assert all(seen["cloexec_fds"][str(fd)] is True for fd in private)
         channels = without_the_interpreter_file(private)
-        assert len(channels) == 2, targets
+        assert len(channels) == 1, targets
         assert all(t.startswith("pipe:") for t in channels.values())
 
     def test_a_grandchild_inherits_only_the_standard_three(self, spawn):
@@ -1027,41 +956,6 @@ class TestTheDescriptorSeal:
         _sealed(child)
         assert "syscall_made" not in _shim_events(tmp_path)
 
-    def test_the_worker_with_no_launcher_seals_with_close_range(self, spawn, tmp_path):
-        child = spawn(_shim("library_held,no_proc_walk", tmp_path, CORE_WORKER_PATH))
-        child.send(_request("report_environment"))
-        _sealed(child)
-
-    def test_the_worker_with_no_launcher_takes_the_walk_when_close_range_is_refused(
-        self, spawn, tmp_path
-    ):
-        child = spawn(
-            _shim("library_held,close_range_enosys", tmp_path, CORE_WORKER_PATH)
-        )
-        child.send(_request("report_environment"))
-        _sealed(child)
-        assert "close_range_refused" in _shim_events(tmp_path)
-
-    def test_a_confinement_module_that_did_not_load_leaves_a_bounded_run_sealed(
-        self, spawn, tmp_path
-    ):
-        child = spawn(_shim("library_held,no_confinement,no_proc_walk", tmp_path))
-        child.send(_request("report_environment"))
-        _sealed(child)
-
-    def test_a_confinement_module_that_did_not_load_refuses_an_isolated_run(
-        self, spawn, tmp_path
-    ):
-        child = spawn(
-            _shim("library_held,no_confinement,no_proc_walk", tmp_path),
-            _key_free_settings(tmp_path),
-        )
-        child.send(_request("report_environment", required="isolated"))
-        code = child.finish()
-        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED]
-        assert [f["frame"] for f in child.frames] == [protocol.FRAME_RESULT]
-        assert "The confinement module did not load here." in child.frames[0]["text"]
-
     @pytest.mark.parametrize(
         "unreached, reason",
         [
@@ -1092,42 +986,6 @@ class TestTheDescriptorSeal:
 
 @linux_only
 class TestLiveness:
-    def test_closing_the_request_pipe_kills_the_whole_group(self, spawn, tmp_path):
-        pid_file = tmp_path / "pids.json"
-        child = spawn()
-        child.send(
-            _request(
-                "spawn_children",
-                {
-                    "count": 2,
-                    "ignore_sigterm": True,
-                    "hold_stdout": True,
-                    "seconds": PATIENCE_SECONDS * 4,
-                    "linger": True,
-                    "pid_file": str(pid_file),
-                },
-            )
-        )
-        deadline = time.monotonic() + PATIENCE_SECONDS
-        pids = None
-        while pids is None and time.monotonic() < deadline:
-            try:
-                pids = json.loads(pid_file.read_text())
-            except (OSError, ValueError):
-                time.sleep(0.05)
-        assert pids is not None, f"{pid_file} never held a list of pids"
-        child.extra_pids.extend(pids)
-        assert len(pids) == 2 and all(_pid_alive(pid) for pid in pids)
-
-        closed = time.monotonic()
-        child.close_request_pipe()
-        assert child.proc.wait(PATIENCE_SECONDS) == -signal.SIGKILL
-        while any(_pid_alive(pid) for pid in pids):
-            assert time.monotonic() - closed < PATIENCE_SECONDS
-            time.sleep(0.05)
-        assert time.monotonic() - closed < PATIENCE_SECONDS
-        assert [f["frame"] for f in child.frames] == []
-
     def test_the_alarm_backstop_ends_a_child_nobody_is_watching(self, spawn):
         child = spawn()
         child.send(
@@ -1178,65 +1036,11 @@ class TestLiveness:
         (pid,) = child.frames[1]["value"]
         child.extra_pids.append(pid)
         assert _pid_alive(pid)
-        # The grandchild still holds the output pipes, yet the result pipe is
-        # at its end: only the worker ever held it.
+        # The grandchild still holds the stderr pipe, yet the stream is at its
+        # end: only the worker ever held it.
         child.read_frames(sys.maxsize)
         assert child.result_at_end
         assert child.decoder.finish() is None and len(child.frames) == 2
-
-
-_SHIM_SOURCE = """
-import json, os, subprocess, sys
-worker, request = sys.argv[1], json.loads(sys.argv[2])
-result_read, result_write = os.pipe()
-child = subprocess.Popen(
-    [sys.executable, "-I", worker],
-    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    pass_fds=(result_write,),
-)
-os.close(result_write)
-request["result_fd"] = result_write
-payload = json.dumps(request).encode("ascii")
-child.stdin.write(b"%08x" % len(payload) + payload)
-child.stdin.flush()
-with os.fdopen(result_read, "rb") as results:
-    size = int(results.read(8), 16)
-    handshake = json.loads(results.read(size))
-child.stdin.close()
-code = child.wait(60)
-sys.stdout.write(json.dumps({"leader": handshake["group_leader"], "code": code}))
-"""
-
-
-@linux_only
-class TestAChildThatLeadsNoGroup:
-    def test_the_watchdog_ends_only_itself_and_never_its_starters_group(self):
-        """The shim shares its process group with the worker and must outlive it."""
-        request = json.dumps(_request("sleep", {"seconds": PATIENCE_SECONDS * 4}))
-        shim = subprocess.Popen(
-            [
-                sys.executable,
-                "-I",
-                "-c",
-                _SHIM_SOURCE,
-                str(WORKER_PATH),
-                request,
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
-        try:
-            out, err = shim.communicate(timeout=PATIENCE_SECONDS * 2)
-        finally:
-            try:
-                os.killpg(shim.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            shim.wait(PATIENCE_SECONDS)
-        assert shim.returncode == 0, err
-        assert json.loads(out) == {"leader": False, "code": -signal.SIGKILL}
 
 
 @linux_only
@@ -1245,26 +1049,6 @@ class TestTheRequiredLevelInTheChild:
         child, code = _run(spawn, _request("echo", {"value": 1}, required="bounded"))
         assert code == 0, child.stderr
         assert child.frames[0]["isolation"] == protocol.ISOLATION_BOUNDED
-
-    def test_an_isolated_child_still_never_calls_an_unregistered_function(
-        self, spawn, tmp_path
-    ):
-        if not _SUPPORT.verified:
-            pytest.skip(f"this host cannot run the isolated level: {_SUPPORT.reason}")
-        marker = tmp_path / "called.marker"
-        child = spawn(extra_env=_key_free_settings(tmp_path))
-        child.send(
-            _request(
-                "unregistered_function",
-                {"marker_path": str(marker)},
-                required="isolated",
-            )
-        )
-        code = child.finish()
-        assert code == protocol.EXIT_CODES[protocol.STATUS_NOT_REGISTERED], child.stderr
-        assert child.frames[0]["isolation"] == protocol.ISOLATION_ISOLATED
-        assert child.frames[1]["status"] == protocol.STATUS_NOT_REGISTERED
-        assert not marker.exists()
 
 
 _SUPPORT = confinement.probe_support()
@@ -1291,14 +1075,11 @@ def _key_free_settings(home: Path) -> dict[str, str]:
     return {"FAIR_LLM_SETTINGS": str(path)}
 
 
-# Runs as the child process in place of the script the runner starts: it
-# loads that script by path, does what its mode names, then serves the request
-# with the script's own main. A launcher holds its private load of the worker
-# as _worker, and that load, not the fairlib package's, is what a child reads,
-# so the wire's names are replaced there. Nothing here runs in the pytest
-# process.
+# Runs as the child process in place of the worker's own start: it loads the
+# worker by path, does what its mode names, then serves the request with the
+# worker's own main. Nothing here runs in the pytest process.
 _WORKER_SHIM_SOURCE = """
-import ctypes, errno, importlib.util, json, os, sys, threading
+import errno, importlib.util, json, os, sys, threading
 worker_path, mode, log_path = sys.argv[1], sys.argv[2], sys.argv[3]
 modes = set(mode.split(","))
 if "fresh_bytecode" in modes:
@@ -1308,7 +1089,7 @@ spec = importlib.util.spec_from_file_location("bounded_worker_under_test", worke
 worker = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = worker
 spec.loader.exec_module(worker)
-wire = getattr(worker, "_worker", worker)
+wire = worker
 events = []
 
 def record(name):
@@ -1325,29 +1106,6 @@ def spied(name, function):
 if "spy" in modes:
     real_start = threading.Thread.start
     threading.Thread.start = spied("thread_start", real_start)
-    real_load = getattr(worker, "_load_confinement", None)
-    if real_load is not None:
-        def load():
-            if any(name.split(".")[0] == "fairlib" for name in sys.modules):
-                record("fairlib_imported_before_confinement")
-            record("confinement_load")
-            module = real_load()
-            if not isinstance(module, str):
-                for name in ("set_no_new_privs", "apply_landlock", "apply_seccomp"):
-                    setattr(module, name, spied(name, getattr(module, name)))
-            return module
-        worker._load_confinement = load
-if "spy_limits" in modes:
-    import resource
-    resource.setrlimit = spied("setrlimit", resource.setrlimit)
-if "python_thread" in modes:
-    threading.Thread(target=threading.Event().wait, daemon=True).start()
-if "native_thread" in modes:
-    libc = ctypes.CDLL(None)
-    thread_id = ctypes.c_ulong()
-    start = ctypes.cast(libc.sleep, ctypes.c_void_p)
-    if libc.pthread_create(ctypes.byref(thread_id), None, start, ctypes.c_void_p(60)):
-        os._exit(99)
 if "library_held" in modes:
     # What libffi before 3.5.2 does when Python 3.14 imports ctypes: the
     # interpreter file held open, inheritable.
@@ -1371,8 +1129,6 @@ if "spy_syscall" in modes:
             record("syscall_made")
         return call(name, *arguments)
     wire._libc_call = spying_call
-if "no_confinement" in modes:
-    worker._load_confinement = lambda: "The confinement module did not load here."
 if "no_proc_walk" in modes:
     wire._PROC_FDS = "/proc/self/no-such-listing"
 record("serve")
@@ -1380,15 +1136,16 @@ os._exit(worker.main())
 """
 
 
-def _shim(mode: str, home: Path, script: Path = WORKER_PATH) -> list[str]:
+def _shim(mode: str, home: Path) -> list[str]:
     return [
         sys.executable,
         "-I",
         "-c",
         _WORKER_SHIM_SOURCE,
-        str(script),
+        str(WORKER_PATH),
         mode,
         str(home / "shim_events.json"),
+        protocol.BACKEND_HOLDS_LEVEL_ARGUMENT,
     ]
 
 
@@ -1398,55 +1155,7 @@ def _shim_events(home: Path) -> list[str]:
 
 
 @linux_only
-@isolation_supported
-class TestTheIsolatedChild:
-    """The launcher confines the child when the request requires the isolated level.
-
-    Each child here is a worker process of its own; the pytest process is
-    never confined.
-    """
-
-    def test_confinement_is_applied_before_the_watchdog_thread_starts(
-        self, spawn, tmp_path
-    ):
-        child = spawn(_shim("spy", tmp_path), _key_free_settings(tmp_path))
-        child.send(_request("echo", {"value": 7}, required="isolated"))
-        code = child.finish()
-        events = _shim_events(tmp_path)
-        confined = ["set_no_new_privs", "apply_landlock", "apply_seccomp"]
-        assert [e for e in events if e in confined] == confined, events
-        assert "thread_start" in events, events
-        first_thread = events.index("thread_start")
-        assert all(events.index(step) < first_thread for step in confined), events
-        assert "fairlib_imported_before_confinement" not in events
-        assert code == 0, child.stderr
-        assert child.frames[0]["isolation"] == protocol.ISOLATION_ISOLATED
-        assert child.frames[1]["value"] == 7
-
-    def test_the_confinement_module_loads_before_any_limit_is_set(
-        self, spawn, tmp_path
-    ):
-        child = spawn(_shim("spy,spy_limits", tmp_path), _key_free_settings(tmp_path))
-        child.send(_request("echo", {"value": 7}, required="isolated"))
-        assert child.finish() == 0, child.stderr
-        events = _shim_events(tmp_path)
-        assert events.index("confinement_load") < events.index("setrlimit"), events
-
-    def test_a_file_bound_truncates_no_bytecode_file_of_the_confinement_module(
-        self, spawn, tmp_path
-    ):
-        """A short bytecode file would break every later import of the module.
-
-        The load is held to before the limits, since a write past a file size
-        limit is cut short and the import system takes the short file for whole.
-        """
-        child = spawn(_shim("fresh_bytecode", tmp_path), _key_free_settings(tmp_path))
-        child.send(_request("echo", {"value": 7}, required="isolated", file_bytes=16))
-        assert child.finish() == 0, child.stderr
-        written = list((tmp_path / "bytecode").rglob("confinement.*.pyc"))
-        assert len(written) == 1
-        assert written[0].stat().st_size > 16
-
+class TestAFileBoundOverTheWorkersImports:
     def test_a_file_bound_truncates_no_bytecode_file_of_a_module_the_run_imports(
         self, spawn, tmp_path
     ):
@@ -1469,86 +1178,6 @@ class TestTheIsolatedChild:
         assert second.finish() == 0, second.stderr
         assert second.frames[1]["value"] == 4
 
-    def test_a_python_thread_started_before_confinement_is_refused(
-        self, spawn, tmp_path
-    ):
-        child = spawn(_shim("python_thread", tmp_path), _key_free_settings(tmp_path))
-        child.send(_request("echo", {"value": 1}, required="isolated"))
-        code = child.finish()
-        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED]
-        assert [f["frame"] for f in child.frames] == [protocol.FRAME_RESULT]
-        assert child.frames[0]["status"] == protocol.STATUS_ISOLATION_FAILED
-        assert "thread" in child.frames[0]["text"]
-        assert "thread" in child.stderr
-
-    def test_a_native_thread_started_before_confinement_is_refused(
-        self, spawn, tmp_path
-    ):
-        child = spawn(_shim("native_thread", tmp_path), _key_free_settings(tmp_path))
-        child.send(_request("echo", {"value": 1}, required="isolated"))
-        code = child.finish()
-        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED], (
-            child.stderr
-        )
-        assert child.frames[0]["status"] == protocol.STATUS_ISOLATION_FAILED
-        assert "thread" in child.frames[0]["text"]
-
-    def test_an_isolated_request_completes_and_is_attested_isolated(
-        self, spawn, tmp_path
-    ):
-        child = spawn(extra_env=_key_free_settings(tmp_path))
-        child.send(_request("echo", {"value": {"a": [1, 2]}}, required="isolated"))
-        code = child.finish()
-        assert code == 0, child.stderr
-        assert child.frames[0]["isolation"] == protocol.ISOLATION_ISOLATED
-        assert child.frames[1] == {
-            "frame": protocol.FRAME_RESULT,
-            "status": protocol.STATUS_OK,
-            "value": {"a": [1, 2]},
-        }
-
-    def test_the_isolated_child_sees_its_descriptors_without_proc(
-        self, spawn, tmp_path
-    ):
-        child = spawn(extra_env=_key_free_settings(tmp_path))
-        child.send(_request("report_environment", required="isolated"))
-        code = child.finish()
-        assert code == 0, child.stderr
-        seen = child.frames[1]["value"]
-        targets = {int(fd): target for fd, target in seen["open_fds"].items()}
-        assert targets[0] == "/dev/null"
-        assert targets[1].startswith("pipe:") and targets[2].startswith("pipe:")
-        private = {fd: t for fd, t in targets.items() if fd > 2}
-        assert all(seen["cloexec_fds"][str(fd)] is True for fd in private)
-        assert len(without_the_interpreter_file(private)) == 2, targets
-        # The isolated child cannot read its own /proc entry.
-        assert seen["proc_readable"] is False
-
-    def test_the_watchdog_still_kills_the_group_under_the_signal_scope(
-        self, spawn, tmp_path
-    ):
-        child = spawn(extra_env=_key_free_settings(tmp_path))
-        child.send(
-            _request("sleep", {"seconds": PATIENCE_SECONDS * 4}, required="isolated")
-        )
-        child.read_frames(1)
-        assert child.frames[0]["isolation"] == protocol.ISOLATION_ISOLATED
-        started = time.monotonic()
-        child.close_request_pipe()
-        code = child.proc.wait(PATIENCE_SECONDS)
-        assert code == -signal.SIGKILL
-        assert time.monotonic() - started < PATIENCE_SECONDS
-
-    def test_a_grandchild_of_the_isolated_child_inherits_only_the_standard_three(
-        self, spawn, tmp_path
-    ):
-        child = spawn(extra_env=_key_free_settings(tmp_path))
-        child.send(_request("grandchild_descriptors", required="isolated"))
-        code = child.finish()
-        assert code == 0, child.stderr
-        assert child.frames[1]["status"] == protocol.STATUS_OK, child.stderr
-        assert sorted(int(fd) for fd in child.frames[1]["value"]) == [0, 1, 2]
-
 
 @linux_only
 class TestTheIsolationRefusalsInProcess:
@@ -1557,12 +1186,12 @@ class TestTheIsolationRefusalsInProcess:
 
     def test_a_child_that_leads_no_group_is_refused(self):
         worker = launcher._Launcher()
-        worker._owns_group = False
+        worker.owns_group = False
         request = protocol.parse_request(
             _request("echo", {"value": 1}, required="isolated")
         )
         assert isinstance(request, protocol.WorkerRequest)
-        failure = worker._isolate(request)
+        failure = worker.isolate(request)
         assert failure is not None and "process group" in failure
 
     def test_the_confinement_module_loads_by_path_under_a_private_name(self):
@@ -1577,26 +1206,27 @@ class TestTheIsolationRefusalsInProcess:
 
     def test_the_worker_loads_by_path_under_a_private_name(self):
         assert launcher._worker.__name__ == launcher._WORKER_MODULE
-        assert launcher._worker.__file__ == str(CORE_WORKER_PATH)
+        assert launcher._worker.__file__ == str(WORKER_PATH)
         assert launcher._worker is not protocol
         assert sys.modules[launcher._WORKER_MODULE] is launcher._worker
-        assert issubclass(launcher._Launcher, launcher._worker._Worker)
+        assert issubclass(launcher._Launcher, launcher._worker.Worker)
 
     def test_the_worker_alone_refuses_the_isolated_level(self):
         request = protocol.parse_request(
             _request("echo", {"value": 1}, required="isolated")
         )
         assert isinstance(request, protocol.WorkerRequest)
-        worker = protocol._Worker()
-        worker._owns_group = True
-        failure = worker._isolate(request)
+        worker = protocol.Worker()
+        worker.owns_group = True
+        failure = worker.isolate(request)
         assert failure is not None and "confines nothing" in failure
 
     def test_the_worker_run_directly_refuses_an_isolated_run_at_its_status(
         self, spawn, tmp_path
     ):
+        """With no backend's word for the level and no launcher, nothing runs at it."""
         child = spawn(
-            [sys.executable, "-I", str(CORE_WORKER_PATH)],
+            [sys.executable, "-I", str(WORKER_PATH)],
             _key_free_settings(tmp_path),
         )
         child.send(_request("echo", {"value": 1}, required="isolated"))
@@ -1604,6 +1234,17 @@ class TestTheIsolationRefusalsInProcess:
         assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED]
         assert [f["frame"] for f in child.frames] == [protocol.FRAME_RESULT]
         assert "confines nothing" in child.frames[0]["text"]
+
+    def test_on_a_backends_word_the_worker_states_the_isolated_level(
+        self, spawn, tmp_path
+    ):
+        """It cannot check that word: a backend's suite rows are what hold it."""
+        child = spawn(None, _key_free_settings(tmp_path))
+        child.send(_request("echo", {"value": 1}, required="isolated"))
+        code = child.finish()
+        assert code == 0, child.stderr
+        assert child.frames[0][protocol.FIELD_ISOLATION] == "isolated"
+        assert child.frames[1]["value"] == 1
 
     def test_a_c_call_off_linux_answers_enosys_without_a_call(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "darwin")
@@ -1636,20 +1277,21 @@ class TestTheIsolationRefusalsInProcess:
 
     def test_a_c_library_out_of_reach_attests_no_dumpable_flag(self, monkeypatch):
         monkeypatch.setattr(protocol, "_libc_call", lambda *a: (-1, errno.ENOSYS))
-        assert protocol._Worker()._clear_dumpable() is None
+        assert protocol.Worker()._clear_dumpable() is None
 
     def test_the_worker_holds_no_load_by_path_and_never_names_the_launcher(self):
-        source = CORE_WORKER_PATH.read_text(encoding="utf-8")
+        source = WORKER_PATH.read_text(encoding="utf-8")
         for word in ("spec_from_file_location", "sandbox_launcher", "confinement.py"):
             assert word not in source
         assert not hasattr(protocol, "_confinement_path")
         assert not hasattr(protocol, "_CONFINEMENT_FILE")
 
     def test_a_thread_left_running_holds_no_finished_child_open(self, spawn):
-        """The launcher's own guard ends the process, whatever thread still runs."""
+        """The worker's own guard ends the process, whatever thread still runs."""
         script = (
-            "import runpy, threading, time\n"
+            "import runpy, sys, threading, time\n"
             f"threading.Thread(target=time.sleep, args=({PATIENCE_SECONDS * 4},)).start()\n"
+            f"sys.argv = [{str(WORKER_PATH)!r}, {protocol.BACKEND_HOLDS_LEVEL_ARGUMENT!r}]\n"
             f"runpy.run_path({str(WORKER_PATH)!r}, run_name='__main__')\n"
         )
         child = spawn([sys.executable, "-I", "-c", script])
@@ -1663,7 +1305,7 @@ class TestTheIsolationRefusalsInProcess:
         """A thread the entry point left running holds no finished run open at shutdown."""
         guard = next(
             node
-            for node in ast.parse(WORKER_PATH.read_text(encoding="utf-8")).body
+            for node in ast.parse(LAUNCHER_PATH.read_text(encoding="utf-8")).body
             if isinstance(node, ast.If)
         )
         assert ast.unparse(guard.test) == "__name__ == '__main__'"
@@ -1691,7 +1333,7 @@ class TestTheBoundedChildKeepsItsOrder:
         assert code == 0, child.stderr
         assert child.frames[0]["isolation"] == protocol.ISOLATION_BOUNDED
         events = _shim_events(tmp_path)
-        assert events == ["serve", "thread_start"], events
+        assert events == ["serve"], events
 
     def test_the_runtime_directory_is_dropped_from_the_environment(
         self, spawn, tmp_path
@@ -1788,19 +1430,6 @@ def _parsed(function: str, **fields: Any) -> Any:
 class TestFailuresBeforeTheHandshake:
     """Only a step of the confinement itself says the isolated level is out of reach."""
 
-    @pytest.mark.parametrize("memory_bytes", [0, 1 << 25])
-    def test_a_watchdog_that_cannot_start_is_a_failed_child_not_a_refusal(
-        self, monkeypatch, memory_bytes
-    ):
-        def refuse(self: threading.Thread) -> None:
-            raise RuntimeError("can't start new thread")
-
-        monkeypatch.setattr(threading.Thread, "start", refuse)
-        request = _parsed("echo", memory_bytes=memory_bytes, wall_seconds=5.0)
-        reply = protocol._Worker()._arm_liveness(request, 0)
-        assert isinstance(reply, protocol.Reply)
-        assert reply.status == protocol.STATUS_CONFINEMENT_FAILED
-
     def test_running_out_of_memory_while_loading_confinement_is_not_a_refusal(
         self, monkeypatch
     ):
@@ -1842,7 +1471,7 @@ def _raising_target(error: BaseException, name: str = "left.txt") -> Any:
 
 class TestTheArtifactsOfARaisedRun:
     def _worker(self, tmp_path: Path) -> Any:
-        worker = protocol._Worker()
+        worker = protocol.Worker()
         worker._work_dir = str(tmp_path)
         return worker
 
@@ -1894,7 +1523,7 @@ class TestTheArtifactsOfARaisedRun:
             lambda *args: lambda **arguments: open("x.txt", "w").close(),
         )
         worker = self._worker(tmp_path)
-        reply = worker._serve(_parsed("echo", collect_artifacts=False))
+        reply = worker.serve(_parsed("echo", collect_artifacts=False))
         assert reply.status == protocol.STATUS_OK
         assert not reply.artifacts
 
@@ -1907,7 +1536,7 @@ class TestTheArtifactsOfARaisedRun:
             "resolve_entry_point",
             lambda *args: _raising_target(MemoryError("no room")),
         )
-        reply = self._worker(tmp_path)._serve(_parsed("echo"))
+        reply = self._worker(tmp_path).serve(_parsed("echo"))
         assert reply.status == protocol.STATUS_RAISED
         assert reply.type_name == "MemoryError"
         assert reply.text == "no room"
@@ -1976,8 +1605,8 @@ class TestTheLevelIsBoundForTheEntryPoint:
 
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(protocol, "resolve_entry_point", lambda *args: read_level)
-        worker = protocol._Worker()
-        reply = worker._serve(
+        worker = protocol.Worker()
+        reply = worker.serve(
             _parsed("echo", required=required, collect_artifacts=False)
         )
         assert reply.status == protocol.STATUS_OK
@@ -2009,68 +1638,13 @@ class TestTheLevelIsBoundForTheEntryPoint:
             "resolve_entry_point",
             lambda *args: lambda **arguments: called.append(True),
         )
-        worker = protocol._Worker()
-        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
-        reply = worker._serve(
+        worker = protocol.Worker()
+        monkeypatch.setattr(worker, "limit_cpu", lambda seconds: None)
+        reply = worker.serve(
             _parsed("echo", memory_bytes=memory_bytes, collect_artifacts=False)
         )
         assert reply.status == status
         assert called == []
-
-
-@linux_only
-@isolation_supported
-class TestTheIsolatedChildsWorkRoot:
-    """The child confines itself to the work directory the request names, and only
-    when that is the directory it runs in."""
-
-    def test_a_work_dir_that_is_not_the_working_directory_is_refused(
-        self, spawn, tmp_path
-    ):
-        other = tmp_path / "other"
-        other.mkdir()
-        child = spawn(extra_env=_key_free_settings(tmp_path))
-        child.send(
-            _request(
-                "echo",
-                {"value": 1},
-                required="isolated",
-                work_dir=os.path.realpath(other),
-            )
-        )
-        code = child.finish()
-        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED]
-        assert child.frames[0]["status"] == protocol.STATUS_ISOLATION_FAILED
-        assert "working directory" in child.frames[0]["text"]
-
-    def test_a_work_dir_named_through_a_link_is_refused(self, spawn, tmp_path):
-        link = tmp_path.parent / f"{tmp_path.name}-link"
-        link.symlink_to(tmp_path)
-        try:
-            child = spawn(extra_env=_key_free_settings(tmp_path))
-            child.send(
-                _request("echo", {"value": 1}, required="isolated", work_dir=str(link))
-            )
-            code = child.finish()
-        finally:
-            link.unlink()
-        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED]
-        assert "link" in child.frames[0]["text"]
-
-    def test_the_directory_it_runs_in_confines_and_completes(self, spawn, tmp_path):
-        child = spawn(extra_env=_key_free_settings(tmp_path))
-        child.send(_request("echo", {"value": 3}, required="isolated"))
-        code = child.finish()
-        assert code == 0, child.stderr
-        assert child.frames[1]["value"] == 3
-
-
-def _refused_loader_shim() -> list[str]:
-    """The worker run as a child whose loader grant reads as refused."""
-    source = refused_loader_shim_source(
-        str(WORKER_PATH), "which is refused in this test"
-    )
-    return [sys.executable, "-I", "-c", source]
 
 
 @linux_only
@@ -2079,48 +1653,6 @@ class TestTheLibraryRefusalInTheHandshake:
         child, code = _run(spawn, _request("echo", {"value": 1}))
         assert code == 0, child.stderr
         assert child.frames[0][protocol.FIELD_LIBRARY_REFUSAL] is None
-
-    @isolation_supported
-    def test_an_isolated_child_whose_loader_is_granted_attests_none(
-        self, spawn, tmp_path
-    ):
-        child = spawn(extra_env=_key_free_settings(tmp_path))
-        child.send(_request("echo", {"value": 2}, required="isolated"))
-        code = child.finish()
-        assert code == 0, child.stderr
-        assert child.frames[0][protocol.FIELD_LIBRARY_REFUSAL] is None
-        assert child.frames[1]["value"] == 2
-
-    @isolation_supported
-    def test_a_refused_loader_grant_is_attested_and_a_run_still_completes(
-        self, spawn, tmp_path
-    ):
-        child = spawn(_refused_loader_shim(), _key_free_settings(tmp_path))
-        child.send(_request("echo", {"value": 4}, required="isolated"))
-        code = child.finish()
-        assert code == 0, child.stderr
-        reason = child.frames[0][protocol.FIELD_LIBRARY_REFUSAL]
-        assert isinstance(reason, str)
-        assert "which is refused in this test" in reason
-        assert child.frames[1] == {
-            "frame": protocol.FRAME_RESULT,
-            "status": protocol.STATUS_OK,
-            "value": 4,
-        }
-
-    @isolation_supported
-    def test_a_refused_loader_grant_comes_before_an_import_failure(
-        self, spawn, tmp_path
-    ):
-        child = spawn(_refused_loader_shim(), _key_free_settings(tmp_path))
-        child.send(_request("no_such_package_anywhere.module:run", required="isolated"))
-        code = child.finish()
-        assert code == protocol.EXIT_CODES[protocol.STATUS_NOT_IMPORTABLE]
-        handshake, result = child.frames
-        assert (
-            "which is refused in this test" in handshake[protocol.FIELD_LIBRARY_REFUSAL]
-        )
-        assert result["status"] == protocol.STATUS_NOT_IMPORTABLE
 
 
 def _no_memory(*args: Any, **kwargs: Any) -> Any:
@@ -2131,7 +1663,7 @@ class TestMemoryExhaustionWhileCollectingArtifacts:
     """A collection that ran out of memory under the memory bound is the memory bound."""
 
     def _collect(self, tmp_path: Path, memory_bound: bool) -> Any:
-        worker = protocol._Worker()
+        worker = protocol.Worker()
         worker._work_dir = str(tmp_path)
         return worker._with_artifacts(
             protocol.Reply(protocol.STATUS_OK, value=1), memory_bound=memory_bound
@@ -2213,7 +1745,7 @@ def test_a_collection_holds_exactly_one_of_its_three_outcomes():
 
 
 def test_the_liveness_watch_kills_its_group_by_the_group_id(monkeypatch):
-    """The group signal names the worker's own group id, never pid 0."""
+    """The group signal names the launcher's own group id, never pid 0."""
     read_end, write_end = os.pipe()
     os.close(write_end)
     sent: list[tuple[str, int, int]] = []
@@ -2223,10 +1755,8 @@ def test_the_liveness_watch_kills_its_group_by_the_group_id(monkeypatch):
     monkeypatch.setattr(
         protocol.os, "kill", lambda pid, signum: sent.append(("process", pid, signum))
     )
-    worker = protocol._Worker()
-    worker._owns_group = True
     try:
-        worker._watch(read_end)
+        launcher._Launcher()._watch(read_end)
     finally:
         os.close(read_end)
     assert sent[0] == ("group", os.getpgrp(), signal.SIGKILL)
@@ -2280,7 +1810,7 @@ class TestAnOverflowingBound:
             raise OverflowError("Python int too large to convert to C long")
 
         monkeypatch.setattr(resource, "setrlimit", overflow)
-        reply = protocol._Worker()._apply_limits(1 << 30, 0)
+        reply = protocol.Worker()._apply_limits(1 << 30, 0)
         assert isinstance(reply, protocol.Reply)
         assert reply.status == protocol.STATUS_CONFINEMENT_FAILED
         assert "memory_bytes" in reply.text
@@ -2405,9 +1935,9 @@ class TestASystemErrorAtTheMemoryBound:
         monkeypatch.setattr(
             protocol, "resolve_entry_point", lambda *args: _raising_target(error)
         )
-        worker = protocol._Worker()
-        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
-        return worker._serve(
+        worker = protocol.Worker()
+        monkeypatch.setattr(worker, "limit_cpu", lambda seconds: None)
+        return worker.serve(
             _parsed("echo", memory_bytes=memory_bytes, collect_artifacts=False)
         )
 
@@ -2515,9 +2045,9 @@ class TestASystemErrorAtTheMemoryBound:
             "resolve_entry_point",
             lambda *args: lambda **arguments: called.append(True),
         )
-        worker = protocol._Worker()
-        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
-        reply = worker._serve(
+        worker = protocol.Worker()
+        monkeypatch.setattr(worker, "limit_cpu", lambda seconds: None)
+        reply = worker.serve(
             _parsed("echo", memory_bytes=1 << 27, collect_artifacts=False)
         )
         assert reply.status == protocol.STATUS_MEMORY
@@ -2529,15 +2059,14 @@ class TestASystemErrorAtTheMemoryBound:
     ):
         peak = 1 << 27 if reached else 1 << 20
         monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(peak, 1 << 27))
-        worker = protocol._Worker()
-        worker._result_fd = channel.write_fd
+        worker = protocol.Worker()
         worker._memory_frame = _memory_frame()
 
         def failed() -> Any:
             raise SystemError(_FRAME_FAILURE)
 
         worker._read_request = failed  # type: ignore[method-assign]
-        code = worker.run()
+        code = _run_on(worker, channel, monkeypatch)
         (frame,) = channel.frames()
         if reached:
             assert code == protocol.EXIT_CODES[protocol.STATUS_MEMORY]
@@ -2550,16 +2079,173 @@ class TestASystemErrorAtTheMemoryBound:
         self, channel, monkeypatch, record_at
     ):
         monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(1 << 27, 1 << 27))
-        worker = protocol._Worker()
-        worker._result_fd = channel.write_fd
+        worker = protocol.Worker()
 
         def failed() -> Any:
             raise SystemError(_FRAME_FAILURE)
 
         worker._read_request = failed  # type: ignore[method-assign]
-        assert worker.run() == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
+        code = _run_on(worker, channel, monkeypatch)
+        assert code == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
         (frame,) = channel.frames()
         assert frame["status"] == protocol.STATUS_INTERNAL
+
+
+_EXTENSION = "/venv/lib/fast.so"
+_MAPPING_REFUSED = f"{_EXTENSION}: failed to map segment from shared object"
+_THE_LOADERS_ERROR = f"ImportError({_MAPPING_REFUSED!r}, path={_EXTENSION!r})"
+"""What the dynamic loader says when the kernel refused a shared library's mapping."""
+
+
+class TestAnImportErrorForARefusedMapping:
+    """A shared library the memory bound would not let map is the bound, not a broken install.
+
+    The loader raises a plain ImportError with no errno. An isolated child holds no
+    record of its address space, and a refused library can peak far below the bound, so
+    the loader's words under a memory bound are what is read; with no memory bound they
+    are the failure of the install or the module that they say they are.
+    """
+
+    @pytest.fixture(autouse=True)
+    def no_record(self, monkeypatch):
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", protocol._AddressSpaceRecord())
+
+    def _resolve_with_fairlib_failing(
+        self, monkeypatch: pytest.MonkeyPatch, memory_bound: bool
+    ) -> Any:
+        real = builtins.__import__
+
+        def broken(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name == "fairlib.core.sandbox":
+                raise ImportError(_MAPPING_REFUSED, path=_EXTENSION)
+            return real(name, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(builtins, "__import__", broken)
+            return protocol.resolve_entry_point(
+                "os", "getcwd", "os:getcwd", memory_bound, 0
+            )
+
+    def _module_raising(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: str
+    ) -> str:
+        (tmp_path / "mapping_refused_module.py").write_text(f"raise {raised}\n")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        return "mapping_refused_module"
+
+    def test_while_importing_fairlib_it_is_the_memory_status(self, monkeypatch):
+        reply = self._resolve_with_fairlib_failing(monkeypatch, True)
+        assert reply.status == protocol.STATUS_MEMORY
+        assert reply.text == protocol._MEMORY_TEXT
+
+    def test_while_importing_fairlib_with_no_bound_it_is_the_install(self, monkeypatch):
+        reply = self._resolve_with_fairlib_failing(monkeypatch, False)
+        assert reply.status == protocol.STATUS_INTERNAL
+        assert "fairlib itself did not import" in reply.text
+        assert "failed to map segment" in reply.text
+
+    def test_while_importing_the_entry_points_module_it_is_the_memory_status(
+        self, tmp_path, monkeypatch
+    ):
+        module = self._module_raising(tmp_path, monkeypatch, _THE_LOADERS_ERROR)
+        reply = protocol.resolve_entry_point(module, "f", f"{module}:f", True, 0)
+        assert reply.status == protocol.STATUS_MEMORY
+        assert reply.text == protocol._MEMORY_TEXT
+
+    def test_while_importing_the_module_with_no_bound_it_is_the_module(
+        self, tmp_path, monkeypatch
+    ):
+        module = self._module_raising(tmp_path, monkeypatch, _THE_LOADERS_ERROR)
+        reply = protocol.resolve_entry_point(module, "f", f"{module}:f", False, 0)
+        assert reply.status == protocol.STATUS_NOT_IMPORTABLE
+        assert "failed to map segment" in reply.text
+
+    @pytest.mark.parametrize(
+        "raised",
+        [
+            "ImportError('No module named nothing_here')",
+            "ImportError()",
+            "ImportError(3)",
+            f"ImportError(b'failed to map segment', path={_EXTENSION!r})",
+            f"ModuleNotFoundError({_MAPPING_REFUSED!r}, path={_EXTENSION!r})",
+            f"OSError({_MAPPING_REFUSED!r})",
+            f"ImportError({_MAPPING_REFUSED!r})",
+            f"ImportError({_MAPPING_REFUSED!r}, path=3)",
+            "ImportError('user said: failed to map segment')",
+            f"ImportError('user said: failed to map segment', path={_EXTENSION!r})",
+        ],
+    )
+    def test_under_a_bound_any_other_failure_stays_the_modules(
+        self, tmp_path, monkeypatch, raised
+    ):
+        module = self._module_raising(tmp_path, monkeypatch, raised)
+        reply = protocol.resolve_entry_point(module, "f", f"{module}:f", True, 0)
+        assert reply.status == protocol.STATUS_NOT_IMPORTABLE
+
+    def test_a_subclass_of_import_error_never_counts(self, tmp_path, monkeypatch):
+        module = self._module_raising(
+            tmp_path,
+            monkeypatch,
+            f"type('Posing', (ImportError,), {{}})({_MAPPING_REFUSED!r}, "
+            f"path={_EXTENSION!r})",
+        )
+        reply = protocol.resolve_entry_point(module, "f", f"{module}:f", True, 0)
+        assert reply.status == protocol.STATUS_NOT_IMPORTABLE
+
+    def test_raised_by_the_entry_point_it_is_the_memory_status_under_a_bound_only(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            protocol,
+            "resolve_entry_point",
+            lambda *args: _raising_target(
+                ImportError(_MAPPING_REFUSED, path=_EXTENSION)
+            ),
+        )
+        worker = protocol.Worker()
+        monkeypatch.setattr(worker, "limit_cpu", lambda seconds: None)
+        bounded = worker.serve(
+            _parsed("echo", memory_bytes=1 << 27, collect_artifacts=False)
+        )
+        assert bounded.status == protocol.STATUS_MEMORY
+        unbounded = worker.serve(_parsed("echo", collect_artifacts=False))
+        assert unbounded.status == protocol.STATUS_RAISED
+        assert unbounded.type_name == "ImportError"
+
+    @pytest.mark.parametrize(
+        "own",
+        [
+            ImportError("user said: failed to map segment"),
+            ImportError("user said: failed to map segment", path=_EXTENSION),
+            ImportError(_MAPPING_REFUSED),
+        ],
+    )
+    def test_a_tools_own_import_error_holding_the_words_is_what_it_raised(
+        self, tmp_path, monkeypatch, own
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            protocol, "resolve_entry_point", lambda *args: _raising_target(own)
+        )
+        worker = protocol.Worker()
+        monkeypatch.setattr(worker, "limit_cpu", lambda seconds: None)
+        reply = worker.serve(
+            _parsed("echo", memory_bytes=1 << 27, collect_artifacts=False)
+        )
+        assert reply.status == protocol.STATUS_RAISED
+        assert reply.type_name == "ImportError"
+
+    def test_a_library_the_extension_links_being_refused_is_the_memory_status(
+        self, tmp_path, monkeypatch
+    ):
+        """The loader names the library it could not map; path stays the extension's."""
+        words = "libblas64_-56d6093b.so: failed to map segment from shared object"
+        module = self._module_raising(
+            tmp_path, monkeypatch, f"ImportError({words!r}, path={_EXTENSION!r})"
+        )
+        reply = protocol.resolve_entry_point(module, "f", f"{module}:f", True, 0)
+        assert reply.status == protocol.STATUS_MEMORY
 
 
 @linux_only
@@ -2581,28 +2267,9 @@ class TestTheChildThatHoldsTheRecord:
         private = without_the_interpreter_file(
             {fd: t for fd, t in targets.items() if fd > 2}
         )
-        assert len(private) == 3, targets
+        assert len(private) == 2, targets
         assert sorted(t.split(":")[0] for t in private.values()) == [
             "file",
             "pipe",
-            "pipe",
         ]
         assert all(seen["cloexec_fds"][str(fd)] is True for fd in private)
-
-    @isolation_supported
-    def test_an_isolated_child_under_a_memory_bound_holds_none(self, spawn, tmp_path):
-        child = spawn(extra_env=_key_free_settings(tmp_path))
-        child.send(
-            _request(
-                "report_environment",
-                required="isolated",
-                memory_bytes=1 << 31,
-                wall_seconds=PATIENCE_SECONDS,
-            )
-        )
-        assert child.finish() == 0, child.stderr
-        seen = child.frames[1]["value"]
-        targets = {int(fd): target for fd, target in seen["open_fds"].items()}
-        private = {fd: t for fd, t in targets.items() if fd > 2}
-        assert len(without_the_interpreter_file(private)) == 2, targets
-        assert seen["proc_readable"] is False

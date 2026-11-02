@@ -21,26 +21,31 @@ from fairlib.core import sandbox_worker as protocol
 from fairlib.core.sandbox import ComputeBounds, IsolationLevel, is_json_value
 from fairlib.core.sandbox_worker import (
     FrameDecoder,
+    RunTerms,
     WorkerRequest,
-    build_request,
     encode_frame,
     parse_request,
 )
+from tests.modules.security.sandbox_helpers import launcher_request, worker_request
 
 
 def _request(**overrides: object) -> dict[str, object]:
     fields: dict[str, Any] = {
         "entry_point": "fairlib.modules.security.sandbox_selftest:echo",
         "arguments": {"value": 1},
-        "cpu_seconds": 0.0,
-        "memory_bytes": 0,
-        "wall_seconds": 0.0,
-        "output_bytes": 0,
-        "file_bytes": 0,
-        "max_tasks": 0,
-        "kill_grace_seconds": 0.0,
-        "int_max_str_digits": 4300,
-        "text_chars": 0,
+        "collect_artifacts": True,
+    }
+    fields.update(overrides)
+    return worker_request(fields.pop("entry_point"), fields.pop("arguments"), **fields)
+
+
+def _command(**overrides: object) -> dict[str, object]:
+    fields: dict[str, object] = {
+        "argv": ["sh", "-c", "true"],
+        "cwd": "/srv/run",
+        "stdin_fd": None,
+        "attest_fd": 5,
+        "work_dir": "/tmp/fairlib-bounded-work",
         "origins": {"read_dirs": [], "read_files": [], "list_dirs": []},
         "grants": {
             "read_dirs": [],
@@ -48,13 +53,15 @@ def _request(**overrides: object) -> dict[str, object]:
             "write_dirs": [],
             "write_files": [],
         },
-        "required": "bounded",
-        "collect_artifacts": True,
-        "result_fd": 5,
-        "work_dir": "/tmp/fairlib-bounded-work",
     }
     fields.update(overrides)
-    return build_request(**fields)
+    return fields
+
+
+def _launcher_request(command: object, **overrides: object) -> dict[str, object]:
+    frame = launcher_request({}, **overrides)
+    frame["command"] = command
+    return frame
 
 
 class TestFrames:
@@ -209,55 +216,51 @@ class TestRequest:
                 cpu_seconds=2,
                 memory_bytes=1 << 30,
                 wall_seconds=9.5,
-                output_bytes=4096,
                 file_bytes=8192,
                 max_tasks=32,
                 kill_grace_seconds=0.25,
                 int_max_str_digits=0,
                 text_chars=200,
-                origins={
-                    "read_dirs": ["/a/pkg"],
-                    "read_files": ["/a/b.py"],
-                    "list_dirs": ["/a"],
-                },
-                grants={
-                    "read_dirs": ["/g/r"],
-                    "read_files": ["/g/r.txt"],
-                    "write_dirs": ["/g/w"],
-                    "write_files": ["/g/w.txt"],
-                },
                 required="isolated",
                 collect_artifacts=False,
-                result_fd=9,
             )
         )
         assert parsed == WorkerRequest(
+            terms=RunTerms(
+                cpu_seconds=2.0,
+                memory_bytes=1 << 30,
+                wall_seconds=9.5,
+                file_bytes=8192,
+                max_tasks=32,
+                kill_grace_seconds=0.25,
+                int_max_str_digits=0,
+                text_chars=200,
+                required="isolated",
+            ),
             entry_point="fairlib.modules.security.sandbox_selftest:echo",
             module="fairlib.modules.security.sandbox_selftest",
             function="echo",
             arguments={"value": [1, "two"]},
+            collect_artifacts=False,
+        )
+        assert type(parsed.terms.cpu_seconds) is float
+
+    def test_a_launchers_request_carries_the_same_terms_as_one_value(self):
+        terms = RunTerms(
             cpu_seconds=2.0,
             memory_bytes=1 << 30,
             wall_seconds=9.5,
-            output_bytes=4096,
             file_bytes=8192,
             max_tasks=32,
             kill_grace_seconds=0.25,
             int_max_str_digits=0,
             text_chars=200,
-            origin_read_dirs=("/a/pkg",),
-            origin_read_files=("/a/b.py",),
-            origin_list_dirs=("/a",),
-            grant_read_dirs=("/g/r",),
-            grant_read_files=("/g/r.txt",),
-            grant_write_dirs=("/g/w",),
-            grant_write_files=("/g/w.txt",),
-            required="isolated",
-            collect_artifacts=False,
-            result_fd=9,
-            work_dir="/tmp/fairlib-bounded-work",
+            required="bounded",
         )
-        assert type(parsed.cpu_seconds) is float
+        frame = protocol.build_launcher_request(terms, command=_command())
+        parsed = protocol.parse_launcher_request(frame)
+        assert type(parsed) is protocol.LauncherRequest
+        assert parsed.terms == terms
 
     def test_a_request_survives_the_wire(self):
         frame = encode_frame(_request())
@@ -265,10 +268,21 @@ class TestRequest:
         (decoded,) = FrameDecoder().feed(frame)
         assert isinstance(parse_request(decoded), WorkerRequest)
 
-    def test_the_bounds_object_names_the_fields_of_compute_bounds(self):
-        bounds = _request()[protocol.FIELD_BOUNDS]
+    def test_the_bounds_object_names_every_bound_but_the_one_the_parent_holds(self):
+        """A child reads no output bound: the parent reads the streams and holds it."""
+        for frame in (_request(), _launcher_request(_command())):
+            bounds = frame[protocol.FIELD_BOUNDS]
+            assert isinstance(bounds, dict)
+            assert set(bounds) == {
+                f.name for f in dataclasses.fields(ComputeBounds)
+            } - {"output_bytes"}
+
+    def test_an_output_bound_in_a_frame_is_refused(self):
+        frame = _request()
+        bounds = frame[protocol.FIELD_BOUNDS]
         assert isinstance(bounds, dict)
-        assert set(bounds) == {f.name for f in dataclasses.fields(ComputeBounds)}
+        bounds["output_bytes"] = 1
+        assert "output_bytes" in self._refused(frame)
 
     def test_the_level_name_is_the_public_enum_value(self):
         assert protocol.ISOLATION_BOUNDED == IsolationLevel.BOUNDED.value
@@ -277,6 +291,11 @@ class TestRequest:
         outcome = parse_request(frame)
         assert isinstance(outcome, str), outcome
         assert outcome
+        return outcome
+
+    def _refused_command(self, **fields: object) -> str:
+        outcome = protocol.parse_launcher_request(_launcher_request(_command(**fields)))
+        assert isinstance(outcome, str), outcome
         return outcome
 
     def test_an_unknown_field_is_refused(self):
@@ -294,11 +313,8 @@ class TestRequest:
             "kill_grace_seconds",
             "int_max_str_digits",
             "text_chars",
-            "origins",
-            "grants",
             "required",
             "collect_artifacts",
-            "result_fd",
         ],
     )
     def test_a_missing_field_is_refused(self, field):
@@ -354,20 +370,10 @@ class TestRequest:
             ("text_chars", 1.5),
             ("arguments", []),
             ("arguments", {1: "x"}),
-            ("origins", "path"),
-            ("origins", ["/a"]),
             ("bounds", []),
             ("collect_artifacts", 1),
             ("collect_artifacts", "yes"),
             ("collect_artifacts", None),
-            ("result_fd", True),
-            ("result_fd", 0),
-            ("result_fd", 1),
-            ("result_fd", 2),
-            ("result_fd", -1),
-            ("result_fd", 3.0),
-            ("result_fd", "3"),
-            ("result_fd", 1 << 40),
         ],
     )
     def test_a_wrong_type_or_range_is_refused(self, field, value):
@@ -390,9 +396,7 @@ class TestRequest:
     def test_origins_other_than_three_lists_of_absolute_paths_are_refused(
         self, origins
     ):
-        frame = _request()
-        frame["origins"] = origins
-        assert "origins" in self._refused(frame)
+        assert "origins" in self._refused_command(origins=origins)
 
     def test_the_origin_lists_are_the_three_rule_kinds(self):
         assert protocol.ORIGIN_FIELDS == ("read_dirs", "read_files", "list_dirs")
@@ -420,9 +424,7 @@ class TestRequest:
         ],
     )
     def test_grants_other_than_four_lists_of_absolute_paths_are_refused(self, grants):
-        frame = _request()
-        frame["grants"] = grants
-        assert "grants" in self._refused(frame)
+        assert "grants" in self._refused_command(grants=grants)
 
     def test_the_grant_lists_are_the_four_rule_kinds_a_bag_needs(self):
         assert protocol.GRANT_FIELDS == (
@@ -444,7 +446,6 @@ class TestRequest:
             ("memory_bytes", 1.0),
             ("memory_bytes", True),
             ("memory_bytes", 1 << 64),
-            ("output_bytes", None),
             ("file_bytes", -1),
             ("file_bytes", 1.5),
             ("file_bytes", True),
@@ -472,14 +473,19 @@ class TestRequest:
         bounds["disk_bytes"] = 1
         assert "disk_bytes" in self._refused(frame)
 
-    def test_the_result_descriptor_is_readable_from_a_request_that_is_refused(self):
-        frame = _request(result_fd=7)
+    def test_the_attest_descriptor_is_readable_from_a_request_that_is_refused(self):
+        frame = _launcher_request(_command(attest_fd=7))
         del frame["bounds"]
-        assert isinstance(parse_request(frame), str)
-        assert protocol.result_fd_of(frame) == 7
+        assert isinstance(protocol.parse_launcher_request(frame), str)
+        assert protocol.attest_fd_of(frame) == 7
         for bad in (True, 0, 2, -3, 3.5, "7", None, 1 << 40):
-            assert protocol.result_fd_of({"result_fd": bad}) is None
-        assert protocol.result_fd_of({}) is None
+            assert (
+                protocol.attest_fd_of(_launcher_request(_command(attest_fd=bad)))
+                is None
+            )
+        assert protocol.attest_fd_of({}) is None
+        assert protocol.attest_fd_of({"command": "3"}) is None
+        assert protocol.attest_fd_of({"command": {}}) is None
 
     def test_the_digit_limit_accepts_zero_and_the_interpreter_floor(self):
         import sys
@@ -699,7 +705,7 @@ class TestTheRequiredLevel:
     def test_every_level_parses(self, level: str) -> None:
         parsed = parse_request(_request(required=level))
         assert isinstance(parsed, WorkerRequest)
-        assert parsed.required == level
+        assert parsed.terms.required == level
 
     @pytest.mark.parametrize("bad", ["total", "", "BOUNDED", None, 1, ["bounded"]])
     def test_a_level_the_protocol_does_not_name_is_refused(self, bad: object) -> None:
@@ -710,49 +716,68 @@ class TestTheRequiredLevel:
     def test_the_protocol_version_counts_the_bound_fields_and_the_artifacts(
         self,
     ) -> None:
-        assert protocol.PROTOCOL_VERSION == 11
-        assert _request()["protocol"] == 11
-        assert len(_request()) == 15
-
-
-def _command(**overrides: object) -> dict[str, object]:
-    fields: dict[str, object] = {
-        "argv": ["sh", "-c", "true"],
-        "cwd": "/srv/run",
-        "stdin_fd": None,
-    }
-    fields.update(overrides)
-    return fields
+        assert protocol.PROTOCOL_VERSION == 12
+        assert _request()["protocol"] == 12
+        assert len(_request()) == 10
 
 
 class TestACommandOnTheWire:
     """A request that names a command in the entry point's place."""
 
-    def _parsed(self, **overrides: object) -> "WorkerRequest | str":
-        fields: dict[str, object] = {
-            "entry_point": None,
-            "arguments": {},
-            "collect_artifacts": False,
-        }
+    def _parsed(self, **overrides: object) -> "protocol.LauncherRequest | str":
         command = overrides.pop("command", _command())
-        fields.update(overrides)
-        frame = _request(**fields)
-        frame["command"] = command
-        return parse_request(frame)
+        return protocol.parse_launcher_request(_launcher_request(command, **overrides))
 
     def test_a_command_request_parses(self) -> None:
-        parsed = self._parsed(command=_command(stdin_fd=7))
-        assert type(parsed) is WorkerRequest
-        assert parsed.command == protocol.WorkerCommand(
-            ("sh", "-c", "true"), "/srv/run", 7
+        parsed = self._parsed(
+            command=_command(
+                stdin_fd=7,
+                attest_fd=9,
+                origins={
+                    "read_dirs": ["/a/pkg"],
+                    "read_files": ["/a/b.py"],
+                    "list_dirs": ["/a"],
+                },
+                grants={
+                    "read_dirs": ["/g/r"],
+                    "read_files": ["/g/r.txt"],
+                    "write_dirs": ["/g/w"],
+                    "write_files": ["/g/w.txt"],
+                },
+            )
         )
-        assert parsed.entry_point == ""
+        assert type(parsed) is protocol.LauncherRequest
+        assert parsed.command == protocol.WorkerCommand(
+            argv=("sh", "-c", "true"),
+            cwd="/srv/run",
+            stdin_fd=7,
+            attest_fd=9,
+            work_dir="/tmp/fairlib-bounded-work",
+            origin_read_dirs=("/a/pkg",),
+            origin_read_files=("/a/b.py",),
+            origin_list_dirs=("/a",),
+            grant_read_dirs=("/g/r",),
+            grant_read_files=("/g/r.txt",),
+            grant_write_dirs=("/g/w",),
+            grant_write_files=("/g/w.txt",),
+        )
 
-    def test_no_command_is_null_on_the_wire_and_none_when_parsed(self) -> None:
-        assert _request()["command"] is None
-        parsed = parse_request(_request())
-        assert type(parsed) is WorkerRequest
-        assert parsed.command is None
+    def test_each_request_holds_only_what_its_reader_reads(self) -> None:
+        shared = {
+            "protocol",
+            "bounds",
+            "kill_grace_seconds",
+            "int_max_str_digits",
+            "text_chars",
+            "required",
+        }
+        assert set(_request()) == shared | {
+            "entry_point",
+            "arguments",
+            "collect_artifacts",
+            "settings_text",
+        }
+        assert set(_launcher_request(_command())) == shared | {"command"}
 
     @pytest.mark.parametrize(
         "command, word",
@@ -771,6 +796,17 @@ class TestACommandOnTheWire:
             (_command(stdin_fd="3"), "stdin_fd"),
             (_command(stdin_fd=True), "stdin_fd"),
             (_command(stdin_fd=1 << 31), "stdin_fd"),
+            (_command(attest_fd=True), "attest_fd"),
+            (_command(attest_fd=0), "attest_fd"),
+            (_command(attest_fd=1), "attest_fd"),
+            (_command(attest_fd=2), "attest_fd"),
+            (_command(attest_fd=-1), "attest_fd"),
+            (_command(attest_fd=3.0), "attest_fd"),
+            (_command(attest_fd="3"), "attest_fd"),
+            (_command(attest_fd=1 << 40), "attest_fd"),
+            (_command(attest_fd=None), "attest_fd"),
+            (_command(origins="path"), "origins"),
+            (_command(origins=["/a"]), "origins"),
         ],
     )
     def test_a_malformed_command_is_refused(self, command: object, word: str) -> None:
@@ -778,62 +814,58 @@ class TestACommandOnTheWire:
         assert type(refused) is str
         assert word in refused
 
-    def test_both_an_entry_point_and_a_command_are_refused(self) -> None:
-        refused = self._parsed(
-            entry_point="fairlib.modules.security.sandbox_selftest:echo"
-        )
-        assert refused == "The request names both an entry_point and a command."
-
-    def test_neither_an_entry_point_nor_a_command_is_refused(self) -> None:
-        refused = self._parsed(command=None)
+    @pytest.mark.parametrize("field", sorted(_command()))
+    def test_each_field_of_a_command_is_required(self, field: str) -> None:
+        command = _command()
+        del command[field]
+        refused = self._parsed(command=command)
         assert type(refused) is str
-        assert "entry_point" in refused
+        assert "command field" in refused
 
     @pytest.mark.parametrize(
-        "fields", [{"arguments": {"a": 1}}, {"collect_artifacts": True}]
+        ("field", "value"),
+        [
+            ("entry_point", "fairlib.modules.security.sandbox_selftest:echo"),
+            ("entry_point", None),
+            ("arguments", {}),
+            ("collect_artifacts", False),
+            ("settings_text", None),
+        ],
     )
-    def test_a_command_takes_no_arguments_and_collects_no_files(
-        self, fields: dict[str, object]
+    def test_a_field_only_a_worker_reads_is_refused(
+        self, field: str, value: object
     ) -> None:
-        refused = self._parsed(**fields)
-        assert refused == "A command takes no arguments and leaves no files to collect."
+        frame = _launcher_request(_command())
+        frame[field] = value
+        assert (
+            protocol.parse_launcher_request(frame)
+            == f"The request has an unknown field: {field}."
+        )
+
+    def test_a_launcher_request_without_a_command_is_refused(self) -> None:
+        frame = _launcher_request(_command())
+        del frame["command"]
+        assert (
+            protocol.parse_launcher_request(frame)
+            == "The request has no command field."
+        )
 
 
 class TestAReplyOnTheStreamOnTheWire:
-    def test_a_stream_request_names_no_result_descriptor(self) -> None:
-        parsed = parse_request(_request(result_fd=None), stream=True)
-        assert type(parsed) is WorkerRequest
-        assert parsed.result_fd is None
-
-    def test_a_result_descriptor_in_a_stream_request_is_refused(self) -> None:
-        refused = parse_request(_request(), stream=True)
-        assert type(refused) is str
-        assert "result_fd" in refused
-
-    def test_no_result_descriptor_outside_the_stream_is_refused(self) -> None:
-        refused = parse_request(_request(result_fd=None))
-        assert type(refused) is str
-        assert "result_fd" in refused
-
     def test_a_stream_request_names_no_command(self) -> None:
-        refused = parse_request(
-            _request(
-                entry_point=None,
-                arguments={},
-                collect_artifacts=False,
-                result_fd=None,
-                command=_command(),
-            ),
-            stream=True,
-        )
-        assert type(refused) is str
-        assert "standard output" in refused
+        frame = _request()
+        frame["command"] = _command()
+        assert parse_request(frame) == "The request has an unknown field: command."
 
-    @pytest.mark.parametrize("stream", [False, True])
-    def test_another_version_is_refused_on_each_mode(self, stream: bool) -> None:
-        frame = _request(result_fd=None if stream else 5)
+    @pytest.mark.parametrize("reader", ["worker", "launcher"])
+    def test_another_version_is_refused_on_each_request(self, reader: str) -> None:
+        frame = _launcher_request(_command()) if reader == "launcher" else _request()
         frame["protocol"] = protocol.PROTOCOL_VERSION - 1
-        refused = parse_request(frame, stream=stream)
+        refused = (
+            protocol.parse_launcher_request(frame)
+            if reader == "launcher"
+            else parse_request(frame)
+        )
         assert type(refused) is str
         assert "protocol" in refused
 
@@ -845,11 +877,10 @@ class TestAReplyOnTheStreamOnTheWire:
         assert type(parsed) is WorkerRequest
         assert parsed.settings_text == "{}"
 
-    def test_each_new_field_is_required(self) -> None:
-        for name in ("command", "settings_text"):
-            frame = _request()
-            del frame[name]
-            assert parse_request(frame) == f"The request has no {name} field."
+    def test_settings_text_is_required(self) -> None:
+        frame = _request()
+        del frame["settings_text"]
+        assert parse_request(frame) == "The request has no settings_text field."
 
 
 class TestArtifacts:
@@ -1037,15 +1068,21 @@ class TestNodeCountOnUnterminatedStrings:
 class TestTheWorkDirectoryField:
     """The request names the work directory the parent made, as an absolute path."""
 
+    def _parsed(
+        self, *absent: str, **fields: object
+    ) -> "protocol.LauncherRequest | str":
+        command = _command(**fields)
+        for name in absent:
+            del command[name]
+        return protocol.parse_launcher_request(_launcher_request(command))
+
     def test_the_parsed_request_carries_it(self) -> None:
-        parsed = parse_request(_request(work_dir="/tmp/fairlib-bounded-abc"))
+        parsed = self._parsed(work_dir="/tmp/fairlib-bounded-abc")
         assert not isinstance(parsed, str), parsed
-        assert parsed.work_dir == "/tmp/fairlib-bounded-abc"
+        assert parsed.command.work_dir == "/tmp/fairlib-bounded-abc"
 
     def test_a_request_without_it_is_refused(self) -> None:
-        frame = _request()
-        del frame["work_dir"]
-        refused = parse_request(frame)
+        refused = self._parsed("work_dir")
         assert isinstance(refused, str)
         assert "work_dir" in refused
 
@@ -1053,7 +1090,7 @@ class TestTheWorkDirectoryField:
     def test_a_work_dir_that_is_not_an_absolute_path_is_refused(
         self, bad: object
     ) -> None:
-        refused = parse_request(_request(work_dir=bad))
+        refused = self._parsed(work_dir=bad)
         assert isinstance(refused, str)
         assert "work_dir" in refused
 
@@ -1066,21 +1103,23 @@ class TestTheBagPathsTheWorkerNamesToTheRuleSet:
         reason="the isolated level runs on Linux only",
     )
     def test_the_worker_passes_the_grant_paths_and_not_the_origins(self) -> None:
-        parsed = parse_request(
-            _request(
+        parsed = protocol.parse_launcher_request(
+            _launcher_request(
+                _command(
+                    origins={
+                        "read_dirs": ["/o/dir"],
+                        "read_files": ["/o/file.py"],
+                        "list_dirs": ["/o/site-packages"],
+                    },
+                    grants={
+                        "read_dirs": ["/g/read"],
+                        "read_files": ["/g/read.txt"],
+                        "write_dirs": ["/g/write"],
+                        "write_files": ["/g/write.txt"],
+                    },
+                ),
                 required="isolated",
-                origins={
-                    "read_dirs": ["/o/dir"],
-                    "read_files": ["/o/file.py"],
-                    "list_dirs": ["/o/site-packages"],
-                },
-                grants={
-                    "read_dirs": ["/g/read"],
-                    "read_files": ["/g/read.txt"],
-                    "write_dirs": ["/g/write"],
-                    "write_files": ["/g/write.txt"],
-                },
-            )
+            ),
         )
         assert not isinstance(parsed, str), parsed
         seen: dict[str, Any] = {}
@@ -1108,9 +1147,9 @@ class TestTheBagPathsTheWorkerNamesToTheRuleSet:
         from fairlib.modules.security import sandbox_launcher as launcher
 
         worker = launcher._Launcher()
-        worker._owns_group = True
+        worker.owns_group = True
         worker._confinement = lambda: module  # type: ignore[method-assign]
-        assert worker._isolate(parsed) == "stopped by the test"
+        assert worker.isolate(parsed) == "stopped by the test"
         assert sorted(seen["bag_paths"]) == sorted(
             ["/g/read", "/g/read.txt", "/g/write", "/g/write.txt"]
         )
