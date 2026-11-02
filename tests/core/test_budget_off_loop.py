@@ -27,7 +27,6 @@ from fairlib.core.events import (
 )
 from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.message import Message, Usage
-from fairlib.core.model_events import TextDelta
 from fairlib.core.model_invocation import ModelInvocation, resolve_model_identity
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.types import ModelDescription
@@ -399,9 +398,7 @@ def test_a_failed_stream_releases_its_reservation_on_the_ledger_thread(
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    llm = ChatModel(
-        FakeAdapter((TextDelta("partial"), ConfigurationError("stream broke")))
-    )
+    llm = ChatModel(FakeAdapter((ConfigurationError("stream broke"),)))
     with cost_budget_scope(budget):
         with pytest.raises(ConfigurationError, match="stream broke"):
             asyncio.run(

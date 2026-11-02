@@ -36,6 +36,7 @@ from fairlib.core.limits import (
     optional_float,
     type_name,
 )
+from fairlib.core.model_invocation import failure_usage
 
 T = TypeVar("T")
 
@@ -177,7 +178,7 @@ class Resilience:
         """
         if (
             not failure.retryable
-            or failure.usage is not None
+            or failure_usage(failure) is not None
             or call.resends >= self.max_retries
         ):
             return None

@@ -24,7 +24,7 @@ import pytest
 
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelStreamEndEvent, StreamSource
 from fairlib.core.message import DoneReason, Message, Usage
@@ -1148,22 +1148,68 @@ def test_a_stream_a_cancel_ended_owes_what_the_budget_charged_it(events):
     assert budget.reserved_usd == 0.0
 
 
-def test_a_stream_released_after_a_chunk_owes_nothing():
-    messages = [Message.user("Hello there, my good friend")]
-    model = ChatModel(FakeAdapter((TextDelta("Hel"),)))
+def _fails(*events: Any) -> Any:
+    """A reply of the events and a failure built for this call, as a provider's is."""
+    return (
+        *events,
+        DegradedResponse.for_kind(
+            DegradedResponse.Kind.CONNECTION, "the stream broke", provider="fake"
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "reply, spent, outcome",
+    [
+        pytest.param(
+            lambda request: _fails(TextDelta("Hel")),
+            6.0,
+            "connection",
+            id="a failure after a chunk, at the hold",
+        ),
+        pytest.param(
+            lambda request: _fails(
+                TextDelta("Hel"),
+                UsageDelta(Usage(prompt_tokens=1, completion_tokens=1)),
+            ),
+            2.0,
+            "connection",
+            id="a failure after a chunk, at a usage",
+        ),
+        pytest.param(
+            lambda request: (TextDelta("Hel"),),
+            6.0,
+            "adapter_error",
+            id="a contract break after a chunk",
+        ),
+        pytest.param(
+            lambda request: _fails(),
+            0.0,
+            "connection",
+            id="a failure before a chunk",
+        ),
+        pytest.param(
+            lambda request: (),
+            0.0,
+            "adapter_error",
+            id="a contract break before a chunk",
+        ),
+    ],
+)
+def test_a_failed_stream_owes_what_the_budget_charged_it(reply, spent, outcome):
     budget = CostBudget(
         pricing=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0)
     )
-    recorder = load_module._Recorder(1)
-    bus = AgentEventBus()
-    bus.subscribe(ModelStreamEndEvent, recorder.hear_stream_end)
-
-    async def run() -> float:
-        with cost_budget_scope(budget), pytest.raises(AdapterError):
-            await consume_model_stream(
-                model, messages, events=bus, source=StreamSource.PLANNER
-            )
-        return await load_module._owed(budget, model, "astream", recorder, [messages])
-
-    assert within(30, lambda: asyncio.run(run())) == 0.0
-    assert budget.session_spent_usd == 0.0
+    with cost_budget_scope(budget):
+        report = _run(
+            ChatModel(FakeAdapter(reply)),
+            concurrency=1,
+            entry="astream",
+            min_calls=4,
+            prompts=("Hello there, my good friend",),
+        )
+    assert report.outcomes == {outcome: report.calls}
+    assert report.spent_usd == pytest.approx(report.calls * spent, rel=1e-9)
+    assert report.owed_usd == pytest.approx(report.spent_usd, rel=1e-9)
+    assert report.reserved_usd == 0.0
+    assert not [b for b in report.invariant_breaches if "the budget" in b]

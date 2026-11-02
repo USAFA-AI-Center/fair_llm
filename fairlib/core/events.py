@@ -454,8 +454,8 @@ class ModelStreamEndEvent(FairlibEvent):
             the stream was charged: a DEGRADED stream's DegradedResponse.usage, or
             a CANCELLED or ERROR stream's last usage its chunks carried, a usage
             with no token count when the reserve floor was charged, and None only
-            when the stream was released uncharged, as a contract break is, or no
-            budget was in force.
+            when the stream was released uncharged, which takes a failure before a
+            first chunk, or no budget was in force.
         model_name: The model the adapter reports in describe_config, when
             a bus observes the stream; None otherwise.
         provider: The adapter's provider label, alike.

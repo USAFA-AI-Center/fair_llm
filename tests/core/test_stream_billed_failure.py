@@ -34,6 +34,8 @@ class _CountingBudget(CostBudget):
             pricing=CostRates(
                 usd_per_prompt_token=0.001, usd_per_completion_token=0.002
             ),
+            # A reservation of 0.1 USD, so the reserve floor is a charge of its own.
+            estimated_completion_tokens=50,
         )
         self.consumed = 0
 
@@ -87,14 +89,14 @@ def test_a_billed_failure_after_the_first_chunk_is_charged_once():
     ]
 
 
-def test_an_unbilled_failure_after_the_first_chunk_releases_uncharged():
+def test_a_failure_stating_no_usage_after_the_first_chunk_is_charged_its_hold():
     failure = DegradedResponse.for_kind(
         DegradedResponse.Kind.MALFORMED_RESPONSE, "the stream broke", provider="fake"
     )
     budget, ends = _run(failure)
-    assert budget.consumed == 0
-    assert budget.session_spent_usd == 0.0
+    assert budget.consumed == 1
+    assert budget.session_spent_usd == pytest.approx(0.1)
     assert budget.reserved_usd == 0.0
     assert [(e.finish_reason, e.usage) for e in ends] == [
-        (StreamFinishReason.DEGRADED, None)
+        (StreamFinishReason.DEGRADED, Usage())
     ]

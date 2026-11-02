@@ -67,7 +67,7 @@ class StreamResult(NamedTuple):
 
 
 def _charged(usage: Optional[Usage]) -> Optional[Usage]:
-    """What a stream ended on this side was charged, for its end event.
+    """What a stream that ended after a first chunk was charged, for its end event.
 
     The last usage seen; with none, a usage with no token count, which stands for
     the reserve floor, or None when no budget is in force to charge one. Where the
@@ -114,10 +114,9 @@ async def consume_model_stream(
     charged, and None when the stream was released uncharged. Cancellation
     emits end(CANCELLED) and re-raises; any other exception emits end(ERROR)
     and propagates unwrapped. A first chunk in hand has reached this caller, so
-    from there a cancel or a failure on this side closes a stream that is charged,
-    and the end event carries what it was charged (ModelStreamEndEvent.usage).
-    ChatModel.astream does the charging, and this reads only whether a budget is
-    in force.
+    from there the stream is charged however it ends, and the end event carries
+    what it was charged (ModelStreamEndEvent.usage). ChatModel.astream does the
+    charging, and this reads only whether a budget is in force.
 
     When events is not None, the start and end events carry the model's
     model_name and provider, resolved from describe_config through
@@ -174,9 +173,6 @@ async def consume_model_stream(
     parts: List[str] = []
     chunk_count = 0
     usage = reply_usage(first_chunk)
-    # An Exception out of the stream's own pull, a DegradedResponse apart, was
-    # released, so its end carries None.
-    pulling = False
     try:
         try:
             _emit(start_event(stream_id=stream_id, source=source, step=step))
@@ -202,12 +198,10 @@ async def consume_model_stream(
                     # a subscriber lets a BaseException escape mid-delivery.
                     chunk_count += 1
                     _emit(event)
-                pulling = True
                 try:
                     chunk = await iterator.__anext__()
                 except StopAsyncIteration:
                     chunk = _STREAM_EXHAUSTED
-                pulling = False
         finally:
             # Close the generator so adapter cleanup runs when a consumer-side
             # failure abandons it between yields; a close error never masks
@@ -252,7 +246,7 @@ async def consume_model_stream(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
-                usage=None if pulling else _charged(usage),
+                usage=_charged(usage),
             )
         )
         raise

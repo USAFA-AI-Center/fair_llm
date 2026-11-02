@@ -2,9 +2,9 @@
 """A stream that fails after the provider reported usage is charged that usage once.
 
 A streaming adapter yields the usage it has read so far on content-less
-chunks; consume_model_stream settles the last usage it saw when the stream
-ends in a DegradedResponse that carries none, and its end event carries the
-charge.
+chunks; ChatModel.astream charges the last usage it delivered when the stream
+ends in a DegradedResponse that carries none, and the end event consume_model_stream
+publishes carries the charge.
 """
 
 import asyncio
@@ -143,8 +143,19 @@ def test_a_completed_stream_is_charged_its_final_usage_not_a_partial():
     ]
 
 
-def test_a_failed_stream_that_yielded_no_usage_ends_with_no_usage_on_its_event():
+def test_a_failed_stream_that_yielded_no_usage_is_charged_its_hold():
     llm = _scripted([_text("par")], "raise")
+    budget, ends, outcome = _consume(llm)
+    assert type(outcome) is DegradedResponse
+    assert budget.session_spent_usd == pytest.approx(0.1)
+    assert budget.reserved_usd == 0.0
+    assert [(e.finish_reason, e.usage) for e in ends] == [
+        (StreamFinishReason.DEGRADED, Usage())
+    ]
+
+
+def test_a_stream_that_failed_before_any_chunk_ends_with_no_usage_on_its_event():
+    llm = _scripted([], "raise")
     budget, ends, outcome = _consume(llm)
     assert type(outcome) is DegradedResponse
     assert budget.session_spent_usd == 0.0

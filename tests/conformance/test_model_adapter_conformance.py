@@ -620,14 +620,18 @@ class _ScriptsOneScenario(_Wide):
 
 
 class _EveryCall(ScriptedAdapter):
-    """Plays one step on every call, as ScriptedAdapter does for a scenario."""
+    """Plays one step on every call, as ScriptedAdapter does for a scenario.
+
+    A step given as a callable is built afresh for each call.
+    """
 
     def __init__(self, step: Any) -> None:
         super().__init__([])
         self.step = step
 
     async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
-        async for event in ScriptedAdapter([self.step]).generate(payload):
+        step = self.step() if callable(self.step) else self.step
+        async for event in ScriptedAdapter([step]).generate(payload):
             yield event
 
 
@@ -783,7 +787,7 @@ class _RawTransientFailure(_ScriptsOneScenario):
     scenario_wired = ModelScenario.TRANSIENT_FAILURE
 
     def script(self) -> ScriptedAdapter:
-        return _EveryCall(ConnectionError("the provider is down"))
+        return _EveryCall(lambda: ConnectionError("the provider is down"))
 
 
 class _TypedButNotAnAdapterError(_ScriptsOneScenario):
@@ -817,28 +821,63 @@ class _TransientReadsAsFinal(_ScriptsOneScenario):
     scenario_wired = ModelScenario.TRANSIENT_FAILURE
 
     def script(self) -> ScriptedAdapter:
-        return _EveryCall(_degraded(DegradedResponse.Kind.UNKNOWN))
+        return _EveryCall(lambda: _degraded(DegradedResponse.Kind.UNKNOWN))
 
 
 class _Untagged(_ScriptsOneScenario):
     scenario_wired = ModelScenario.TRANSIENT_FAILURE
 
     def script(self) -> ScriptedAdapter:
-        return _EveryCall(_degraded(DegradedResponse.Kind.CONNECTION, provider=None))
+        return _EveryCall(
+            lambda: _degraded(DegradedResponse.Kind.CONNECTION, provider=None)
+        )
 
 
 class _BackOffBelowZero(_ScriptsOneScenario):
     scenario_wired = ModelScenario.TRANSIENT_FAILURE
 
     def script(self) -> ScriptedAdapter:
-        return _EveryCall(_degraded(DegradedResponse.Kind.RATE_LIMIT, retry_after=-1.0))
+        return _EveryCall(
+            lambda: _degraded(DegradedResponse.Kind.RATE_LIMIT, retry_after=-1.0)
+        )
 
 
 class _PlainAdapterError(_ScriptsOneScenario):
     scenario_wired = ModelScenario.TRANSIENT_FAILURE
 
     def script(self) -> ScriptedAdapter:
-        return _EveryCall(AdapterError("it failed", provider="wide"))
+        return _EveryCall(lambda: AdapterError("it failed", provider="wide"))
+
+
+class _KeepsOneFailure(_ScriptsOneScenario):
+    """Holds one failure and raises that instance on every call."""
+
+    scenario_wired = ModelScenario.TRANSIENT_FAILURE
+
+    def script(self) -> ScriptedAdapter:
+        return _EveryCall(_degraded(DegradedResponse.Kind.CONNECTION))
+
+
+class _FailsOnceThenReplies(_ScriptsOneScenario):
+    scenario_wired = ModelScenario.TRANSIENT_FAILURE
+
+    def script(self) -> ScriptedAdapter:
+        return ScriptedAdapter([_degraded(DegradedResponse.Kind.CONNECTION), "a reply"])
+
+
+class _RepliesWhenWiredToFail(_ScriptsOneScenario):
+    scenario_wired = ModelScenario.TRANSIENT_FAILURE
+
+    def script(self) -> ScriptedAdapter:
+        return _EveryCall("a reply")
+
+
+class _HangsWhenWiredToFail(_Wide):
+    async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+        if self.scenario is ModelScenario.TRANSIENT_FAILURE:
+            await asyncio.Event().wait()
+        async for event in super().generate(payload):
+            yield event
 
 
 class _BilledRefusalWithNoUsage(_ScriptsOneScenario):
@@ -1142,6 +1181,7 @@ _BROKEN: Dict[str, Tuple[Callable[..., Any], Dict[str, Any]]] = {
     "rendered_prompt_only_under_capture": (_RendersOutOfPlace, {}),
     "failure_is_an_adapter_error": (_RawTransientFailure, {}),
     "failure_classified": (_AuthReadsAsRetryable, {}),
+    "failure_is_a_new_instance": (_KeepsOneFailure, {}),
     "billed_refusal_carries_usage": (_BilledRefusalWithNoUsage, {}),
     "billed_stream_failure_carries_usage": (_BilledStreamWithNoUsage, {}),
     "cancelled_generate_stops": (_SwallowsTheCancellation, {}),
@@ -1235,6 +1275,7 @@ def test_another_way_to_break_a_row_fails_it(row: str, make: Any) -> None:
         ("usage_on_the_reply", _ReplyStatesNoDoneReason, "states no done reason"),
         ("usage_on_the_last_chunk", _StreamStatesNoDoneReason, "states no done reason"),
         ("partial_usage_cumulative", _FinishDropsACount, "falls from the last"),
+        ("failure_is_a_new_instance", _KeepsOneFailure, "raised one object"),
     ],
     ids=lambda value: value.__name__ if isinstance(value, type) else None,
 )
@@ -1290,6 +1331,27 @@ def test_a_classified_failure_from_a_raw_cause_passes_the_concurrent_row() -> No
     report = _check(_wide_case(_OneCallFailsFromTheSdk))
     assert _status(report, "serves_concurrent_calls") is CheckStatus.PASSED
     assert "7 replied, 1 failed typed" in _detail(report, "serves_concurrent_calls")
+
+
+def test_the_minimal_partner_raises_a_new_instance_for_each_failure() -> None:
+    report = _check(ModelAdapterCase(make=ScriptedAdapter))
+    assert report.ok, report.render()
+    assert _status(report, "failure_is_a_new_instance") is CheckStatus.PASSED
+    assert "two DegradedResponse" in _detail(report, "failure_is_a_new_instance")
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_FailsOnceThenReplies, _RepliesWhenWiredToFail, _HangsWhenWiredToFail],
+    ids=lambda make: make.__name__,
+)
+def test_two_calls_that_do_not_both_fail_leave_the_new_instance_row_not_observed(
+    make: Any,
+) -> None:
+    """A reply or a blown bound is no failure, and two timeouts are no pass."""
+    report = _check(_wide_case(make, timeout_seconds=0.5))
+    assert _status(report, "failure_is_a_new_instance") is CheckStatus.NOT_OBSERVED
+    assert "TRANSIENT_FAILURE" in _detail(report, "failure_is_a_new_instance")
 
 
 class _RepeatsItsLabel(_Wide):
@@ -1379,6 +1441,7 @@ _SCENARIO_ROWS: Dict[ModelScenario, Tuple[str, ...]] = {
     ModelScenario.TRANSIENT_FAILURE: (
         "failure_is_an_adapter_error",
         "failure_classified",
+        "failure_is_a_new_instance",
     ),
     ModelScenario.AUTH_FAILURE: ("failure_is_an_adapter_error", "failure_classified"),
     ModelScenario.CONTEXT_OVERFLOW: (
@@ -1551,7 +1614,11 @@ def test_no_failure_scenario_at_all_is_not_applicable() -> None:
     )
     report = _check(_wide_case(cannot_happen=gone))
     assert report.ok, report.render()
-    for row in ("failure_is_an_adapter_error", "failure_classified"):
+    for row in (
+        "failure_is_an_adapter_error",
+        "failure_classified",
+        "failure_is_a_new_instance",
+    ):
         assert _status(report, row) is CheckStatus.NOT_APPLICABLE
 
 
@@ -1957,7 +2024,9 @@ class _BackOffOf(_ScriptsOneScenario):
 
     def script(self) -> ScriptedAdapter:
         return _EveryCall(
-            _degraded(DegradedResponse.Kind.RATE_LIMIT, retry_after=self.seconds)
+            lambda: _degraded(
+                DegradedResponse.Kind.RATE_LIMIT, retry_after=self.seconds
+            )
         )
 
 

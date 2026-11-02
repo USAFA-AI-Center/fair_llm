@@ -94,6 +94,7 @@ from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
     ModelIdentity,
     ModelInvocation,
+    _carry_usage,
     request_digest,
     resolve_model_identity,
     response_schema_digest,
@@ -373,9 +374,10 @@ class ChatModel:
     which an agent's run opens), read once after the gates. The model holds no budget,
     so agents sharing it hold budgets of their own. It reserves the call's estimate,
     charges the reply's usage, and on a failure charges the usage its DegradedResponse
-    carries or else hands the reservation back. A stream its caller closes or cancels
-    after a chunk reached that caller is charged the last usage its chunks carried or
-    else the whole reservation. network_egress states the adapter's transport targets.
+    carries or else hands the reservation back. A stream that delivered a chunk to its
+    caller is charged however it ends: the usage its failure carries, else the last its
+    chunks carried, else the whole reservation. network_egress states the adapter's
+    transport targets.
 
     Raises:
         ConfigurationError: When adapter is not an AbstractModelAdapter,
@@ -658,11 +660,13 @@ class ChatModel:
         those of ainvoke. Since this is an async generator, a failure raises at the
         first chunk, not at this call.
 
-        A stream its caller ends by a close or a cancel, a break included, after a
-        chunk reached that caller is charged the last usage its chunks carried, and
-        when they carried none its whole reservation. One ended before any chunk
-        reached the caller hands its reservation back. Nothing reads the provider's
-        stream on after a close.
+        Once a chunk has reached the caller the stream is charged however it ends, by
+        a close, a break, a cancel, a timeout or any other failure: the usage its
+        failure carries, else the last usage its chunks carried, else its whole
+        reservation. Under a budget a DegradedResponse then says so on its usage, a
+        Usage with no token count standing for the reservation. One ended before any
+        chunk reached the caller hands its reservation back. Nothing reads the
+        provider's stream on after a close.
 
         Raises:
             ConfigurationError: When a gate refuses the request.
@@ -896,8 +900,7 @@ class ChatModel:
                     return
                 except DegradedResponse as failure:
                     if final or not await self._waited_to_resend(failure, call):
-                        if failure.usage is None:
-                            failure.usage = joined.usage
+                        _carry_usage(failure, joined.usage)
                         raise
                     joined.start_over()
         finally:

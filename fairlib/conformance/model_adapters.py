@@ -1786,6 +1786,33 @@ async def _failure_classified(
     return _arms_verdict(check, seen, unwired, stated)
 
 
+async def _failure_is_a_new_instance(
+    case: ModelAdapterCase, adapter: AbstractModelAdapter
+) -> ConformanceFinding:
+    """A call's charge is written on what it raises, so a kept instance carries it on."""
+    check = "failure_is_a_new_instance"
+    first = await _generate(case, adapter, ModelRequest(_ASK), [], stream=False)
+    second = await _generate(case, adapter, ModelRequest(_ASK), [], stream=False)
+    if (
+        first is None
+        or second is None
+        or blew_the_bound(first)
+        or blew_the_bound(second)
+    ):
+        return not_observed(
+            check,
+            f"{ModelScenario.TRANSIENT_FAILURE.name} did not fail twice, so there "
+            "are not two failures to compare",
+        )
+    if first is second:
+        return failed(
+            check,
+            "two calls raised one object, which carries one call's charge into the "
+            "next; a failure is a new instance each time",
+        )
+    return passed(check, f"two calls raised two {exception_type_name(first)}s")
+
+
 async def _billed_refusal_carries_usage(
     case: ModelAdapterCase, adapter: AbstractModelAdapter
 ) -> ConformanceFinding:
@@ -2112,6 +2139,12 @@ SUITE: Suite[ModelAdapterCase, AbstractModelAdapter] = Suite(
             "failure_is_an_adapter_error", _DUTY_GENERATE, _failure_is_an_adapter_error
         ),
         Check("failure_classified", _DUTY_GENERATE, _failure_classified),
+        _scenario_row(
+            "failure_is_a_new_instance",
+            _DUTY_GENERATE,
+            ModelScenario.TRANSIENT_FAILURE,
+            _failure_is_a_new_instance,
+        ),
         _scenario_row(
             "billed_refusal_carries_usage",
             _DUTY_GENERATE,

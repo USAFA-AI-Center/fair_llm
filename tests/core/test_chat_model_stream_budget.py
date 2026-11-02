@@ -12,7 +12,12 @@ from typing import Any, AsyncIterator, List, Optional, Tuple
 import pytest
 
 from fairlib.core import streaming
-from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.budget import (
+    BudgetScope,
+    CostBudget,
+    CostRates,
+    cost_budget_scope,
+)
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.config import settings
 from fairlib.core.errors import (
@@ -32,7 +37,13 @@ from fairlib.core.events import (
 )
 from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.message import Message, Usage
-from fairlib.core.model_events import ModelFinished, TextDelta, UsageDelta
+from fairlib.core.model_events import (
+    ModelFinished,
+    TextDelta,
+    ThinkingDelta,
+    ToolCallDelta,
+    UsageDelta,
+)
 from fairlib.core.streaming import consume_model_stream
 from tests.core.ledger_gate import gated_ledger_write
 from tests.fake_adapter import FakeAdapter
@@ -323,19 +334,6 @@ class TestAStreamTheGatesRefuseHoldsNothing:
 class TestAFailedStream:
     @pytest.mark.parametrize(
         "steps",
-        [(_failure(),), (TextDelta("Hel"), _failure())],
-        ids=["before a chunk", "after a chunk"],
-    )
-    def test_with_no_usage_hands_its_hold_back(self, steps: Tuple[Any, ...]) -> None:
-        budget = _Counted()
-        with pytest.raises(DegradedResponse):
-            _bare(ChatModel(FakeAdapter(steps)), budget)
-        assert budget.session_spent_usd == 0.0
-        assert budget.reserved_usd == 0.0
-        assert (budget.charges, budget.releases) == (0, 1)
-
-    @pytest.mark.parametrize(
-        "steps",
         [(_failure(USAGE),), (TextDelta("Hel"), _failure(USAGE))],
         ids=["before a chunk", "after a chunk"],
     )
@@ -366,13 +364,576 @@ class TestAFailedStream:
         assert caught.value.usage == USAGE
         assert budget.session_spent_usd == USAGE_USD
 
-    def test_that_breaks_the_contract_hands_its_hold_back(self) -> None:
+
+def _raw() -> ConnectionError:
+    return ConnectionError("down")
+
+
+def _retryable() -> DegradedResponse:
+    return DegradedResponse.for_kind(
+        DegradedResponse.Kind.SERVER_ERROR, "the call failed", provider="fake"
+    )
+
+
+class _RefusesAWrite(DegradedResponse):
+    """A plugin's failure whose usage cannot be written once it is built."""
+
+    def __init__(self) -> None:
+        self._built = False
+        super().__init__("the call failed", provider="fake")
+        self._built = True
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "usage" and self._built:
+            raise PermissionError("usage cannot be written")
+        super().__setattr__(name, value)
+
+
+class _RefusesARead(DegradedResponse):
+    """A plugin's failure whose usage cannot be read."""
+
+    @property
+    def usage(self) -> Optional[Usage]:
+        raise PermissionError("usage cannot be read")
+
+    @usage.setter
+    def usage(self, value: Optional[Usage]) -> None:
+        pass
+
+
+class _RefusesThatUsage:
+    """A pricing that prices the estimate and refuses SO_FAR with what it is given."""
+
+    def __init__(self, refusal: Exception) -> None:
+        self._refusal = refusal
+
+    async def __call__(self, usage: Usage) -> float:
+        if usage == SO_FAR:
+            raise self._refusal
+        return await RATES(usage)
+
+
+def _caught(
+    model: ChatModel, budget: Optional[CostBudget], kind: Any = DegradedResponse
+) -> Any:
+    """The failure a bare stream raises under budget."""
+
+    async def run() -> None:
+        with cost_budget_scope(budget):
+            await asyncio.wait_for(_drain(model), BOUND_SECONDS)
+
+    with pytest.raises(kind) as caught:
+        asyncio.run(run())
+    return caught.value
+
+
+# Each row builds its failure anew, since a call writes on the failure it raises.
+_AFTER_A_CHUNK = [
+    pytest.param(
+        lambda: (TextDelta("Hel"), _failure()),
+        ESTIMATE_USD,
+        Usage(),
+        None,
+        id="a text chunk and no usage",
+    ),
+    pytest.param(
+        lambda: (ThinkingDelta("Hm"), _failure()),
+        ESTIMATE_USD,
+        Usage(),
+        None,
+        id="a thinking chunk and no usage",
+    ),
+    pytest.param(
+        lambda: (TextDelta("Hel"), _raw()),
+        ESTIMATE_USD,
+        Usage(),
+        None,
+        id="a raw failure classified",
+    ),
+    pytest.param(
+        lambda: (TextDelta("Hel"), UsageDelta(SO_FAR), _failure()),
+        SO_FAR_USD,
+        SO_FAR,
+        SO_FAR,
+        id="a usage delta",
+    ),
+    pytest.param(
+        lambda: (UsageDelta(SO_FAR), _failure()),
+        SO_FAR_USD,
+        SO_FAR,
+        SO_FAR,
+        id="only a usage delta",
+    ),
+    pytest.param(
+        lambda: (UsageDelta(SO_FAR), _raw()),
+        SO_FAR_USD,
+        SO_FAR,
+        SO_FAR,
+        id="a usage delta and a raw failure",
+    ),
+    pytest.param(
+        lambda: (TextDelta("Hel"), _failure(USAGE)),
+        USAGE_USD,
+        USAGE,
+        USAGE,
+        id="a usage of its own",
+    ),
+]
+
+_BEFORE_A_CHUNK = [
+    pytest.param(lambda: (_failure(),), id="a failure"),
+    pytest.param(lambda: (_raw(),), id="a raw failure classified"),
+    pytest.param(lambda: (TextDelta(""), _failure()), id="an empty delta, no chunk"),
+    pytest.param(
+        lambda: (ToolCallDelta("c1", "tool", "{"), _failure()),
+        id="a tool call fragment, no chunk",
+    ),
+]
+
+_BREAKS_AFTER_A_CHUNK = [
+    pytest.param(
+        (TextDelta("Hel"),), ESTIMATE_USD, Usage(), None, id="no finish and no usage"
+    ),
+    pytest.param(
+        (TextDelta("Hel"), UsageDelta(SO_FAR)),
+        SO_FAR_USD,
+        SO_FAR,
+        SO_FAR,
+        id="no finish and a usage",
+    ),
+    pytest.param(
+        (ThinkingDelta("Hm"), ModelFinished(Message.assistant("")), TextDelta("x")),
+        ESTIMATE_USD,
+        Usage(),
+        None,
+        id="a delta after the finish",
+    ),
+    pytest.param(
+        (
+            TextDelta("Hel"),
+            ToolCallDelta("c1", "tool", "{"),
+            ModelFinished(Message.assistant("")),
+        ),
+        ESTIMATE_USD,
+        Usage(),
+        None,
+        id="a finish it refused",
+    ),
+]
+
+
+class TestAStreamThatFailsAfterAChunk:
+    @pytest.mark.parametrize("ledgered", [False, True], ids=["no ledger", "a ledger"])
+    @pytest.mark.parametrize("steps, charged, usage, _", _AFTER_A_CHUNK)
+    def test_is_charged_once_and_its_failure_says_what(
+        self,
+        tmp_path: Path,
+        ledgered: bool,
+        steps: Any,
+        charged: float,
+        usage: Usage,
+        _: Any,
+    ) -> None:
+        ledger = tmp_path / "day.json" if ledgered else None
+        budget = _Counted(ledger)
+        failure = _caught(ChatModel(FakeAdapter(steps())), budget)
+        assert failure.usage == usage
+        assert budget.session_spent_usd == charged
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (1, 0)
+        if ledger is not None:
+            assert _day_total(ledger) == charged
+
+    @pytest.mark.parametrize("steps, _, __, usage", _AFTER_A_CHUNK)
+    def test_with_no_budget_in_force_its_failure_says_what_the_chunks_said(
+        self, steps: Any, _: Any, __: Any, usage: Optional[Usage]
+    ) -> None:
+        failure = _caught(ChatModel(FakeAdapter(steps())), None)
+        assert failure.usage == usage
+
+    @pytest.mark.parametrize("steps, charged, usage, _", _AFTER_A_CHUNK)
+    def test_a_consumed_one_ends_carrying_what_it_was_charged(
+        self, steps: Any, charged: float, usage: Usage, _: Any
+    ) -> None:
+        heard = _Heard()
         budget = _Counted()
+        with pytest.raises(DegradedResponse):
+            _consume(ChatModel(FakeAdapter(steps())), budget, heard)
+        (end,) = heard.ends
+        assert end.finish_reason is StreamFinishReason.DEGRADED
+        assert end.usage == usage
+        assert budget.session_spent_usd == charged
+        assert (
+            asyncio.run(budget.cost_usd(end.usage, floor_usd=ESTIMATE_USD)) == charged
+        )
+        assert (budget.charges, budget.releases) == (1, 0)
+
+    @pytest.mark.parametrize("steps, _, __, usage", _AFTER_A_CHUNK)
+    def test_a_consumed_one_with_no_budget_ends_carrying_what_the_chunks_said(
+        self, steps: Any, _: Any, __: Any, usage: Optional[Usage]
+    ) -> None:
+        heard = _Heard()
+        with pytest.raises(DegradedResponse):
+            _consume(ChatModel(FakeAdapter(steps())), None, heard)
+        (end,) = heard.ends
+        assert end.finish_reason is StreamFinishReason.DEGRADED
+        assert end.usage == usage
+
+    @pytest.mark.parametrize(
+        "events, charged, usage",
+        [
+            ((TextDelta("Hel"),), ESTIMATE_USD, Usage()),
+            ((TextDelta("Hel"), UsageDelta(SO_FAR)), SO_FAR_USD, SO_FAR),
+        ],
+        ids=["no usage", "a usage"],
+    )
+    @pytest.mark.parametrize("ledgered", [False, True], ids=["no ledger", "a ledger"])
+    def test_by_its_timeout_is_charged_once(
+        self,
+        tmp_path: Path,
+        ledgered: bool,
+        events: Tuple[Any, ...],
+        charged: float,
+        usage: Usage,
+    ) -> None:
+        ledger = tmp_path / "day.json" if ledgered else None
+        budget = _Counted(ledger)
+        failure = _caught(ChatModel(_Hangs(*events), timeout=0.05), budget)
+        assert failure.kind is DegradedResponse.Kind.TIMEOUT
+        assert failure.usage == usage
+        assert budget.session_spent_usd == charged
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (1, 0)
+        if ledger is not None:
+            assert _day_total(ledger) == charged
+
+    def test_by_its_timeout_with_no_budget_says_no_hold_was_charged(self) -> None:
+        heard = _Heard()
+        model = ChatModel(_Hangs(TextDelta("Hel")), timeout=0.05)
+        with pytest.raises(DegradedResponse) as caught:
+            _consume(model, None, heard)
+        assert caught.value.usage is None
+        (end,) = heard.ends
+        assert end.usage is None
+
+    @pytest.mark.parametrize("ledgered", [False, True], ids=["no ledger", "a ledger"])
+    def test_by_its_timeout_again_and_again_is_refused_at_a_ceiling(
+        self, tmp_path: Path, ledgered: bool
+    ) -> None:
+        ledger = tmp_path / "day.json" if ledgered else None
+        budget = _Counted(ledger, session_usd_ceiling=15.0)
+        model = ChatModel(_Hangs(TextDelta("Hel")), timeout=0.02)
+        served: List[int] = []
+
+        async def run() -> None:
+            with cost_budget_scope(budget), pytest.raises(BudgetExceededError):
+                for number in range(50):
+                    with pytest.raises(DegradedResponse):
+                        await _drain(model)
+                    served.append(number)
+
+        asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert len(served) == 2
+        assert budget.session_spent_usd == 2 * ESTIMATE_USD
+        assert budget.reserved_usd == 0.0
+        if ledger is not None:
+            assert _day_total(ledger) == 2 * ESTIMATE_USD
+
+    @pytest.mark.parametrize("ledgered", [False, True], ids=["no ledger", "a ledger"])
+    @pytest.mark.parametrize("steps, charged, _, __", _BREAKS_AFTER_A_CHUNK)
+    def test_by_a_contract_break_is_charged_once(
+        self,
+        tmp_path: Path,
+        ledgered: bool,
+        steps: Tuple[Any, ...],
+        charged: float,
+        _: Any,
+        __: Any,
+    ) -> None:
+        ledger = tmp_path / "day.json" if ledgered else None
+        budget = _Counted(ledger)
+        failure = _caught(ChatModel(FakeAdapter(steps)), budget, AdapterError)
+        assert type(failure) is AdapterError
+        assert budget.session_spent_usd == charged
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (1, 0)
+        if ledger is not None:
+            assert _day_total(ledger) == charged
+
+    @pytest.mark.parametrize("steps, charged, usage, bare", _BREAKS_AFTER_A_CHUNK)
+    @pytest.mark.parametrize("budgeted", [True, False], ids=["a budget", "no budget"])
+    def test_by_a_contract_break_consumed_ends_carrying_what_it_was_charged(
+        self,
+        budgeted: bool,
+        steps: Tuple[Any, ...],
+        charged: float,
+        usage: Usage,
+        bare: Optional[Usage],
+    ) -> None:
+        heard = _Heard()
+        budget = _Counted() if budgeted else None
         with pytest.raises(AdapterError):
-            _bare(ChatModel(FakeAdapter((TextDelta("Hel"),))), budget)
+            _consume(ChatModel(FakeAdapter(steps)), budget, heard)
+        (end,) = heard.ends
+        assert end.finish_reason is StreamFinishReason.ERROR
+        assert end.usage == (usage if budgeted else bare)
+        if budget is not None:
+            assert budget.session_spent_usd == charged
+            assert (budget.charges, budget.releases) == (1, 0)
+
+    def test_after_a_chunk_is_not_resent(self) -> None:
+        budget = _Counted()
+        adapter = FakeAdapter([(TextDelta("Hel"), _retryable()), _reply()])
+        failure = _caught(ChatModel(adapter, max_retries=3), budget)
+        assert failure.usage == Usage()
+        assert len(adapter.requests) == 1
+        assert budget.session_spent_usd == ESTIMATE_USD
+        assert (budget.reserves, budget.charges, budget.releases) == (1, 1, 0)
+
+    def test_after_only_a_usage_chunk_is_not_resent(self) -> None:
+        budget = _Counted()
+        adapter = FakeAdapter([(UsageDelta(SO_FAR), _retryable()), _reply()])
+        failure = _caught(ChatModel(adapter, max_retries=3), budget)
+        assert failure.usage == SO_FAR
+        assert len(adapter.requests) == 1
+        assert budget.session_spent_usd == SO_FAR_USD
+        assert (budget.reserves, budget.charges, budget.releases) == (1, 1, 0)
+
+    @pytest.mark.parametrize(
+        "refused", [_RefusesAWrite, _RefusesARead], ids=["a write", "a read"]
+    )
+    @pytest.mark.parametrize("budgeted", [True, False], ids=["a budget", "no budget"])
+    def test_a_plugins_failure_that_refuses_its_usage_is_still_what_reaches_the_caller(
+        self, refused: Any, budgeted: bool
+    ) -> None:
+        budget = _Counted() if budgeted else None
+        raised = refused("the call failed") if refused is _RefusesARead else refused()
+        steps = (TextDelta("Hel"), raised)
+        failure = _caught(ChatModel(FakeAdapter(steps)), budget)
+        assert failure is raised
+        if budget is not None:
+            assert budget.session_spent_usd == ESTIMATE_USD
+            assert budget.reserved_usd == 0.0
+            assert (budget.charges, budget.releases) == (1, 0)
+
+    def test_a_plugins_failure_that_refuses_a_write_before_a_chunk_is_released(
+        self,
+    ) -> None:
+        budget = _Counted()
+        raised = _RefusesAWrite()
+        failure = _caught(ChatModel(FakeAdapter((raised,))), budget)
+        assert failure is raised
+        assert budget.session_spent_usd == 0.0
+        assert (budget.charges, budget.releases) == (0, 1)
+
+    def test_a_retryable_plugin_failure_that_refuses_a_read_is_what_a_stream_raises(
+        self,
+    ) -> None:
+        budget = _Counted()
+        raised = _RefusesARead("the call failed", kind=DegradedResponse.Kind.TIMEOUT)
+        failure = _caught(ChatModel(FakeAdapter((raised,)), max_retries=0), budget)
+        assert failure is raised
+        assert budget.session_spent_usd == 0.0
+        assert (budget.charges, budget.releases) == (0, 1)
+
+    def test_a_retryable_plugin_failure_that_refuses_a_read_is_what_ainvoke_raises(
+        self,
+    ) -> None:
+        budget = _Counted()
+        raised = _RefusesARead("the call failed", kind=DegradedResponse.Kind.TIMEOUT)
+
+        async def run() -> None:
+            with cost_budget_scope(budget):
+                await ChatModel(FakeAdapter((raised,)), max_retries=0).ainvoke(HELLO)
+
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert caught.value is raised
+        assert budget.session_spent_usd == 0.0
+        assert (budget.charges, budget.releases) == (0, 1)
+
+    def test_a_retryable_plugin_failure_that_refuses_a_read_states_no_charge_so_is_resent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings.llm, "retry_backoff_seconds", 0.001)
+        budget = _Counted()
+        last = _RefusesARead("the last failed", kind=DegradedResponse.Kind.TIMEOUT)
+        adapter = FakeAdapter(
+            [
+                _RefusesARead("the first failed", kind=DegradedResponse.Kind.TIMEOUT),
+                last,
+            ]
+        )
+        failure = _caught(ChatModel(adapter, max_retries=1), budget)
+        assert failure is last
+        assert len(adapter.requests) == 2
+        assert budget.session_spent_usd == 0.0
+
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            ValueError("no rate"),
+            BudgetExceededError(
+                "no room",
+                scope=BudgetScope.SESSION,
+                limit=1.0,
+                observed=2.0,
+            ),
+        ],
+        ids=["an error", "a budget refusal"],
+    )
+    def test_a_pricing_failure_on_the_charge_takes_the_floor_under_its_failure(
+        self, refusal: Exception
+    ) -> None:
+        budget = CostBudget(pricing=_RefusesThatUsage(refusal))
+        raised = _failure()
+        steps = (UsageDelta(SO_FAR), raised)
+        failure = _caught(ChatModel(FakeAdapter(steps)), budget)
+        assert failure is raised
+        assert budget.session_spent_usd == ESTIMATE_USD
+        assert budget.reserved_usd == 0.0
+
+    def test_a_charge_past_a_ceiling_leaves_its_failure_and_refuses_the_next(
+        self,
+    ) -> None:
+        budget = _Counted(session_usd_ceiling=ESTIMATE_USD)
+        raised = _failure()
+        large = Usage(prompt_tokens=10, completion_tokens=10)
+        model = ChatModel(FakeAdapter((TextDelta("Hel"), UsageDelta(large), raised)))
+        failure = _caught(model, budget)
+        assert failure is raised
+        assert budget.session_spent_usd == 20.0
+        _caught(model, budget, BudgetExceededError)
+
+
+class TestAStreamThatFailsBeforeAChunk:
+    @pytest.mark.parametrize("ledgered", [False, True], ids=["no ledger", "a ledger"])
+    @pytest.mark.parametrize("steps", _BEFORE_A_CHUNK)
+    def test_hands_its_hold_back(
+        self, tmp_path: Path, ledgered: bool, steps: Any
+    ) -> None:
+        ledger = tmp_path / "day.json" if ledgered else None
+        budget = _Counted(ledger)
+        failure = _caught(ChatModel(FakeAdapter(steps())), budget)
+        assert failure.usage is None
         assert budget.session_spent_usd == 0.0
         assert budget.reserved_usd == 0.0
         assert (budget.charges, budget.releases) == (0, 1)
+        if ledger is not None:
+            assert _day_total(ledger) == 0.0
+
+    @pytest.mark.parametrize("steps", _BEFORE_A_CHUNK)
+    def test_a_consumed_one_ends_carrying_nothing(self, steps: Any) -> None:
+        heard = _Heard()
+        budget = _Counted()
+        with pytest.raises(DegradedResponse):
+            _consume(ChatModel(FakeAdapter(steps())), budget, heard)
+        (end,) = heard.ends
+        assert end.finish_reason is StreamFinishReason.DEGRADED
+        assert end.chunk_count == 0
+        assert end.usage is None
+        assert budget.session_spent_usd == 0.0
+
+    def test_by_its_timeout_hands_its_hold_back(self) -> None:
+        budget = _Counted()
+        failure = _caught(ChatModel(_Hangs(), timeout=0.05), budget)
+        assert failure.kind is DegradedResponse.Kind.TIMEOUT
+        assert failure.usage is None
+        assert budget.session_spent_usd == 0.0
+        assert (budget.charges, budget.releases) == (0, 1)
+
+    def test_by_a_contract_break_hands_its_hold_back(self) -> None:
+        heard = _Heard()
+        budget = _Counted()
+        with pytest.raises(AdapterError):
+            _consume(ChatModel(FakeAdapter(())), budget, heard)
+        assert heard.ends == []
+        assert budget.session_spent_usd == 0.0
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (0, 1)
+
+    def test_and_is_resent_is_charged_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings.llm, "retry_backoff_seconds", 0.001)
+        budget = _Counted()
+        adapter = FakeAdapter([(TextDelta(""), _retryable()), _reply()])
+        chunks = _bare(ChatModel(adapter, max_retries=1), budget)
+        assert "".join(chunk.text for chunk in chunks) == "Hello"
+        assert len(adapter.requests) == 2
+        assert (budget.reserves, budget.charges, budget.releases) == (1, 1, 0)
+        assert budget.session_spent_usd == USAGE_USD
+
+
+class TestAnAinvokeThatFails:
+    """A one-shot call delivers nothing, so no failure of it charges a hold."""
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            pytest.param(lambda: (TextDelta("Hel"), _failure()), id="a failure"),
+            pytest.param(lambda: (TextDelta("Hel"), _raw()), id="a raw failure"),
+        ],
+    )
+    def test_after_a_partial_reply_hands_its_hold_back(self, steps: Any) -> None:
+        budget = _Counted()
+
+        async def run() -> None:
+            with cost_budget_scope(budget):
+                await ChatModel(FakeAdapter(steps())).ainvoke(HELLO)
+
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert caught.value.usage is None
+        assert budget.session_spent_usd == 0.0
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (0, 1)
+
+    def test_by_its_timeout_after_a_partial_reply_hands_its_hold_back(self) -> None:
+        budget = _Counted()
+
+        async def run() -> None:
+            with cost_budget_scope(budget):
+                await ChatModel(_Hangs(TextDelta("Hel")), timeout=0.05).ainvoke(HELLO)
+
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert caught.value.kind is DegradedResponse.Kind.TIMEOUT
+        assert caught.value.usage is None
+        assert budget.session_spent_usd == 0.0
+        assert (budget.charges, budget.releases) == (0, 1)
+
+    def test_after_a_usage_delta_is_charged_it(self) -> None:
+        budget = _Counted()
+
+        async def run() -> None:
+            with cost_budget_scope(budget):
+                await ChatModel(
+                    FakeAdapter((TextDelta("Hel"), UsageDelta(SO_FAR), _failure()))
+                ).ainvoke(HELLO)
+
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert caught.value.usage == SO_FAR
+        assert budget.session_spent_usd == SO_FAR_USD
+        assert (budget.charges, budget.releases) == (1, 0)
+
+    def test_after_a_partial_reply_is_still_resent_and_charged_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(settings.llm, "retry_backoff_seconds", 0.001)
+        budget = _Counted()
+        adapter = FakeAdapter([(TextDelta("Hel"), _retryable()), _reply()])
+
+        async def run() -> Message:
+            with cost_budget_scope(budget):
+                return await ChatModel(adapter, max_retries=1).ainvoke(HELLO)
+
+        reply = asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
+        assert reply.text == "Hello"
+        assert len(adapter.requests) == 2
+        assert (budget.reserves, budget.charges, budget.releases) == (1, 1, 0)
+        assert budget.session_spent_usd == USAGE_USD
 
 
 def _closed_after(budget: CostBudget, steps: Tuple[Any, ...], pulls: int) -> None:
@@ -597,7 +1158,7 @@ class TestAStreamItsCallerEnds:
         [ValueError, _Interrupt],
         ids=["an error", "a BaseException that is no close or cancel"],
     )
-    def test_is_released_for_anything_else_thrown_into_it(self, thrown: Any) -> None:
+    def test_by_anything_else_thrown_into_it_is_charged_once(self, thrown: Any) -> None:
         budget = _Counted()
 
         async def run() -> None:
@@ -608,9 +1169,9 @@ class TestAStreamItsCallerEnds:
                     await stream.athrow(thrown("thrown in"))
 
         asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
-        assert budget.session_spent_usd == 0.0
+        assert budget.session_spent_usd == ESTIMATE_USD
         assert budget.reserved_usd == 0.0
-        assert (budget.charges, budget.releases) == (0, 1)
+        assert (budget.charges, budget.releases) == (1, 0)
 
     def test_a_cancelled_ainvoke_hands_its_hold_back_after_a_delta(self) -> None:
         budget = _Counted()
@@ -693,6 +1254,17 @@ class TestACancellationWhileAStepRuns:
             2,
             close_early=True,
             steps=(UsageDelta(SO_FAR), TextDelta("Hel")),
+        )
+        assert budget.session_spent_usd == SO_FAR_USD
+        assert budget.reserved_usd == 0.0
+        assert (budget.charges, budget.releases) == (1, 0)
+        assert _day_total(ledger) == SO_FAR_USD
+
+    def test_during_the_charge_of_a_failure_is_charged_once_and_releases_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        budget, ledger = self._cancel_at(
+            tmp_path, monkeypatch, 2, steps=(UsageDelta(SO_FAR), _failure())
         )
         assert budget.session_spent_usd == SO_FAR_USD
         assert budget.reserved_usd == 0.0
@@ -1044,24 +1616,6 @@ class TestWhatAConsumedStreamPublishes:
         assert end.usage == usage
         assert budget.session_spent_usd == charged
         assert (budget.charges, budget.releases) == (1, 0)
-
-    @pytest.mark.parametrize(
-        "steps",
-        [(TextDelta("Hel"),), (TextDelta("Hel"), UsageDelta(SO_FAR))],
-        ids=["no usage seen", "a usage seen"],
-    )
-    def test_a_contract_break_after_a_chunk_ends_carrying_no_usage_and_is_released(
-        self, steps: Tuple[Any, ...]
-    ) -> None:
-        heard = _Heard()
-        budget = _Counted()
-        with pytest.raises(AdapterError):
-            _consume(ChatModel(FakeAdapter(steps)), budget, heard)
-        (end,) = heard.ends
-        assert end.finish_reason is StreamFinishReason.ERROR
-        assert end.usage is None
-        assert budget.session_spent_usd == 0.0
-        assert (budget.charges, budget.releases) == (0, 1)
 
     def test_a_failure_after_a_usage_delta_ends_carrying_what_it_was_charged(
         self,

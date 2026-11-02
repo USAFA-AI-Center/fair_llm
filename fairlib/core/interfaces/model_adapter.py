@@ -50,7 +50,7 @@ class AbstractModelAdapter(abc.ABC):
         DoneReason.LENGTH when cut at the output limit. With no native stream: one TextDelta
         and the finish. A UsageDelta holds the running total, never decreases and comes
         only on a change. Having no bus, it yields any FairlibEvent to publish, before the
-        finish. It does not retry. A failure raises as the class states.
+        finish. A failure raises as the class states, a new instance each time.
         """
         ...
 

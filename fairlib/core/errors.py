@@ -205,9 +205,9 @@ class AdapterError(FairlibError):
 class DegradedResponse(AdapterError):
     """Typed degradation signal raised when a provider call fails in a classifiable way.
 
-    Subclasses AdapterError so existing handlers keep catching it. Build one
-    with classify(exc) for a raw provider exception or for_kind(kind, message)
-    when the adapter already knows what went wrong.
+    Subclasses AdapterError so existing handlers keep catching it. Build a new
+    one for each failure, with classify(exc) for a raw provider exception or
+    for_kind(kind, message) when the adapter already knows what went wrong.
 
     retryable and should_compress are independent axes: retryable means
     resending the unchanged request may succeed, should_compress means the
@@ -223,8 +223,10 @@ class DegradedResponse(AdapterError):
         usage: What the call's cost budget charges for this failure: the Usage
             record of a reply the provider billed and the adapter refused (a
             strict-mode refusal, a reply with no text), or when the raiser passed
-            none the call's last UsageDelta, which ChatModel fills in. None when
-            neither exists, and the call is released uncharged.
+            none the call's last UsageDelta, which ChatModel fills in. When neither
+            exists, a Usage with no token count on a stream a budget charged its
+            reservation after a chunk reached its caller, and otherwise None, which
+            under a budget means the call was released uncharged.
     """
 
     class Kind(Enum):

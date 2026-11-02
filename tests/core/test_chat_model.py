@@ -1290,11 +1290,24 @@ class TestBudget:
             self._consume(budget, adapter)
         assert budget.session_spent_usd == 7.0
 
-    def test_a_stream_failing_before_any_usage_delta_is_released(self) -> None:
+    def test_a_stream_failing_before_any_chunk_is_released(self) -> None:
         budget = self._budget()
         with pytest.raises(DegradedResponse):
-            self._consume(budget, _Yields(TextDelta("Hi"), ConnectionError("cut off")))
+            self._consume(budget, _Yields(ConnectionError("cut off")))
         assert budget.session_spent_usd == 0.0
+        assert budget.reserved_usd == 0.0
+
+    def test_a_stream_failing_after_a_chunk_before_any_usage_delta_takes_its_hold(
+        self,
+    ) -> None:
+        budget = self._budget()
+        adapter = _Yields(TextDelta("Hi"), ConnectionError("cut off"))
+        with pytest.raises(DegradedResponse) as caught:
+            self._consume(budget, adapter)
+        assert caught.value.usage == Usage()
+        hold = asyncio.run(budget.estimate_call_usd(ChatModel(adapter), CONVERSATION))
+        assert hold > 0.0
+        assert budget.session_spent_usd == hold
         assert budget.reserved_usd == 0.0
 
     def test_a_finish_with_no_usage_is_charged_the_last_usage_delta(self) -> None:
