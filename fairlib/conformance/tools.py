@@ -100,7 +100,6 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import (
     bounded,
@@ -123,6 +122,7 @@ from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
 )
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_declarations import (
     declares_network_reach,
     is_verified_no_agent_side_egress,
@@ -208,9 +208,7 @@ class ToolConformanceCase:
     reset: Optional[Callable[[], None]] = None
     timeout_seconds: float = 0
     label: Optional[str] = None
-    security_manager: Optional[AbstractSecurityManager] = field(
-        default=None, kw_only=True
-    )
+    security_manager: Optional[SecurityManager] = field(default=None, kw_only=True)
 
     @property
     def report_name(self) -> str:
@@ -265,7 +263,7 @@ class ToolConformanceCase:
         with security_manager_scope(self.security_manager):
             return await self.bounded(self.tool.acall(tool_input, context))
 
-    def _executor_manager(self) -> Optional[AbstractSecurityManager]:
+    def _executor_manager(self) -> Optional[SecurityManager]:
         """The manager an executor the suite builds carries.
 
         The case's own, or the one bound where the suite runs when the case
@@ -421,9 +419,7 @@ def _route(case: ToolConformanceCase) -> _Route:
     )
 
 
-def _unreached(
-    manager: AbstractSecurityManager, required: IsolationLevel, name: str
-) -> str:
+def _unreached(manager: SecurityManager, required: IsolationLevel, name: str) -> str:
     """Why nothing is observed when manager does not reach required on this host, else empty.
 
     An answer that is not a frozenset of levels is no such reason: the
@@ -719,6 +715,11 @@ def _check_isolation_declaration(case: ToolConformanceCase) -> ConformanceFindin
         return failed(check, exception_text(exc))
     except Exception as exc:
         return failed(check, f"the class rule raised {_failure_text(exc)}")
+    try:
+        # With no backend this asks only what no backend could change.
+        ManagedWorkspace(None, case.tool).check_wiring()
+    except ConfigurationError as exc:
+        return failed(check, exception_text(exc))
     construct = getattr(case.tool, "bounded_construction", None)
     if not callable(construct):
         return failed(check, "bounded_construction must be a method")

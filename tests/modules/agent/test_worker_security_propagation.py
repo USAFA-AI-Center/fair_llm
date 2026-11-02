@@ -29,6 +29,7 @@ from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, IsolationLevel
 from fairlib.core.security_context import current_security_manager
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -46,7 +47,7 @@ from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 from tests.tool_context import call_context
 
@@ -195,7 +196,9 @@ def test_security_manager_without_bag_lets_worker_run() -> None:
         description="Says hi.",
         side_effect=SideEffect.READ_ONLY,
     )
-    manager = build_worker_manager(llm, [tool], security_manager=BasicSecurityManager())
+    manager = build_worker_manager(
+        llm, [tool], security_manager=SecurityManager(LocalWorkspace())
+    )
 
     assert asyncio.run(manager.arun("greet")) == "hi"
     assert "not granted" not in _delegation_observation(manager)
@@ -266,7 +269,9 @@ def test_tool_parent_bag_keeps_worker_fail_closed_without_manager_bag() -> None:
         description="Says hi.",
         parent_bag=CapabilityBag.from_grants(models=[MODEL_ID]),
     )
-    build_worker_manager(llm, [tool], security_manager=BasicSecurityManager())
+    build_worker_manager(
+        llm, [tool], security_manager=SecurityManager(LocalWorkspace())
+    )
 
     assert worker.tool_executor.security_manager.get_capability_bag() == (
         CapabilityBag()
@@ -278,8 +283,9 @@ def test_a_bagged_manager_with_no_capability_bag_is_refused() -> None:
     llm = _scripted_model([])
     worker = _simple_worker(llm)
     tool = WorkerAgentTool(worker, name="helper", description="Says hi.")
-    bagged = BasicSecurityManager(
-        capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID])
+    bagged = SecurityManager(
+        LocalWorkspace(),
+        capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID]),
     )
     with pytest.raises(ConfigurationError, match="capability_bag="):
         build_worker_manager(llm, [tool], security_manager=bagged)
@@ -303,7 +309,7 @@ class _BoundedProbeTool(AbstractTool):
         manager = current_security_manager()
         assert manager is not None
         try:
-            manager.run_bounded(
+            await manager.arun_bounded(
                 CODE_RUN_ENTRY_POINT,
                 {"code": "pass"},
                 required=IsolationLevel.BOUNDED,
@@ -364,7 +370,9 @@ def test_a_worker_bounded_run_event_reaches_the_manager_bus() -> None:
     )
     worker = _worker_with(llm, _BoundedProbeTool())
     tool = WorkerAgentTool(worker, name="helper", description="Probes.")
-    manager = build_worker_manager(llm, [tool], security_manager=BasicSecurityManager())
+    manager = build_worker_manager(
+        llm, [tool], security_manager=SecurityManager(LocalWorkspace())
+    )
     seen: List[BoundedRunEvent] = []
     manager.events.subscribe(BoundedRunEvent, seen.append)
 
@@ -388,7 +396,9 @@ def test_a_worker_budget_exceeded_event_reaches_the_manager_bus() -> None:
     worker = _worker_with(llm, _ExternalProbeTool())
     tool = WorkerAgentTool(worker, name="helper", description="Reaches out.")
     manager = build_worker_manager(
-        llm, [tool], security_manager=BasicSecurityManager(external_call_ceiling=1)
+        llm,
+        [tool],
+        security_manager=SecurityManager(LocalWorkspace(), external_call_ceiling=1),
     )
     seen: List[BudgetExceededEvent] = []
     manager.events.subscribe(BudgetExceededEvent, seen.append)
@@ -416,8 +426,9 @@ def test_an_explicit_empty_bag_denies_every_worker() -> None:
     llm = ChatModel(adapter)
     worker = _simple_worker(llm)
     tool = WorkerAgentTool(worker, name="helper", description="Says hi.")
-    bagged = BasicSecurityManager(
-        capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID])
+    bagged = SecurityManager(
+        LocalWorkspace(),
+        capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID]),
     )
     manager = build_worker_manager(
         llm, [tool], security_manager=bagged, capability_bag=CapabilityBag()
@@ -434,8 +445,9 @@ def test_a_capability_bag_wider_than_the_managers_bag_is_refused() -> None:
     """The workers' bag lies inside the manager's own; the excess is named."""
     llm = _scripted_model([])
     tool = WorkerAgentTool(_simple_worker(llm), name="helper", description="Hi.")
-    bagged = BasicSecurityManager(
-        capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID])
+    bagged = SecurityManager(
+        LocalWorkspace(),
+        capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID]),
     )
     wider = CapabilityBag.from_grants(tools=["helper", "shell"], models=[MODEL_ID])
     with pytest.raises(CapabilityAttenuationError, match="shell"):
@@ -447,10 +459,11 @@ def test_a_capability_bag_inside_the_managers_bag_is_accepted() -> None:
     """A subset of the manager's bag is stamped as the workers' parent bag."""
     llm = _scripted_model([])
     tool = WorkerAgentTool(_simple_worker(llm), name="helper", description="Hi.")
-    bagged = BasicSecurityManager(
+    bagged = SecurityManager(
+        LocalWorkspace(),
         capability_bag=CapabilityBag.from_grants(
             tools=["helper", "shell"], models=[MODEL_ID]
-        )
+        ),
     )
     narrower = CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID])
     manager = build_worker_manager(
@@ -486,7 +499,7 @@ def test_a_refused_build_leaves_every_caller_object_unchanged() -> None:
         build_worker_manager(
             llm,
             [first, second],
-            security_manager=BasicSecurityManager(),
+            security_manager=SecurityManager(LocalWorkspace()),
             communicator=communicator,
         )
     assert communicator.registered == []
@@ -632,7 +645,7 @@ def test_a_worker_tool_reached_under_two_ceilings_is_refused(order: str) -> None
         build_worker_manager(
             llm,
             roster,
-            security_manager=BasicSecurityManager(capability_bag=team),
+            security_manager=SecurityManager(LocalWorkspace(), capability_bag=team),
             capability_bag=team,
         )
     assert "two different capability ceilings" in str(info.value)
@@ -655,14 +668,14 @@ def test_a_worker_tool_reached_twice_under_one_ceiling_builds() -> None:
     build_worker_manager(
         llm,
         [leaf, mid],
-        security_manager=BasicSecurityManager(capability_bag=team),
+        security_manager=SecurityManager(LocalWorkspace(), capability_bag=team),
         capability_bag=team,
     )
     assert leaf.parent_bag == team
 
 
 class _DuckSecurityManager:
-    """A security manager that is not an AbstractSecurityManager."""
+    """A security manager that is not a SecurityManager."""
 
     def validate_input(self, value: object, schema: object = None) -> bool:
         return True
@@ -680,7 +693,7 @@ def test_a_security_manager_outside_the_interface_is_refused_typed() -> None:
             [leaf],
             security_manager=_DuckSecurityManager(),  # type: ignore[arg-type]
         )
-    assert "AbstractSecurityManager" in str(info.value)
+    assert "SecurityManager" in str(info.value)
     assert leaf.parent_bag is None
 
 
@@ -697,7 +710,7 @@ def _team(llm: ChatModel, tool: WorkerAgentTool, bag: CapabilityBag):
     return build_worker_manager(
         llm,
         [tool],
-        security_manager=BasicSecurityManager(capability_bag=bag),
+        security_manager=SecurityManager(LocalWorkspace(), capability_bag=bag),
         capability_bag=bag,
     )
 
@@ -854,7 +867,7 @@ class _AdopterDelegate(AbstractTool):
     ) -> ToolOutput:
         from fairlib.core.security_context import security_manager_scope
 
-        child = BasicSecurityManager(capability_bag=self.child_bag)
+        child = SecurityManager(LocalWorkspace(), capability_bag=self.child_bag)
         with security_manager_scope(child):
             await self.worker.arun(tool_input.input)
         return TextResult(result="ran")
@@ -975,7 +988,7 @@ def test_a_worker_that_raises_leaves_the_binding_it_found_on_a_direct_call() -> 
     from fairlib.core.security_context import security_manager_scope
 
     bag = CapabilityBag.from_grants(tools=["late"], models=[MODEL_ID])
-    outer = BasicSecurityManager(capability_bag=bag)
+    outer = SecurityManager(LocalWorkspace(), capability_bag=bag)
     worker = _FailingWorker()
     tool = WorkerAgentTool(
         worker, name="late", description="Fails.", parent_bag=bag, worker_bag=bag

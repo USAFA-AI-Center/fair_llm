@@ -1,12 +1,12 @@
 # <NOT_REVIEWED>
 """The entry point that runs model-written code inside an isolated child.
 
-AbstractSecurityManager.sandbox_code_execution runs run_code, always at
+SecurityManager.asandbox_code_execution runs run_code, always at
 IsolationLevel.ISOLATED. Model-written code runs only in a child at that level,
 here or in a code tool's driver (code_drivers, which reads the level the same
 way). run_code refuses to run the code unless current_isolation answers the
 isolated level, so a child that is only bounded never runs the code, even when
-a caller reaches this entry point through run_bounded at a weaker level. What
+a caller reaches this entry point through arun_bounded at a weaker level. What
 holds a child to the level it reports is the backend's: see AbstractWorkspace.
 
 The code runs as the body of a fresh module whose globals are the

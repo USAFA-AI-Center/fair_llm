@@ -27,6 +27,7 @@ from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
 )
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -39,7 +40,7 @@ from fairlib.core.types import (
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 from tests.modules.planning.scripted_model import reply_model
 
@@ -78,11 +79,11 @@ class _FailsToStart(_Tool):
         raise self.failure
 
 
-class _Manager(BasicSecurityManager):
+class _Manager(SecurityManager):
     """Counts the runs it begins."""
 
     def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
+        super().__init__(LocalWorkspace(), **kwargs)
         self.begun = 0
 
     def begin_run(self) -> None:
@@ -91,7 +92,7 @@ class _Manager(BasicSecurityManager):
 
 
 def _executor(
-    *tools: AbstractTool, manager: Optional[BasicSecurityManager] = None
+    *tools: AbstractTool, manager: Optional[SecurityManager] = None
 ) -> ToolExecutor:
     registry = ToolRegistry()
     for tool in tools:
@@ -204,22 +205,6 @@ async def test_run_begins_the_run_on_its_own_manager_before_any_tool_starts() ->
         pass
     assert order == ["begin_run", "on_run_start"]
     assert manager.begun == 1
-
-
-@pytest.mark.asyncio
-async def test_a_begin_run_that_is_not_callable_is_refused_before_any_tool_starts() -> (
-    None
-):
-    class _Held(BasicSecurityManager):
-        begin_run = "not a method"  # type: ignore[assignment]
-
-    tool = _Tool()
-    executor = _executor(tool, manager=_Held())
-    with pytest.raises(ConfigurationError, match="begin_run"):
-        async with executor.run():
-            pytest.fail("the run must not start")
-    assert tool.run_ids == []
-    assert current_security_manager() is None
 
 
 @pytest.mark.asyncio

@@ -27,7 +27,7 @@ Teaches:
         here for one block with settings_overlay
     - BudgetExceededError, BudgetExceededEvent: the typed refusal and its event
     - BudgetScope: which ceiling a refusal names (SESSION, DAY, EXTERNAL_TOOL)
-    - BasicSecurityManager(external_call_ceiling=): caps calls to tools declared
+    - SecurityManager(external_call_ceiling=): caps calls to tools declared
         SideEffect.EXTERNAL
 
 You will see:
@@ -57,7 +57,6 @@ from pydantic import BaseModel
 
 from fairlib import (
     AbstractTool,
-    BasicSecurityManager,
     BudgetExceededError,
     BudgetExceededEvent,
     BudgetScope,
@@ -66,9 +65,11 @@ from fairlib import (
     CostRates,
     FileCostLedger,
     HuggingFaceAdapter,
+    LocalWorkspace,
     Message,
     ModelInvocationEvent,
     ReActPlanner,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
     TextResult,
@@ -200,7 +201,7 @@ async def main() -> None:
         )
 
     print("\n--- EXTERNAL tool-call budget ---")
-    security = BasicSecurityManager(external_call_ceiling=1)
+    security = SecurityManager(LocalWorkspace(), external_call_ceiling=1)
     registry = ToolRegistry()
     registry.register_tool(PingTool())
     executor = ToolExecutor(registry, security_manager=security)

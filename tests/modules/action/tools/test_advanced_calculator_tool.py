@@ -626,10 +626,11 @@ from fairlib.core.sandbox import (
     ComputeBounds,
     IsolationLevel,
 )
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.agent.factory import AgentFactory
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.conftest import _wait_group_gone, linux_only
 from tests.tool_context import call_context
@@ -873,7 +874,9 @@ class TestTheExecutorReadsTheFields:
 class TestTheBoundedChild:
     @pytest.mark.parametrize("request_", _EXPRESSIONS)
     def test_every_kind_of_answer_crosses_the_child(self, work_root, spawned, request_):
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=30))
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=30)
+        )
         assert _dispatched(_executor(manager), request_) == _in_process(request_)
         assert len(spawned) == 1
 
@@ -913,7 +916,7 @@ class TestAMemoryTripThroughTheChild:
         compute(memory_bytes=_MEMORY_CEILING, wall_seconds=30)
         started = time.monotonic()
         with pytest.raises(ResourceExhaustedError) as info:
-            _dispatch(_executor(BasicSecurityManager()), _MEMORY_HUNGRY)
+            _dispatch(_executor(SecurityManager(LocalWorkspace())), _MEMORY_HUNGRY)
         assert time.monotonic() - started < 60
         assert info.value.bound is Bound.MEMORY
         assert info.value.limit == _MEMORY_CEILING

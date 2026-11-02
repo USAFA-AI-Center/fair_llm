@@ -47,7 +47,6 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     defensive_copy,
 )
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
@@ -66,13 +65,13 @@ from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
     _effective_security_manager,
-    _manager_method,
     _mark_security_refusal,
     current_security_manager,
     is_security_refusal,
     reset_security_manager,
     set_security_manager,
 )
+from fairlib.core.security_manager import SecurityManager, checked_security_manager
 from fairlib.core.tool_declarations import (
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
@@ -118,7 +117,7 @@ class _SecuritySnapshot:
     the calls of a batch.
     """
 
-    manager: Optional[AbstractSecurityManager]
+    manager: Optional[SecurityManager]
     refusal: Optional[ConfigurationError]
 
     def fresh_refusal(self) -> ConfigurationError:
@@ -159,6 +158,22 @@ class _SecuritySnapshot:
         return fresh
 
 
+def _check_wiring(
+    tool: AbstractTool, tool_name: str, manager: Optional[SecurityManager]
+) -> None:
+    """Refuse tool when its declarations can never work on manager's workspace, or on none.
+
+    The refusal is marked as a security refusal at either moment that checks, so
+    wherever it starts it ends the run with it around a worker too, and no model reads it.
+    """
+    workspace = None if manager is None else manager.workspace
+    try:
+        ManagedWorkspace(workspace, tool, tool_name=tool_name).check_wiring()
+    except ConfigurationError as exc:
+        _mark_security_refusal(exc)
+        raise
+
+
 def _field_of(refusal: BaseException, name: str) -> object:
     """A field of an adopter's refusal, or None when reading it fails."""
     try:
@@ -177,7 +192,7 @@ def _hold_to_declaration(
     tool: AbstractTool,
     tool_name: str,
     decided: Optional[BoundedDispatch],
-    manager: AbstractSecurityManager,
+    manager: SecurityManager,
 ) -> None:
     """Refuse a manager's answer that does not give the tool its declared level.
 
@@ -217,7 +232,7 @@ def _hold_to_declaration(
 def _hold_to_class(
     tool: AbstractTool,
     tool_name: str,
-    manager: Optional[AbstractSecurityManager],
+    manager: Optional[SecurityManager],
 ) -> None:
     """Refuse an instance whose isolation does not satisfy its class declaration.
 
@@ -247,16 +262,12 @@ def _hold_to_class(
     )
 
 
-def _levels_of(manager: AbstractSecurityManager) -> frozenset[IsolationLevel]:
+def _levels_of(manager: SecurityManager) -> frozenset[IsolationLevel]:
     """Return what manager says it reaches, refusing an answer that is not levels.
 
-    A manager that holds no available_levels reaches none; one that holds
-    it and it is not callable is refused (_manager_method).
+    A subclass can override available_levels, so its answer is read typed.
     """
-    ask = _manager_method(manager, "available_levels")
-    if ask is None:
-        return frozenset()
-    answer = ask()
+    answer = manager.available_levels()
     if type(answer) is not frozenset or any(
         type(level) is not IsolationLevel for level in answer
     ):
@@ -394,7 +405,7 @@ class ToolExecutor:
     def __init__(
         self,
         tool_registry: ToolRegistry,
-        security_manager: Optional[AbstractSecurityManager] = None,
+        security_manager: Optional[SecurityManager] = None,
         *,
         events: Optional[AgentEventBus] = None,
         parallel_read_only: Optional[bool] = None,
@@ -406,9 +417,9 @@ class ToolExecutor:
             tool_registry: An object that holds all the tools available to the
                            agent. This is how the executor finds the correct
                            tool to run.
-            security_manager: An optional security component that can validate
-                              inputs before they are passed to a tool, providing
-                              a layer of protection.
+            security_manager: The SecurityManager that screens inputs and governs
+                              grants, egress and bounded runs, or None for none.
+                              Anything else is refused with ConfigurationError.
             events: An optional event bus. When present, batch dispatch emits a
                     ToolBatchScheduledEvent and a ToolCallPreEvent/ToolCallPostEvent
                     pair per call, so scheduling and per-call outcomes are
@@ -480,6 +491,23 @@ class ToolExecutor:
         )
 
     @property
+    def security_manager(self) -> Optional[SecurityManager]:
+        """The manager this executor's dispatches run under, or None for none."""
+        return self._security_manager
+
+    @security_manager.setter
+    def security_manager(self, manager: Optional[SecurityManager]) -> None:
+        """Hold manager for the dispatches from here on.
+
+        Raises:
+            ConfigurationError: When manager is neither a SecurityManager nor None;
+                the executor keeps the manager it held.
+        """
+        if manager is not None:
+            checked_security_manager(manager, "ToolExecutor")
+        self._security_manager = manager
+
+    @property
     def tool_registry(self) -> ToolRegistry:
         """The registry this executor dispatches tool calls from."""
         return self._tool_registry
@@ -510,9 +538,9 @@ class ToolExecutor:
         under the enclosing scope's bag, or the enclosing one when it has
         none), calls begin_run on the executor's own manager where it holds
         one, opens the registry's tool sources, reads them for step 0, and
-        awaits on_run_start on every tool that has not started under run_id, or
-        under an id minted here when it is None. Leaving closes the sources and
-        resets the binding on every exit.
+        checks the wiring of, and awaits on_run_start on, every tool that has not
+        started under run_id, or under an id minted here when it is None. Leaving
+        closes the sources and resets the binding on every exit.
 
         A run belongs to the task that entered it and the tasks that task
         starts, so runs on one executor at once stay apart. A source's tools are
@@ -533,9 +561,12 @@ class ToolExecutor:
         Raises:
             CapabilityAttenuationError: When the executor's manager carries no
                 bag, or a bag wider than the enclosing scope's. Nothing starts.
-            ConfigurationError: When reading a manager's bag is refused, the
-                manager holds begin_run as something not callable or reading it
-                raises, or a tool source is refused (add_source, refresh_tools).
+            ConfigurationError: When reading a manager's bag is refused, a tool
+                source is refused (add_source, refresh_tools), or a tool's
+                declarations can never work (ManagedWorkspace.check_wiring). The
+                tools after it are not started, and the body does not run.
+            SandboxWorkerError: When the backend raises outside its contract as
+                that check reads its isolation. The same two hold.
             ToolInvocationError: When a tool's on_run_start raises something
                 other than a FairlibError, which propagates as it is. The
                 tools after it are not started, and the body does not run.
@@ -545,9 +576,8 @@ class ToolExecutor:
             current_security_manager() if manager is None else manager
         )
         try:
-            begin = None if manager is None else _manager_method(manager, "begin_run")
-            if begin is not None:
-                begin()
+            if manager is not None:
+                manager.begin_run()
             run_id = uuid.uuid4().hex if run_id is None else run_id
             context = ToolSourceContext(run_id=run_id, step=0)
             async with self._tool_registry.hold_sources(context):
@@ -565,13 +595,16 @@ class ToolExecutor:
 
         A loop calls this before each step's planner call: the planner and
         the dispatches of the step read what it found. A tool it finds first
-        here starts here. A registry with no source reads nothing, and a tool
-        registered since the last call starts too.
+        here starts here, and is checked first as run states. A registry with no
+        source reads nothing, and a tool registered since the last call starts too.
 
         Raises:
             ConfigurationError: Outside a run; for a tool registration would
-                refuse, a name held twice, or a raw failure of a source. The
-                tools the step had before the call stay in place.
+                refuse, a name held twice, a raw failure of a source, or a tool
+                whose declarations can never work. The tools the step had before
+                the call stay in place.
+            SandboxWorkerError: When the backend raises outside its contract as
+                the check of a tool's declarations reads its isolation.
         """
         await self._read_tools(
             ToolSourceContext(run_id=self._current_run_id(), step=step)
@@ -586,13 +619,16 @@ class ToolExecutor:
         if len(self._started) > _REMEMBERED_RUNS:
             del self._started[next(iter(self._started))]
         tool_context = ToolRunContext(run_id=run_id)
+        manager = current_security_manager()
         for tool_name, tool in self.tool_registry.get_all_tools().items():
             if id(tool) in started:
                 continue
             # Marked before the await, so runs at once under one id start it
-            # once; a start that fails is unmarked, and the next run tries again.
+            # once; a refusal or a start that fails is unmarked, and the next run
+            # tries again.
             started[id(tool)] = tool
             try:
+                _check_wiring(tool, tool_name, manager)
                 try:
                     await tool.on_run_start(tool_context)
                 except FairlibError:
@@ -646,9 +682,10 @@ class ToolExecutor:
                 the executor's security manager is wider than the enclosing
                 scope's, or a nested agent or delegation was refused so.
             ConfigurationError: when the dispatch is outside a run of this
-                executor, or when the call was refused because a security
-                manager's bag answer is not a CapabilityBag, or reading it
-                raised, wherever the dispatch or the tool read it
+                executor, or when the call was refused because the tool's
+                declarations can never work on the effective manager's workspace,
+                or because a security manager's bag answer is not a CapabilityBag,
+                or reading it raised, wherever the dispatch or the tool read it
                 (ToolCallResult.security_refusal).
         """
         self._require_run()
@@ -675,7 +712,7 @@ class ToolExecutor:
         return result.observation
 
     async def _run_to_output(
-        self, action: Action, manager: Optional[AbstractSecurityManager]
+        self, action: Action, manager: Optional[SecurityManager]
     ) -> tuple[ToolOutput, str]:
         """The single-call path: find, normalize, validate, run, render.
 
@@ -692,43 +729,46 @@ class ToolExecutor:
         except ToolNotFoundError as exc:
             self._refuse_unknown_tool(tool_name, exc)
 
+        # The refusal a run's entry and refresh_tools make when a tool first becomes
+        # visible, made again here because a tool can reach a dispatch past both, and
+        # the manager can change between them. Whatever this call's input holds, the
+        # tool could never run as declared and no grant can change that, so it comes
+        # before the input, the capability check, the budget and the charge, and a
+        # refused call reaches no tool and charges nothing.
+        _check_wiring(tool, tool_name, manager)
+
         model = self._normalize_input(tool, tool_input)
 
         # Default-deny capability bag: deny tools not granted before any
         # input scan or network check runs.
         if manager is not None:
-            check_cap = _manager_method(manager, "check_tool_capability")
-            if check_cap is not None:
-                try:
-                    check_cap(tool_name, tool.required_capability)
-                except CapabilityDeniedError as exc:
-                    self._emit_capability_denied(
-                        tool_name=tool_name,
-                        grant_kind=exc.grant_kind,
-                        resource=exc.resource,
-                        reason=str(exc),
-                    )
-                    raise ToolInvocationError(
-                        str(exc),
-                        tool_name=tool_name,
-                        kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
-                        retryable=False,
-                    ) from exc
+            try:
+                manager.check_tool_capability(tool_name, tool.required_capability)
+            except CapabilityDeniedError as exc:
+                self._emit_capability_denied(
+                    tool_name=tool_name,
+                    grant_kind=exc.grant_kind,
+                    resource=exc.resource,
+                    reason=str(exc),
+                )
+                raise ToolInvocationError(
+                    str(exc),
+                    tool_name=tool_name,
+                    kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                    retryable=False,
+                ) from exc
 
         # Per-run EXTERNAL / EXTERNAL_READ side-effect budget.
         # Checked before input scan so a spent ceiling never runs the tool;
         # recorded only after pre-dispatch checks pass so a failed scan does
-        # not burn the counter. Duck-typed managers omit the hooks safely; a
-        # hook a manager holds that is not callable is refused, never skipped.
+        # not burn the counter.
         side_effect = tool.side_effect
         external_budgeted = side_effect in (
             SideEffect.EXTERNAL,
             SideEffect.EXTERNAL_READ,
         )
         if external_budgeted and manager is not None:
-            check_budget = _manager_method(manager, "check_external_tool_budget")
-            if check_budget is not None:
-                check_budget(tool_name=tool_name)
+            manager.check_external_tool_budget(tool_name=tool_name)
 
         # The security scanner inspects strings, so scan the normalized model's
         # serialized form, which carries every field's text.
@@ -755,9 +795,7 @@ class ToolExecutor:
         self._check_network_egress(tool, manager)
 
         if external_budgeted and manager is not None:
-            record_call = _manager_method(manager, "record_external_tool_call")
-            if record_call is not None:
-                record_call()
+            manager.record_external_tool_call()
 
         security_token = set_security_manager(manager)
         try:
@@ -765,7 +803,11 @@ class ToolExecutor:
             context = ToolCallContext(
                 self._current_run_id(),
                 action.call_id,
-                ManagedWorkspace(None, tool, events=self._events),
+                ManagedWorkspace(None, tool, events=self._events, tool_name=tool_name)
+                if manager is None
+                else manager.workspace_for(
+                    tool, tool_name=tool_name, events=self._events
+                ),
             )
             if dispatch is None:
                 result = await tool.acall(model, context)
@@ -895,7 +937,7 @@ class ToolExecutor:
         self,
         tool: AbstractTool,
         tool_name: str,
-        manager: Optional[AbstractSecurityManager],
+        manager: Optional[SecurityManager],
     ) -> Optional[BoundedDispatch]:
         """Return how this dispatch runs in a child, or None for in-process.
 
@@ -920,11 +962,8 @@ class ToolExecutor:
         manager.
         """
         _hold_to_class(tool, tool_name, manager)
-        compute = (
-            None if manager is None else _manager_method(manager, "compute_bounds_for")
-        )
-        if manager is not None and compute is not None:
-            decided = compute(tool, tool_name=tool_name)
+        if manager is not None:
+            decided = manager.compute_bounds_for(tool, tool_name=tool_name)
             if decided is not None and type(decided) is not BoundedDispatch:
                 raise ConfigurationError(
                     f"{type(manager).__name__}.compute_bounds_for must return a "
@@ -943,7 +982,7 @@ class ToolExecutor:
             f"Tool '{tool_name}' runs in a child at the {dispatch.required.value} "
             f"level under compute bounds ({described}) and no security manager "
             "that runs tools in a child is bound to the executor. Bind one, for "
-            "example ToolExecutor(registry, BasicSecurityManager()); such a tool "
+            "example ToolExecutor(registry, SecurityManager(LocalWorkspace())); such a tool "
             "never runs in-process.",
             required=dispatch.required,
             available=(),
@@ -1237,7 +1276,7 @@ class ToolExecutor:
         )
 
     def _check_network_egress(
-        self, tool: AbstractTool, manager: Optional[AbstractSecurityManager]
+        self, tool: AbstractTool, manager: Optional[SecurityManager]
     ) -> None:
         """Validate static network_egress declarations against the security manager.
 
@@ -1249,14 +1288,6 @@ class ToolExecutor:
         """
         if manager is None:
             return
-        duck_manager = not isinstance(manager, AbstractSecurityManager)
-        if duck_manager:
-            logger.warning(
-                "security_manager %s does not inherit AbstractSecurityManager; "
-                "undeclared-egress policy checks are skipped; declared targets "
-                "are still validated.",
-                type(manager).__name__,
-            )
         reaches_network = tool.reaches_network
         egress = tool.network_egress
         if is_verified_no_agent_side_egress(egress):
@@ -1266,24 +1297,23 @@ class ToolExecutor:
             )
             return
         if egress is None:
-            if not duck_manager:
-                requires_declared = manager.requires_declared_egress()
-                if requires_declared and reaches_network:
-                    logger.warning(
-                        "Network egress denied: tool '%s' reaches the network but "
-                        "declares no network_egress while egress policy is restrictive.",
-                        tool.name,
-                    )
-                    self._emit_egress_denied(
-                        tool,
-                        reason="undeclared network_egress under restrictive policy",
-                    )
-                    raise ToolInvocationError(
-                        f"Tool '{tool.name}' reaches the network but declares no "
-                        "network_egress targets while egress policy is restrictive.",
-                        tool_name=tool.name,
-                        kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                    )
+            requires_declared = manager.requires_declared_egress()
+            if requires_declared and reaches_network:
+                logger.warning(
+                    "Network egress denied: tool '%s' reaches the network but "
+                    "declares no network_egress while egress policy is restrictive.",
+                    tool.name,
+                )
+                self._emit_egress_denied(
+                    tool,
+                    reason="undeclared network_egress under restrictive policy",
+                )
+                raise ToolInvocationError(
+                    f"Tool '{tool.name}' reaches the network but declares no "
+                    "network_egress targets while egress policy is restrictive.",
+                    tool_name=tool.name,
+                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                )
             return
         if isinstance(egress, (list, tuple)) and len(egress) == 0:
             self._emit_egress_denied(tool, reason="empty network_egress declaration")
@@ -1301,28 +1331,9 @@ class ToolExecutor:
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             ) from exc
-        validate_egress = _manager_method(manager, "validate_network_egress")
-        if validate_egress is None:
-            logger.warning(
-                "security_manager %s does not implement validate_network_egress; "
-                "cannot validate declared egress for tool '%s'.",
-                type(manager).__name__,
-                tool.name,
-            )
-            self._emit_egress_denied(
-                tool,
-                reason="security_manager missing validate_network_egress",
-            )
-            raise ToolInvocationError(
-                f"security_manager {type(manager).__name__} does not "
-                f"implement validate_network_egress but tool '{tool.name}' declares "
-                "network_egress targets.",
-                tool_name=tool.name,
-                kind=ToolInvocationError.Kind.EGRESS_DENIED,
-            )
         for host, port in cast(Sequence[Tuple[str, int]], egress):
             try:
-                validate_egress(host, port)
+                manager.validate_network_egress(host, port)
             except CapabilityDeniedError as exc:
                 logger.warning(
                     "Capability denied network host for tool '%s': %s",

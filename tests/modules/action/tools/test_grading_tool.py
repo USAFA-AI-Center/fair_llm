@@ -767,7 +767,8 @@ def test_a_path_the_capability_bag_does_not_grant_is_refused(
     case, tool_cls, tool_input, tmp_path
 ):
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     bag = CapabilityBag.from_grants(
         tools=[tool_cls.name], path_prefixes=[str(tmp_path / "elsewhere")]
@@ -776,7 +777,9 @@ def test_a_path_the_capability_bag_does_not_grant_is_refused(
     llm = ChatModel(adapter)
 
     async def graded():
-        with security_manager_scope(BasicSecurityManager().with_capability_bag(bag)):
+        with security_manager_scope(
+            SecurityManager(LocalWorkspace()).with_capability_bag(bag)
+        ):
             return await tool_cls(llm, case).acall(
                 tool_input(), call_context(tool_cls(llm, case))
             )

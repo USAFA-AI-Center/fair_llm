@@ -57,7 +57,6 @@ from fairlib.core.persistence import write_text_atomic
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
 from fairlib.core.security_context import (
     _bag_of,
-    _manager_method,
     current_isolation,
     current_security_manager,
 )
@@ -919,12 +918,7 @@ def unregistered_function(marker_path: str) -> str:
 
 
 def _bound_bag_view() -> dict[str, JsonValue]:
-    """What the manager bound in this child holds, for the bag command.
-
-    The ceiling is read by the strict reader (_manager_method): a manager
-    that holds get_external_tool_ceiling as something not callable, or
-    whose read of it raises, fails the command with ConfigurationError.
-    """
+    """What the manager bound in this child holds, for the bag command."""
     manager = current_security_manager()
     view: dict[str, JsonValue] = {
         "manager": None if manager is None else type(manager).__name__,
@@ -937,10 +931,7 @@ def _bound_bag_view() -> dict[str, JsonValue]:
     bag = _bag_of(manager)
     if bag is not None:
         view["bag"] = bag_to_wire(bag)
-    ceiling = _manager_method(manager, "get_external_tool_ceiling")
-    counted = None if ceiling is None else ceiling()
-    if type(counted) is int:
-        view["external_ceiling"] = counted
+    view["external_ceiling"] = manager.get_external_tool_ceiling()
     return view
 
 
@@ -1077,16 +1068,6 @@ class SelftestTool(AbstractTool):
                 f"got {argument!r}",
                 tool_name=self.name,
             ) from exc
-
-
-class _ExecSelftestTool(SelftestTool):
-    """The selftest tool with a level for each command it runs.
-
-    Its exec reaches the driver's refusal of a bounded child.
-    """
-
-    name = "exec_selftest_tool"
-    exec_isolation = IsolationLevel.BOUNDED
 
 
 # The input shapes _InputSelftestTool is built with: each a field kind whose

@@ -25,19 +25,17 @@ from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.security_context import _bag_of
+from fairlib.core.security_manager import SecurityManager, checked_security_manager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.agent.worker_tool import WorkerAgentTool
+from fairlib.modules.agent.worker_tool import WorkerAgentTool, _host_workspace
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 # Components the helper constructs itself; forwarding one via agent_kwargs
 # would otherwise surface as a raw TypeError from an internal frame.
@@ -47,7 +45,7 @@ logger = get_logger(__name__)
 
 
 def _idle_worker_bag(
-    tool: WorkerAgentTool, security_manager: AbstractSecurityManager
+    tool: WorkerAgentTool, security_manager: SecurityManager
 ) -> Optional[CapabilityBag]:
     """The bag a worker's executor carries outside a delegation.
 
@@ -69,7 +67,7 @@ def _idle_worker_bag(
 
 def _propagate_security_manager(
     worker_tools: Sequence[AbstractTool],
-    security_manager: Optional[AbstractSecurityManager],
+    security_manager: Optional[SecurityManager],
     *,
     visited: Optional[set[int]] = None,
 ) -> None:
@@ -80,7 +78,11 @@ def _propagate_security_manager(
     A worker whose executor already carries its own security manager keeps
     it: that is the adopter's policy for the worker, so the manager's is not
     forwarded. Under a parent bag, each delegation still runs under the
-    attenuated child bag, installed on a copy of the worker's own manager.
+    attenuated child bag, installed on a copy of the worker's own manager. A
+    manager over the enclosing workspace is left as it is, since it is usually the
+    copy an earlier build forwarded. An inner team built with a bag and no manager
+    holds only the bag as policy, so its workers take a copy of this manager
+    carrying the bag each holds.
     """
     if security_manager is None:
         return
@@ -105,7 +107,15 @@ def _propagate_security_manager(
             )
         else:
             existing = executor.security_manager
-            if existing is not None and existing is not security_manager:
+            if existing is None or existing is security_manager:
+                executor.security_manager = security_manager.with_capability_bag(
+                    _idle_worker_bag(tool, security_manager)
+                )
+            elif existing.workspace is _host_workspace():
+                executor.security_manager = security_manager.with_capability_bag(
+                    _bag_of(existing)
+                )
+            elif existing.workspace is not security_manager.workspace:
                 # The worker's own manager is kept on purpose, so this is
                 # reported, not warned about; the line says what governs it.
                 if tool.parent_bag is not None:
@@ -122,10 +132,6 @@ def _propagate_security_manager(
                         "forwarded to it.",
                         tool.name,
                     )
-            else:
-                executor.security_manager = security_manager.with_capability_bag(
-                    _idle_worker_bag(tool, security_manager)
-                )
         nested: list[AbstractTool] = []
         worker_planner = getattr(tool.worker, "planner", None)
         tool_registry = (
@@ -317,7 +323,7 @@ def build_worker_manager(
     memory: Optional[AbstractMemory] = None,
     prompt_builder: Optional[PromptBuilder] = None,
     events: Optional[AgentEventBus] = None,
-    security_manager: Optional[AbstractSecurityManager] = None,
+    security_manager: Optional[SecurityManager] = None,
     capability_bag: Optional[CapabilityBag] = None,
     communicator: Optional[AbstractCommunicator] = None,
     parent_agent_id: str = "manager",
@@ -360,7 +366,7 @@ def build_worker_manager(
             (role, examples, workflow). fairlib ships no prompt content;
             the planner merges its mandatory format instructions either way.
         events: An event bus shared by the manager and its executor.
-        security_manager: Optional AbstractSecurityManager forwarded to the
+        security_manager: Optional SecurityManager forwarded to the
             executor (any other object is refused with ConfigurationError),
             which then screens every delegation's validated
             input before dispatch. The same manager is also applied to each
@@ -376,7 +382,7 @@ def build_worker_manager(
             already set to anything other than the ceiling this build gives
             it (by hand, or by an earlier build under another bag) is
             refused with ConfigurationError naming it. When set and
-            security_manager is None, a BasicSecurityManager carrying the
+            security_manager is None, a SecurityManager over this host carrying the
             bag is constructed;
             when security_manager carries no bag, a copy of it carrying this
             one is. A security_manager that carries a bag requires this
@@ -429,14 +435,8 @@ def build_worker_manager(
 
     # Every refusal below is decided before any caller object changes: the
     # walk reads the tools and changes nothing.
-    if security_manager is not None and not exact_isinstance(
-        security_manager, AbstractSecurityManager
-    ):
-        raise ConfigurationError(
-            f"build_worker_manager was given a {type_name(security_manager)} as "
-            "its security manager; it takes an AbstractSecurityManager, whose "
-            "capability bag, clones and event bus the wiring reads."
-        )
+    if security_manager is not None:
+        checked_security_manager(security_manager, "build_worker_manager")
     manager_bag = _bag_of(security_manager) if security_manager is not None else None
     if manager_bag is not None:
         if capability_bag is None:
@@ -460,7 +460,9 @@ def build_worker_manager(
     _refuse_rewired_worker_tools(ceilings, communicator=communicator)
 
     if capability_bag is not None and security_manager is None:
-        security_manager = BasicSecurityManager(capability_bag=capability_bag)
+        security_manager = SecurityManager(
+            _host_workspace(), capability_bag=capability_bag
+        )
     elif capability_bag is not None and security_manager is not None:
         # Derive a manager-local copy; never mutate the caller's shared manager.
         if manager_bag is None:

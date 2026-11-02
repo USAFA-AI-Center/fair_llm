@@ -420,7 +420,7 @@ The MCP components an application uses are importable from \texttt{fairlib}:
   Claude Desktop) can call them. It dispatches every call through that
   executor, so the executor's security manager screens every call a client
   makes:
-  \texttt{MCPServer(ToolExecutor(registry, BasicSecurityManager())).run()}.
+  \texttt{MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace()))).run()}.
   The executor must hold a security manager, since every caller is external;
   an executor without one is refused with \texttt{ConfigurationError}.
 \end{itemize}

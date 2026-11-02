@@ -74,7 +74,7 @@ class ModelSettings(BaseModel):
 
 
 class GrantsSettings(BaseModel):
-    """The capability bag BasicSecurityManager.from_settings attaches: what it grants, default-deny.
+    """The capability bag SecurityManager.from_settings attaches: what it grants, default-deny.
 
     Each list holds grants as CapabilityBag.from_grants reads them. A path
     prefix is absolute after a leading ~ is expanded against the loading
@@ -164,7 +164,7 @@ class SecuritySettings(BaseModel):
     """Allowlist of (host, port) pairs, ports 0..65535; when set, other egress is refused."""
 
     grants: Optional[GrantsSettings] = None
-    """The capability bag BasicSecurityManager.from_settings attaches; None enforces no grants."""
+    """The capability bag SecurityManager.from_settings attaches; None enforces no grants."""
 
 
 # RAG system configuration

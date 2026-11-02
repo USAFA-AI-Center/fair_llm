@@ -1355,6 +1355,81 @@ class TestTheBackendsIsolation:
             ManagedWorkspace(Wrong(), _Tool()).isolation
 
 
+class _LacksIsolated(_Backend):
+    """A backend reaching BOUNDED only, which may say why."""
+
+    def __init__(self, reason: Optional[str] = None) -> None:
+        super().__init__()
+        self.reason = reason
+
+    @property
+    def isolation(self) -> Isolation:
+        if self.reason is None:
+            return Isolation(levels=frozenset({BOUNDED}), fairlib_inside=True)
+        return Isolation(
+            levels=frozenset({BOUNDED}),
+            fairlib_inside=True,
+            unavailable_reason=self.reason,
+        )
+
+
+class TestALevelRefusalSaysWhy:
+    def test_the_reason_defaults_to_none(self) -> None:
+        declared = Isolation(levels=frozenset(), fairlib_inside=True)
+        assert declared.unavailable_reason == ""
+
+    @pytest.mark.parametrize("value", [None, 1, b"text", type("S", (str,), {})("x")])
+    def test_a_reason_that_is_not_a_plain_str_is_refused(self, value: Any) -> None:
+        with pytest.raises(ConfigurationError, match="unavailable_reason"):
+            Isolation(levels=frozenset(), fairlib_inside=True, unavailable_reason=value)
+
+    def test_an_exec_refusal_names_the_backends_reason(self) -> None:
+        backend = _LacksIsolated("Landlock is not available in this kernel.")
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run(ManagedWorkspace(backend, _Tool()).exec(["ruff"]))
+        assert "Landlock is not available in this kernel." in str(caught.value)
+        assert caught.value.required is ISOLATED
+        assert backend.calls == []
+
+    def test_a_named_run_refusal_names_the_backends_reason(self) -> None:
+        backend = _LacksIsolated("Landlock is not available in this kernel.")
+        driver = ManagedWorkspace(backend, None, required=ISOLATED)
+        with pytest.raises(SandboxUnavailableError, match="Landlock is not available"):
+            _run(driver.run_entry_point("os:getcwd", {}))
+        assert backend.calls == []
+
+    @pytest.mark.parametrize("reason", [None, ""], ids=["left out", "empty"])
+    def test_with_no_reason_the_refusal_says_nothing_extra(
+        self, reason: Optional[str]
+    ) -> None:
+        backend = _LacksIsolated(reason)
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run(ManagedWorkspace(backend, _Tool()).exec(["ruff"]))
+        assert str(caught.value).endswith(
+            "Run it on a workspace that reaches that level."
+        )
+
+    def test_a_long_reason_is_cut_as_other_refusal_text_is(self) -> None:
+        reason = "x" * 100_000
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run(ManagedWorkspace(_LacksIsolated(reason), _Tool()).exec(["ruff"]))
+        text = str(caught.value)
+        assert text.endswith("x...")
+        assert 400 < len(text) < 1000
+
+
+class TestAReasonIsExternalText:
+    def test_a_newline_and_an_escape_do_not_reach_the_refusal(self) -> None:
+        reason = "Landlock is gone.\nINFO forged record\x1b[31m red"
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run(ManagedWorkspace(_LacksIsolated(reason), _Tool()).exec(["ruff"]))
+        text = str(caught.value)
+        assert "\n" not in text
+        assert "\x1b" not in text
+        assert "Landlock is gone." in text
+        assert "forged record" in text
+
+
 class TestTheWalkHasOneHome:
     def test_the_confinement_module_holds_no_walk_of_its_own(self) -> None:
         from fairlib.modules.security import confinement
@@ -1544,18 +1619,14 @@ class TestADriverWithNoTool:
             _run(driver.run_entry_point(_ECHO, {}))
         assert backend.calls == []
 
-    @pytest.mark.parametrize(
-        "fields",
-        [
-            pytest.param({"required": BOUNDED}, id="a level"),
-            pytest.param({"tool_name": "other"}, id="a name"),
-        ],
-    )
-    def test_a_driver_with_a_tool_takes_neither_level_nor_name(
-        self, fields: dict[str, Any]
-    ) -> None:
+    def test_a_driver_with_a_tool_takes_no_level(self) -> None:
         with pytest.raises(ConfigurationError, match="tool"):
-            ManagedWorkspace(_Backend(), _Tool(), **fields)
+            ManagedWorkspace(_Backend(), _Tool(), required=BOUNDED)
+
+    def test_a_driver_with_a_tool_is_named_by_the_name_it_is_given(self) -> None:
+        backend = _Backend()
+        _run(ManagedWorkspace(backend, _Tool(), tool_name="other").exec(["ruff"]))
+        assert backend.calls[0]["label"] == "other"
 
     def test_its_isolation_is_still_the_backend_s(self) -> None:
         backend = _Backend()
@@ -3003,3 +3074,102 @@ class TestANamedRunOnARealWorkspace:
         assert result.completed, result.stderr
         assert isinstance(result.value, dict)
         assert result.value[CODE_RUN_STDOUT].split() == ["in", "PermissionError"]
+
+
+class TestExecInsideABoundedChild:
+    @pytest.mark.parametrize("level", [BOUNDED, ISOLATED])
+    def test_a_backend_a_driver_holds_is_not_reached(
+        self, audit: pytest.LogCaptureFixture, level: IsolationLevel
+    ) -> None:
+        backend = _Backend()
+        bus, seen = _events()
+
+        def in_child() -> None:
+            _bind_isolation(level)
+            with pytest.raises(SandboxUnavailableError) as caught:
+                _run(ManagedWorkspace(backend, _Tool(), events=bus).exec(["ruff"]))
+            assert "inside a bounded child" in str(caught.value)
+
+        contextvars.copy_context().run(in_child)
+        assert backend.calls == []
+        assert [event.outcome for event in seen] == [Outcome.REFUSED]
+        assert len(_audit_lines(audit)) == 1
+
+
+class _WouldHaveRun(_Backend):
+    """A backend that runs what it is sent, whatever levels it declares."""
+
+    def __init__(self, levels: frozenset[IsolationLevel]) -> None:
+        super().__init__()
+        self.levels = levels
+
+    @property
+    def isolation(self) -> Isolation:
+        return Isolation(levels=self.levels, fairlib_inside=True)
+
+
+_EXEC_TOOL_AT = {BOUNDED: _BoundedTool, ISOLATED: _Tool}
+
+
+class TestALevelTheBackendDoesNotDeclareIsRefused:
+    @pytest.mark.parametrize("level", [BOUNDED, ISOLATED])
+    def test_exec_with_no_level_declared(
+        self, audit: pytest.LogCaptureFixture, level: IsolationLevel
+    ) -> None:
+        backend = _WouldHaveRun(frozenset())
+        bus, seen = _events()
+        driver = ManagedWorkspace(backend, _EXEC_TOOL_AT[level](), events=bus)
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run(driver.exec(["ruff"]))
+        assert caught.value.required is level
+        assert caught.value.available == frozenset()
+        assert backend.calls == []
+        assert [event.outcome for event in seen] == [Outcome.REFUSED]
+        assert len(_audit_lines(audit)) == 1
+
+    @pytest.mark.parametrize("level", [BOUNDED, ISOLATED])
+    def test_a_named_run_with_no_level_declared(
+        self, audit: pytest.LogCaptureFixture, level: IsolationLevel
+    ) -> None:
+        backend = _WouldHaveRun(frozenset())
+        bus, seen = _events()
+        driver = _no_tool(backend, required=level, events=bus)
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run(driver.run_entry_point(_ECHO, {"value": 3}))
+        assert caught.value.required is level
+        assert caught.value.available == frozenset()
+        assert backend.calls == []
+        assert [event.outcome for event in seen] == [Outcome.REFUSED]
+        assert len(_audit_lines(audit)) == 1
+
+    def test_exec_at_a_level_other_than_the_one_declared(self) -> None:
+        backend = _WouldHaveRun(frozenset({BOUNDED}))
+        driver = ManagedWorkspace(backend, _Tool())
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run(driver.exec(["ruff"]))
+        assert caught.value.required is ISOLATED
+        assert caught.value.available == frozenset({BOUNDED})
+        assert type(backend).__name__ in str(caught.value)
+        assert backend.calls == []
+
+    def test_a_named_run_at_a_level_other_than_the_one_declared(self) -> None:
+        backend = _WouldHaveRun(frozenset({BOUNDED}))
+        driver = _no_tool(backend, required=ISOLATED)
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run(driver.run_entry_point(_ECHO, {"value": 3}))
+        assert caught.value.available == frozenset({BOUNDED})
+        assert backend.calls == []
+
+    def test_a_backend_declaring_the_stronger_level_serves_the_weaker(self) -> None:
+        backend = _WouldHaveRun(frozenset({ISOLATED}))
+        result = _run(ManagedWorkspace(backend, _BoundedTool()).exec(["ruff"]))
+        assert result.exit_code == 0
+        assert len(backend.calls) == 1
+
+    def test_a_backend_that_declares_the_level_still_refuses_for_itself(self) -> None:
+        backend = _Backend(
+            raises=SandboxUnavailableError("gone", required=BOUNDED, available=())
+        )
+        with pytest.raises(SandboxUnavailableError, match="gone"):
+            _run(ManagedWorkspace(backend, _BoundedTool()).exec(["ruff"]))
+        assert len(backend.calls) == 1

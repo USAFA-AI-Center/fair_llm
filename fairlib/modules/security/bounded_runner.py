@@ -221,6 +221,13 @@ child that died without a result: its last lines say why."""
 _LOG_TEXT_CHARS = 200
 """Characters of caller-supplied text one audit log line carries."""
 
+_NO_BOUNDED_CHILD = (
+    "This platform cannot run a bounded child: it is not one a bounded run has "
+    "been verified on, or it lacks the resource module or the process-group calls "
+    "a bound is enforced with."
+)
+"""Why no level is reachable on a platform that cannot hold a bound."""
+
 _WORK_DIR_PREFIX = "fairlib-bounded-"
 
 _SCRATCH_VARIABLES: tuple[str, ...] = ("HOME", "TMPDIR", "MPLCONFIGDIR")
@@ -2251,6 +2258,12 @@ class BoundedRunner:
             return frozenset({IsolationLevel.BOUNDED, IsolationLevel.ISOLATED})
         return frozenset({IsolationLevel.BOUNDED})
 
+    def unavailable_reason(self) -> str:
+        """Why a level is missing on this platform; empty when none is, or none is known."""
+        if not _platform_supports_bounds():
+            return _NO_BOUNDED_CHILD
+        return self._support().reason
+
     def _support(self) -> confinement.ConfinementSupport:
         """The probe's answer for this runner, asked on first use and kept."""
         with self._probe_lock:
@@ -2474,13 +2487,11 @@ class BoundedRunner:
             return
         if not available:
             raise SandboxUnavailableError(
-                "This platform cannot run a bounded child: it is not one a "
-                "bounded run has been verified on, or it lacks the resource "
-                "module or the process-group calls a bound is enforced with.",
+                _NO_BOUNDED_CHILD,
                 required=required,
                 available=available,
             )
-        why = self._support().reason
+        why = self.unavailable_reason()
         raise SandboxUnavailableError(
             f"A bounded child here reaches {IsolationLevel.BOUNDED.value} and not "
             f"{required.value}: {why}",

@@ -215,7 +215,7 @@ CODE_RUN_STDOUT = "stdout"
 CODE_RUN_ENTRY_POINT = "fairlib.modules.security.code_run:run_code"
 """The entry point that runs model-written code inside an isolated child.
 
-AbstractSecurityManager.sandbox_code_execution runs it, always at
+SecurityManager.asandbox_code_execution runs it, always at
 IsolationLevel.ISOLATED. Model-written code runs only in a child at that level:
 through this entry point, or through a code tool's driver, such as the run_tests
 CodeExecutionTool runs or the run_script RunPythonTool runs. Each reads the level
@@ -644,10 +644,13 @@ class Isolation:
         fairlib_inside: True when the workspace shares this host's filesystem,
             fairlib included, so a tool that reads the host or runs its body in
             the child can run there. A named run is refused where it is False.
+        unavailable_reason: Why a level is missing here, for a refusal to quote;
+            empty for none.
     """
 
     levels: frozenset[IsolationLevel]
     fairlib_inside: bool
+    unavailable_reason: str = ""
 
     def __post_init__(self) -> None:
         if type(self.levels) is not frozenset or any(
@@ -661,6 +664,11 @@ class Isolation:
             raise ConfigurationError(
                 "Isolation.fairlib_inside must be a bool, not a "
                 f"{type_name(self.fairlib_inside)}."
+            )
+        if type(self.unavailable_reason) is not str:
+            raise ConfigurationError(
+                "Isolation.unavailable_reason must be a str, not a "
+                f"{type_name(self.unavailable_reason)}."
             )
 
 

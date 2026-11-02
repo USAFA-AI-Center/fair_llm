@@ -8,10 +8,11 @@ it) and comparing its build_secure_agent body to this helper.
 """
 
 from fairlib import (
-    BasicSecurityManager,
     CapabilityBag,
     ChatModel,
+    LocalWorkspace,
     ReActPlanner,
+    SecurityManager,
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
@@ -26,7 +27,7 @@ def build_secure_agent(
     grants: CapabilityBag = CapabilityBag(),
 ) -> SimpleAgent:
     """Enable capability enforcement with no grants unless explicitly supplied."""
-    security = BasicSecurityManager(capability_bag=grants)
+    security = SecurityManager(LocalWorkspace(), capability_bag=grants)
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),

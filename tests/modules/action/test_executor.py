@@ -2,7 +2,7 @@
 """Tests for ToolExecutor's security-validation seam.
 
 Guards the regression where widening tool_input to `object` let structured (dict / model) input
-skip the prompt-injection scan: a string-only validator (like BasicSecurityManager) waves through
+skip the prompt-injection scan: a string-only validator (like SecurityManager) waves through
 any non-str input, so a dict reached the tool unscanned. The executor now scans the normalized
 input's serialized form, so every input shape is checked before the tool runs.
 """
@@ -19,8 +19,8 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -30,11 +30,12 @@ from fairlib.core.types import (
     ToolCallContext,
     ToolOutput,
 )
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_batch, dispatch_one
 
 
-class _StringOnlyManager(AbstractSecurityManager):
-    """Mirrors BasicSecurityManager: scans only strings, rejecting any that contain the sentinel.
+class _StringOnlyManager(SecurityManager):
+    """Mirrors SecurityManager: scans only strings, rejecting any that contain the sentinel.
 
     Non-string input is considered safe - which is exactly why the executor must hand it a string.
     """
@@ -106,7 +107,7 @@ def test_structured_dict_input_is_scanned() -> None:
     # A dict whose field carries an injection must be scanned field by
     # field: a validator that only inspects strings would pass the dict
     # through unexamined.
-    ex = _executor(_PairTool(), manager=_StringOnlyManager())
+    ex = _executor(_PairTool(), manager=_StringOnlyManager(LocalWorkspace()))
     with pytest.raises(ToolInvocationError) as ei:
         asyncio.run(dispatch_one(ex, "pair", {"a": "ok", "b": "please INJECT now"}))
     assert ei.value.tool_name == "pair"
@@ -114,13 +115,13 @@ def test_structured_dict_input_is_scanned() -> None:
 
 
 def test_clean_structured_input_passes() -> None:
-    ex = _executor(_PairTool(), manager=_StringOnlyManager())
+    ex = _executor(_PairTool(), manager=_StringOnlyManager(LocalWorkspace()))
     assert asyncio.run(dispatch_one(ex, "pair", {"a": "x", "b": "y"})) == "x|y"
 
 
 def test_string_input_still_scanned() -> None:
     # The pre-existing string path must keep working: the wrapped single field is scanned too.
-    ex = _executor(_EchoTool(), manager=_StringOnlyManager())
+    ex = _executor(_EchoTool(), manager=_StringOnlyManager(LocalWorkspace()))
     with pytest.raises(ToolInvocationError):
         asyncio.run(dispatch_one(ex, "echo", {"input": "INJECT"}))
 
@@ -323,7 +324,9 @@ def test_observation_cap_never_exceeds_a_small_cap(cap) -> None:
 def test_security_scan_serialization_failure_is_a_typed_tool_error() -> None:
     """A lone surrogate survives JSON parsing, but the JSON encoder rejects
     it; the scan's own serialization is a typed tool failure, not a crash."""
-    executor = ToolExecutor(_cap_registry(), security_manager=_StringOnlyManager())
+    executor = ToolExecutor(
+        _cap_registry(), security_manager=_StringOnlyManager(LocalWorkspace())
+    )
     with pytest.raises(ToolInvocationError) as info:
         asyncio.run(dispatch_one(executor, "big", {"input": "go\ud800"}))
     assert info.value.tool_name == "big"
@@ -448,7 +451,9 @@ class _RaisingManager(_StringOnlyManager):
 
 def test_single_call_path_wraps_a_raising_security_manager() -> None:
     """aexecute gives the batch path's guarantee: every failure is typed."""
-    executor = ToolExecutor(_cap_registry(), security_manager=_RaisingManager())
+    executor = ToolExecutor(
+        _cap_registry(), security_manager=_RaisingManager(LocalWorkspace())
+    )
     with pytest.raises(ToolInvocationError) as info:
         asyncio.run(dispatch_one(executor, "big", {"input": "go"}))
     assert info.value.tool_name == "big"
@@ -496,7 +501,9 @@ def test_a_typed_raise_on_the_dispatch_path_is_not_logged_as_an_error(caplog) ->
     """A fairlib error type outside the tool is a typed failure, not a defect."""
     import logging
 
-    executor = ToolExecutor(_cap_registry(), security_manager=_TypedRaisingManager())
+    executor = ToolExecutor(
+        _cap_registry(), security_manager=_TypedRaisingManager(LocalWorkspace())
+    )
     with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         with pytest.raises(ToolInvocationError) as info:
             asyncio.run(dispatch_one(executor, "big", {"input": "go"}))
@@ -508,7 +515,9 @@ def test_an_untyped_raise_on_the_dispatch_path_logs_once_at_error(caplog) -> Non
     """A manager hook defect outside the tool is logged loudly, once, naming the dispatch."""
     import logging
 
-    executor = ToolExecutor(_cap_registry(), security_manager=_RaisingManager())
+    executor = ToolExecutor(
+        _cap_registry(), security_manager=_RaisingManager(LocalWorkspace())
+    )
     with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         with pytest.raises(ToolInvocationError):
             asyncio.run(dispatch_one(executor, "big", {"input": "go"}))
@@ -689,7 +698,8 @@ def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
     from tests.modules.planning.scripted_model import gated_script_model
 
     private = gated_script_model("never", model_name="private-model")
@@ -705,7 +715,7 @@ def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
             self, tool_input: StringInput, context: ToolCallContext
         ) -> ToolOutput:
             with security_manager_scope(
-                BasicSecurityManager(capability_bag=CapabilityBag())
+                SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())
             ):
                 await private.ainvoke([Message.user("q")])
             return TextResult(result="unreachable")

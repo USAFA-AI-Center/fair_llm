@@ -16,9 +16,9 @@ Overview:
     child runs as the same user, so it is not for model-written code.
 
 Teaches:
-    - ComputeBounds and BasicSecurityManager(compute_bounds=...): the ceiling
+    - ComputeBounds and SecurityManager(compute_bounds=...): the ceiling
         every bounded dispatch of the manager is held to
-    - BasicSecurityManager(bounded_tools=...): one tool's own bounds, in code
+    - SecurityManager(bounded_tools=...): one tool's own bounds, in code
     - limits.compute.tools.<tool>.* and limits.compute.reply_bytes: one
         tool's own bounds in settings, and the cap on a child's reply
     - IsolationLevel.BOUNDED and IsolationLevel.ISOLATED: a tool declares the
@@ -68,7 +68,6 @@ from fairlib import (
     AbstractTool,
     AdvancedCalculusTool,
     AgentEventBus,
-    BasicSecurityManager,
     Bound,
     BoundedDispatch,
     BoundedRunEvent,
@@ -76,12 +75,14 @@ from fairlib import (
     ComputeBounds,
     FairlibError,
     HuggingFaceAdapter,
+    LocalWorkspace,
     LoopGuardTrippedEvent,
     MaxStepsExceeded,
     ReActPlanner,
     ResourceExhaustedError,
     RoleDefinition,
     SandboxWorkerError,
+    SecurityManager,
     SimpleAgent,
     ToolCallPostEvent,
     ToolExecutor,
@@ -153,7 +154,7 @@ def _describe(bounds: ComputeBounds | None) -> str:
     )
 
 
-def print_declarations(tool: AbstractTool, manager: BasicSecurityManager) -> None:
+def print_declarations(tool: AbstractTool, manager: SecurityManager) -> None:
     """Print what a tool declares and the dispatch the manager answers for it."""
     print(f"\ntool {tool.name}")
     print(f"  isolation:            {tool.isolation.value if tool.isolation else None}")
@@ -225,8 +226,12 @@ async def main() -> None:
     # tool's declared level that it runs in a child, runs it there and emits
     # BoundedRunEvent on the bus it holds; the agent shares that bus, so
     # both event types print in one stream.
-    manager = BasicSecurityManager(
-        events=bus, compute_bounds=CEILING, bounded_tools=CALCULUS_BOUNDS
+    # The manager runs bounded and isolated work on the workspace it is given, here this host.
+    manager = SecurityManager(
+        LocalWorkspace(),
+        events=bus,
+        compute_bounds=CEILING,
+        bounded_tools=CALCULUS_BOUNDS,
     )
     with tempfile.TemporaryDirectory() as library_dir:
         Path(library_dir, "functions.bc").write_text(LIBRARY, encoding="utf-8")

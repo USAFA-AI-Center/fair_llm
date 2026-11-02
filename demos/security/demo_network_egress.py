@@ -3,7 +3,7 @@
 A network tool declares where it connects, and the executor checks that before it runs.
 
 Overview:
-    An agent holds three lookup tools under a BasicSecurityManager with an
+    An agent holds three lookup tools under a SecurityManager with an
     egress allowlist of one host. exchange_rate declares that host,
     stock_quote declares a host off the allowlist, and headlines says it
     reaches the network but declares no host. The agent answers one question
@@ -16,7 +16,7 @@ Teaches:
     - AbstractTool.network_egress: the (host, port) targets a tool connects to
     - AbstractTool.reaches_network: a tool that connects somewhere it does not
         declare, refused while an allowlist is configured
-    - BasicSecurityManager(allowed_egress=): the (host, port) allowlist
+    - SecurityManager(allowed_egress=): the (host, port) allowlist
     - NetworkEgressDeniedError, NetworkEgressDeniedEvent: the typed refusal
         and its event, raised and emitted before dispatch
 
@@ -44,11 +44,12 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
-    BasicSecurityManager,
     ChatModel,
     HuggingFaceAdapter,
+    LocalWorkspace,
     NetworkEgressDeniedEvent,
     ReActPlanner,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
     TextResult,
@@ -138,7 +139,8 @@ def build_agent(llm: ChatModel, tools: list[AbstractTool]) -> SimpleAgent:
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
-    security = BasicSecurityManager(allowed_egress=ALLOWED_EGRESS)
+    # The manager runs bounded and isolated work on the workspace it is given, here this host.
+    security = SecurityManager(LocalWorkspace(), allowed_egress=ALLOWED_EGRESS)
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry),

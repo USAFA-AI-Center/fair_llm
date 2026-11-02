@@ -4,7 +4,7 @@
 ## The 1.0 default
 
 Capability enforcement is **opt-in by design**.
-`BasicSecurityManager()` and `BasicSecurityManager(capability_bag=None)` do
+`SecurityManager(LocalWorkspace())` and `SecurityManager(LocalWorkspace(), capability_bag=None)` do
 not enforce grants. Supplying a bag enables default-deny for tools, paths,
 hosts, and models; an empty `CapabilityBag()` denies all four.
 Changing this default requires a major-version release. fairlib defaults
@@ -14,16 +14,17 @@ every cap and hygiene control to off; hardening is opt-in. See the
 ## Copyable secure configuration
 
 Use this builder with your chat model adapter and tool registry. The exact
-opt-in is `BasicSecurityManager(capability_bag=CapabilityBag())`, attached to
+opt-in is `SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())`, attached to
 the agent through `ToolExecutor`. This builder defaults to that empty bag.
 `CapabilityBag` is immutable, so sharing this empty default is safe.
 
 ```python
 from fairlib import (
-    BasicSecurityManager,
     CapabilityBag,
     ChatModel,
+    LocalWorkspace,
     ReActPlanner,
+    SecurityManager,
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
@@ -38,7 +39,7 @@ def build_secure_agent(
     grants: CapabilityBag = CapabilityBag(),
 ) -> SimpleAgent:
     """Enable capability enforcement with no grants unless explicitly supplied."""
-    security = BasicSecurityManager(capability_bag=grants)
+    security = SecurityManager(LocalWorkspace(), capability_bag=grants)
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
@@ -90,7 +91,7 @@ The agent binds its executor's security manager while planning and executing.
 The executor checks tool grants and declared network targets; rooted file tools
 check resolved paths; model adapters check model grants before provider calls.
 
-A custom `AbstractSecurityManager` that holds capability bags implements
+A `SecurityManager` subclass that keeps its bag elsewhere overrides
 `get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
 inherited `check_tool_capability`, `check_path_capability`,
 `check_host_capability` and `check_model_capability` enforce the bag
@@ -120,7 +121,7 @@ reported the same way.
 The separate `allowed_egress` allowlist is also opt-in. When both a bag and an
 allowlist are supplied, both must permit the checked host. Bag denials occur
 first; allowlist denials raise `EgressPolicyDeniedError`.
-`BasicSecurityManager.from_settings(settings)` configures the allowlist, the
+`SecurityManager.from_settings(settings, LocalWorkspace())` configures the allowlist, the
 external-call ceiling and, when `security.grants` is set, the capability bag:
 
 ```yaml
@@ -186,24 +187,39 @@ plain top-level module exposes only its own file.
 The grant checks authorize resources at cooperating framework call sites.
 In-process they do not isolate arbitrary Python or intercept every network
 connection. fairlib runs model-written code only in a child at
-`IsolationLevel.ISOLATED`: `sandbox_code_execution` runs it there,
+`IsolationLevel.ISOLATED`: `asandbox_code_execution` runs it there,
 and `CodeExecutionTool` runs a pytest test file against the code beside it
 and `RunPythonTool` a script, each through a driver of fairlib's own that
 the tool runs with the manager's `arun_bounded` at `IsolationLevel.ISOLATED`;
 each works on copies of the files of its root (the child is never granted
 the root). Each driver reads `current_isolation()` and refuses below that level,
-as `sandbox_code_execution`'s entry point does, so both tools need fairlib's
+as `asandbox_code_execution`'s entry point does, so both tools need fairlib's
 isolated worker, which alone binds that level, as `ShellTool` does. `ShellTool`
 runs every command there as `sh -c`. See the [threat model](THREAT_MODEL.md) for
 boundaries and deployment responsibilities.
 
-A bounded run reaches its child through one seam. `BasicSecurityManager(workspace=)`
-takes an `AbstractWorkspace`, the contract of where a run executes, and builds a
-`LocalWorkspace` when none is given. `ManagedWorkspace` is the driver above it:
+A bounded run reaches its child through one seam. `SecurityManager(workspace)`
+takes an `AbstractWorkspace`, the contract of where a run executes, as its first
+required argument, and builds none. `ManagedWorkspace` is the driver above it:
 `arun_bounded`, `arun_tool_bounded` and `asandbox_code_execution` go through its
 `run_entry_point`, which holds the bounds, the frames, the walk and the event, so a
 backend writes only `isolation` and `exec`, and `available_levels` is what the
-backend declares. `LocalWorkspace`'s launcher proves its own confinement from the
+backend declares. A tool's call holds a driver the manager builds over its workspace,
+bus, bag and bounds, `context.workspace`, so a tool declaring `exec_isolation` awaits
+`context.workspace.exec(argv)` and passes none of them; a manager from
+`with_capability_bag` keeps the workspace, so a worker's tools reach it. Under a bag
+a tool's `exec` is granted only its `path_grants` cut to the bag's prefixes, so a tool
+declaring none is granted nothing. `executables` and `path_grants` bound a command at
+`ISOLATED`, and below that level they bound nothing. A `limits.compute.tools` entry
+under the name of a tool declaring `exec_isolation` bounds each command it runs and
+never moves its `acall` to a child. The driver refuses a level the backend does not
+declare, and a call inside a bounded child, before the backend is called, and the
+executor refuses a tool whose declarations can never work when the tool first becomes
+visible in a run, a tool a source adds at a later step included: one declaring both
+`isolation` and `exec_isolation` on any backend and with no manager, and, where
+`Isolation.fairlib_inside` is False, one declaring `reads_host`, `isolation` or
+`path_grants`. The refusal is `ConfigurationError`, raised to the caller, and no
+model reads it, a manager's model around a worker included. `LocalWorkspace`'s launcher proves its own confinement from the
 kernel after it confines itself and before anything runs, at `ISOLATED`, and a
 check that fails refuses the run; another backend holds its level by the
 conformance suite's escape rows, since a backend that lies cannot be caught at run
@@ -267,7 +283,7 @@ secure-configuration demo (`demos/security/demo_secure_configuration.py`) loads 
 local HuggingFace model (`FAIR_LLM_DEMO_MODEL`, default `qwen25-7b`) and shows
 an empty-bag model refusal, a granted path read, an ungranted path
 `CAPABILITY_DENIED`, and the grants written as `security.grants` and built by
-`BasicSecurityManager.from_settings`, where `security.grants.hosts` refuses a
+`SecurityManager.from_settings`, where `security.grants.hosts` refuses a
 tool whose declared `network_egress` host it does not name before the tool
 runs. It then declares `ReadFileTool` `IsolationLevel.ISOLATED`: on an executor
 with no security manager the read is refused with `SandboxUnavailableError`

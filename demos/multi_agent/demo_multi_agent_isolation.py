@@ -39,16 +39,17 @@ import os
 
 from fairlib import (
     AbstractTool,
-    BasicSecurityManager,
     CapabilityAttenuationError,
     CapabilityBag,
     ChatModel,
     ConfigurationError,
     HuggingFaceAdapter,
     InMemoryCommunicator,
+    LocalWorkspace,
     Message,
     ReActPlanner,
     SafeCalculatorTool,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
     StringInput,
@@ -90,7 +91,9 @@ def create_worker(llm: ChatModel) -> SimpleAgent:
         llm,
         ReActPlanner(llm, registry),
         WorkingMemory(),
-        tool_executor=ToolExecutor(registry, BasicSecurityManager(capability_bag=None)),
+        tool_executor=ToolExecutor(
+            registry, SecurityManager(LocalWorkspace(), capability_bag=None)
+        ),
         stateless=True,
     )
 
@@ -117,7 +120,9 @@ def _shell_probe_worker(llm: ChatModel) -> _ShellProbeWorker:
         llm,
         ReActPlanner(llm, registry),
         WorkingMemory(),
-        tool_executor=ToolExecutor(registry, BasicSecurityManager(capability_bag=None)),
+        tool_executor=ToolExecutor(
+            registry, SecurityManager(LocalWorkspace(), capability_bag=None)
+        ),
         stateless=True,
     )
 
@@ -159,7 +164,8 @@ async def main() -> None:
     )
 
     print("\n--- A bagged manager names the bag its workers run under ---")
-    bagged = BasicSecurityManager(capability_bag=parent_bag)
+    # The manager runs bounded and isolated work on the workspace it is given, here this host.
+    bagged = SecurityManager(LocalWorkspace(), capability_bag=parent_bag)
     try:
         build_worker_manager(llm, [researcher], security_manager=bagged)
     except ConfigurationError as exc:

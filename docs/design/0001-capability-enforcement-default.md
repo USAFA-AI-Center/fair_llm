@@ -14,10 +14,10 @@ explicitly; the default is not a compatibility accident.
 
 | Construction | Capability enforcement |
 | --- | --- |
-| `BasicSecurityManager()` | Off; equivalent to `capability_bag=None` |
-| `BasicSecurityManager(capability_bag=None)` | Off; grants are not checked |
-| `BasicSecurityManager(capability_bag=CapabilityBag())` | On; every tool, path, host, and model is denied |
-| `BasicSecurityManager(capability_bag=CapabilityBag.from_grants(...))` | On; only explicitly granted resources are allowed |
+| `SecurityManager(LocalWorkspace())` | Off; equivalent to `capability_bag=None` |
+| `SecurityManager(LocalWorkspace(), capability_bag=None)` | Off; grants are not checked |
+| `SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())` | On; every tool, path, host, and model is denied |
+| `SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag.from_grants(...))` | On; only explicitly granted resources are allowed |
 
 The abstract interface enforces the bag a manager stores: its
 `check_tool_capability`, `check_path_capability`, `check_host_capability` and
@@ -47,7 +47,7 @@ hosts, or models. Grants are resource authorization at framework enforcement
 points, not process isolation or a network sandbox.
 
 Capability enforcement is enabled by passing a bag to the security manager in
-code, or by `security.grants` in `settings.yml`: `BasicSecurityManager.from_settings`
+code, or by `security.grants` in `settings.yml`: `SecurityManager.from_settings`
 (and so the agent factory's manager) attaches the bag the block lists. `null`,
 the default, keeps enforcement off, so the opt-in rule above holds. Path
 prefixes are absolute after `~` expansion; `models` holds model ids, not

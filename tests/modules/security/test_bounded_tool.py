@@ -6,6 +6,8 @@ the way back."""
 import asyncio
 import inspect
 import os
+import subprocess
+import sys
 from typing import Any, Optional
 
 import pytest
@@ -24,7 +26,6 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
@@ -36,6 +37,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     RaisedInChild,
 )
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.types import (
     SideEffect,
     StringInput,
@@ -44,8 +46,8 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.security import sandbox_launcher as launcher
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_tool import run_tool
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.dispatching import dispatch_one
 from tests.modules.conftest import RunnerWorkspace, linux_only, supported_host_only
@@ -65,7 +67,7 @@ def _bounded(bounds: ComputeBounds = _WALL) -> BoundedDispatch:
 
 
 def _run(tool: AbstractTool, text: str, bounds: ComputeBounds = _WALL) -> ToolOutput:
-    manager = BasicSecurityManager()
+    manager = SecurityManager(LocalWorkspace())
     return asyncio.run(
         manager.arun_tool_bounded(
             tool, StringInput(input=text), _bounded(bounds), call_context(tool)
@@ -114,17 +116,19 @@ class TestThroughTheRealChild:
         assert _run(SelftestTool(), "manager").render() == "manager bound: False"
 
     def test_the_child_validates_the_input_again(self, work_root) -> None:
-        manager = BasicSecurityManager()
-        result = manager.run_bounded(
-            BOUNDED_TOOL_ENTRY_POINT,
-            {
-                "tool": "fairlib.modules.security.sandbox_selftest:SelftestTool",
-                "construction": {},
-                "tool_input": {"no_such_field": 1},
-                "run_id": "t",
-                "call_id": None,
-            },
-            bounds=_WALL,
+        manager = SecurityManager(LocalWorkspace())
+        result = asyncio.run(
+            manager.arun_bounded(
+                BOUNDED_TOOL_ENTRY_POINT,
+                {
+                    "tool": "fairlib.modules.security.sandbox_selftest:SelftestTool",
+                    "construction": {},
+                    "tool_input": {"no_such_field": 1},
+                    "run_id": "t",
+                    "call_id": None,
+                },
+                bounds=_WALL,
+            )
         )
         assert result.raised is not None
         assert result.raised.type_name == "ToolInputValidationError"
@@ -133,17 +137,19 @@ class TestThroughTheRealChild:
     def test_a_class_that_is_not_a_tool_is_refused_by_the_child(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager()
-        result = manager.run_bounded(
-            BOUNDED_TOOL_ENTRY_POINT,
-            {
-                "tool": "fairlib.modules.security.sandbox_selftest:echo",
-                "construction": {},
-                "tool_input": {"input": "x"},
-                "run_id": "t",
-                "call_id": None,
-            },
-            bounds=_WALL,
+        manager = SecurityManager(LocalWorkspace())
+        result = asyncio.run(
+            manager.arun_bounded(
+                BOUNDED_TOOL_ENTRY_POINT,
+                {
+                    "tool": "fairlib.modules.security.sandbox_selftest:echo",
+                    "construction": {},
+                    "tool_input": {"input": "x"},
+                    "run_id": "t",
+                    "call_id": None,
+                },
+                bounds=_WALL,
+            )
         )
         assert result.raised is not None
         assert result.raised.type_name == "ConfigurationError"
@@ -156,7 +162,7 @@ class TestThroughTheRealChild:
         bus = AgentEventBus()
         seen: list[BoundedRunEvent] = []
         bus.subscribe(BoundedRunEvent, seen.append)
-        manager = BasicSecurityManager(events=bus)
+        manager = SecurityManager(LocalWorkspace(), events=bus)
         asyncio.run(
             manager.arun_tool_bounded(
                 SelftestTool(),
@@ -207,10 +213,11 @@ class TestRunToolInProcess:
         assert value == {"result": "a-b"}
 
 
-class _RecordingManager(AbstractSecurityManager):
+class _RecordingManager(SecurityManager):
     """Records the bounded request and answers with a canned result."""
 
     def __init__(self, result: Optional[BoundedResult] = None) -> None:
+        super().__init__(LocalWorkspace())
         self.result = result
         self.requests: list[tuple[str, dict[str, Any], Optional[ComputeBounds]]] = []
         self.tool_names: list[Optional[str]] = []
@@ -374,18 +381,6 @@ class TestTheRequest:
                 _NotAMappingConstruction(),
                 StringInput(input="x"),
                 call_context(_NotAMappingConstruction()),
-            )
-
-    def test_the_abstract_default_manager_refuses_typed(self) -> None:
-        class _Bare(AbstractSecurityManager):
-            def validate_input(self, text: str) -> bool:
-                return True
-
-        with pytest.raises(SandboxUnavailableError):
-            asyncio.run(
-                _Bare().arun_tool_bounded(
-                    _Echo(), StringInput(input="x"), _bounded(), call_context(_Echo())
-                )
             )
 
 
@@ -612,7 +607,7 @@ class TestTheToolNameOnTheRun:
         bus = AgentEventBus()
         seen: list[BoundedRunEvent] = []
         bus.subscribe(BoundedRunEvent, seen.append)
-        manager = BasicSecurityManager(events=bus)
+        manager = SecurityManager(LocalWorkspace(), events=bus)
         with pytest.raises(ResourceBoundExceededError) as info:
             asyncio.run(
                 manager.arun_tool_bounded(
@@ -630,23 +625,27 @@ class TestTheToolNameOnTheRun:
     def test_a_run_that_is_not_a_tool_is_named_by_its_entry_point(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager()
+        manager = SecurityManager(LocalWorkspace())
         with pytest.raises(ResourceBoundExceededError) as info:
-            manager.run_bounded(
-                "fairlib.modules.security.sandbox_selftest:sleep",
-                {"seconds": 30},
-                bounds=ComputeBounds(wall_seconds=1),
+            asyncio.run(
+                manager.arun_bounded(
+                    "fairlib.modules.security.sandbox_selftest:sleep",
+                    {"seconds": 30},
+                    bounds=ComputeBounds(wall_seconds=1),
+                )
             )
         assert "sandbox_selftest:sleep" in str(info.value)
 
     @pytest.mark.parametrize("bad", [7, b"x", ["t"]])
     def test_a_tool_name_that_is_not_text_is_refused(self, bad: object) -> None:
         with pytest.raises(ConfigurationError, match="tool_name"):
-            BasicSecurityManager().run_bounded(
-                BOUNDED_TOOL_ENTRY_POINT,
-                {},
-                bounds=_WALL,
-                tool_name=bad,  # type: ignore[arg-type]
+            asyncio.run(
+                SecurityManager(LocalWorkspace()).arun_bounded(
+                    BOUNDED_TOOL_ENTRY_POINT,
+                    {},
+                    bounds=_WALL,
+                    tool_name=bad,  # type: ignore[arg-type]
+                )
             )
 
 
@@ -806,7 +805,7 @@ class TestTheChildManager:
         )
         assert isinstance(value, dict)
         seen = json.loads(value["result"])
-        assert seen["manager"] == "BasicSecurityManager"
+        assert seen["manager"] == "SecurityManager"
         assert seen["bag"] == carried
         assert seen["external_ceiling"] == 0
 
@@ -1070,7 +1069,8 @@ class TestTheBagInTheBoundedChild:
         from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 
         bus, denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             events=bus,
             capability_bag=_bag(
                 tools=["read_file"], path_prefixes=[str(granted_tree / "public")]
@@ -1093,7 +1093,8 @@ class TestTheBagInTheBoundedChild:
         self, work_root, granted_tree
     ) -> None:
         bus, denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             events=bus,
             compute_bounds=_WALL,
             capability_bag=_bag(
@@ -1122,7 +1123,7 @@ class TestTheBagInTheBoundedChild:
         (home / "data").mkdir(parents=True)
         monkeypatch.setenv("HOME", str(home))
         bag = _bag(tools=["sandbox_selftest_tool"], path_prefixes=["~/data"])
-        manager = BasicSecurityManager(capability_bag=bag)
+        manager = SecurityManager(LocalWorkspace(), capability_bag=bag)
         output = asyncio.run(
             manager.arun_tool_bounded(
                 SelftestTool(),
@@ -1145,7 +1146,8 @@ class TestTheBagInTheIsolatedChild:
         from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 
         bus, denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             events=bus,
             capability_bag=_bag(
                 tools=["read_file"], path_prefixes=[str(granted_tree / "public")]
@@ -1166,11 +1168,12 @@ class TestTheBagInTheIsolatedChild:
     def test_the_kernel_denies_what_the_bag_does_not_grant_without_the_manager(
         self, work_root, granted_tree
     ) -> None:
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             capability_bag=_bag(
                 tools=["sandbox_selftest_tool"],
                 path_prefixes=[str(granted_tree / "public")],
-            )
+            ),
         )
         tool = SelftestTool()
         tool.isolation = IsolationLevel.ISOLATED
@@ -1186,8 +1189,9 @@ class TestTheBagInTheIsolatedChild:
 
         out = granted_tree / "out"
         out.mkdir()
-        manager = BasicSecurityManager(
-            capability_bag=_bag(tools=["write_file"], path_prefixes=[str(out)])
+        manager = SecurityManager(
+            LocalWorkspace(),
+            capability_bag=_bag(tools=["write_file"], path_prefixes=[str(out)]),
         )
         writer = WriteFileTool(root=granted_tree)
         writer.isolation = IsolationLevel.ISOLATED
@@ -1203,11 +1207,12 @@ class TestTheBagInTheIsolatedChild:
     def test_a_read_only_tool_gets_no_write_rule_on_its_grant(
         self, work_root, granted_tree
     ) -> None:
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             capability_bag=_bag(
                 tools=["sandbox_selftest_tool"],
                 path_prefixes=[str(granted_tree / "public")],
-            )
+            ),
         )
         tool = SelftestTool()
         tool.isolation = IsolationLevel.ISOLATED
@@ -1231,7 +1236,7 @@ class TestTheLevelADispatchReached:
                 )
             )
         assert info.value.required is IsolationLevel.ISOLATED
-        assert info.value.available == frozenset()
+        assert info.value.available == manager.available_levels()
 
     def test_a_result_at_the_required_level_is_the_output(self) -> None:
         manager = _RecordingManager(_result(isolation=IsolationLevel.ISOLATED))
@@ -1274,17 +1279,17 @@ class TestAGrantThatDoesNotExist:
 
         missing = granted_tree / "missing"
         bus, denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(
-            events=bus,
-            capability_bag=_bag(
-                tools=["read_file"], path_prefixes=[str(granted_tree), str(missing)]
-            ),
-            workspace=RunnerWorkspace(
+        manager = SecurityManager(
+            RunnerWorkspace(
                 BoundedRunner(
                     isolation_probe=lambda: confinement.assess_support(
                         "x86_64", 4, True
                     )
                 )
+            ),
+            events=bus,
+            capability_bag=_bag(
+                tools=["read_file"], path_prefixes=[str(granted_tree), str(missing)]
             ),
         )
         reader = ReadFileTool(root=granted_tree)
@@ -1376,15 +1381,15 @@ class TestAProgramThatDoesNotResolve:
         from fairlib.modules.security.bounded_runner import BoundedRunner
 
         bus, _denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(
-            events=bus,
-            workspace=RunnerWorkspace(
+        manager = SecurityManager(
+            RunnerWorkspace(
                 BoundedRunner(
                     isolation_probe=lambda: confinement.assess_support(
                         "x86_64", 4, True
                     )
                 )
             ),
+            events=bus,
         )
         tool = SelftestTool()
         tool.isolation = IsolationLevel.ISOLATED
@@ -1424,7 +1429,7 @@ class TestTheLevelTheToolRunsUnder:
 
         tool = SelftestTool()
         tool.isolation = IsolationLevel.ISOLATED
-        manager = BasicSecurityManager()
+        manager = SecurityManager(LocalWorkspace())
         assert _through_executor(tool, manager, "isolation") == "isolation: isolated"
         assert current_isolation() is None
 
@@ -1474,8 +1479,10 @@ class TestAWrongDeclarationIsNeverReprd:
 # The input's wire form: what a tool dispatched to a bounded child receives.
 
 
-def _shape_manager() -> BasicSecurityManager:
-    return BasicSecurityManager(bounded_tools={"input_selftest_tool": _WALL})
+def _shape_manager() -> SecurityManager:
+    return SecurityManager(
+        LocalWorkspace(), bounded_tools={"input_selftest_tool": _WALL}
+    )
 
 
 def _child_received(shape: str, tool_input: Any) -> dict:
@@ -1623,17 +1630,19 @@ class TestTheWireFormInTheBoundedChild:
         assert info.value.tool_name == "input_selftest_tool"
 
     def test_a_refusal_in_the_child_holds_no_secret_value(self, work_root) -> None:
-        manager = BasicSecurityManager()
-        result = manager.run_bounded(
-            BOUNDED_TOOL_ENTRY_POINT,
-            {
-                "tool": "fairlib.modules.security.sandbox_selftest:_InputSelftestTool",
-                "construction": {"shape": "checked_secret"},
-                "tool_input": {"token": "hunter2-not-open"},
-                "run_id": "t",
-                "call_id": None,
-            },
-            bounds=_WALL,
+        manager = SecurityManager(LocalWorkspace())
+        result = asyncio.run(
+            manager.arun_bounded(
+                BOUNDED_TOOL_ENTRY_POINT,
+                {
+                    "tool": "fairlib.modules.security.sandbox_selftest:_InputSelftestTool",
+                    "construction": {"shape": "checked_secret"},
+                    "tool_input": {"token": "hunter2-not-open"},
+                    "run_id": "t",
+                    "call_id": None,
+                },
+                bounds=_WALL,
+            )
         )
         assert result.raised is not None
         assert result.raised.type_name == "ToolInputValidationError"
@@ -1810,25 +1819,19 @@ class TestTheChildRendersExceptionsByTheirRealType:
         ]
 
 
-@pytest.mark.parametrize("entry", ["run_bounded", "arun_bounded"])
-def test_a_bounded_run_inside_a_bounded_child_is_refused(entry) -> None:
-    """A bounded child does not start a bounded child, from either entry, on any host."""
+def test_a_bounded_run_inside_a_bounded_child_is_refused() -> None:
+    """A bounded child does not start a bounded child, on any host."""
     import contextvars
 
     from fairlib.core.security_context import _bind_isolation
 
-    manager = BasicSecurityManager()
+    manager = SecurityManager(LocalWorkspace())
 
     def in_child() -> None:
         _bind_isolation(IsolationLevel.BOUNDED)
-        if entry == "run_bounded":
-            manager.run_bounded("fairlib.modules.security.sandbox_selftest:echo", {})
-        else:
-            asyncio.run(
-                manager.arun_bounded(
-                    "fairlib.modules.security.sandbox_selftest:echo", {}
-                )
-            )
+        asyncio.run(
+            manager.arun_bounded("fairlib.modules.security.sandbox_selftest:echo", {})
+        )
 
     with pytest.raises(SandboxUnavailableError) as caught:
         contextvars.copy_context().run(in_child)
@@ -1959,7 +1962,7 @@ class TestTheDeclaredPathsInTheIsolatedChild:
 
         reader = ReadFileTool(root=granted_tree)
         reader.isolation = IsolationLevel.ISOLATED
-        manager = BasicSecurityManager()
+        manager = SecurityManager(LocalWorkspace())
         text = _through_executor(reader, manager, {"path": "public/notes.txt"})
         assert "public notes" in text
         text = _through_executor(reader, manager, {"path": "secret/key.txt"})
@@ -1969,7 +1972,7 @@ class TestTheDeclaredPathsInTheIsolatedChild:
         self, work_root, granted_tree
     ) -> None:
         tool = _declaring({"read": (str(granted_tree / "public"),)})
-        manager = BasicSecurityManager()
+        manager = SecurityManager(LocalWorkspace())
         public = granted_tree / "public" / "notes.txt"
         secret = granted_tree / "secret" / "key.txt"
         assert _through_executor(tool, manager, f"read_raw:{public}") == "ok"
@@ -1981,11 +1984,12 @@ class TestTheDeclaredPathsInTheIsolatedChild:
     ) -> None:
         public = granted_tree / "public"
         secret = granted_tree / "secret"
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             capability_bag=_bag(
                 tools=["sandbox_selftest_tool"],
                 path_prefixes=[str(public), str(secret)],
-            )
+            ),
         )
         tool = _declaring({"write": (str(public),)})
         written = public / "notes.txt"
@@ -2008,7 +2012,7 @@ class TestADeclarationRefusedBeforeAnySpawn:
         package = os.path.dirname(os.path.realpath(fairlib.__file__))
         tool = _declaring({"read": (package,)})
         with pytest.raises(ToolInvocationError) as info:
-            _through_executor(tool, BasicSecurityManager(), "echo:x")
+            _through_executor(tool, SecurityManager(LocalWorkspace()), "echo:x")
         cause = info.value.__cause__
         assert type(cause) is ConfigurationError
         assert "declares the path grant" in str(cause)
@@ -2023,50 +2027,89 @@ class TestADeclarationRefusedBeforeAnySpawn:
         declared.rename(moved)
         declared.symlink_to(granted_tree / "secret")
         with pytest.raises(ToolInvocationError) as info:
-            _through_executor(tool, BasicSecurityManager(), "echo:x")
+            _through_executor(tool, SecurityManager(LocalWorkspace()), "echo:x")
         cause = info.value.__cause__
         assert type(cause) is ConfigurationError
         assert "through a link" in str(cause)
         assert spawned == []
 
 
-class TestTheBagCommandReadsTheCeilingStrictly:
-    def test_a_ceiling_held_as_a_value_fails_the_bag_command_typed(self) -> None:
-        """The diagnostic ceiling read is the strict reader's: a value held there fails the command."""
-        from fairlib.core.security_context import (
-            is_security_refusal,
-            security_manager_scope,
-        )
-        from fairlib.modules.security.sandbox_selftest import _bound_bag_view
-
-        manager = BasicSecurityManager()
-        manager.get_external_tool_ceiling = 3  # type: ignore[method-assign,assignment]
-        with security_manager_scope(manager):
-            with pytest.raises(
-                ConfigurationError, match="get_external_tool_ceiling"
-            ) as info:
-                _bound_bag_view()
-            with pytest.raises(ConfigurationError, match="get_external_tool_ceiling"):
-                asyncio.run(
-                    SelftestTool().acall(
-                        StringInput(input="bag"), call_context(SelftestTool())
-                    )
-                )
-        assert is_security_refusal(info.value)
-
-    def test_a_manager_without_the_ceiling_reports_none(self) -> None:
-        """A manager that offers no get_external_tool_ceiling reports no ceiling."""
+class TestTheBagCommandReadsTheCeiling:
+    def test_it_reports_the_bound_managers_ceiling(self) -> None:
         from fairlib.core.security_context import security_manager_scope
         from fairlib.modules.security.sandbox_selftest import _bound_bag_view
 
-        class _NoCeiling(AbstractSecurityManager):
-            def validate_input(self, input_data: Any, schema: Any = None) -> bool:
-                return True
-
-        with security_manager_scope(_NoCeiling()):
+        manager = SecurityManager(LocalWorkspace(), external_call_ceiling=3)
+        with security_manager_scope(manager):
             view = _bound_bag_view()
-        assert view["manager"] == "_NoCeiling"
-        assert view["external_ceiling"] is None
+        assert view["manager"] == "SecurityManager"
+        assert view["external_ceiling"] == 3
+
+
+class TestTheChildsManager:
+    """What run_tool binds in a child holds the bag and stands on no backend."""
+
+    def _manager(self) -> SecurityManager:
+        from fairlib.modules.security.bounded_tool import _child_manager
+
+        return _child_manager(CapabilityBag.from_grants(tools=["echo"]))
+
+    def test_it_holds_the_bag_it_was_given(self) -> None:
+        bag = self._manager().get_capability_bag()
+        assert bag == CapabilityBag.from_grants(tools=["echo"])
+
+    def test_it_reaches_no_level(self) -> None:
+        assert self._manager().available_levels() == frozenset()
+
+    def test_a_run_through_it_is_refused_typed_with_nothing_started(self) -> None:
+        manager = self._manager()
+        with pytest.raises(SandboxUnavailableError) as info:
+            asyncio.run(asyncio.wait_for(manager.asandbox_code_execution("pass"), 30))
+        assert info.value.required is IsolationLevel.ISOLATED
+        assert info.value.available == frozenset()
+
+    def test_the_workspace_it_stands_on_refuses_exec_typed(self) -> None:
+        from fairlib.core.sandbox import ExecConfinement
+        from fairlib.modules.security.bounded_tool import _NoRunInAChild
+
+        workspace = _NoRunInAChild()
+        assert workspace.isolation.levels == frozenset()
+        assert workspace.isolation.fairlib_inside is True
+        with pytest.raises(SandboxUnavailableError, match="does not start another"):
+            asyncio.run(
+                asyncio.wait_for(
+                    workspace.exec(
+                        ["true"],
+                        cwd=None,
+                        stdin=None,
+                        limits=ComputeBounds(),
+                        required=IsolationLevel.BOUNDED,
+                        confinement=ExecConfinement(),
+                        label="a command",
+                    ),
+                    30,
+                )
+            )
+
+    def test_building_it_in_a_clean_interpreter_probes_no_kernel(self) -> None:
+        """The runner and the local workspace, which probe the kernel, are not even imported."""
+        script = (
+            "import sys\n"
+            "from fairlib.core.capability_bag import CapabilityBag\n"
+            "from fairlib.modules.security.bounded_tool import _child_manager\n"
+            "_child_manager(CapabilityBag())\n"
+            "held = [m for m in sys.modules if m.endswith(('.bounded_runner', '.local_workspace'))]\n"
+            "print(held)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == "[]"
 
 
 # The child rebuilds the tool, so the instance it holds came through no registry.

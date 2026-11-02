@@ -38,7 +38,9 @@ class AbstractWorkspace(abc.ABC):
         """The levels this backend reaches, and whether it shares this host's filesystem.
 
         Implement it as a property that returns an Isolation. A class attribute
-        also runs, but a type checker in standard mode refuses it.
+        also runs, but a type checker in standard mode refuses it. Where a level is
+        missing you may say why in unavailable_reason, a short sentence a refusal
+        quotes on one line; leave it empty to say nothing.
         """
 
     @abc.abstractmethod

@@ -17,7 +17,6 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
 from fairlib.core.sandbox import (
@@ -29,6 +28,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     RaisedInChild,
 )
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -39,7 +39,7 @@ from fairlib.core.types import (
     ToolCallContext,
     ToolOutput,
 )
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.conftest import _HOST_SUPPORT, linux_only, supported_host_only
@@ -80,7 +80,7 @@ class _DeclaredAnsweringOtherwise(_Declared):
     output_schema = _AnswersOtherwise
 
 
-class _RecordingManager(AbstractSecurityManager):
+class _RecordingManager(SecurityManager):
     """Applies the shared policy and answers a bounded run with a canned result."""
 
     def __init__(
@@ -88,6 +88,7 @@ class _RecordingManager(AbstractSecurityManager):
         result: Optional[BoundedResult] = None,
         raising: Optional[Exception] = None,
     ) -> None:
+        super().__init__(LocalWorkspace())
         self.result = result
         self.raising = raising
         self.requests: list[tuple[str, dict[str, Any], Optional[ComputeBounds]]] = []
@@ -139,9 +140,7 @@ def _result(**overrides: Any) -> BoundedResult:
     return BoundedResult(**fields)
 
 
-def _executor(
-    tool: AbstractTool, manager: Optional[AbstractSecurityManager]
-) -> ToolExecutor:
+def _executor(tool: AbstractTool, manager: Optional[SecurityManager]) -> ToolExecutor:
     registry = ToolRegistry()
     registry.register_tool(tool)
     return ToolExecutor(registry, manager)
@@ -217,16 +216,6 @@ class TestThePolicyAtDispatch:
         assert (
             _run(_executor(_Declared(), None), "declared_tool", "x") == "in-process x"
         )
-
-    def test_a_manager_without_the_policy_is_treated_as_none(self, compute) -> None:
-        compute(wall_seconds=5.0)
-
-        class _DuckManager:
-            def validate_input(self, text: str) -> bool:
-                return True
-
-        with pytest.raises(ToolInvocationError, match="no security manager"):
-            _run(_executor(_Declared(), _DuckManager()), "declared_tool", "x")  # type: ignore[arg-type]
 
     def test_a_main_module_class_is_refused_before_any_spawn(self, compute) -> None:
         compute(wall_seconds=5.0)
@@ -323,14 +312,18 @@ class TestWhatComesBack:
 
 class TestThroughTheRealChild:
     def test_the_adopters_path(self, work_root) -> None:
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=10))
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=10)
+        )
         executor = _executor(SelftestTool(), manager)
         assert _run(executor, "sandbox_selftest_tool", "echo:hello") == "hello"
 
     def test_a_tripped_bound_reaches_the_agent_as_resource_exhausted(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=1))
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=1)
+        )
         executor = _executor(SelftestTool(), manager)
         with pytest.raises(ResourceExhaustedError) as info:
             _run(executor, "sandbox_selftest_tool", "sleep:30")
@@ -345,7 +338,9 @@ class TestThroughTheRealChild:
         bus.subscribe(ToolCallPostEvent, posts.append)
         registry = ToolRegistry()
         registry.register_tool(SelftestTool())
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=1))
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=1)
+        )
         executor = ToolExecutor(registry, manager, events=bus)
         call = Action(
             tool_name="sandbox_selftest_tool", tool_input={"input": "sleep:30"}
@@ -369,8 +364,9 @@ class TestThroughTheRealChild:
     def test_progress_printed_before_a_trip_reaches_the_observation(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager(
-            compute_bounds=ComputeBounds(cpu_seconds=2, wall_seconds=10)
+        manager = SecurityManager(
+            LocalWorkspace(),
+            compute_bounds=ComputeBounds(cpu_seconds=2, wall_seconds=10),
         )
         executor = _executor(SelftestTool(), manager)
         with pytest.raises(ResourceExhaustedError) as info:
@@ -383,8 +379,9 @@ class TestThroughTheRealChild:
     def test_a_file_written_past_its_bound_reaches_the_agent_as_resource_exhausted(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager(
-            compute_bounds=ComputeBounds(file_bytes=4096, wall_seconds=10)
+        manager = SecurityManager(
+            LocalWorkspace(),
+            compute_bounds=ComputeBounds(file_bytes=4096, wall_seconds=10),
         )
         executor = _executor(SelftestTool(), manager)
         with pytest.raises(ResourceExhaustedError) as info:
@@ -396,8 +393,9 @@ class TestThroughTheRealChild:
         class _Undeclared(SelftestTool):
             isolation = None
 
-        manager = BasicSecurityManager(
-            bounded_tools={"sandbox_selftest_tool": ComputeBounds(wall_seconds=10)}
+        manager = SecurityManager(
+            LocalWorkspace(),
+            bounded_tools={"sandbox_selftest_tool": ComputeBounds(wall_seconds=10)},
         )
         # A nested class cannot be rebuilt in the child; the shipped tool is the one
         # the child runs, named through the map instead of its declaration.
@@ -473,7 +471,9 @@ class TestEnforcementThatCannotTravel:
     def test_an_empty_bag_is_carried_too(self) -> None:
         from fairlib.core.capability_bag import CapabilityBag
 
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=5))
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=5)
+        )
         clone = manager.with_capability_bag(
             CapabilityBag.from_grants(tools=["declared_tool"])
         )
@@ -485,8 +485,9 @@ class TestEnforcementThatCannotTravel:
     def test_a_bag_does_not_touch_a_tool_that_runs_in_process(self) -> None:
         from fairlib.core.capability_bag import CapabilityBag
 
-        manager = BasicSecurityManager(
-            capability_bag=CapabilityBag.from_grants(tools=["plain_tool"])
+        manager = SecurityManager(
+            LocalWorkspace(),
+            capability_bag=CapabilityBag.from_grants(tools=["plain_tool"]),
         )
         assert _run(_executor(_Plain(), manager), "plain_tool", "x") == "in-process x"
 
@@ -499,8 +500,8 @@ class TestTheRunIsAttributed:
         bus = AgentEventBus()
         seen: list[BoundedRunEvent] = []
         bus.subscribe(BoundedRunEvent, seen.append)
-        manager = BasicSecurityManager(
-            events=bus, compute_bounds=ComputeBounds(wall_seconds=1)
+        manager = SecurityManager(
+            LocalWorkspace(), events=bus, compute_bounds=ComputeBounds(wall_seconds=1)
         )
         executor = _executor(SelftestTool(), manager)
         with pytest.raises(ResourceExhaustedError) as info:
@@ -576,8 +577,9 @@ class TestTheRegistryKeyIsTheName:
     def test_a_name_mutated_after_registration_still_hits_the_settings_entry(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager(
-            bounded_tools={"sandbox_selftest_tool": ComputeBounds(wall_seconds=1)}
+        manager = SecurityManager(
+            LocalWorkspace(),
+            bounded_tools={"sandbox_selftest_tool": ComputeBounds(wall_seconds=1)},
         )
         tool = SelftestTool()
         executor = _executor(tool, manager)
@@ -627,10 +629,10 @@ class TestTheDispatchIsForwarded:
         assert manager.required == [IsolationLevel.BOUNDED]
         assert manager.requests[0][2] == ComputeBounds(cpu_seconds=3)
 
-    def test_an_isolated_tool_under_the_basic_manager_is_refused_typed(
+    def test_an_isolated_tool_under_a_manager_is_refused_typed(
         self, spawned, isolation_unsupported
     ) -> None:
-        manager = BasicSecurityManager(workspace=isolation_unsupported.workspace())
+        manager = SecurityManager(isolation_unsupported.workspace())
         with pytest.raises(ToolInvocationError, match="isolated") as info:
             _run(
                 _executor(_IsolatedDeclared(), manager),
@@ -755,17 +757,14 @@ class TestTheDeclarationIsABackstop:
 
 
 class TestAvailableLevels:
-    def test_the_interface_default_reaches_nothing(self) -> None:
-        assert _RecordingManager().available_levels() == frozenset()
-
     @linux_only
     def test_basic_answers_from_its_runner(self, isolation_unsupported) -> None:
-        manager = BasicSecurityManager(workspace=isolation_unsupported.workspace())
+        manager = SecurityManager(isolation_unsupported.workspace())
         assert manager.available_levels() == frozenset({IsolationLevel.BOUNDED})
 
     @linux_only
     def test_basic_answers_what_this_host_reaches(self) -> None:
-        levels = BasicSecurityManager().available_levels()
+        levels = SecurityManager(LocalWorkspace()).available_levels()
         assert IsolationLevel.BOUNDED in levels
         assert (IsolationLevel.ISOLATED in levels) is _HOST_SUPPORT.verified
 
@@ -773,7 +772,7 @@ class TestAvailableLevels:
     def test_a_refusal_carries_the_same_set(
         self, spawned, isolation_unsupported
     ) -> None:
-        manager = BasicSecurityManager(workspace=isolation_unsupported.workspace())
+        manager = SecurityManager(isolation_unsupported.workspace())
         with pytest.raises(ToolInvocationError) as info:
             _run(_executor(_IsolatedDeclared(), manager), "isolated_tool", "x")
         cause = info.value.__cause__
@@ -792,7 +791,7 @@ def test_an_isolated_tool_runs_isolated_with_nothing_configured(work_root) -> No
     bus = AgentEventBus()
     seen: list[BoundedRunEvent] = []
     bus.subscribe(BoundedRunEvent, seen.append)
-    manager = BasicSecurityManager.from_settings(settings)
+    manager = SecurityManager.from_settings(settings, LocalWorkspace())
     manager.bind_event_bus(bus)
     tool = SelftestTool(prefix="isolated ")
     tool.isolation = IsolationLevel.ISOLATED

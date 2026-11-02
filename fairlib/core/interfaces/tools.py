@@ -123,16 +123,18 @@ class AbstractTool(ABC):
     # level, never lower it: the executor refuses an instance whose level
     # does not satisfy the class declaration.
     isolation: Optional[IsolationLevel] = None
-    # The isolation each command this tool runs through
-    # ManagedWorkspace.exec runs under, while acall itself stays in the
-    # agent's process. A class attribute: exec reads it from the tool's type,
-    # so an instance cannot lower it, and None, the default, refuses every
-    # call of exec. It reads executables and path_grants from the instance,
-    # and path_grants and the capability bag's cut apply at
-    # IsolationLevel.ISOLATED only.
+    # Declare on the class the isolation the commands of this tool need when acall
+    # stays in the agent's process and runs them through context.workspace.exec. An
+    # instance cannot lower it, and a tool that leaves None, the default, cannot
+    # call exec. A tool running a command at IsolationLevel.ISOLATED declares each
+    # program it starts in executables and every path it needs in path_grants, since
+    # it is granted nothing else, and under a capability bag only what the bag also
+    # grants. Do not also declare isolation: a tool declaring both can never run its
+    # commands.
     exec_isolation: Optional[IsolationLevel] = None
-    # True when acall reads this host's files itself. Such a tool needs a
-    # workspace whose Isolation.fairlib_inside is True.
+    # Declare True when acall reads this host's files itself, as it can then run
+    # only on a workspace whose Isolation.fairlib_inside is True. A tool declaring
+    # this, isolation or path_grants cannot run on any other.
     reads_host: bool = False
     executables: Tuple[str, ...] = ()
     """Host programs this tool's isolated child may execute beyond the interpreter.
@@ -160,20 +162,17 @@ class AbstractTool(ABC):
     """
 
     path_grants: Optional[PathGrants] = None
-    """Host paths this tool's isolated child is granted, read and write (PathGrants).
+    """Declare every host path this tool's isolated run needs, read and write (PathGrants).
 
-    A class attribute, or an instance attribute set at construction: a
-    rooted file tool declares its root, read for a read-only tool and write
-    for a mutating one. Honored at IsolationLevel.ISOLATED only, where each path
-    is a kernel rule; with no capability bag the declaration alone applies,
-    and under a bag the child gets the intersection of the declaration and
-    the bag's path prefixes, never wider than either. The dispatch reads it
-    once, before any child starts, and refuses a value that is neither None
-    nor a PathGrants, a path that does not exist, one that now passes a link, and
-    one an isolated child is never granted (the filesystem root, the
-    interpreter, the fairlib package). A write path belongs to a MUTATING
-    tool. A manager that runs the request itself honors the declaration or
-    refuses the run. The default, None, grants nothing.
+    Set a class attribute, or an instance attribute at construction: a rooted
+    file tool declares its root, read for a read-only tool and write for a
+    mutating one, and only a MUTATING tool declares a write path. It counts at
+    IsolationLevel.ISOLATED only. With no capability bag a run reaches what you
+    declare, and under a bag the intersection of that and the bag's path prefixes,
+    never wider than either. Declare None or a PathGrants, and only paths that
+    exist, pass no link, and are not ones an isolated run is never granted (the
+    filesystem root, the interpreter, the fairlib package): anything else is
+    refused before a run starts. The default, None, grants nothing.
     """
 
     def bounded_construction(self) -> Mapping[str, JsonValue]:

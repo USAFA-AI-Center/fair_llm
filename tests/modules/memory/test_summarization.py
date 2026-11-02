@@ -1172,7 +1172,8 @@ async def test_a_summarizer_denial_publishes_the_event():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.events import CapabilityDeniedEvent
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
     from tests.modules.planning.scripted_model import gated_adapter
 
     adapter = gated_adapter("never", model_name="summarizer-model")
@@ -1188,7 +1189,9 @@ async def test_a_summarizer_denial_publishes_the_event():
     )
     for message in _mk_msgs(n_user_assistant_pairs=4):
         mem.add_message(message)
-    with security_manager_scope(BasicSecurityManager(capability_bag=CapabilityBag())):
+    with security_manager_scope(
+        SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())
+    ):
         await mem.aget_history()
 
     assert [(d.grant_kind, d.resource) for d in denials] == [

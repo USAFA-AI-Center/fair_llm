@@ -39,7 +39,6 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     Bound,
@@ -52,6 +51,7 @@ from fairlib.core.sandbox import (
     is_bounded_entry_point,
 )
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect
@@ -62,7 +62,6 @@ from fairlib.modules.action.tools.code_execution_tool import (
     CodeTestReport,
 )
 from fairlib.modules.security import code_drivers
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.code_drivers import (
     RAISED_TEXT_CHARS,
     REPORT_CAP_CHARS,
@@ -70,6 +69,7 @@ from fairlib.modules.security.code_drivers import (
     OutcomeCounter,
     run_tests,
 )
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.conftest import linux_only, supported_host_only
 from tests.tool_context import call_context
@@ -156,7 +156,7 @@ def _driver_value(
     }
 
 
-class _FakeManager(AbstractSecurityManager):
+class _FakeManager(SecurityManager):
     """A manager double whose bounded run records its call and returns or raises what it is given."""
 
     def __init__(
@@ -165,6 +165,7 @@ class _FakeManager(AbstractSecurityManager):
         result: Optional[BoundedResult] = None,
         error: Optional[BaseException] = None,
     ) -> None:
+        super().__init__(LocalWorkspace())
         self.result = result
         self.error = error
         self.calls: list[dict[str, Any]] = []
@@ -197,7 +198,7 @@ class _FakeManager(AbstractSecurityManager):
 
 
 def _acall(
-    manager: Optional[AbstractSecurityManager],
+    manager: Optional[SecurityManager],
     tool: CodeExecutionTool,
     submission: CodeExecutionInput,
 ) -> CodeTestReport:
@@ -211,7 +212,7 @@ def _acall(
 
 
 def _call(
-    manager: Optional[AbstractSecurityManager],
+    manager: Optional[SecurityManager],
     student: str,
     tests: str = TESTS_ADD,
     *,
@@ -254,10 +255,6 @@ def test_the_root_and_the_wall_rebuild_the_tool(case):
 
 def test_the_report_is_not_collected_by_pytest():
     assert CodeTestReport.__test__ is False
-
-
-def test_the_module_function_is_gone():
-    assert not hasattr(cet, "sandbox_code_execution")
 
 
 def test_the_tool_and_its_report_are_exported_from_fairlib():
@@ -486,7 +483,7 @@ def test_a_test_file_the_capability_bag_does_not_grant_is_refused(case, tmp_path
     )
     with pytest.raises(ToolInvocationError) as caught:
         _acall(
-            BasicSecurityManager().with_capability_bag(bag),
+            SecurityManager(LocalWorkspace()).with_capability_bag(bag),
             CodeExecutionTool(case, wall_seconds=WALL),
             CodeExecutionInput(test_file=TEST_FILE),
         )
@@ -766,7 +763,7 @@ def test_the_render_keeps_the_pytest_output_frame():
 # The real isolated child, through the executor.
 
 
-class _RecordingManager(BasicSecurityManager):
+class _RecordingManager(SecurityManager):
     """The real manager, keeping the last bounded-run result for inspection."""
 
     last: Optional[BoundedResult] = None
@@ -781,13 +778,14 @@ def _executor(
     case: Path,
     *,
     wall_seconds: float = WALL,
-    manager: Optional[BasicSecurityManager] = None,
+    manager: Optional[SecurityManager] = None,
 ) -> ToolExecutor:
     bag = CapabilityBag.from_grants(tools=["code_execution"], path_prefixes=[str(case)])
     registry = ToolRegistry()
     registry.register_tool(CodeExecutionTool(case, wall_seconds=wall_seconds))
     return ToolExecutor(
-        registry, (manager or BasicSecurityManager()).with_capability_bag(bag)
+        registry,
+        (manager or SecurityManager(LocalWorkspace())).with_capability_bag(bag),
     )
 
 
@@ -990,7 +988,9 @@ class TestInTheIsolatedChild:
     def test_no_top_level_artifacts_come_back(self, case):
         _RecordingManager.last = None
         status, _ = _grade(
-            case, GOOD_ADD, executor=_executor(case, manager=_RecordingManager())
+            case,
+            GOOD_ADD,
+            executor=_executor(case, manager=_RecordingManager(LocalWorkspace())),
         )
         assert status == "exit 0, passed"
         assert _RecordingManager.last is not None
@@ -1480,7 +1480,7 @@ async def _run_driver(
     arguments: Mapping[str, JsonValue], bounds: ComputeBounds
 ) -> BoundedResult:
     """Run the tool's driver through the real manager as the tool does."""
-    return await BasicSecurityManager().arun_bounded(
+    return await SecurityManager(LocalWorkspace()).arun_bounded(
         cet._TESTS_DRIVER,
         arguments,
         bounds=bounds,
@@ -1555,7 +1555,7 @@ def test_a_nested_run_inside_a_bounded_child_is_the_tools_failure(case):
     registry = ToolRegistry()
     registry.register_tool(CodeExecutionTool(case, wall_seconds=WALL))
     submission = _write_case(case, GOOD_ADD)
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
 
     def in_child():
         _bind_isolation(IsolationLevel.BOUNDED)

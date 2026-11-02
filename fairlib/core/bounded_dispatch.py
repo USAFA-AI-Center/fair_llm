@@ -3,11 +3,12 @@
 
 A security manager, the tool executor and the rooted file tools ask the same
 questions here: which run a dispatch needs, whether the answer reached the level
-asked for, and what output or failure it is. The contract of a security manager
-is in core/interfaces/security, which imports this module; this module reads the
-contract only as a type. What crosses to the child is in core/bounded_request.
+asked for, and what output or failure it is. The security manager is in
+core/security_manager, which imports this module; this module reads it only as a
+type. What crosses to the child is in core/bounded_request.
 """
 
+import inspect
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from fairlib.core.capability_bag import CapabilityBag
@@ -37,25 +38,24 @@ from fairlib.core.tool_declarations import declares_network_reach
 from fairlib.core.types import ToolOutput
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.security import AbstractSecurityManager
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.security_manager import SecurityManager
 
 
 _REFUSAL_TEXT_CHARS = 200
 
 
 def require_reached_level(
-    manager: "AbstractSecurityManager", result: object, required: IsolationLevel
+    manager: "SecurityManager", result: object, required: IsolationLevel
 ) -> BoundedResult:
     """Return result when the level it reports satisfies required; refuse it otherwise.
 
-    The check after a run of run_bounded or arun_bounded. A manager's
-    override of either can answer at a weaker level than it was asked for,
-    so every caller that runs compute of its own through them passes the
-    result here, as sandbox_code_execution, asandbox_code_execution and
-    arun_tool_bounded do: a weaker run is never passed off as the one
-    required. manager is the one that ran it; the refusal carries the
-    levels it reaches.
+    The check after a run of arun_bounded. A manager's override of it can
+    answer at a weaker level than it was asked for, so every caller that runs
+    compute of its own through it passes the result here, as
+    asandbox_code_execution and arun_tool_bounded do: a weaker run is never
+    passed off as the one required. manager is the one that ran it; the
+    refusal carries the levels it reaches.
 
     Raises:
         ConfigurationError: required is not an IsolationLevel.
@@ -155,12 +155,21 @@ def dispatch_bounds(
     grants, the budget, the input scan and egress are decided in the parent
     before dispatch.
 
+    A tool declaring exec_isolation and no isolation runs in-process whatever is
+    named for it: its acall stays here, and an entry under its name bounds each
+    command it runs through its workspace.
+
     tool_name is the name the registry dispatches the tool under, which the
     executor passes so the settings entry for a registered name is the one
     consulted; None reads the tool's own name.
     """
     tool_name = tool_name_of(tool, tool_name)
     isolation = declared_member(tool, "isolation", tool_name)
+    if (
+        isolation is None
+        and inspect.getattr_static(type(tool), "exec_isolation", None) is not None
+    ):
+        return None
     dispatch = ComputeBounds.for_tool(
         tool_name, isolation, ceiling=ceiling, named=named
     )

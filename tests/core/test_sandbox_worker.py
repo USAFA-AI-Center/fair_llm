@@ -11,7 +11,6 @@ from __future__ import annotations
 import ast
 import builtins
 import errno
-import importlib
 import json
 import math
 import os
@@ -185,9 +184,14 @@ def _run(spawn: Any, payload: "bytes | dict[str, Any]") -> tuple[_Child, int]:
     return child, child.finish()
 
 
-def _snapshot() -> dict[str, Any]:
-    import resource
+# Runs in a fresh interpreter, since a process that has run other tests holds threads
+# and handles of its own. The package comes first, so what is compared is the module's
+# import; a package that imports the module is caught by the reload.
+_IMPORT_SNAPSHOTS = """
+import importlib, os, resource, signal, sys, threading
+from pathlib import Path
 
+def snapshot():
     names = [n for n in dir(resource) if n.startswith("RLIMIT_")]
     handlers = {}
     for number in (signal.SIGALRM, signal.SIGXCPU, signal.SIGTERM, signal.SIGPIPE):
@@ -204,31 +208,31 @@ def _snapshot() -> dict[str, Any]:
         "handlers": handlers,
         "timer": signal.getitimer(signal.ITIMER_REAL),
         "threads": threading.active_count(),
-        "dumpable": Path("/proc/self/status").read_text().count("\n") > 0,
+        "dumpable": Path("/proc/self/status").read_text().count(chr(10)) > 0,
     }
+
+dotted = sys.argv[1]
+importlib.import_module(dotted.rsplit(".", 1)[0])
+before = snapshot()
+sys.modules.pop(dotted, None)
+importlib.reload(importlib.import_module(dotted))
+after = snapshot()
+print({k: (before[k], after[k]) for k in before if before[k] != after[k]})
+"""
 
 
 class TestImportIsInert:
     @linux_only
     @pytest.mark.parametrize("dotted", [protocol.__name__, sandbox_selftest.__name__])
     def test_importing_changes_nothing_about_the_process(self, dotted):
-        package, name = dotted.rsplit(".", 1)
-        original = sys.modules.get(dotted)
-        before = _snapshot()
-        sys.modules.pop(dotted, None)
-        try:
-            module = importlib.import_module(dotted)
-            importlib.reload(module)
-        finally:
-            # Re-executing the module made new class objects; every other
-            # test holds the originals, and a bounded tool's class path must
-            # resolve back to the class the registered tool is. Put the
-            # original module back, in sys.modules and on its package, so
-            # identity holds for the rest of the run.
-            if original is not None:
-                sys.modules[dotted] = original
-                setattr(sys.modules[package], name, original)
-        assert _snapshot() == before
+        done = subprocess.run(
+            [sys.executable, "-c", _IMPORT_SNAPSHOTS, dotted],
+            capture_output=True,
+            text=True,
+            timeout=PATIENCE_SECONDS * 2,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == "{}"
 
     @pytest.mark.parametrize("dotted", [protocol.__name__, sandbox_selftest.__name__])
     def test_importable_where_the_posix_only_modules_do_not_exist(self, dotted):

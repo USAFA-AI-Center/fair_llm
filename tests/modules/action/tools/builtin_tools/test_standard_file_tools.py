@@ -848,7 +848,8 @@ async def test_grep_reads_no_file_a_link_in_a_granted_prefix_points_outside_it(
 ):
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     (tmp_path / "public").mkdir()
     (tmp_path / "secret").mkdir()
@@ -861,7 +862,7 @@ async def test_grep_reads_no_file_a_link_in_a_granted_prefix_points_outside_it(
     bag = CapabilityBag.from_grants(
         tools=["grep"], path_prefixes=[str(tmp_path / "public")]
     )
-    with security_manager_scope(BasicSecurityManager(capability_bag=bag)):
+    with security_manager_scope(SecurityManager(LocalWorkspace(), capability_bag=bag)):
         out = await GrepTool(tmp_path).acall(
             GrepInput(pattern="TOPSECRET", path="public"),
             call_context(GrepTool(tmp_path)),

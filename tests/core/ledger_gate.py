@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
@@ -18,7 +18,7 @@ HOLD_SECONDS = 10
 
 
 def gated_ledger_write(
-    monkeypatch: pytest.MonkeyPatch, at: int = 1
+    monkeypatch: pytest.MonkeyPatch, at: int = 1, hold_seconds: float = HOLD_SECONDS
 ) -> tuple[threading.Event, threading.Event]:
     """Hold ledger write number at until the second event is set; the first marks it reached."""
     entered, proceed = threading.Event(), threading.Event()
@@ -29,19 +29,28 @@ def gated_ledger_write(
         writes.append(text)
         if len(writes) == at:
             entered.set()
-            proceed.wait(HOLD_SECONDS)
+            proceed.wait(hold_seconds)
         return real(path, text, **kwargs)
 
     monkeypatch.setattr(ledger_module, "write_text_atomic", gated)
     return entered, proceed
 
 
-def reached_the_lock_wait(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
-    """An event set once a ledger call has found the flock busy and is waiting for it."""
+def reached_the_lock_wait(
+    monkeypatch: pytest.MonkeyPatch,
+    held_until: Optional[threading.Event] = None,
+) -> threading.Event:
+    """An event set once a ledger call has found the flock busy and is waiting for it.
+
+    With held_until, the wait goes no further until that event is set, for at most
+    HOLD_SECONDS, so a test can act inside the wait however slow the machine is.
+    """
     waiting = threading.Event()
 
     def sleep(seconds: float) -> None:
         waiting.set()
+        if held_until is not None:
+            held_until.wait(HOLD_SECONDS)
         time.sleep(seconds)
 
     monkeypatch.setattr(

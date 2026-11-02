@@ -49,6 +49,7 @@ from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
 )
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_declarations import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
     tool_name_refusal,
@@ -61,7 +62,7 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.security import confinement
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 
 
@@ -1517,7 +1518,7 @@ def _isolated_case(manager, **overrides) -> ToolConformanceCase:
     return ToolConformanceCase(**fields)
 
 
-class _BoundedOnlyManager(BasicSecurityManager):
+class _BoundedOnlyManager(SecurityManager):
     """A manager on a host whose kernel cannot confine: it reaches BOUNDED only."""
 
     def available_levels(self) -> frozenset[IsolationLevel]:
@@ -1526,7 +1527,7 @@ class _BoundedOnlyManager(BasicSecurityManager):
 
 @_isolating_host_only
 def test_an_isolated_tool_conforms_through_its_child():
-    report = _report_within(_isolated_case(BasicSecurityManager()), 600)
+    report = _report_within(_isolated_case(SecurityManager(LocalWorkspace())), 600)
     assert report.ok, report.render()
     assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
         report.render()
@@ -1537,7 +1538,7 @@ def test_an_isolated_tool_conforms_through_its_child():
 @_isolating_host_only
 def test_an_isolated_tool_is_observed_running_at_its_level():
     case = _isolated_case(
-        BasicSecurityManager(),
+        SecurityManager(LocalWorkspace()),
         sample_input=StringInput(input="isolation"),
         expected_fragment="isolation: isolated",
     )
@@ -1550,7 +1551,8 @@ def test_an_isolated_tool_is_observed_running_at_its_level():
 @_isolating_host_only
 def test_an_untyped_failure_in_the_child_fails_the_typed_failure_check():
     case = _isolated_case(
-        BasicSecurityManager(), failing_input=StringInput(input="raise:asked to fail")
+        SecurityManager(LocalWorkspace()),
+        failing_input=StringInput(input="raise:asked to fail"),
     )
     report = _report_within(case, 600)
     assert _status(report, "typed_failure") is CheckStatus.FAILED
@@ -1558,7 +1560,7 @@ def test_an_untyped_failure_in_the_child_fails_the_typed_failure_check():
 
 
 def test_an_isolated_tool_is_not_observed_under_a_manager_that_lacks_the_level():
-    report = _report_within(_isolated_case(_BoundedOnlyManager()), 60)
+    report = _report_within(_isolated_case(_BoundedOnlyManager(LocalWorkspace())), 60)
     assert not report.failures, report.render()
     unobserved = {f.check for f in report.not_observed}
     assert _BEHAVIOURAL_CHECKS <= unobserved, report.render()
@@ -1596,7 +1598,7 @@ def test_a_host_that_can_confine_always_observes_an_isolated_case():
     """Fails when the kernel plainly offers the isolated level but the suite would skip."""
     if not _plainly_can_confine():
         return
-    levels = BasicSecurityManager().available_levels()
+    levels = SecurityManager(LocalWorkspace()).available_levels()
     assert IsolationLevel.ISOLATED in levels, (
         "this host plainly confines, yet the conformance suite would not observe an "
         f"isolated tool: {_HOST_SUPPORT.reason}"
@@ -1605,7 +1607,7 @@ def test_a_host_that_can_confine_always_observes_an_isolated_case():
 
 def test_a_bounded_tool_with_a_manager_is_checked_through_the_executor():
     report = check_tool_conformance(
-        _case(_BoundedEchoTool(), security_manager=BasicSecurityManager())
+        _case(_BoundedEchoTool(), security_manager=SecurityManager(LocalWorkspace()))
     )
     assert report.ok, report.render()
     assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
@@ -1646,8 +1648,8 @@ class _ManagerReportingTool(_ManagerShowingTool):
 def test_an_in_process_tool_meets_the_case_manager_in_its_acall():
     case = _case(
         _ManagerReportingTool(),
-        expected_fragment="bound manager: BasicSecurityManager",
-        security_manager=BasicSecurityManager(),
+        expected_fragment="bound manager: SecurityManager",
+        security_manager=SecurityManager(LocalWorkspace()),
     )
     report = check_tool_conformance(case)
     assert report.ok, report.render()
@@ -1665,7 +1667,7 @@ def test_an_in_process_tool_without_a_manager_is_called_directly():
     assert "executor" not in _detail(report, "returns_output_schema")
 
 
-class _ChildReportingManager(BasicSecurityManager):
+class _ChildReportingManager(SecurityManager):
     """Stands in for a child run of a tool: echoes its input, or reports a raise.
 
     The failing input comes back as the child reports an exception raised
@@ -1674,7 +1676,7 @@ class _ChildReportingManager(BasicSecurityManager):
     """
 
     def __init__(self, raised_type: str, kind: Optional[str] = None) -> None:
-        super().__init__()
+        super().__init__(LocalWorkspace())
         self.raised_type = raised_type
         self.kind = kind
         self.calls: list[str] = []
@@ -1736,11 +1738,11 @@ def test_a_typed_failure_reported_by_the_child_passes_the_typed_failure_check():
     assert detail == "ToolInvocationError kind=unknown, raised in the tool's child"
 
 
-class _ChildAnsweringManager(BasicSecurityManager):
+class _ChildAnsweringManager(SecurityManager):
     """Stands in for a bounded child: answers every run and records the call."""
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(LocalWorkspace())
         self.calls: list[str] = []
 
     async def arun_bounded(
@@ -1825,7 +1827,7 @@ def test_an_instance_weaker_than_its_class_fails_and_is_never_called_in_process(
     _RAN_IN_PROCESS.clear()
     tool = _RecordingIsolatedTool()
     tool.isolation = weaker
-    manager = BasicSecurityManager() if with_manager else None
+    manager = SecurityManager(LocalWorkspace()) if with_manager else None
     report = _report_within(_case(tool, security_manager=manager), 120)
     assert not report.ok, report.render()
     assert _status(report, "isolation_declaration") is CheckStatus.FAILED
@@ -1945,14 +1947,14 @@ def test_a_manager_that_refuses_the_dispatch_fails_the_behavioural_checks(
 
     monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", refusing)
     report = _report_within(
-        _case(EchoTool(), security_manager=BasicSecurityManager()), 60
+        _case(EchoTool(), security_manager=SecurityManager(LocalWorkspace())), 60
     )
     assert not report.ok, report.render()
     assert _status(report, "returns_output_schema") is CheckStatus.FAILED
     assert _status(report, "typed_failure") is CheckStatus.FAILED
 
 
-class _PolicyBrokenManager(BasicSecurityManager):
+class _PolicyBrokenManager(SecurityManager):
     """A manager whose dispatch policy raises instead of answering."""
 
     def compute_bounds_for(self, *args, **kwargs):  # type: ignore[override]
@@ -1961,7 +1963,11 @@ class _PolicyBrokenManager(BasicSecurityManager):
 
 def test_child_construction_fails_when_the_dispatch_policy_raised():
     report = _report_within(
-        _case(_RootedEchoTool("/srv"), security_manager=_PolicyBrokenManager()), 60
+        _case(
+            _RootedEchoTool("/srv"),
+            security_manager=_PolicyBrokenManager(LocalWorkspace()),
+        ),
+        60,
     )
     assert _status(report, "child_construction") is CheckStatus.FAILED
     detail = _detail(report, "child_construction")
@@ -1969,7 +1975,7 @@ def test_child_construction_fails_when_the_dispatch_policy_raised():
     assert "unknown" in detail
 
 
-class _PolicyRefusingManager(BasicSecurityManager):
+class _PolicyRefusingManager(SecurityManager):
     """A manager whose dispatch policy refuses: the tool needs a level it lacks."""
 
     def compute_bounds_for(self, *args, **kwargs):  # type: ignore[override]
@@ -1981,7 +1987,10 @@ class _PolicyRefusingManager(BasicSecurityManager):
 
 def test_child_construction_fails_when_the_manager_refused_the_dispatch():
     report = _report_within(
-        _case(_RootedEchoTool("/srv"), security_manager=_PolicyRefusingManager()),
+        _case(
+            _RootedEchoTool("/srv"),
+            security_manager=_PolicyRefusingManager(LocalWorkspace()),
+        ),
         60,
     )
     assert _status(report, "child_construction") is CheckStatus.FAILED
@@ -2014,7 +2023,7 @@ def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
 
     monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", to_a_child)
     report = _report_within(
-        _case(EchoTool(), security_manager=_BoundedOnlyManager()), 60
+        _case(EchoTool(), security_manager=_BoundedOnlyManager(LocalWorkspace())), 60
     )
     unobserved = {f.check for f in report.not_observed}
     assert _BEHAVIOURAL_CHECKS <= unobserved, report.render()
@@ -2024,9 +2033,10 @@ def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
 _NAME_BOUND_WALL_SECONDS = 60.0
 
 
-def _bounding_echo_by_name() -> BasicSecurityManager:
-    return BasicSecurityManager(
-        bounded_tools={"echo": ComputeBounds(wall_seconds=_NAME_BOUND_WALL_SECONDS)}
+def _bounding_echo_by_name() -> SecurityManager:
+    return SecurityManager(
+        LocalWorkspace(),
+        bounded_tools={"echo": ComputeBounds(wall_seconds=_NAME_BOUND_WALL_SECONDS)},
     )
 
 
@@ -2512,3 +2522,25 @@ def test_the_name_check_and_register_tool_agree():
     assert not disagreements
     assert verdicts["echo tool"] == (True, True)
     assert verdicts["echo\ntool"] == (False, False)
+
+
+class _DeclaresBothLevels(EchoTool):
+    isolation = IsolationLevel.BOUNDED
+    exec_isolation = IsolationLevel.BOUNDED
+
+
+class _ExecEchoTool(EchoTool):
+    exec_isolation = IsolationLevel.ISOLATED
+
+
+def test_isolation_declaration_fails_a_tool_declaring_both_levels():
+    report = check_tool_conformance(_case(_DeclaresBothLevels()))
+    assert _status(report, "isolation_declaration") is CheckStatus.FAILED
+    detail = _detail(report, "isolation_declaration")
+    assert "isolation and exec_isolation" in detail
+    assert report.subject in detail
+
+
+def test_isolation_declaration_passes_a_tool_declaring_exec_isolation_alone():
+    report = check_tool_conformance(_case(_ExecEchoTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.PASSED

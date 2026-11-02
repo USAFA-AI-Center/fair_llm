@@ -11,13 +11,14 @@ from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import BudgetExceededError
 from fairlib.core.message import Message, Usage
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelDescription
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter
 
 
@@ -37,11 +38,11 @@ class _GatingAdapter(FakeAdapter):
 def _build_agent(
     *,
     budget: Optional[CostBudget] = None,
-    security: Optional[BasicSecurityManager] = None,
-) -> tuple[SimpleAgent, _GatingAdapter, BasicSecurityManager]:
+    security: Optional[SecurityManager] = None,
+) -> tuple[SimpleAgent, _GatingAdapter, SecurityManager]:
     adapter = _GatingAdapter()
     model = ChatModel(adapter)
-    mgr = security or BasicSecurityManager()
+    mgr = security or SecurityManager(LocalWorkspace())
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=model,
@@ -59,7 +60,7 @@ def test_cost_budget_does_not_invent_external_ceiling():
         session_usd_ceiling=1.0,
         pricing=CostRates(usd_per_prompt_token=0.01),
     )
-    security = BasicSecurityManager()  # ceiling 0 == unlimited
+    security = SecurityManager(LocalWorkspace())  # ceiling 0 == unlimited
     _agent, _llm, mgr = _build_agent(budget=budget, security=security)
     assert mgr.get_external_tool_ceiling() == 0
     assert mgr.get_external_tool_count() == 0
@@ -152,7 +153,7 @@ async def test_simple_agent_caller_budget_on_agent_bus_emits_event():
     )
     adapter = _GatingAdapter()
     model = ChatModel(adapter)
-    mgr = BasicSecurityManager()
+    mgr = SecurityManager(LocalWorkspace())
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=model,

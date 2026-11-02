@@ -17,9 +17,9 @@ from fairlib.core.bounded_dispatch import (
 )
 from fairlib.core.bounded_request import code_run_arguments
 from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import BoundedResult, IsolationLevel
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.types import (
     SideEffect,
     StringInput,
@@ -27,10 +27,11 @@ from fairlib.core.types import (
     ToolCallContext,
     ToolOutput,
 )
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 
-class _Bare(AbstractSecurityManager):
-    """A manager that implements only the one abstract method."""
+class _Bare(SecurityManager):
+    """A subclass that overrides one screen."""
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         return True
@@ -64,9 +65,15 @@ def test_require_reached_level_returns_a_result_at_the_level() -> None:
     from fairlib.core.sandbox import IsolationLevel
 
     result = _reported(IsolationLevel.ISOLATED)
-    assert require_reached_level(_Bare(), result, IsolationLevel.ISOLATED) is result
+    assert (
+        require_reached_level(_Bare(LocalWorkspace()), result, IsolationLevel.ISOLATED)
+        is result
+    )
     bounded = _reported(IsolationLevel.BOUNDED)
-    assert require_reached_level(_Bare(), bounded, IsolationLevel.BOUNDED) is bounded
+    assert (
+        require_reached_level(_Bare(LocalWorkspace()), bounded, IsolationLevel.BOUNDED)
+        is bounded
+    )
 
 
 def test_require_reached_level_refuses_a_weaker_level() -> None:
@@ -76,7 +83,9 @@ def test_require_reached_level_refuses_a_weaker_level() -> None:
 
     with pytest.raises(SandboxUnavailableError) as caught:
         require_reached_level(
-            _Bounded(), _reported(IsolationLevel.BOUNDED), IsolationLevel.ISOLATED
+            _Bounded(LocalWorkspace()),
+            _reported(IsolationLevel.BOUNDED),
+            IsolationLevel.ISOLATED,
         )
     assert caught.value.required is IsolationLevel.ISOLATED
     assert caught.value.available == frozenset({IsolationLevel.BOUNDED})
@@ -90,7 +99,7 @@ def test_require_reached_level_refuses_what_is_not_a_bounded_result(answer) -> N
     from fairlib.core.sandbox import IsolationLevel
 
     with pytest.raises(SandboxUnavailableError):
-        require_reached_level(_Bare(), answer, IsolationLevel.ISOLATED)
+        require_reached_level(_Bare(LocalWorkspace()), answer, IsolationLevel.ISOLATED)
 
 
 def test_require_reached_level_refuses_a_reported_level_that_is_not_a_level() -> None:
@@ -99,7 +108,9 @@ def test_require_reached_level_refuses_a_reported_level_that_is_not_a_level() ->
     from fairlib.core.sandbox import IsolationLevel
 
     with pytest.raises(SandboxUnavailableError) as caught:
-        require_reached_level(_Bare(), _reported("isolated"), IsolationLevel.ISOLATED)
+        require_reached_level(
+            _Bare(LocalWorkspace()), _reported("isolated"), IsolationLevel.ISOLATED
+        )
     assert "answered one at str" in str(caught.value)
 
 
@@ -112,7 +123,7 @@ def test_require_reached_level_refuses_a_required_level_that_is_not_a_level(
 
     for result in (_reported(IsolationLevel.ISOLATED), _reported("isolated"), None):
         with pytest.raises(ConfigurationError, match="IsolationLevel"):
-            require_reached_level(_Bare(), result, required)
+            require_reached_level(_Bare(LocalWorkspace()), result, required)
 
 
 def test_require_reached_level_is_exported() -> None:
@@ -233,7 +244,9 @@ def test_an_answer_whose_isolation_read_raises_is_refused_as_any_other() -> None
         isolation = _raising(RuntimeError)
 
     with pytest.raises(SandboxUnavailableError):
-        require_reached_level(_Bare(), _Forged(), IsolationLevel.ISOLATED)
+        require_reached_level(
+            _Bare(LocalWorkspace()), _Forged(), IsolationLevel.ISOLATED
+        )
 
 
 def test_an_answer_claiming_the_level_is_not_read_for_it() -> None:
@@ -241,7 +254,9 @@ def test_an_answer_claiming_the_level_is_not_read_for_it() -> None:
         isolation = IsolationLevel.ISOLATED
 
     with pytest.raises(SandboxUnavailableError, match="answered one at NoneType"):
-        require_reached_level(_Bare(), _Forged(), IsolationLevel.ISOLATED)
+        require_reached_level(
+            _Bare(LocalWorkspace()), _Forged(), IsolationLevel.ISOLATED
+        )
 
 
 _DECLARED_MEMBERS = ("name", "isolation", "output_schema", "executables", "path_grants")

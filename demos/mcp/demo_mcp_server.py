@@ -4,7 +4,7 @@ Serve your own tool over MCP with MCPServer, and call it back through MCPToolSou
 
 Overview:
     notebook_mcp_server.py serves one fairlib tool, save_note, with
-    MCPServer over an executor that holds a BasicSecurityManager. This demo
+    MCPServer over an executor that holds a SecurityManager. This demo
     spawns that server as a child process through a stdio MCPServerConfig,
     lists the tool it serves, and gives an agent an MCPToolSource. The
     agent is asked to save two notes word for word. The first is saved by

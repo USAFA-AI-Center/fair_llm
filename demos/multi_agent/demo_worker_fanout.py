@@ -49,14 +49,15 @@ from typing import List, Optional
 from fairlib import (
     AbstractTool,
     AgentEventBus,
-    BasicSecurityManager,
     CapabilityBag,
     ChatModel,
     ConfigurationError,
     HuggingFaceAdapter,
+    LocalWorkspace,
     Provenance,
     ReActPlanner,
     SafeCalculatorTool,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
     StringInput,
@@ -218,7 +219,7 @@ async def main() -> None:
         tools=["researcher", "analyst", "country_facts", "safe_calculator"],
         models=[llm.describe_config().model_name],
     )
-    security = BasicSecurityManager(capability_bag=team_bag)
+    security = SecurityManager(LocalWorkspace(), capability_bag=team_bag)
     try:
         build_worker_manager(llm, worker_tools, events=bus, security_manager=security)
     except ConfigurationError as exc:

@@ -4,7 +4,7 @@ An MCP server that serves one fairlib tool, save_note, under a security manager.
 
 Overview:
     The server registers SaveNoteTool in a ToolRegistry, wraps the registry
-    in a ToolExecutor that holds a BasicSecurityManager, and serves the
+    in a ToolExecutor that holds a SecurityManager, and serves the
     executor over stdio with MCPServer. Every call a client sends is
     dispatched through that executor, so the manager screens the call's
     input before the tool runs, whoever the client is. The notes live in
@@ -19,8 +19,9 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
-    BasicSecurityManager,
+    LocalWorkspace,
     MCPServer,
+    SecurityManager,
     SideEffect,
     TextResult,
     ToolCallContext,
@@ -55,7 +56,7 @@ def build_server() -> MCPServer:
     registry.register_tool(SaveNoteTool())
     # MCPServer refuses an executor with no security manager: an MCP server
     # faces clients it cannot vouch for, so it screens every call itself.
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
     return MCPServer(executor, name="notebook")
 
 

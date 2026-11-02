@@ -161,7 +161,7 @@ class MCPServer:
     Usage:
         registry = ToolRegistry()
         registry.register_tool(SafeCalculatorTool())
-        executor = ToolExecutor(registry, BasicSecurityManager())
+        executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
         MCPServer(executor, name="fair_llm_tools").run()
     """
 
@@ -206,13 +206,13 @@ class MCPServer:
                 "MCPServer takes the ToolExecutor that dispatches its "
                 f"tool calls, not a {type_name(tool_executor)}; wrap a registry "
                 "in one, for example "
-                "MCPServer(ToolExecutor(registry, BasicSecurityManager()))"
+                "MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace())))"
             )
         if tool_executor.security_manager is None:
             raise ConfigurationError(
                 "MCPServer refuses an executor with no security manager: an MCP "
                 "server faces external clients; give its executor a security "
-                "manager, for example ToolExecutor(registry, BasicSecurityManager())"
+                "manager, for example ToolExecutor(registry, SecurityManager(LocalWorkspace()))"
             )
         self._executor = tool_executor
         self._registry = tool_executor.tool_registry

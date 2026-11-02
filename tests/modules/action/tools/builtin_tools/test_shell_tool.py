@@ -40,8 +40,8 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect
@@ -52,7 +52,7 @@ from fairlib.modules.action.tools.builtin_tools.shell_tool import (
     ShellResult,
     ShellTool,
 )
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_one
 from tests.modules.conftest import (
     PATIENCE_SECONDS,
@@ -65,7 +65,7 @@ from tests.modules.conftest import (
 from tests.tool_context import call_context
 
 
-class RejectAllSecurity(AbstractSecurityManager):
+class RejectAllSecurity(SecurityManager):
     """A security manager that rejects every input - the deny path under test."""
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
@@ -84,7 +84,7 @@ def _executor(
     tool: ShellTool,
     *,
     paths: Optional[list[str]] = None,
-    manager: Optional[AbstractSecurityManager] = None,
+    manager: Optional[SecurityManager] = None,
 ) -> ToolExecutor:
     """An executor whose manager reaches ISOLATED and grants the shell its root."""
     if manager is None:
@@ -92,7 +92,7 @@ def _executor(
             tools=["shell.exec"],
             path_prefixes=[str(tool.root)] if paths is None else paths,
         )
-        manager = BasicSecurityManager().with_capability_bag(bag)
+        manager = SecurityManager(LocalWorkspace()).with_capability_bag(bag)
     registry = ToolRegistry()
     registry.register_tool(tool)
     return ToolExecutor(registry, manager)
@@ -150,7 +150,7 @@ def test_declares_mutating_isolated_contract(root):
 
 def test_the_old_security_argument_is_a_type_error(root):
     with pytest.raises(TypeError):
-        ShellTool(root, BasicSecurityManager())  # type: ignore[misc]
+        ShellTool(root, SecurityManager(LocalWorkspace()))  # type: ignore[misc]
 
 
 def test_a_root_naming_an_unknown_user_is_a_configuration_error():
@@ -335,7 +335,7 @@ def test_a_direct_call_outside_an_isolated_child_refuses(root):
 
 def test_the_executor_screen_still_refuses_before_anything_runs(root):
     marker = root / "should_not_exist.txt"
-    executor = _executor(ShellTool(root), manager=RejectAllSecurity())
+    executor = _executor(ShellTool(root), manager=RejectAllSecurity(LocalWorkspace()))
     with pytest.raises(ToolInvocationError, match="Input validation failed"):
         _shell(executor, f"echo x > {marker.name}")
     assert not marker.exists()
@@ -391,11 +391,11 @@ def test_a_child_without_sh_on_its_path_refuses_naming_it(root, monkeypatch):
     assert not marker.exists()
 
 
-class _ScreenRecorder(BasicSecurityManager):
+class _ScreenRecorder(SecurityManager):
     """The default screen, recording the text it saw and its verdict, then refusing."""
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(LocalWorkspace())
         self.seen: list[tuple[str, bool]] = []
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
@@ -416,7 +416,7 @@ def test_the_default_screen_refuses_a_known_bad_command(root):
 def test_an_anchored_pattern_meets_the_json_form_not_the_raw_command(root):
     screen = _ScreenRecorder()
     command = "echo the following text"
-    assert not BasicSecurityManager().validate_input(command)
+    assert not SecurityManager(LocalWorkspace()).validate_input(command)
     with pytest.raises(ToolInvocationError, match="Input validation failed"):
         _shell(_executor(ShellTool(root), manager=screen), command)
     text, verdict = screen.seen[0]
@@ -942,7 +942,7 @@ class TestInTheIsolatedChild:
         assert "not runnable here; runnable programs: sh, python3, ls" in text
 
     def test_no_bag_runs_in_the_declared_root(self, root):
-        executor = _executor(ShellTool(root), manager=BasicSecurityManager())
+        executor = _executor(ShellTool(root), manager=SecurityManager(LocalWorkspace()))
         text = _shell(executor, "cat hello.txt")
         assert "(exit 0)" in text
         assert "file contents here" in text
@@ -950,7 +950,7 @@ class TestInTheIsolatedChild:
     def test_no_bag_writes_the_root_and_only_the_root(self, root, tmp_path):
         outside = tmp_path / "outside"
         outside.mkdir()
-        executor = _executor(ShellTool(root), manager=BasicSecurityManager())
+        executor = _executor(ShellTool(root), manager=SecurityManager(LocalWorkspace()))
         text = _shell(executor, "echo written > made.txt")
         assert "(exit 0)" in text
         assert (root / "made.txt").read_text() == "written\n"
@@ -994,11 +994,11 @@ def test_a_timeout_a_float_cannot_hold_is_refused_by_the_schema(root, timeout):
         schema.model_validate_json(f'{{"command": "echo hi", "timeout": {timeout}}}')
 
 
-class _DispatchRecorder(BasicSecurityManager):
+class _DispatchRecorder(SecurityManager):
     """A manager reaching ISOLATED that records each bounded dispatch it is asked for."""
 
     def __init__(self, bag: CapabilityBag) -> None:
-        super().__init__(capability_bag=bag)
+        super().__init__(LocalWorkspace(), capability_bag=bag)
         self.dispatched: list[str] = []
 
     async def arun_tool_bounded(

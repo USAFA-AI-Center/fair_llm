@@ -281,7 +281,7 @@ def _require_isolated_child(tool_name: str) -> None:
         f"this call runs under isolation {shown}. Dispatch it through a "
         "ToolExecutor whose security manager reaches IsolationLevel.ISOLATED, "
         "for example ToolExecutor(registry, "
-        "BasicSecurityManager().with_capability_bag(bag)).",
+        "SecurityManager(LocalWorkspace()).with_capability_bag(bag)).",
         required=IsolationLevel.ISOLATED,
     )
 

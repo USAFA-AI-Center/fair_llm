@@ -56,7 +56,7 @@ def code_run_arguments(
 ) -> dict[str, JsonValue]:
     """Return the arguments the code-run entry point takes, or refuse before any spawn.
 
-    The one check of what sandbox_code_execution accepts: code is a str,
+    The one check of what asandbox_code_execution accepts: code is a str,
     the language is python, and the bindings are a mapping of identifiers
     that do not start with two underscores to plain JSON values.
     """
@@ -66,7 +66,7 @@ def code_run_arguments(
         )
     if language not in _CODE_LANGUAGES:
         raise ConfigurationError(
-            f"sandbox_code_execution runs python only, not {bounded(repr(language), 80)}."
+            f"asandbox_code_execution runs python only, not {bounded(repr(language), 80)}."
         )
     if type(code) is not str:
         raise ConfigurationError(

@@ -47,7 +47,9 @@ class LocalWorkspace(AbstractWorkspace):
     def __init__(self) -> None:
         self._runner = BoundedRunner()
         self._isolation = Isolation(
-            levels=self._runner.available_levels(), fairlib_inside=True
+            levels=self._runner.available_levels(),
+            fairlib_inside=True,
+            unavailable_reason=self._runner.unavailable_reason(),
         )
 
     @property

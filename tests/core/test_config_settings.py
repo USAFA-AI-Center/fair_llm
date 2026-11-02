@@ -867,7 +867,8 @@ def _settings_with(tmp_path: Path, security: str) -> Path:
 
 
 def test_a_grants_block_builds_the_bag(tmp_path: Path) -> None:
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     workspace = tmp_path / "ws"
     workspace.mkdir()
@@ -881,7 +882,7 @@ def test_a_grants_block_builds_the_bag(tmp_path: Path) -> None:
             "    models: ['Qwen/Qwen2.5-7B-Instruct']\n",
         )
     )
-    bag = BasicSecurityManager.from_settings(loaded).get_capability_bag()
+    bag = SecurityManager.from_settings(loaded, LocalWorkspace()).get_capability_bag()
     assert bag is not None
     assert bag.tools == frozenset({"read_file"})
     assert bag.allows_path(str(workspace / "a.txt"))

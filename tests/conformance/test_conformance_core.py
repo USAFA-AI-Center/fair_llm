@@ -38,7 +38,7 @@ from fairlib.conformance.security_managers import SUITE as SECURITY_SUITE
 from fairlib.conformance.vector_stores import SUITE as VECTOR_SUITE
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.interfaces.memory import AbstractVectorStore
-from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.security_manager import SecurityManager
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 
 
@@ -549,7 +549,7 @@ async def test_a_case_whose_make_fails_still_names_a_subject() -> None:
 def _members(suite: Suite) -> Tuple[Tuple[str, str, type], ...]:
     owners = {
         "AbstractVectorStore": AbstractVectorStore,
-        "AbstractSecurityManager": AbstractSecurityManager,
+        "SecurityManager": SecurityManager,
     }
     rows = []
     for check in suite.checks:

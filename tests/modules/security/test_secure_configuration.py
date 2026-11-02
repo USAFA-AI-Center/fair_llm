@@ -14,7 +14,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fairlib import BasicSecurityManager, CapabilityBag, ReadFileTool, ToolRegistry
+from fairlib import (
+    CapabilityBag,
+    LocalWorkspace,
+    ReadFileTool,
+    SecurityManager,
+    ToolRegistry,
+)
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import CapabilityDeniedError, GrantKind, ToolInvocationError
 from fairlib.core.events import CapabilityDeniedEvent, ToolCallPostEvent
@@ -329,7 +335,7 @@ def test_opt_in_contract_on_all_grant_axes(configuration, tmp_path):
         "none": {"capability_bag": None},
         "empty": {"capability_bag": CapabilityBag()},
     }[configuration]
-    security = BasicSecurityManager(**kwargs)
+    security = SecurityManager(LocalWorkspace(), **kwargs)
     checks = [
         (GrantKind.TOOL, security.check_tool_capability, ("ungranted",)),
         (GrantKind.PATH, security.check_path_capability, (str(tmp_path),)),

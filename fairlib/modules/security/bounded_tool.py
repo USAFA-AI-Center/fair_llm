@@ -29,25 +29,35 @@ the way back, and a capability denial carries the grant that was denied.
 
 import asyncio
 import importlib
-from typing import TYPE_CHECKING, Any, Coroutine, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Coroutine, Mapping, Optional, Sequence
 
 from fairlib.core.capability_bag import CapabilityBag, bag_from_wire
 from fairlib.core.errors import (
     ConfigurationError,
+    SandboxUnavailableError,
     ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import exact_str, exception_text, type_name
 from fairlib.core.managed_workspace import ManagedWorkspace
-from fairlib.core.sandbox import JsonValue, bounded_entry_point
+from fairlib.core.sandbox import (
+    ComputeBounds,
+    ExecConfinement,
+    ExecResult,
+    Isolation,
+    IsolationLevel,
+    JsonValue,
+    bounded_entry_point,
+)
 from fairlib.core.security_context import reset_security_manager, set_security_manager
 from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.tool_input_schema import validate_tool_input
 from fairlib.core.types import ToolCallContext, ToolOutput
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.core.security_manager import SecurityManager
 
 __all__ = ["run_tool"]
 
@@ -88,11 +98,43 @@ def _run_on_a_private_loop(coroutine: "Coroutine[Any, Any, object]") -> object:
         loop.close()
 
 
-def _child_manager(bag: CapabilityBag) -> "AbstractSecurityManager":
-    """A manager that holds bag and nothing else: no settings, keys, bounds or bus."""
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+class _NoRunInAChild(AbstractWorkspace):
+    """What a child's manager stands on: a bounded child starts no other run.
 
-    return BasicSecurityManager(capability_bag=bag)
+    It shares the host's filesystem and reaches no level, and no kernel is probed
+    for it, since the child's manager is read for its bag alone.
+    """
+
+    @property
+    def isolation(self) -> Isolation:
+        """No level, on this host's filesystem."""
+        return Isolation(levels=frozenset(), fairlib_inside=True)
+
+    async def exec(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        limits: ComputeBounds,
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        label: str,
+    ) -> ExecResult:
+        """Refuse: a bounded child does not start another."""
+        raise SandboxUnavailableError(
+            f"{label} was asked for inside a bounded child, which does not start "
+            "another.",
+            required=required,
+            available=(),
+        )
+
+
+def _child_manager(bag: CapabilityBag) -> "SecurityManager":
+    """A manager that holds bag and nothing else: no settings, keys, bounds or bus."""
+    from fairlib.core.security_manager import SecurityManager
+
+    return SecurityManager(_NoRunInAChild(), capability_bag=bag)
 
 
 @bounded_entry_point

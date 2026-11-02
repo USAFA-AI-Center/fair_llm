@@ -33,7 +33,6 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.sandbox import (
     Bound,
     BoundedResult,
@@ -45,6 +44,7 @@ from fairlib.core.sandbox import (
     is_bounded_entry_point,
 )
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect
@@ -55,8 +55,8 @@ from fairlib.modules.action.tools.run_python_tool import (
     RunPythonTool,
 )
 from fairlib.modules.security import code_drivers
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.code_drivers import REPORT_CAP_CHARS, TRUNCATED
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_one
 from tests.modules.conftest import linux_only, supported_host_only
 from tests.tool_context import call_context
@@ -97,7 +97,7 @@ def _driver_value(exit_code: Any = 0, stdout: Any = "", stderr: Any = "") -> Any
     return {"exit_code": exit_code, "stdout": stdout, "stderr": stderr}
 
 
-class _FakeManager(AbstractSecurityManager):
+class _FakeManager(SecurityManager):
     """A manager double whose bounded run records its call and returns or raises what it is given."""
 
     def __init__(
@@ -106,6 +106,7 @@ class _FakeManager(AbstractSecurityManager):
         result: Optional[BoundedResult] = None,
         error: Optional[BaseException] = None,
     ) -> None:
+        super().__init__(LocalWorkspace())
         self.result = result if result is not None else _result(_driver_value())
         self.error = error
         self.calls: list[dict[str, Any]] = []
@@ -137,7 +138,7 @@ class _FakeManager(AbstractSecurityManager):
 
 
 def _call(
-    manager: Optional[AbstractSecurityManager],
+    manager: Optional[SecurityManager],
     case: Path,
     file: str = "main.py",
     *,
@@ -416,7 +417,7 @@ def test_a_file_the_capability_bag_does_not_grant_is_refused(case, tmp_path):
         tools=["code_execution"], path_prefixes=[str(tmp_path / "elsewhere")]
     )
     with pytest.raises(ToolInvocationError) as caught:
-        _call(BasicSecurityManager().with_capability_bag(bag), case)
+        _call(SecurityManager(LocalWorkspace()).with_capability_bag(bag), case)
     assert caught.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
 
 
@@ -521,7 +522,9 @@ def _executor(case: Path, *, wall_seconds: float = WALL) -> ToolExecutor:
     bag = CapabilityBag.from_grants(tools=["code_execution"], path_prefixes=[str(case)])
     registry = ToolRegistry()
     registry.register_tool(RunPythonTool(case, wall_seconds=wall_seconds))
-    return ToolExecutor(registry, BasicSecurityManager().with_capability_bag(bag))
+    return ToolExecutor(
+        registry, SecurityManager(LocalWorkspace()).with_capability_bag(bag)
+    )
 
 
 def _run(
@@ -718,7 +721,7 @@ class TestAMemoryErrorInTheScript:
         bounds = ComputeBounds(memory_bytes=_MEMORY_BOUND, wall_seconds=WALL)
         with pytest.raises(ResourceBoundExceededError) as caught:
             asyncio.run(
-                BasicSecurityManager().arun_bounded(
+                SecurityManager(LocalWorkspace()).arun_bounded(
                     rpt._SCRIPT_DRIVER,
                     _driver_arguments("held = bytearray(2 * 1024**3)\n"),
                     bounds=bounds,
@@ -731,7 +734,7 @@ class TestAMemoryErrorInTheScript:
 
     def test_with_no_memory_bound_it_is_a_raise_with_no_exit_code(self):
         result = asyncio.run(
-            BasicSecurityManager().arun_bounded(
+            SecurityManager(LocalWorkspace()).arun_bounded(
                 rpt._SCRIPT_DRIVER,
                 _driver_arguments("held = bytearray(2**60)\n"),
                 bounds=ComputeBounds(wall_seconds=WALL),

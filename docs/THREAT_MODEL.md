@@ -20,7 +20,7 @@ in the process is outside this authorization boundary.
 ## Default and secure configuration
 
 Capability enforcement is **opt-in by design**. For 1.0,
-`BasicSecurityManager(capability_bag=None)` (including the default constructor)
+`SecurityManager(LocalWorkspace(), capability_bag=None)`
 does not enforce grants. Any supplied bag enables enforcement, and an empty
 bag denies every tool, path, host, and model. fairlib defaults every cap and
 hygiene control to off; hardening is opt-in. Changing this default is a
@@ -31,10 +31,11 @@ Copy this construction to start an agent with default-deny:
 
 ```python
 from fairlib import (
-    BasicSecurityManager,
     CapabilityBag,
     ChatModel,
+    LocalWorkspace,
     ReActPlanner,
+    SecurityManager,
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
@@ -49,7 +50,7 @@ def build_secure_agent(
     grants: CapabilityBag = CapabilityBag(),
 ) -> SimpleAgent:
     """Enable capability enforcement with no grants unless explicitly supplied."""
-    security = BasicSecurityManager(capability_bag=grants)
+    security = SecurityManager(LocalWorkspace(), capability_bag=grants)
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
@@ -174,10 +175,10 @@ What stays open:
 ## Limits and deployment responsibilities
 
 - A capability bag is not an OS sandbox. Kernel confinement comes from the
-  isolation level, not the bag: `sandbox_code_execution` and
-  `asandbox_code_execution` run model-written code only in a child at
+  isolation level, not the bag: `asandbox_code_execution` runs model-written
+  code only in a child at
   `IsolationLevel.ISOLATED` (Landlock and seccomp, Linux x86_64 with Landlock
-  ABI 4 or later), and refuse with `SandboxUnavailableError` on any other
+  ABI 4 or later), and refuses with `SandboxUnavailableError` on any other
   host; nothing runs model-written code in the agent's process.
   `CodeExecutionTool` runs a pytest test file against the code beside it,
   and `RunPythonTool` a script, each through a driver of fairlib's own that
@@ -187,10 +188,14 @@ What stays open:
   never granted. Both tools declare `exec_isolation = ISOLATED` and read nothing
   of the kernel: they need fairlib's isolated worker, which alone binds the level
   they read. So a backend that shares this host's filesystem and reaches the level,
-  given as `BasicSecurityManager(workspace=)`, can run them, and only `LocalWorkspace`
+  given as `SecurityManager(workspace)`, can run them, and only `LocalWorkspace`
   has been measured doing so. A backend declaring `Isolation(fairlib_inside=False)` is
   refused every named run with `SandboxUnavailableError`, before its `exec` is called,
-  since the worker's command names this host's interpreter and paths. `ShellTool` declares `ISOLATED` and runs every command in its isolated
+  since the worker's command names this host's interpreter and paths, and a tool
+  declaring `reads_host`, `isolation` or `path_grants` is refused with
+  `ConfigurationError` when it first becomes visible in a run, a tool a source adds
+  at a later step included. A backend that declares no level satisfying a run's is
+  refused the same run by the driver before its `exec` is called. `ShellTool` declares `ISOLATED` and runs every command in its isolated
   child, refusing anywhere else. Where a stronger boundary than one kernel's Landlock and seccomp is
   required, use container or microVM isolation around the agent.
 - A tool's `executables` is a read and execute grant of named host programs,
@@ -295,19 +300,19 @@ What stays open:
   to end the run that way, never as a pass. Its `wall_seconds` is required
   and greater than 0, so a grade that hangs ends at that bound as a
   timed-out report; set it per assignment.
-- A custom `AbstractSecurityManager` that holds capability bags implements
+- A `SecurityManager` subclass that keeps its bag elsewhere overrides
   `get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
   inherited `check_*` methods enforce the bag it returns and the inherited
   `validate_network_egress` asks `check_host_capability`. A manager that
   overrides `validate_network_egress` (to add an allowlist) or a `check_*`
   method keeps the bag rule itself; the security-manager conformance suite
   (`check_conformance` with a `SecurityManagerCase`) fails one that does not.
-- A custom manager whose `arun_bounded` runs tool children without
+- A subclass whose `arun_bounded` runs tool children without
   fairlib's bounded worker does not bind the level `current_isolation()`
   reads in the child: it stays `None` there, so `ShellTool` and the code tools'
-  drivers refuse under that manager. Such a manager also resolves and grants an
+  drivers refuse under that manager. Such a subclass also resolves and grants an
   isolated request's `executables` itself, or refuses the run with
-  `ConfigurationError` before the child starts; `BasicSecurityManager` does both.
+  `ConfigurationError` before the child starts; `SecurityManager` itself does both.
 - Host checks validate declared targets. They do not intercept sockets,
   provider SDK traffic, redirects, DNS changes, or undeclared connections
   automatically. Model grants authorize model identity; they do not constrain
@@ -338,8 +343,8 @@ What stays open:
   child reports is audited only when the parent's own bag denies that
   resource. A bounded child is a resource bound, not isolation: it runs as the
   same user and is for fairlib's own compute, never model-written code.
-- A bounded child does not start a bounded child: the inherited bounded-run
-  methods of `AbstractSecurityManager` refuse a run requested inside one with
+- A bounded child does not start a bounded child: the bounded-run
+  methods of `SecurityManager` refuse a run requested inside one with
   `SandboxUnavailableError`, reading `current_isolation()`. That level is a
   context variable: the thread the entry point runs on and the
   `asyncio.to_thread` and `copy_context().run` calls fairlib makes carry it,

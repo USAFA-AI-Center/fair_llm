@@ -35,6 +35,7 @@ from fairlib.core.errors import (
     SandboxWorkerError,
 )
 from fairlib.core.interfaces.workspace import AbstractWorkspace
+from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
     CODE_RUN_STDOUT,
     CODE_RUN_VALUE,
@@ -48,7 +49,6 @@ from fairlib.core.sandbox import (
 )
 from fairlib.core.security_context import _bind_isolation
 from fairlib.modules.security import (
-    basic_security_manager,
     bounded_runner,
     confinement,
     local_workspace,
@@ -305,12 +305,10 @@ class TestThePool:
                 imported.add(node.module or "")
                 imported.update(f"{node.module}.{alias.name}" for alias in node.names)
         assert "fairlib.modules.security.bounded_runner" in imported
-        assert "fairlib.modules.security.basic_security_manager" not in imported
+        assert "fairlib.core.security_manager" not in imported
 
     def test_the_workspace_takes_the_runners_pool(self):
         assert local_workspace.bounded_pool is bounded_runner.bounded_pool
-        assert not hasattr(basic_security_manager, "bounded_pool")
-        assert not hasattr(basic_security_manager, "_POOL")
 
     def test_it_stays_out_of_the_public_names(self):
         assert "bounded_pool" not in bounded_runner.__all__
@@ -324,6 +322,35 @@ class TestTheWorkspace:
         assert isolation.fairlib_inside is True
         assert BOUNDED in isolation.levels
         assert (ISOLATED in isolation.levels) == confinement.probe_support().verified
+
+    def test_a_host_the_probe_refuses_says_why_through_the_driver(self, monkeypatch):
+        why = "Landlock is not available in this kernel."
+        monkeypatch.setattr(
+            confinement,
+            "probe_support",
+            lambda: confinement.ConfinementSupport(
+                arch="x86_64", landlock_abi=0, seccomp=False, reason=why
+            ),
+        )
+        workspace = LocalWorkspace()
+        assert ISOLATED not in workspace.isolation.levels
+        assert workspace.isolation.unavailable_reason == why
+        driver = ManagedWorkspace(workspace, None, required=ISOLATED)
+        with pytest.raises(SandboxUnavailableError) as caught:
+            asyncio.run(asyncio.wait_for(driver.run_entry_point("os:getcwd", {}), 30))
+        assert why in str(caught.value)
+
+    def test_a_platform_with_no_level_says_why(self, monkeypatch):
+        monkeypatch.setattr(bounded_runner, "_platform_supports_bounds", lambda: False)
+        workspace = LocalWorkspace()
+        assert workspace.isolation.levels == frozenset()
+        assert "cannot run a bounded child" in workspace.isolation.unavailable_reason
+
+    @isolation_supported
+    def test_a_host_reaching_every_level_has_no_reason(self):
+        workspace = LocalWorkspace()
+        assert ISOLATED in workspace.isolation.levels
+        assert workspace.isolation.unavailable_reason == ""
 
     def test_the_loop_stays_free_while_a_run_goes_on(self, workspace):
         async def main() -> tuple[int, float]:

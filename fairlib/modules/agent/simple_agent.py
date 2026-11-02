@@ -73,7 +73,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 )
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.validator import Validator
 from fairlib.core.limits import (
     bounded,
@@ -553,7 +552,7 @@ class SimpleAgent(AbstractAgent):
         if exec_bus is not self.events:
             executor.bind_event_bus(self.events)
         security = executor.security_manager
-        if isinstance(security, AbstractSecurityManager):
+        if security is not None:
             security.bind_event_bus(self.events)
         self._tool_executor = executor
 
@@ -1880,7 +1879,8 @@ class SimpleAgent(AbstractAgent):
 
         A call refused for security (ToolCallResult.security_refusal: a
         CapabilityAttenuationError, or the ConfigurationError of a refused
-        bag answer) settles in the batch like any failure; the run ends here
+        bag answer or of a tool whose declarations can never work on the
+        workspace) settles in the batch like any failure; the run ends here
         with the refusal, typed, before any observation, hook, verifier or
         memory append sees it, so the model never reads it.
         """

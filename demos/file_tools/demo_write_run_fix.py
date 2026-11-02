@@ -14,7 +14,7 @@ Teaches:
         the files of one folder
     - RunPythonTool: runs a script of the folder in an isolated child; a
         BoundedRunEvent reports the isolation level the child reached
-    - BasicSecurityManager.from_settings: the security manager that confines
+    - SecurityManager.from_settings: the security manager that confines
         each run
     - ToolCallPostEvent.output: a call's typed output, here a PythonRunResult
         or a ReplaceResult
@@ -40,12 +40,12 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
-    BasicSecurityManager,
     BoundedRunEvent,
     ChatModel,
     EditFileTool,
     FairlibError,
     HuggingFaceAdapter,
+    LocalWorkspace,
     PythonRunResult,
     ReActPlanner,
     ReadFileTool,
@@ -53,6 +53,7 @@ from fairlib import (
     ReplaceResult,
     RoleDefinition,
     RunPythonTool,
+    SecurityManager,
     SimpleAgent,
     ToolCallPostEvent,
     ToolExecutor,
@@ -250,7 +251,7 @@ def build_agent(llm: ChatModel, case: Path) -> SimpleAgent:
     registry.register_tool(ReadFileTool(case))
     registry.register_tool(RunPythonTool(case, wall_seconds=RUN_WALL_SECONDS))
 
-    security = BasicSecurityManager.from_settings(settings)
+    security = SecurityManager.from_settings(settings, LocalWorkspace())
     print(
         "Isolation levels this host reaches: "
         + ", ".join(sorted(level.value for level in security.available_levels()))

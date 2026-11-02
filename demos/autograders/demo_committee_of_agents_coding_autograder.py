@@ -14,7 +14,7 @@ Overview:
 Teaches:
     - build_worker_manager and WorkerAgentTool: a manager whose tools are
         other agents
-    - CodeExecutionTool, BasicSecurityManager and CapabilityBag: student code
+    - CodeExecutionTool, SecurityManager and CapabilityBag: student code
         runs in an isolated child process
     - BoundedRunEvent: the isolation level each test run reached
     - ToolCallPostEvent: each review is filed from the typed result the call
@@ -58,7 +58,6 @@ from autograder_common import (
 from fairlib import (
     AbstractTool,
     AgentEventBus,
-    BasicSecurityManager,
     BoundedRunEvent,
     CapabilityBag,
     ChatModel,
@@ -69,9 +68,11 @@ from fairlib import (
     FairlibError,
     GradeCodeFromRubricTool,
     HuggingFaceAdapter,
+    LocalWorkspace,
     PromptBuilder,
     ReadFileTool,
     RoleDefinition,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
     ToolBatchScheduledEvent,
@@ -358,7 +359,7 @@ def build_committee(
             path_prefixes=[str(case)],
             models=[llm.describe_config().model_name],
         )
-        security = BasicSecurityManager.from_settings(settings)
+        security = SecurityManager.from_settings(settings, LocalWorkspace())
         runner_bus = watch_seat(AgentEventBus(), "code_runner")
         runner_bus.subscribe(BoundedRunEvent, on_bounded_run)
 

@@ -531,10 +531,11 @@ def test_attenuation_rejects_widening_worker_bag():
 def test_attenuation_installs_child_bag_on_worker_executor():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import StringInput, TextResult
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     class _OkTool(AbstractTool):
         name = "safe_calculator"
@@ -551,7 +552,7 @@ def test_attenuation_installs_child_bag_on_worker_executor():
             registry = ToolRegistry()
             registry.register_tool(_OkTool())
             self.tool_executor = ToolExecutor(
-                registry, BasicSecurityManager(capability_bag=None)
+                registry, SecurityManager(LocalWorkspace(), capability_bag=None)
             )
 
         async def arun(self, user_input):
@@ -582,11 +583,12 @@ def test_attenuation_does_not_mutate_shared_parent_security_manager():
     """Regression: child bag install must not rewrite the parent's grants."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import StringInput, TextResult
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     class _OkTool(AbstractTool):
         name = "echo"
@@ -611,7 +613,7 @@ def test_attenuation_does_not_mutate_shared_parent_security_manager():
 
     parent = CapabilityBag.from_grants(tools=["echo", "shell", "researcher"])
     child = CapabilityBag.from_grants(tools=["echo"])
-    parent_sm = BasicSecurityManager(capability_bag=parent)
+    parent_sm = SecurityManager(LocalWorkspace(), capability_bag=parent)
     worker = _Worker()
     tool = WorkerAgentTool(
         worker,
@@ -654,6 +656,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityAttenuationError
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import (
@@ -661,7 +664,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
         StringInput,
         TextResult,
     )
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     class _Echo(AbstractTool):
         name = "echo"
@@ -687,7 +690,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
             registry = ToolRegistry()
             registry.register_tool(_Echo())
             self.tool_executor = ToolExecutor(
-                registry, BasicSecurityManager(capability_bag=None)
+                registry, SecurityManager(LocalWorkspace(), capability_bag=None)
             )
             self.llm = llm
             self.child = None
@@ -871,12 +874,13 @@ def test_a_tool_with_no_communicator_registers_nothing_and_answers():
 
 def test_build_worker_manager_does_not_mutate_caller_security_manager():
     from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.modules.agent.worker_manager import build_worker_manager
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     llm = ChatModel(ScriptedAdapter([]))
     bag = CapabilityBag.from_grants(tools=["echo_worker"])
-    security = BasicSecurityManager()
+    security = SecurityManager(LocalWorkspace())
     assert security.get_capability_bag() is None
     manager = build_worker_manager(
         llm,
@@ -889,26 +893,15 @@ def test_build_worker_manager_does_not_mutate_caller_security_manager():
     assert manager.tool_executor.security_manager is not security
 
 
-def test_deny_all_with_capability_bag_raises_instead_of_downgrade():
-    from fairlib.core.errors import ConfigurationError
-    from fairlib.core.interfaces.security import AbstractSecurityManager
-
-    class DenyAll(AbstractSecurityManager):
-        def validate_input(self, input_data, schema=None):
-            return False
-
-    with pytest.raises(ConfigurationError, match="with_capability_bag"):
-        DenyAll().with_capability_bag(None)
-
-
 def test_bare_baseagent_model_attenuation_binds_ambient_scope():
     """Bare AbstractAgent workers must run under the child model bag."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityDeniedError
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.core.types import ModelDescription
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     def _stub_llm(model_name: str) -> ChatModel:
         return ChatModel(
@@ -928,7 +921,7 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
             return msg.text
 
     parent = CapabilityBag.from_grants(models=["model-A", "model-B"])
-    parent_mgr = BasicSecurityManager(capability_bag=parent)
+    parent_mgr = SecurityManager(LocalWorkspace(), capability_bag=parent)
     worker = BareWorker(_stub_llm("model-B"))
     tool = WorkerAgentTool(
         worker,
@@ -952,11 +945,12 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityAttenuationError
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import StringInput, TextResult
     from fairlib.modules.agent.worker_manager import _wire_isolation, _worker_ceilings
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     class _Shell(AbstractTool):
         name = "shell"
@@ -973,7 +967,7 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
             registry = ToolRegistry()
             registry.register_tool(_Shell())
             self.tool_executor = ToolExecutor(
-                registry, BasicSecurityManager(capability_bag=None)
+                registry, SecurityManager(LocalWorkspace(), capability_bag=None)
             )
 
         async def arun(self, user_input):
@@ -984,7 +978,7 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
             registry = ToolRegistry()
             registry.register_tool(nested_tool)
             self.tool_executor = ToolExecutor(
-                registry, BasicSecurityManager(capability_bag=None)
+                registry, SecurityManager(LocalWorkspace(), capability_bag=None)
             )
             self.planner = type("P", (), {"tool_registry": registry})()
 
@@ -1091,7 +1085,7 @@ def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
             manager = self.tool_executor.security_manager
             assert manager is not None
             with pytest.raises(ConfigurationError):
-                manager.run_bounded(
+                await manager.arun_bounded(
                     CODE_RUN_ENTRY_POINT,
                     {"code": "pass"},
                     required=IsolationLevel.BOUNDED,

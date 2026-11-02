@@ -110,6 +110,7 @@ from fairlib.core.bounded_request import tool_input_wire
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import (
     _ACCEPTED_NODE_KINDS,
@@ -135,7 +136,7 @@ from fairlib.modules.mal.schema_dialects import (
     schema_refusal,
     without_added_nulls,
 )
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_one
 
 SEEDS = (20260929, 20260930, 20261001)
@@ -1740,7 +1741,9 @@ async def _run_property(seed: int, path: str) -> _PropertyRun:
         schemas[name] = model
     executors = {
         "exec": ToolExecutor(registry),
-        "exec_sm": ToolExecutor(registry, security_manager=BasicSecurityManager()),
+        "exec_sm": ToolExecutor(
+            registry, security_manager=SecurityManager(LocalWorkspace())
+        ),
     }
     run = _PropertyRun([], collections.Counter(), 0, 0, set())
     names = sorted(schemas)

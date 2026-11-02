@@ -15,7 +15,7 @@ Teaches:
         write or edit commits
     - ToolCallPostEvent.output: a call's typed result, read here as a
         ShellResult, a WriteResult or an EditResult
-    - CapabilityBag, BasicSecurityManager: the grants every tool call is held to
+    - CapabilityBag, SecurityManager: the grants every tool call is held to
     - IsolationLevel.ISOLATED: set on a tool to run each call in a confined child
     - BoundedRunEvent: one event per child run, with the level it reached
 
@@ -42,7 +42,6 @@ from pathlib import Path
 
 from fairlib import (
     AgentEventBus,
-    BasicSecurityManager,
     BoundedRunEvent,
     CapabilityBag,
     ChatModel,
@@ -54,9 +53,11 @@ from fairlib import (
     HuggingFaceAdapter,
     IsolationLevel,
     ListDirTool,
+    LocalWorkspace,
     ReActPlanner,
     ReadFileTool,
     RoleDefinition,
+    SecurityManager,
     ShellResult,
     ShellTool,
     SimpleAgent,
@@ -192,7 +193,8 @@ async def main():
             path_prefixes=[str(root)],
             models=[model_id],
         )
-        security = BasicSecurityManager.from_settings(settings)
+        # The manager runs bounded and isolated work on the workspace it is given, here this host.
+        security = SecurityManager.from_settings(settings, LocalWorkspace())
         print(
             "Isolation levels this host reaches: "
             + ", ".join(sorted(level.value for level in security.available_levels()))
@@ -276,7 +278,7 @@ async def main():
         # bound on the executor and the manager, so the child run and the call
         # print as events here too.
         print("\n" + "=" * 60)
-        bagless = BasicSecurityManager()
+        bagless = SecurityManager(LocalWorkspace())
         reader = ReadFileTool(root)
         reader.isolation = IsolationLevel.ISOLATED
         reader_registry = ToolRegistry()

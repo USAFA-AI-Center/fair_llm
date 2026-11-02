@@ -1131,12 +1131,16 @@ class TestRefusalsBeforeAnythingIsStarted:
         self, spawned, isolation_unsupported
     ):
         with pytest.raises(SandboxUnavailableError) as caught:
-            run_named(
-                isolation_unsupported.runner(),
-                _entry("echo"),
-                {"value": 1},
-                ComputeBounds(),
-                required=IsolationLevel.ISOLATED,
+            asyncio.run(
+                isolation_unsupported.workspace().exec(
+                    ["true"],
+                    cwd=None,
+                    stdin=None,
+                    limits=ComputeBounds(),
+                    required=IsolationLevel.ISOLATED,
+                    confinement=ExecConfinement(),
+                    label="the run",
+                )
             )
         assert caught.value.required is IsolationLevel.ISOLATED
         assert caught.value.available == frozenset({IsolationLevel.BOUNDED})

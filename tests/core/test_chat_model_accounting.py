@@ -43,8 +43,9 @@ from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.message import DoneReason, MediaBlock, ToolCallBlock
 from fairlib.core.model_invocation import request_digest
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.streaming import consume_model_stream
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 ENTRIES = ["ainvoke", "astream"]
 HELLO = [Message.system("Be brief."), Message.user("Hello")]
@@ -417,9 +418,10 @@ class TestEveryBoundBus:
         assert len(heard.all) == 2
 
 
-def _denying() -> BasicSecurityManager:
-    return BasicSecurityManager(
-        capability_bag=CapabilityBag.from_grants(models=["another-model"])
+def _denying() -> SecurityManager:
+    return SecurityManager(
+        LocalWorkspace(),
+        capability_bag=CapabilityBag.from_grants(models=["another-model"]),
     )
 
 

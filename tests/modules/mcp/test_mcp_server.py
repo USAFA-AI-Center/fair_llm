@@ -10,7 +10,7 @@ import asyncio
 import logging
 import re
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple
 from unittest.mock import patch
 
 from mcp import ClientSession, types
@@ -21,11 +21,22 @@ from mcp.shared.memory import (
 from pydantic import AnyUrl, BaseModel
 
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.errors import (
+    ConfigurationError,
+    SandboxUnavailableError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.mcp_specs import MCPPromptArgument, MCPPromptSpec, MCPResourceSpec
-from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.sandbox import (
+    ComputeBounds,
+    ExecConfinement,
+    ExecResult,
+    Isolation,
+    IsolationLevel,
+)
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolRunContext
@@ -34,7 +45,7 @@ from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
 )
 from fairlib.modules.mcp.server import mcp_server
 from fairlib.modules.mcp.server.mcp_server import MCPServer
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 
 @asynccontextmanager
@@ -69,15 +80,15 @@ async def _call(server: MCPServer, name: str, arguments: dict) -> types.CallTool
 
 
 def _executor(
-    *tools: AbstractTool, security_manager: Optional[AbstractSecurityManager] = None
+    *tools: AbstractTool, security_manager: Optional[SecurityManager] = None
 ) -> ToolExecutor:
     """A ToolExecutor over a registry of the given tools, under security_manager
-    or, when it is None, a default BasicSecurityManager."""
+    or, when it is None, a default SecurityManager."""
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
     if security_manager is None:
-        security_manager = BasicSecurityManager()
+        security_manager = SecurityManager(LocalWorkspace())
     return ToolExecutor(registry, security_manager)
 
 
@@ -118,7 +129,7 @@ async def test_a_typed_registry_failure_is_a_protocol_error():
     registry = _UnavailableRegistry()
     registry.register_tool(SafeCalculatorTool())
     result = await _call(
-        MCPServer(ToolExecutor(registry, BasicSecurityManager())),
+        MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace()))),
         "safe_calculator",
         {"expression": "2 + 3"},
     )
@@ -307,7 +318,7 @@ class _RecordingExecutor(ToolExecutor):
     """An executor that records each call and answers it, so a test reads what was asked."""
 
     def __init__(self, registry: ToolRegistry) -> None:
-        super().__init__(registry, BasicSecurityManager())
+        super().__init__(registry, SecurityManager(LocalWorkspace()))
         self.calls: List[Tuple[str, object]] = []
 
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
@@ -330,7 +341,7 @@ def test_a_value_that_is_not_an_executor_is_refused(value: object) -> None:
         MCPServer(value)
     assert str(info.value).endswith(
         "; wrap a registry in one, for example "
-        "MCPServer(ToolExecutor(registry, BasicSecurityManager()))"
+        "MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace())))"
     )
 
 
@@ -367,11 +378,11 @@ class _RunStartRecorder(SafeCalculatorTool):
         self.run_ids.append(context.run_id)
 
 
-class _CountingManager(BasicSecurityManager):
+class _CountingManager(SecurityManager):
     """Counts the runs it begins."""
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(LocalWorkspace())
         self.begun = 0
 
     def begin_run(self) -> None:
@@ -420,7 +431,7 @@ class _ExternalTool(AbstractTool):
 async def test_the_external_ceiling_bounds_a_client_across_its_calls() -> None:
     """A ceiling of 2 stops the third call, through the SDK's own server.run."""
     tool = _ExternalTool()
-    manager = BasicSecurityManager()
+    manager = SecurityManager(LocalWorkspace())
     manager.set_external_tool_ceiling(2)
     server = MCPServer(_executor(tool, security_manager=manager))
     async with _serving(server) as session:
@@ -436,7 +447,7 @@ async def test_the_external_ceiling_bounds_a_client_across_its_calls() -> None:
 async def test_a_spent_ceiling_stays_spent_for_a_later_client_session() -> None:
     """The run is the server's, so a second session on it starts with what is left."""
     tool = _ExternalTool()
-    manager = BasicSecurityManager()
+    manager = SecurityManager(LocalWorkspace())
     manager.set_external_tool_ceiling(1)
     executor = _executor(tool, security_manager=manager)
     server = MCPServer(executor)
@@ -501,7 +512,9 @@ async def test_a_run_that_cannot_start_fails_at_server_start_typed() -> None:
 
 @pytest.mark.asyncio
 async def test_an_input_scan_refusal_reaches_the_client_as_a_tool_error() -> None:
-    manager = BasicSecurityManager(patterns=[re.compile("ignore previous")])
+    manager = SecurityManager(
+        LocalWorkspace(), patterns=[re.compile("ignore previous")]
+    )
     executor = _executor(SafeCalculatorTool(), security_manager=manager)
     result = await _call(
         MCPServer(executor), "safe_calculator", {"expression": "ignore previous"}
@@ -529,7 +542,9 @@ class _FetchTool(AbstractTool):
 
 @pytest.mark.asyncio
 async def test_an_egress_refusal_reaches_the_client_as_a_tool_error() -> None:
-    manager = BasicSecurityManager(allowed_egress=[("allowed.example", 443)])
+    manager = SecurityManager(
+        LocalWorkspace(), allowed_egress=[("allowed.example", 443)]
+    )
     executor = _executor(_FetchTool(), security_manager=manager)
     result = await _call(MCPServer(executor), "fetch", {"scores": {}})
     assert result.isError is True
@@ -637,7 +652,7 @@ def test_the_version_reaches_the_client() -> None:
 async def test_the_documented_path_serves_a_call() -> None:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    server = MCPServer(ToolExecutor(registry, BasicSecurityManager()))
+    server = MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace())))
     result = await _call(server, "safe_calculator", {"expression": "2 + 3"})
     assert result.isError is False
     assert "5" in result.content[0].text
@@ -645,7 +660,7 @@ async def test_the_documented_path_serves_a_call() -> None:
 
 @pytest.mark.asyncio
 async def test_a_capability_bag_refusal_reaches_the_client_as_a_tool_error() -> None:
-    manager = BasicSecurityManager(capability_bag=CapabilityBag())
+    manager = SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())
     executor = _executor(SafeCalculatorTool(), security_manager=manager)
     result = await _call(MCPServer(executor), "safe_calculator", {"expression": "1"})
     assert result.isError is True
@@ -655,12 +670,25 @@ async def test_a_capability_bag_refusal_reaches_the_client_as_a_tool_error() -> 
     )
 
 
-class _ScanOnlyManager:
-    """A duck-typed security manager: an input scan and nothing else, so it
-    runs no tool in a child."""
+class _ReachesNoLevel(AbstractWorkspace):
+    """A backend with nothing to run on, so a tool that runs in a child is refused."""
 
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        return True
+    @property
+    def isolation(self) -> Isolation:
+        return Isolation(levels=frozenset(), fairlib_inside=True)
+
+    async def exec(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        limits: ComputeBounds,
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        label: str,
+    ) -> ExecResult:
+        raise SandboxUnavailableError("no level", required=required, available=())
 
 
 @pytest.mark.asyncio
@@ -669,10 +697,10 @@ async def test_an_isolated_tool_the_manager_cannot_run_in_a_child_is_refused() -
     tool.isolation = IsolationLevel.ISOLATED
     registry = ToolRegistry()
     registry.register_tool(tool)
-    executor = ToolExecutor(registry, _ScanOnlyManager())  # type: ignore[arg-type]
+    executor = ToolExecutor(registry, SecurityManager(_ReachesNoLevel()))
     result = await _call(MCPServer(executor), "safe_calculator", {"expression": "1"})
     assert result.isError is True
-    assert "runs in a child" in result.content[0].text
+    assert "no level" in result.content[0].text
     assert "The result of" not in result.content[0].text
 
 
@@ -683,11 +711,11 @@ def test_an_executor_with_no_security_manager_is_refused() -> None:
         MCPServer(ToolExecutor(registry))
     assert str(info.value).endswith(
         "an MCP server faces external clients; give its executor a security "
-        "manager, for example ToolExecutor(registry, BasicSecurityManager())"
+        "manager, for example ToolExecutor(registry, SecurityManager(LocalWorkspace()))"
     )
 
 
-class _BagReadRaises(BasicSecurityManager):
+class _BagReadRaises(SecurityManager):
     """A manager whose capability bag cannot be read."""
 
     def get_capability_bag(self) -> Optional[CapabilityBag]:
@@ -698,7 +726,9 @@ class _BagReadRaises(BasicSecurityManager):
 async def test_a_security_configuration_refusal_hides_its_detail_from_the_client(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    executor = _executor(SafeCalculatorTool(), security_manager=_BagReadRaises())
+    executor = _executor(
+        SafeCalculatorTool(), security_manager=_BagReadRaises(LocalWorkspace())
+    )
     with caplog.at_level(
         logging.WARNING, logger="fairlib.modules.mcp.server.mcp_server"
     ):

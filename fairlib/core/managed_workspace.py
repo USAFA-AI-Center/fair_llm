@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Coroutine, Iterable, Mapping, Optional, Sequence
 
-from fairlib.core.bounded_dispatch import declared_member
+from fairlib.core.bounded_dispatch import declared_member, tool_name_of
 from fairlib.core.capability_bag import (
     CapabilityBag,
     _path_covered_by_prefix,
@@ -41,7 +41,6 @@ from fairlib.core.events import BoundedRunEvent
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
     bounded,
-    exact_str,
     exception_text,
     exception_type_name,
     type_name,
@@ -89,6 +88,7 @@ logger = get_logger(__name__)
 
 _EXEC_PREFIX = "exec:"
 _NAME_CHARS = 200
+_REASON_CHARS = 400
 """The characters of a program name a record keeps; the model may have written it."""
 
 _FAIRLIB_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -98,6 +98,8 @@ _CARRIED_BAG = "capability_bag"
 _CARRIED_EXECUTABLES = "executables"
 _CARRIED_PATH_GRANTS = "path_grants"
 _PATH_GRANT_KEYS = ("read", "write")
+
+_HOST_DECLARATIONS = ("reads_host", "isolation", "path_grants")
 
 _MODULE_PATH = "the tool's module path"
 _GRANTED_PATH = "the granted path"
@@ -161,11 +163,13 @@ class ManagedWorkspace:
         bounded_tools: Per-tool bounds by tool name, read before
             limits.compute.tools, or None. An entry here bounds the tool it names.
         required: The level a run with no tool needs; a tool declares its own.
-        tool_name: What a run with no tool is named for; a tool names itself. Its
-            bounds are its owner's, and no entry under this name is read for it.
+        tool_name: What a run is named for. With a tool, the name the registry
+            dispatches it under, which keys its bounds; None reads the tool's own.
+            With no tool, its bounds are its owner's, and no entry under this name
+            is read for it.
 
     Raises:
-        ConfigurationError: A tool is given together with required or tool_name.
+        ConfigurationError: A tool is given together with required.
     """
 
     def __init__(
@@ -180,10 +184,10 @@ class ManagedWorkspace:
         required: Optional[IsolationLevel] = None,
         tool_name: Optional[str] = None,
     ) -> None:
-        if tool is not None and (required is not None or tool_name is not None):
+        if tool is not None and required is not None:
             raise ConfigurationError(
-                "A driver with a tool reads the tool's own level and name, so it takes "
-                "no required and no tool_name."
+                "A driver with a tool reads the tool's own level, so it takes no "
+                "required."
             )
         self._backend = backend
         self._tool = tool
@@ -218,6 +222,46 @@ class ManagedWorkspace:
             )
         return answer
 
+    def check_wiring(self) -> None:
+        """Refuse a tool whose declarations can never work on this driver's backend.
+
+        Its executor calls this when the tool first becomes visible in a run, before
+        the tool starts, and on every dispatch of it, before the call is charged. A
+        tool declaring both isolation and exec_isolation is refused
+        with a backend or with none: its body runs in a child, where exec refuses. A
+        backend declaring Isolation.fairlib_inside False shares no filesystem with
+        this host, so a tool declaring reads_host, isolation or path_grants is refused
+        on it. A driver with no tool has nothing to refuse.
+
+        Raises:
+            ConfigurationError: Naming the tool and the declaration.
+            SandboxWorkerError: The backend raised outside its contract.
+        """
+        tool = self._tool
+        if tool is None:
+            return
+        name = tool_name_of(tool, self._tool_name)
+        if inspect.getattr_static(
+            type(tool), "exec_isolation", None
+        ) is not None and _declares(tool, "isolation", name):
+            raise ConfigurationError(
+                f"Tool {name!r} declares both isolation and exec_isolation. isolation "
+                "runs its body in a child, where exec refuses; declare the one it runs "
+                "under."
+            )
+        if self._backend is None or self.isolation.fairlib_inside:
+            return
+        for member in _HOST_DECLARATIONS:
+            if _declares(tool, member, name):
+                raise ConfigurationError(
+                    f"Tool {name!r} declares {member}, and "
+                    f"{type_name(self._backend)} declares "
+                    "Isolation(fairlib_inside=False), so it shares no filesystem with "
+                    "this host and the tool could never run as declared. Run it on a "
+                    "workspace that shares this host's filesystem, or remove the "
+                    "declaration."
+                )
+
     async def exec(
         self,
         argv: Sequence[str],
@@ -251,8 +295,10 @@ class ManagedWorkspace:
             limits: This call's bounds, or None for the effective bounds alone.
 
         Raises:
-            SandboxUnavailableError: There is no backend, or the level is unreachable,
-                or the backend answered with a weaker level or a wrong type.
+            SandboxUnavailableError: There is no backend, or this runs inside a bounded
+                child, for every backend; the backend declares no level that satisfies
+                the tool's or refuses it; or it answered with a weaker level or a wrong
+                type.
             ConfigurationError: The tool declares no level, the bounds cannot be
                 enforced, an argument is not of its kind, or a path is refused.
             CapabilityDeniedError: cwd lies outside what the bag's cut left.
@@ -302,9 +348,10 @@ class ManagedWorkspace:
 
         Raises:
             SandboxUnavailableError: There is no backend, or this runs inside a bounded
-                child, for every backend; the backend declares no fairlib inside; the
-                level is unreachable; the backend answered with a weaker level or a
-                wrong type; or an isolated run does not attest a cleared dumpable flag.
+                child, for every backend; the backend declares no fairlib inside, or no
+                level that satisfies the run's; it refuses the level; it answered with a
+                weaker level or a wrong type; or an isolated run does not attest a
+                cleared dumpable flag.
             ConfigurationError: No level is declared, the bounds cannot be enforced,
                 the code-run entry point is asked for below the isolated level, or a
                 path is refused.
@@ -363,7 +410,7 @@ class ManagedWorkspace:
             raise ConfigurationError(
                 f"{CODE_RUN_ENTRY_POINT} runs model-written code and runs only at the "
                 f"{IsolationLevel.ISOLATED.value} level, not {required.value}; run the "
-                "code through sandbox_code_execution."
+                "code through asandbox_code_execution."
             )
         backend = self._backend
         if backend is None or current_isolation() is not None:
@@ -378,6 +425,7 @@ class ManagedWorkspace:
                 required=required,
                 available=declared.levels,
             )
+        self._refuse_an_undeclared_level(declared, required, subject)
         run, frame, confinement = await asyncio.to_thread(
             self._prepared, entry, payload, effective, required, subject
         )
@@ -457,7 +505,7 @@ class ManagedWorkspace:
                 )
             return name
         validate_tool_declarations(self._tool)
-        return exact_str(self._tool.name)
+        return tool_name_of(self._tool, self._tool_name)
 
     def _run_level(self, name: Optional[str]) -> IsolationLevel:
         """The level this run needs: the tool's declaration, or the one it was built with."""
@@ -617,14 +665,15 @@ class ManagedWorkspace:
                 "with no tool goes through run_entry_point."
             )
         validate_tool_declarations(self._tool)
-        label = exact_str(self._tool.name)
+        label = tool_name_of(self._tool, self._tool_name)
         record.label = label
         required = self._declared_level()
         record.required = required
         effective = self._effective(label, required, limits)
         record.bounds = effective
-        if self._backend is None:
+        if self._backend is None or current_isolation() is not None:
             raise _no_backend(required)
+        self._refuse_an_undeclared_level(self.isolation, required, label)
         _check_arguments(label, argv, cwd, stdin)
         paths = PathGrants()
         where = cwd
@@ -644,6 +693,31 @@ class ManagedWorkspace:
         ):
             raise self._weaker(label, required, result)
         return _kept(result, effective.output_bytes)
+
+    def _refuse_an_undeclared_level(
+        self, declared: Isolation, required: IsolationLevel, subject: str
+    ) -> None:
+        """Refuse a run no level the backend declares satisfies, before it reaches the backend.
+
+        A backend's own refusal stays its duty, since what it declares can change
+        between this read and its exec.
+        """
+        if any(isolation_satisfies(level, required) for level in declared.levels):
+            return
+        shown = ", ".join(sorted(level.value for level in declared.levels))
+        reason = declared.unavailable_reason
+        why = (
+            f" The workspace's reason: {log_safe(reason, _REASON_CHARS)}"
+            if reason
+            else ""
+        )
+        raise SandboxUnavailableError(
+            f"{type_name(self._backend)} declares {shown or 'no level'}, and {subject} needs the "
+            f"{required.value} level; nothing ran. Run it on a workspace that reaches "
+            f"that level.{why}",
+            required=required,
+            available=declared.levels,
+        )
 
     def _declared_level(self) -> IsolationLevel:
         """The level the tool's class declares, read statically, so no property runs."""
@@ -846,6 +920,25 @@ class ManagedWorkspace:
         )
 
 
+def _is_declaration(value: object) -> bool:
+    """Whether a read member says anything: None, False and empty grants say nothing."""
+    if value is None or value is False:
+        return False
+    return type(value) is not PathGrants or bool(value.read or value.write)
+
+
+def _declares(tool: "AbstractTool", member: str, name: str) -> bool:
+    """Whether tool declares member on its type or on its instance, so neither hides the other.
+
+    A declaration that is a property is the instance's read alone.
+    """
+    on_type = inspect.getattr_static(type(tool), member, None)
+    return _is_declaration(declared_member(tool, member, name)) or (
+        inspect.getattr_static(type(on_type), "__get__", None) is None
+        and _is_declaration(on_type)
+    )
+
+
 def _byte_count(kept: Optional[str]) -> int:
     """The bytes of a stream's partial output a tripped bound kept; 0 with none."""
     return 0 if kept is None else len(kept.encode("utf-8", errors="replace"))
@@ -1034,7 +1127,8 @@ def _no_backend(required: IsolationLevel) -> SandboxUnavailableError:
     """The refusal of a driver with no backend, which says where this call is running."""
     level = current_isolation()
     where = (
-        "no workspace is bound to this call"
+        "no workspace is bound to this call; a security manager supplies one, so bind "
+        "SecurityManager(LocalWorkspace()) to the agent's executor"
         if level is None
         else f"this call is inside a bounded child (confined at the {level.value} "
         "level), and a bounded child does not start another"

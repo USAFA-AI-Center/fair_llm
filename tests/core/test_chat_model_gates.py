@@ -60,8 +60,9 @@ from fairlib.core.model_invocation import (
     response_schema_digest,
 )
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.security_manager import SecurityManager
 from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.modules.mal.adapter_access import use_client
 
 ENTRIES = ["ainvoke", "astream"]
@@ -403,8 +404,9 @@ class TestCapabilityGate:
             bus.subscribe(ModelRequestEvent, others.append)
             bus.subscribe(ModelInvocationEvent, others.append)
             model.bind_event_bus(bus)
-        denying = BasicSecurityManager(
-            capability_bag=CapabilityBag.from_grants(models=["another-model"])
+        denying = SecurityManager(
+            LocalWorkspace(),
+            capability_bag=CapabilityBag.from_grants(models=["another-model"]),
         )
         with security_manager_scope(denying):
             with pytest.raises(CapabilityDeniedError):
@@ -420,8 +422,9 @@ class TestCapabilityGate:
     @pytest.mark.parametrize("entry", ENTRIES)
     def test_a_granted_call_replies(self, entry: str) -> None:
         adapter = _adapter()
-        allowing = BasicSecurityManager(
-            capability_bag=CapabilityBag.from_grants(models=["bare-model"])
+        allowing = SecurityManager(
+            LocalWorkspace(),
+            capability_bag=CapabilityBag.from_grants(models=["bare-model"]),
         )
         with security_manager_scope(allowing):
             _call(entry, ChatModel(adapter), HELLO)
@@ -429,8 +432,9 @@ class TestCapabilityGate:
 
     @pytest.mark.parametrize("entry", ENTRIES)
     def test_the_capability_gate_runs_before_the_option_rule(self, entry: str) -> None:
-        denying = BasicSecurityManager(
-            capability_bag=CapabilityBag.from_grants(models=["another-model"])
+        denying = SecurityManager(
+            LocalWorkspace(),
+            capability_bag=CapabilityBag.from_grants(models=["another-model"]),
         )
         with security_manager_scope(denying):
             with pytest.raises(CapabilityDeniedError):

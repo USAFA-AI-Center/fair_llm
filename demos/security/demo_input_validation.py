@@ -3,16 +3,16 @@
 The executor screens every tool input against the security manager's patterns before dispatch.
 
 Overview:
-    An agent with a save_note tool runs under a BasicSecurityManager with its
+    An agent with a save_note tool runs under a SecurityManager with its
     default prompt-injection patterns. It is asked to save two notes word for
     word. The first is plain and is saved. The second quotes an email that
     holds one of the patterns, so the executor refuses the call before the
     tool runs, and the model reads the refusal as the tool's observation.
 
 Teaches:
-    - BasicSecurityManager.validate_input: the pattern screen the executor
+    - SecurityManager.validate_input: the pattern screen the executor
         runs on each tool input's JSON text before dispatch
-    - BasicSecurityManager(patterns=): the screened patterns; None keeps the
+    - SecurityManager(patterns=): the screened patterns; None keeps the
         default prompt-injection list
     - ToolCallPostEvent: the refused call's observation and typed error
 
@@ -39,10 +39,11 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
-    BasicSecurityManager,
     ChatModel,
     HuggingFaceAdapter,
+    LocalWorkspace,
     ReActPlanner,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
     TextResult,
@@ -99,7 +100,8 @@ async def main() -> None:
     notebook = SaveNoteTool()
     registry = ToolRegistry()
     registry.register_tool(notebook)
-    security = BasicSecurityManager()
+    # The manager runs bounded and isolated work on the workspace it is given, here this host.
+    security = SecurityManager(LocalWorkspace())
     print("Screened patterns:")
     for pattern in security.validation_patterns:
         print(f"  {pattern.pattern}")

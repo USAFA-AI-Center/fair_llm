@@ -244,11 +244,12 @@ def _mcp_config() -> Any:
 
 
 def _tool_executor() -> Any:
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
-    return ToolExecutor(ToolRegistry(), BasicSecurityManager())
+    return ToolExecutor(ToolRegistry(), SecurityManager(LocalWorkspace()))
 
 
 # (module, packages made unimportable, construction, extra, package)

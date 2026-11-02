@@ -46,7 +46,9 @@ from fairlib.core.construction import checked_binding, constructed, named_signat
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
+    exact_isinstance,
     exception_text,
     limit,
     type_name,
@@ -56,6 +58,7 @@ from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent, PromptsSection
 from fairlib.core.security_context import _bag_of
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat
@@ -71,7 +74,7 @@ from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 logger = get_logger(__name__)
 
@@ -285,13 +288,23 @@ class AgentFactory:
         *,
         tool_classes: Dict[str, type] | None = None,
         planner_classes: Dict[str, type] | None = None,
+        workspace: AbstractWorkspace | None = None,
     ) -> None:
-        """Store an optional model and injectable tool/planner class maps.
+        """Store an optional model, injectable tool/planner class maps and a workspace.
+
+        workspace is where the runs of a loaded agent's security manager go; None
+        means a LocalWorkspace, built when an agent is loaded.
 
         Raises:
-            ConfigurationError: When llm is neither a ChatModel nor None.
+            ConfigurationError: When llm is neither a ChatModel nor None, or
+                workspace is neither an AbstractWorkspace nor None.
         """
         self.llm = None if llm is None else checked_chat_model(llm, "AgentFactory")
+        if workspace is not None and not exact_isinstance(workspace, AbstractWorkspace):
+            raise ConfigurationError(
+                f"AgentFactory takes an AbstractWorkspace; got {type_name(workspace)}."
+            )
+        self._workspace = workspace
         self._settings_budget: Optional[CostBudget] = None
         self.tool_classes: Mapping[str, type] = (
             _BuiltinToolClasses() if tool_classes is None else tool_classes
@@ -647,7 +660,7 @@ class AgentFactory:
         doc: AgentConfigDocument,
         *,
         budget: Optional[CostBudget] = None,
-        security: Optional[BasicSecurityManager] = None,
+        security: Optional[SecurityManager] = None,
     ) -> SimpleAgent:
         """Construct a SimpleAgent (and nested workers) from one document.
 
@@ -715,18 +728,20 @@ class AgentFactory:
             self._settings_budget = candidate
         return self._settings_budget
 
-    def _build_security_manager(self) -> BasicSecurityManager:
-        """Attach a BasicSecurityManager from AppSettings (egress + EXTERNAL)."""
+    def _build_security_manager(self) -> SecurityManager:
+        """Attach a SecurityManager from AppSettings (egress + EXTERNAL), on the factory's workspace."""
         from fairlib.core.config import settings
 
-        return BasicSecurityManager.from_settings(settings)
+        return SecurityManager.from_settings(
+            settings, LocalWorkspace() if self._workspace is None else self._workspace
+        )
 
     def _build_worker_tools(
         self,
         workers: Dict[str, AgentConfigDocument],
         *,
         budget: Optional[CostBudget] = None,
-        security: Optional[BasicSecurityManager] = None,
+        security: Optional[SecurityManager] = None,
     ) -> list[WorkerAgentTool]:
         """Build WorkerAgentTool wrappers for every nested worker document."""
         shared_budget = self._resolve_cost_budget(budget)

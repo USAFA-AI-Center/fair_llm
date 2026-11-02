@@ -39,12 +39,13 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
-    BasicSecurityManager,
     ChatModel,
     ConformanceReport,
     HuggingFaceAdapter,
+    LocalWorkspace,
     ReActPlanner,
     RoleDefinition,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
     TextResult,
@@ -77,7 +78,7 @@ _CONVERSION_LOG: list = []
 # The security manager the tool's dispatch meets, in the suite and in the
 # agent alike. The tool declares no isolation level, so it runs in-process
 # with this manager bound, and the executor screens each input through it.
-SECURITY_MANAGER = BasicSecurityManager()
+SECURITY_MANAGER = SecurityManager(LocalWorkspace())
 
 
 def reset_conversion_log() -> None:

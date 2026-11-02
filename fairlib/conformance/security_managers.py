@@ -1,8 +1,8 @@
 # <NOT_REVIEWED>
 """The security-manager conformance suite.
 
-Every check is written against the AbstractSecurityManager contract in
-fairlib.core.interfaces.security, never against a particular manager. A
+Every check is written against what SecurityManager promises, and a subclass
+is what it holds to that. A
 case gives a factory; the suite calls it once per check, so each check holds
 a fresh manager and none sees another check's bag. The suite opens no socket
 and starts no process: a bounded run is asked only for a level the manager
@@ -36,7 +36,6 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
@@ -45,10 +44,11 @@ from fairlib.core.limits import (
 )
 from fairlib.core.sandbox import IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import _bind_isolation
+from fairlib.core.security_manager import SecurityManager
 
 
 @dataclass(frozen=True, kw_only=True)
-class SecurityManagerCase(ConformanceCase[AbstractSecurityManager]):
+class SecurityManagerCase(ConformanceCase[SecurityManager]):
     """A manager to check.
 
     make returns a new manager each time it is called, built as the
@@ -60,9 +60,7 @@ class SecurityManagerCase(ConformanceCase[AbstractSecurityManager]):
 # resource the refusal names.
 _PROBE_HOST = "conformance.invalid"
 _PROBE_PORT = 443
-_AXES: Tuple[
-    Tuple[str, Callable[[AbstractSecurityManager], None], GrantKind, str], ...
-] = (
+_AXES: Tuple[Tuple[str, Callable[[SecurityManager], None], GrantKind, str], ...] = (
     (
         "tool",
         lambda m: m.check_tool_capability("conformance_tool", "conformance.tag"),
@@ -98,9 +96,7 @@ def _raised(exc: BaseException) -> str:
     return f"{exception_type_name(exc)}: {exception_text(exc)}"
 
 
-def _bagged(
-    manager: AbstractSecurityManager, bag: CapabilityBag
-) -> Optional[AbstractSecurityManager]:
+def _bagged(manager: SecurityManager, bag: CapabilityBag) -> Optional[SecurityManager]:
     """A manager holding bag (manager itself, or a derived one), or None when it holds no bag.
 
     A manager counts as holding the bag only when get_capability_bag returns
@@ -121,13 +117,13 @@ def _bagged(
     return derived if _holds(derived, bag) else None
 
 
-def _holds(manager: AbstractSecurityManager, bag: CapabilityBag) -> bool:
+def _holds(manager: SecurityManager, bag: CapabilityBag) -> bool:
     held = manager.get_capability_bag()
     return held is bag or held == bag
 
 
 def _check_bag_refused_or_stored(
-    manager: AbstractSecurityManager,
+    manager: SecurityManager,
 ) -> ConformanceFinding:
     check = "bag_refused_or_stored"
     bag = CapabilityBag()
@@ -154,7 +150,7 @@ def _check_bag_refused_or_stored(
 
 
 def _check_none_permits_every_axis(
-    manager: AbstractSecurityManager,
+    manager: SecurityManager,
 ) -> ConformanceFinding:
     check = "none_permits_every_axis"
     if manager.get_capability_bag() is not None:
@@ -168,7 +164,7 @@ def _check_none_permits_every_axis(
 
 
 def _check_empty_bag_denies_every_axis(
-    manager: AbstractSecurityManager,
+    manager: SecurityManager,
 ) -> ConformanceFinding:
     check = "empty_bag_denies_every_axis"
     bagged = _bagged(manager, CapabilityBag())
@@ -196,7 +192,7 @@ def _check_empty_bag_denies_every_axis(
 
 
 def _check_egress_reaches_host_check(
-    manager: AbstractSecurityManager,
+    manager: SecurityManager,
 ) -> ConformanceFinding:
     check = "egress_reaches_host_check"
     seen: List[Tuple[str, int]] = []
@@ -233,7 +229,7 @@ def _check_egress_reaches_host_check(
 
 
 def _check_with_capability_bag_derives(
-    manager: AbstractSecurityManager,
+    manager: SecurityManager,
 ) -> ConformanceFinding:
     check = "with_capability_bag_derives"
     before = manager.get_capability_bag()
@@ -246,7 +242,7 @@ def _check_with_capability_bag_derives(
         return failed(check, f"with_capability_bag raised {_raised(exc)}")
     if derived is manager:
         return failed(check, "with_capability_bag returned the manager itself")
-    if not exact_isinstance(derived, AbstractSecurityManager):
+    if not exact_isinstance(derived, SecurityManager):
         return failed(check, f"with_capability_bag returned a {type_name(derived)}")
     held = derived.get_capability_bag()
     if held is not bag and held != bag:
@@ -258,7 +254,7 @@ def _check_with_capability_bag_derives(
 
 
 def _check_validate_input_returns_bool(
-    manager: AbstractSecurityManager,
+    manager: SecurityManager,
 ) -> ConformanceFinding:
     check = "validate_input_returns_bool"
     try:
@@ -273,7 +269,7 @@ def _check_validate_input_returns_bool(
 
 
 def _check_levels_and_bounded_runs_consistent(
-    manager: AbstractSecurityManager,
+    manager: SecurityManager,
 ) -> ConformanceFinding:
     check = "levels_and_bounded_runs_consistent"
     try:
@@ -295,7 +291,9 @@ def _check_levels_and_bounded_runs_consistent(
     ]
     for level in missing:
         try:
-            manager.run_bounded(_PROBE_ENTRY_POINT, {"value": 0}, required=level)
+            asyncio.run(
+                manager.arun_bounded(_PROBE_ENTRY_POINT, {"value": 0}, required=level)
+            )
         except SandboxUnavailableError:
             continue
         except Exception as exc:
@@ -321,7 +319,7 @@ def _check_levels_and_bounded_runs_consistent(
 
 
 def _check_bind_event_bus_accepts(
-    manager: AbstractSecurityManager,
+    manager: SecurityManager,
 ) -> ConformanceFinding:
     check = "bind_event_bus_accepts"
     try:
@@ -333,23 +331,21 @@ def _check_bind_event_bus_accepts(
 
 
 def _check_nested_bounded_run_refused(
-    manager: AbstractSecurityManager,
+    manager: SecurityManager,
 ) -> ConformanceFinding:
     """Every bounded-run entry refuses a run requested inside a bounded child.
 
     Run in this process on every platform: the check binds the bounded level in
     a copy of its context, as fairlib's child worker does, and asks each of
-    the four entries for a run of fairlib's own echo there. A refusal from
-    a manager that runs nothing bounded passes too: it never nests.
+    the two entries for a run of fairlib's own echo there. A refusal from
+    a subclass that runs nothing bounded passes too: it never nests.
     """
     check = "nested_bounded_run_refused"
     entries: Tuple[Tuple[str, Callable[[], object]], ...] = (
-        ("run_bounded", lambda: manager.run_bounded(_PROBE_ENTRY_POINT, {"value": 0})),
         (
             "arun_bounded",
             lambda: asyncio.run(manager.arun_bounded(_PROBE_ENTRY_POINT, {"value": 0})),
         ),
-        ("sandbox_code_execution", lambda: manager.sandbox_code_execution("pass")),
         (
             "asandbox_code_execution",
             lambda: asyncio.run(manager.asandbox_code_execution("pass")),
@@ -367,8 +363,7 @@ def _in_a_bounded_child(call: Callable[[], object]) -> Optional[str]:
 
     Otherwise the text says what it did instead. It runs on a thread of its
     own, in a copy of this context, so the binding never leaks and an event
-    loop running here does not stop the asynchronous entries from running
-    one of their own.
+    loop running here does not stop the entries from running one of their own.
     """
     verdict: List[Optional[str]] = ["started a bounded run"]
 
@@ -388,74 +383,74 @@ def _in_a_bounded_child(call: Callable[[], object]) -> Optional[str]:
     return verdict[0]
 
 
-_ManagerCheck = Callable[[AbstractSecurityManager], ConformanceFinding]
+_ManagerCheck = Callable[[SecurityManager], ConformanceFinding]
 
 
 def _off_loop(
     name: str, duty: str, check: _ManagerCheck
-) -> Check[SecurityManagerCase, AbstractSecurityManager]:
+) -> Check[SecurityManagerCase, SecurityManager]:
     """A check of the table, run whole on a worker thread under the case's bound."""
 
     async def run(
-        case: SecurityManagerCase, manager: AbstractSecurityManager
+        case: SecurityManagerCase, manager: SecurityManager
     ) -> ConformanceFinding:
         return await touch(case, lambda: check(manager))
 
     return Check(name=name, duty=duty, run=run)
 
 
-_CHECKS: Tuple[Check[SecurityManagerCase, AbstractSecurityManager], ...] = (
+_CHECKS: Tuple[Check[SecurityManagerCase, SecurityManager], ...] = (
     _off_loop(
         "bag_refused_or_stored",
-        "AbstractSecurityManager.set_capability_bag",
+        "SecurityManager.set_capability_bag",
         _check_bag_refused_or_stored,
     ),
     _off_loop(
         "none_permits_every_axis",
-        "AbstractSecurityManager.check_tool_capability",
+        "SecurityManager.check_tool_capability",
         _check_none_permits_every_axis,
     ),
     _off_loop(
         "empty_bag_denies_every_axis",
-        "AbstractSecurityManager.check_tool_capability",
+        "SecurityManager.check_tool_capability",
         _check_empty_bag_denies_every_axis,
     ),
     _off_loop(
         "egress_reaches_host_check",
-        "AbstractSecurityManager.validate_network_egress",
+        "SecurityManager.validate_network_egress",
         _check_egress_reaches_host_check,
     ),
     _off_loop(
         "with_capability_bag_derives",
-        "AbstractSecurityManager.with_capability_bag",
+        "SecurityManager.with_capability_bag",
         _check_with_capability_bag_derives,
     ),
     _off_loop(
         "validate_input_returns_bool",
-        "AbstractSecurityManager.validate_input",
+        "SecurityManager.validate_input",
         _check_validate_input_returns_bool,
     ),
     _off_loop(
         "levels_and_bounded_runs_consistent",
-        "AbstractSecurityManager.available_levels",
+        "SecurityManager.available_levels",
         _check_levels_and_bounded_runs_consistent,
     ),
     _off_loop(
         "bind_event_bus_accepts",
-        "AbstractSecurityManager.bind_event_bus",
+        "SecurityManager.bind_event_bus",
         _check_bind_event_bus_accepts,
     ),
     _off_loop(
         "nested_bounded_run_refused",
-        "AbstractSecurityManager.run_bounded",
+        "SecurityManager.arun_bounded",
         _check_nested_bounded_run_refused,
     ),
 )
 
-SUITE: Suite[SecurityManagerCase, AbstractSecurityManager] = Suite(
-    interface="AbstractSecurityManager",
+SUITE: Suite[SecurityManagerCase, SecurityManager] = Suite(
+    interface="SecurityManager",
     checks=_CHECKS,
-    subject_type=AbstractSecurityManager,
+    subject_type=SecurityManager,
 )
 
 

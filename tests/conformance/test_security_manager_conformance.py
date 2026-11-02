@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 import pytest
 
@@ -24,19 +24,64 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
+from fairlib.core.interfaces.workspace import AbstractWorkspace
+from fairlib.core.sandbox import (
+    BoundedResult,
+    ComputeBounds,
+    ExecConfinement,
+    ExecResult,
+    Isolation,
+    IsolationLevel,
+    JsonValue,
+)
 from fairlib.core.security_context import current_isolation
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.core.security_manager import SecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 
-class _Bare(AbstractSecurityManager):
+class _ReachesNoLevel(AbstractWorkspace):
+    """A backend with nothing to run on, so a run at any level has a refusal to prove."""
+
+    @property
+    def isolation(self) -> Isolation:
+        return Isolation(levels=frozenset(), fairlib_inside=True)
+
+    async def exec(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        limits: ComputeBounds,
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        label: str,
+    ) -> ExecResult:
+        raise SandboxUnavailableError("no level", required=required, available=())
+
+
+class _Bare(SecurityManager):
+    def __init__(self) -> None:
+        super().__init__(_ReachesNoLevel())
+
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         return True
 
 
+class _RefusesABag(_Bare):
+    """Stores no bag: clearing is accepted and a bag is refused, typed."""
+
+    def set_capability_bag(self, bag: Optional[CapabilityBag]) -> None:
+        if bag is not None:
+            raise ConfigurationError("this manager stores no capability bag")
+
+    def with_capability_bag(self, bag: Optional[CapabilityBag]) -> "_RefusesABag":
+        raise ConfigurationError("this manager stores no capability bag")
+
+
 class _Storing(_Bare):
     def __init__(self) -> None:
+        super().__init__()
         self._bag: Optional[CapabilityBag] = None
 
     def get_capability_bag(self) -> Optional[CapabilityBag]:
@@ -54,6 +99,11 @@ class _Storing(_Bare):
 class _SilentlyIgnoresTheBag(_Bare):
     def set_capability_bag(self, bag: Optional[CapabilityBag]) -> None:
         return
+
+    def with_capability_bag(self, bag: Optional[CapabilityBag]) -> SecurityManager:
+        derived = _Storing()
+        derived.set_capability_bag(bag)
+        return derived
 
 
 class _DeniesWithNoBag(_Bare):
@@ -85,7 +135,7 @@ class _ValidatesToText(_Bare):
 
 
 class _RunsInProcess(_Bare):
-    def run_bounded(
+    async def arun_bounded(
         self,
         entry_point: str,
         arguments: Mapping[str, JsonValue],
@@ -119,7 +169,7 @@ class _StartsANestedRun(_Bare):
     def available_levels(self) -> frozenset[IsolationLevel]:
         return frozenset(IsolationLevel)
 
-    def run_bounded(
+    async def arun_bounded(
         self,
         entry_point: str,
         arguments: Mapping[str, JsonValue],
@@ -143,8 +193,8 @@ def _findings(manager_class) -> dict:
     return {finding.check: finding for finding in report.findings}
 
 
-def test_basic_security_manager_passes_every_check() -> None:
-    findings = _findings(BasicSecurityManager)
+def test_security_manager_passes_every_check() -> None:
+    findings = _findings(lambda: SecurityManager(LocalWorkspace()))
     assert set(findings) == {check.name for check in SUITE.checks}
     failed = {
         k: f.detail for k, f in findings.items() if f.status is CheckStatus.FAILED
@@ -198,7 +248,7 @@ def test_a_manager_reaching_every_level_has_no_refusal_to_prove() -> None:
 
 
 def test_a_factory_returning_one_object_twice_fails_the_case() -> None:
-    shared = BasicSecurityManager()
+    shared = _Bare()
     findings = _findings(lambda: shared)
     assert {f.status for f in findings.values()} == {CheckStatus.FAILED}
     assert all("fresh subject" in f.detail for f in findings.values())
@@ -239,7 +289,7 @@ def test_an_allowlist_that_admits_the_probe_is_checked() -> None:
     assert skipping["egress_reaches_host_check"].status is CheckStatus.FAILED
 
 
-@pytest.mark.parametrize("factory", [None, _Bare, "BasicSecurityManager"])
+@pytest.mark.parametrize("factory", [None, _Bare, "SecurityManager"])
 def test_a_case_refuses_a_factory_that_is_not_callable(factory: Any) -> None:
     """A manager or a name in place of its factory is refused when the case is built."""
     made = factory() if callable(factory) else factory
@@ -262,7 +312,9 @@ class _SealedHostCheck(_Bare):
     """Its host check cannot be replaced, so the suite cannot record the call."""
 
     def __setattr__(self, name: str, value: object) -> None:
-        raise AttributeError(name)
+        if name == "check_host_capability":
+            raise AttributeError(name)
+        super().__setattr__(name, value)
 
 
 def test_a_host_check_that_cannot_be_recorded_is_not_observed() -> None:
@@ -272,18 +324,18 @@ def test_a_host_check_that_cannot_be_recorded_is_not_observed() -> None:
 
 def test_a_manager_that_refuses_a_bag_does_not_reach_the_empty_bag_rule() -> None:
     """The refusal is the manager's own answer, so the rule does not apply; it is no gap."""
-    findings = _findings(_Bare)
+    findings = _findings(_RefusesABag)
     finding = findings["empty_bag_denies_every_axis"]
     assert finding.status is CheckStatus.NOT_APPLICABLE
     assert "holds no bag" in finding.detail
 
 
-def test_a_bare_subclass_conforms_with_its_declared_gaps_not_applicable() -> None:
+def test_a_subclass_that_refuses_a_bag_conforms_with_its_gaps_not_applicable() -> None:
     """A manager that refuses a bag has nothing unobserved, so the report is proven."""
-    report = asyncio.run(check_conformance(SecurityManagerCase(make=_Bare)))
+    report = asyncio.run(check_conformance(SecurityManagerCase(make=_RefusesABag)))
     assert report.ok, report.render()
-    assert report.subject == "_Bare"
-    assert report.interface == "AbstractSecurityManager"
+    assert report.subject == "_RefusesABag"
+    assert report.interface == "SecurityManager"
 
 
 class _ValidateBlocks(_Bare):
@@ -316,4 +368,4 @@ def test_an_awaitable_factory_is_awaited() -> None:
 def test_a_factory_that_returns_no_manager_fails_every_check() -> None:
     report = asyncio.run(check_conformance(SecurityManagerCase(make=object)))
     assert {f.status for f in report.findings} == {CheckStatus.FAILED}
-    assert "AbstractSecurityManager" in report.findings[0].detail
+    assert "SecurityManager" in report.findings[0].detail

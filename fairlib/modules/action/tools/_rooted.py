@@ -49,7 +49,7 @@ from fairlib.core.security_context import current_security_manager
 from fairlib.core.types import SideEffect
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.core.security_manager import SecurityManager
 
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
 # the sample is the conventional binary signal; a binary file is refused rather
@@ -496,7 +496,7 @@ class RootedCodeTool(RootedContentTool):
             retryable=False,
         )
 
-    def _bound_manager(self) -> "AbstractSecurityManager":
+    def _bound_manager(self) -> "SecurityManager":
         """The security manager bound for this dispatch, or SandboxUnavailableError."""
         manager = current_security_manager()
         if manager is None:
@@ -504,7 +504,7 @@ class RootedCodeTool(RootedContentTool):
                 f"{self.name} runs the code in an isolated child through the "
                 "security manager the executor binds, and none is bound. Build "
                 "the agent's executor with one: ToolExecutor(registry, "
-                "BasicSecurityManager.from_settings(settings)).",
+                "SecurityManager.from_settings(settings, LocalWorkspace())).",
                 required=IsolationLevel.ISOLATED,
                 available=(),
             )

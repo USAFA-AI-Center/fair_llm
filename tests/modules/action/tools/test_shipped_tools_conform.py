@@ -26,6 +26,7 @@ from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
 from fairlib.core.model_events import ModelRequest
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.types import Document, StringInput
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
@@ -75,10 +76,9 @@ from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
 from fairlib.modules.action.tools.run_python_tool import RunPythonInput, RunPythonTool
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from fairlib.modules.security.sandbox_selftest import (
     SelftestTool,
-    _ExecSelftestTool,
     _InputSelftestTool,
 )
 from tests.fake_adapter import FakeAdapter
@@ -134,10 +134,10 @@ def _fake_llm(reply: str, *, remote: bool = True) -> ChatModel:
 _SHELL_MAX_TIMEOUT = 5
 
 
-def _shell_manager(root: Path) -> BasicSecurityManager:
+def _shell_manager(root: Path) -> SecurityManager:
     """A manager that reaches the isolated level and grants the shell its root."""
     bag = CapabilityBag.from_grants(tools=["shell.exec"], path_prefixes=[str(root)])
-    return BasicSecurityManager().with_capability_bag(bag)
+    return SecurityManager(LocalWorkspace()).with_capability_bag(bag)
 
 
 class FakeRetriever(AbstractRetriever):
@@ -381,12 +381,6 @@ CASES: Dict[str, Callable] = {
         "conformance suite output",
         failing_input=StringInput(input="raise_tool:asked to fail"),
     ),
-    "exec_selftest": lambda tmp: ToolConformanceCase(
-        _ExecSelftestTool(),
-        StringInput(input="echo:conformance suite output"),
-        "conformance suite output",
-        failing_input=StringInput(input="raise_tool:asked to fail"),
-    ),
     "input_selftest": lambda tmp: ToolConformanceCase(
         _InputSelftestTool(),
         _InputSelftestTool().input_schema(f="conformance suite output"),
@@ -398,14 +392,14 @@ CASES: Dict[str, Callable] = {
         CodeExecutionInput(test_file="test_solution.py"),
         "passed",
         failing_input=CodeExecutionInput(test_file="test_missing.py"),
-        security_manager=BasicSecurityManager(),
+        security_manager=SecurityManager(LocalWorkspace()),
     ),
     "run_python": lambda tmp: ToolConformanceCase(
         RunPythonTool(_code_root(tmp), wall_seconds=60),
         RunPythonInput(file="main.py"),
         "conformance suite output 3",
         failing_input=RunPythonInput(file="missing.py"),
-        security_manager=BasicSecurityManager(),
+        security_manager=SecurityManager(LocalWorkspace()),
     ),
     "grade_essay": lambda tmp: _grade_essay_case(tmp, remote=True),
     "grade_essay_local": lambda tmp: _grade_essay_case(tmp, remote=False),
@@ -455,7 +449,6 @@ ISOLATED_CHILD_CALLERS = {"code_execution", "run_python"}
 # marker.
 CANNOT_SHOW = {
     "sandbox_selftest": {"observation_backstop"},
-    "exec_selftest": {"observation_backstop"},
 }
 
 

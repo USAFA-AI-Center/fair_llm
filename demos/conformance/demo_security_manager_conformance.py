@@ -3,14 +3,12 @@
 Write your own security manager, prove it with the conformance suite, then run an agent under it.
 
 Overview:
-    SsnScreen implements AbstractSecurityManager with a policy of its own: it
+    SsnScreen subclasses SecurityManager with a policy of its own: it
     refuses any tool input that holds a US Social Security number, so a help
     desk agent never files one into a ticket. validate_input is the one
-    method the interface requires. The manager also holds a capability bag
-    through get_capability_bag, set_capability_bag and with_capability_bag;
-    with them the inherited check methods enforce the bag, and the suite's
-    bag checks have a bag to observe. Everything else, including the
-    refusal of bounded runs, is the interface's own default. The demo runs
+    method it overrides. Everything else, the capability bag and the checks
+    that enforce it included, is the manager's own, and bounded runs go to the
+    LocalWorkspace it is given. The demo runs
     the security-manager conformance suite over it and prints the report,
     then gives the manager to a ToolExecutor and asks a help desk agent to
     file two tickets. The executor screens each tool input through
@@ -18,9 +16,8 @@ Overview:
     Social Security number, is refused before the tool runs.
 
 Teaches:
-    - AbstractSecurityManager: implemented with validate_input, the one
-        abstract method, plus get_capability_bag, set_capability_bag and
-        with_capability_bag to hold a CapabilityBag
+    - SecurityManager: subclassed by overriding validate_input, and built
+        over a workspace, here a LocalWorkspace
     - SecurityManagerCase and check_conformance: the case gives a factory for
         a fresh manager, and the suite runs every check on its own manager and
         never raises
@@ -34,7 +31,9 @@ Teaches:
         reads
 
 You will see:
-    The suite's report, nine checks with every one passed and its detail.
+    The suite's report, nine checks with none failed, each with its detail:
+    one is not applicable, since this workspace reaches every isolation level
+    and leaves no refusal to prove, and the rest passed.
     Then for each ticket request, the line the tool body prints when it
     runs, the input the model wrote, the observation the model read and the
     agent's answer. Only the first request reaches the tool; the second
@@ -60,15 +59,15 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 from fairlib import (
-    AbstractSecurityManager,
     AbstractTool,
-    CapabilityBag,
     ChatModel,
     CheckStatus,
     ConformanceFinding,
     ConformanceReport,
     HuggingFaceAdapter,
+    LocalWorkspace,
     ReActPlanner,
+    SecurityManager,
     SecurityManagerCase,
     SideEffect,
     SimpleAgent,
@@ -94,11 +93,8 @@ REQUESTS = (
 )
 
 
-class SsnScreen(AbstractSecurityManager):
+class SsnScreen(SecurityManager):
     """Refuses any input that holds a US Social Security number."""
-
-    def __init__(self, bag: Optional[CapabilityBag] = None) -> None:
-        self.bag = bag
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         # The executor passes a tool input as its JSON text, so the screen
@@ -107,18 +103,11 @@ class SsnScreen(AbstractSecurityManager):
             return False
         return SSN.search(input_data) is None
 
-    def get_capability_bag(self) -> Optional[CapabilityBag]:
-        return self.bag
 
-    def set_capability_bag(self, bag: Optional[CapabilityBag]) -> None:
-        self.bag = bag
-
-    def with_capability_bag(
-        self, bag: Optional[CapabilityBag]
-    ) -> AbstractSecurityManager:
-        # A new manager with the same screen, holding the bag it was given;
-        # this manager keeps its own.
-        return SsnScreen(bag)
+def make_screen() -> SsnScreen:
+    """A fresh screen, for the suite to build one per check."""
+    # The manager runs bounded and isolated work on the workspace it is given, here this host.
+    return SsnScreen(LocalWorkspace())
 
 
 class Ticket(BaseModel):
@@ -169,7 +158,7 @@ async def main() -> None:
     print("--- The conformance suite over SsnScreen ---")
     # The suite builds a fresh manager for each check, so no check sees
     # another check's bag.
-    report = await check_conformance(SecurityManagerCase(make=SsnScreen))
+    report = await check_conformance(SecurityManagerCase(make=make_screen))
     print_report(report)
 
     print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
@@ -179,7 +168,7 @@ async def main() -> None:
     help_desk = OpenTicketTool()
     registry = ToolRegistry()
     registry.register_tool(help_desk)
-    security = SsnScreen()
+    security = make_screen()
 
     for request in REQUESTS:
         # A fresh agent per request, so each answer rests on its own tool call.

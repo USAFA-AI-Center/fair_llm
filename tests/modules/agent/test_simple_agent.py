@@ -231,16 +231,17 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
     from typing import Any, List, Optional
 
     from fairlib.core.event_bus import AgentEventBus
-    from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.security.local_workspace import LocalWorkspace
     from tests.modules.planning.scripted_model import reply_model
 
     bound: List[Optional[AgentEventBus]] = []
 
-    class _BusRecording(AbstractSecurityManager):
+    class _BusRecording(SecurityManager):
         def validate_input(
             self, input_data: Any, schema: Optional[dict] = None
         ) -> bool:
@@ -254,7 +255,7 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
     agent = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry, _BusRecording()),
+        tool_executor=ToolExecutor(registry, _BusRecording(LocalWorkspace())),
         memory=WorkingMemory(),
     )
     assert bound == [agent.events]
@@ -291,12 +292,13 @@ def test_a_model_denial_through_the_agent_publishes_exactly_one_event():
     """The agent's own model call refused by the bag is reported once."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
     from tests.modules.planning.scripted_model import gated_script_model
 
     llm = gated_script_model("never", model_name="denied-model")
-    manager = BasicSecurityManager(
-        capability_bag=CapabilityBag.from_grants(tools=["x"])
+    manager = SecurityManager(
+        LocalWorkspace(), capability_bag=CapabilityBag.from_grants(tools=["x"])
     )
     agent = _gated_agent(llm, manager=manager)
     denials = _denials_of(agent)
@@ -313,8 +315,9 @@ def test_a_tool_calling_the_agents_bound_model_publishes_one_denial():
     from fairlib.core.interfaces.tools import AbstractTool
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.core.types import SideEffect, StringInput, TextResult
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
     from tests.modules.planning.scripted_model import gated_script_model
 
     llm = gated_script_model(
@@ -332,7 +335,7 @@ def test_a_tool_calling_the_agents_bound_model_publishes_one_denial():
 
         async def acall(self, tool_input, context: ToolCallContext):
             with security_manager_scope(
-                BasicSecurityManager(capability_bag=CapabilityBag())
+                SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())
             ):
                 await llm.ainvoke([Message.user("q")])
             return TextResult(result="unreachable")

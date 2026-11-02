@@ -64,6 +64,7 @@ from typing_extensions import TypedDict
 from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.prompts.schema_render import input_errors_message
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import (
     ITERABLE_SCALARS,
@@ -73,7 +74,7 @@ from fairlib.core.tool_input_schema import (
 )
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolCallContext
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_one
 
 # The calls a value's own methods made while a row ran.
@@ -520,7 +521,7 @@ class _Counted(BaseModel):
 )
 def test_a_lone_surrogate_is_refused_at_input_with_and_without_a_manager(value):
     assert "not valid UTF-8 text" in str(_refused(_Job, value))
-    for manager in (None, BasicSecurityManager()):
+    for manager in (None, SecurityManager(LocalWorkspace())):
         received, text = _executor_verdict(_Job, value, manager)
         assert received is None
         assert "not valid UTF-8 text" in text
@@ -530,7 +531,9 @@ def test_a_value_the_security_scan_cannot_serialize_is_an_input_refusal():
     class _Raw(BaseModel):
         data: bytes
 
-    executor = ToolExecutor(ToolRegistry(), security_manager=BasicSecurityManager())
+    executor = ToolExecutor(
+        ToolRegistry(), security_manager=SecurityManager(LocalWorkspace())
+    )
     tool = _Recorder(_Raw)
     executor.tool_registry.register_tool(tool)
     with pytest.raises(ToolInputValidationError) as caught:

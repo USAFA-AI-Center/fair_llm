@@ -1385,9 +1385,8 @@ class CapabilityAttenuationError(ConfigurationError):
 class SandboxUnavailableError(ConfigurationError):
     """Raised when a bounded run is asked for a guarantee that cannot be given here.
 
-    The security manager does not implement bounded runs, the platform
-    cannot enforce them, the required isolation level is not one this
-    manager reaches, an isolated child could not confine itself before its
+    The platform cannot enforce bounded runs, the required isolation level is
+    not one the manager's workspace reaches, an isolated child could not confine itself before its
     entry point was imported, a child at any level could not mark its
     inherited descriptors close-on-exec before its entry point was imported,
     a task bound has no user systemd session to hold it, or a run's result

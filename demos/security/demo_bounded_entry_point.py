@@ -19,9 +19,9 @@ Overview:
     own code, never for model-written code.
 
 Teaches:
-    - run_bounded and arun_bounded: the path for compute that is not a tool;
-        the manager runs a registered entry point in a child under bounds, and
-        arun_bounded is the form an async caller awaits
+    - arun_bounded: the path for compute that is not a tool; the manager runs
+        a registered entry point in a child under bounds, and a sync caller
+        writes asyncio.run
     - bounded_entry_point: registers the plain function a child may call,
         named by its module path
     - JsonValue: the type of an entry point's arguments and of its return,
@@ -32,7 +32,7 @@ Teaches:
         child that ran to its end
     - RaisedInChild: the result's raised field, the type_name and text of an
         exception the entry point raised in the child
-    - ResourceBoundExceededError and Bound: the error run_bounded raises when
+    - ResourceBoundExceededError and Bound: the error arun_bounded raises when
         a bound stops the run, with the bound and its limit
 
 You will see:
@@ -59,13 +59,14 @@ import asyncio
 import os
 
 from fairlib import (
-    BasicSecurityManager,
     BoundedResult,
     ChatModel,
     ComputeBounds,
     HuggingFaceAdapter,
+    LocalWorkspace,
     ReActPlanner,
     ResourceBoundExceededError,
+    SecurityManager,
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
@@ -106,7 +107,8 @@ async def main() -> None:
     llm = ChatModel(
         HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
-    manager = BasicSecurityManager()
+    # The manager runs bounded and isolated work on the workspace it is given, here this host.
+    manager = SecurityManager(LocalWorkspace())
     print(f"Entry point: {FACTOR}")
     print(
         f"Bounds: cpu_seconds={BOUNDS.cpu_seconds} "

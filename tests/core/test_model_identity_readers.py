@@ -13,9 +13,10 @@ from fairlib.core.security_context import (
     enforce_model_capability_for_llm,
     security_manager_scope,
 )
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.types import ModelDescription
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 
 class _Described(ScriptedAdapter):
@@ -48,8 +49,10 @@ class _Worker:
         self.llm = llm
 
 
-def _bag_for(model: str) -> BasicSecurityManager:
-    return BasicSecurityManager(capability_bag=CapabilityBag(models=frozenset({model})))
+def _bag_for(model: str) -> SecurityManager:
+    return SecurityManager(
+        LocalWorkspace(), capability_bag=CapabilityBag(models=frozenset({model}))
+    )
 
 
 def test_the_model_gate_reads_a_chat_models_description() -> None:

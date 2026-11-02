@@ -77,7 +77,7 @@ default_model: "openai_gpt4"
 
 # --- Security Settings ---
 security:
-  # The capability bag BasicSecurityManager.from_settings attaches (and the
+  # The capability bag SecurityManager.from_settings attaches (and the
   # agent factory's manager with it). null (the default) enforces no grants.
   # A block is default-deny: only what it lists is granted, and an empty
   # block (grants: {}) denies every tool, path, host and model.
@@ -231,7 +231,7 @@ limits:
   compute:
     # Ceilings on a bounded or isolated child process (a security manager's
     # bounded run, a tool that declares an isolation level, and the code
-    # sandbox_code_execution runs).
+    # asandbox_code_execution runs).
     # A per-call ComputeBounds can tighten these values and never widen them.
     # Each count is at most 2**63 - 1 and each seconds value at most
     # 2**31 - 1; a larger value is refused at load.

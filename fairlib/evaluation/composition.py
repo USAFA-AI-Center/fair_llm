@@ -30,6 +30,7 @@ from fairlib.core.interfaces.evaluation import AgentBuilder
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat, TaskSpec
@@ -48,7 +49,7 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.mal.model_manager import ModelManager
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 __all__ = [
     "PLANNERS",
@@ -248,8 +249,8 @@ def grid_builder(llm: ChatModel, planner_name: str) -> AgentBuilder:
         )
         # The live settings singleton, read when the agent is built, so a
         # condition's overlay applies.
-        security = BasicSecurityManager.from_settings(
-            config_mod.settings
+        security = SecurityManager.from_settings(
+            config_mod.settings, LocalWorkspace()
         ).with_capability_bag(bag)
         executor = ToolExecutor(registry, security)
         planner = build_planner(llm, registry)

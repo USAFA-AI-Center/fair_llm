@@ -17,6 +17,7 @@ import pytest
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, ToolOutput
@@ -37,7 +38,7 @@ from fairlib.modules.action.tools.builtin_tools.write_file import (
     WriteFileInput,
     WriteFileTool,
 )
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_one
 from tests.tool_context import call_context
 
@@ -1780,7 +1781,7 @@ async def test_edit_refuses_oversize_result(tree):
 async def test_write_file_allowed_under_egress_allowlist(tree: Path) -> None:
     registry = ToolRegistry()
     registry.register_tool(WriteFileTool(tree))
-    mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("api.openai.com", 443)])
     ex = ToolExecutor(registry, security_manager=mgr)
     observation = await dispatch_one(
         ex,

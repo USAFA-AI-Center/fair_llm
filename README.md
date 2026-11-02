@@ -22,7 +22,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) by passing `MCPToolSource([MCPServerConfig(...)])` to `ToolRegistry.add_source`, beside any tools registered locally. fairlib connects at the start of each run and closes at its end. MCP connections are configured in code through `MCPServerConfig`.
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (a key-value filter for the text path of a `reply_format=KEY_VALUE` planner, a JSON filter for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/events/demo_streaming_agent.py`.
-  * **Secure by Design**: The `BasicSecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, in an isolated child. See [Security](#security).
+  * **Secure by Design**: The `SecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, in an isolated child. See [Security](#security).
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_arun_validator.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
   * **Agent Evaluation**: Measure your own agent on your own tasks. Write an async `AgentBuilder` of `(task, workspace)`, declare each task as a `TaskSpec` with an async `Checker` that reads a `CheckContext` after the run and answers a `CheckResult`, and `arun_cell` runs them as one cell: a new agent for every run, every count read from the typed events on the agent's own bus, and the evidence written per task and per call. `write_report` turns the cells into a `SUMMARY.md` table with one row per label. See [Evaluate Your Agent](#evaluate-your-agent).
   * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
@@ -108,11 +108,11 @@ Any extra gives a lighter development install (`-e .`, `-e ".[openai]"`,
 the resolved environment. `requirements.txt` is generated from `uv.lock` by
 `make requirements` and is never hand-edited.
 
-**Capability enforcement is opt-in by design:** `BasicSecurityManager()` leaves
+**Capability enforcement is opt-in by design:** `SecurityManager(LocalWorkspace())` leaves
 grants unenforced. Pass `capability_bag=CapabilityBag()` to deny every tool,
 path, host, and model, then grant only the resources your application needs,
 or list the grants under `security.grants` in `settings.yml` and build the
-manager with `BasicSecurityManager.from_settings(settings)` (`grants: {}` is
+manager with `SecurityManager.from_settings(settings, LocalWorkspace())` (`grants: {}` is
 the deny-all bag; `grants: null`, the shipped value, enforces none).
 This is the deliberate 1.0 default; changing it requires a major version.
 See the copyable secure agent configuration (docs/SECURITY.md), the threat
@@ -120,7 +120,7 @@ model (docs/THREAT_MODEL.md), and the design record
 (docs/design/0001-capability-enforcement-default.md), all in the source
 distribution.
 
-**Network egress allowlist:** `BasicSecurityManager(allowed_egress=...)` and tool
+**Network egress allowlist:** `SecurityManager(LocalWorkspace(), allowed_egress=...)` and tool
 `network_egress` declarations validate declared targets only. This is NOT a network
 sandbox: a destination a tool takes from its input is not checked against the
 allowlist or the capability bag. Without a capability bag or an allowlist, egress
@@ -129,9 +129,9 @@ checks permit all targets.
 Configure the allowlist in YAML (`security.allowed_egress`) or at construction:
 
 ```python
-from fairlib import BasicSecurityManager, settings
+from fairlib import LocalWorkspace, SecurityManager, settings
 
-security = BasicSecurityManager.from_settings(settings)
+security = SecurityManager.from_settings(settings, LocalWorkspace())
 ```
 
 Or pass `allowed_egress=settings.security.allowed_egress` explicitly.
@@ -358,27 +358,35 @@ process but itself. Its settings are a key-free file the parent writes, so no
 API key reaches it.
 
 ```python
-from fairlib import BasicSecurityManager, settings
+import asyncio
 
-manager = BasicSecurityManager.from_settings(settings)
+from fairlib import LocalWorkspace, SecurityManager, settings
+
+manager = SecurityManager.from_settings(settings, LocalWorkspace())
 print(manager.available_levels())  # the levels this host reaches
-result = manager.sandbox_code_execution(
-    "result = sum(rows)", bindings={"rows": [1, 2, 3]}
+result = asyncio.run(
+    manager.asandbox_code_execution("result = sum(rows)", bindings={"rows": [1, 2, 3]})
 )
 answer = result.value if result.completed else result.raised.text
 ```
 
-- `sandbox_code_execution` (and its async twin `asandbox_code_execution`) runs
-  model-written code only at `ISOLATED`, and the code runs only where it reads
+- `asandbox_code_execution` runs model-written code only at `ISOLATED`, and the code runs only where it reads
   that level; `LocalWorkspace`'s child proves from the kernel that it is confined
   before anything runs. Data reaches the code through
   `bindings`, never by formatting it into the source; the JSON value the code
   leaves in `result` is `result.value`, and files it writes in its working
   directory come back as `result.artifacts`.
-- `BasicSecurityManager(workspace=)` takes an `AbstractWorkspace`, where a bounded
-  run executes, and builds a `LocalWorkspace` when none is given; a backend
+- `SecurityManager(workspace)` takes an `AbstractWorkspace`, where a bounded
+  run executes, as its first required argument; `LocalWorkspace` is this host's. A backend
   implements `isolation` and `exec`, and fairlib's `ManagedWorkspace` drives it.
   Its levels are what `available_levels` answers.
+- A tool that runs a program declares `exec_isolation` and awaits
+  `context.workspace.exec(argv)`: the executor hands it a driver over its manager's
+  workspace, bus, bag and bounds, and with no manager one that refuses. A tool
+  declaring both `isolation` and `exec_isolation` is refused with
+  `ConfigurationError` when it first becomes visible in a run, and so is one declaring
+  `reads_host`, `isolation` or `path_grants` on a backend whose
+  `Isolation.fairlib_inside` is False.
 - `ISOLATED` runs on Linux x86_64 with Landlock ABI 4 or later (kernel 6.7+)
   and seccomp. Everywhere else, and on aarch64 until it is verified, a run that
   requires it raises `SandboxUnavailableError`; it never runs at a weaker
@@ -470,7 +478,9 @@ answer = result.value if result.completed else result.raised.text
   registry.register_tool(RunPythonTool(case, wall_seconds=30))
   registry.register_tool(CodeExecutionTool(case, wall_seconds=60))
   registry.register_tool(GradeCodeFromRubricTool(llm, case))
-  executor = ToolExecutor(registry, BasicSecurityManager.from_settings(settings))
+  executor = ToolExecutor(
+      registry, SecurityManager.from_settings(settings, LocalWorkspace())
+  )
   ```
 
 See docs/SECURITY.md and docs/THREAT_MODEL.md in the source distribution for
@@ -560,16 +570,16 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/usage_telemetry/demo_agent_usage_telemetry.py`: Every model call's token counts and stop reason from `ModelInvocationEvent`, and what a LENGTH stop does to a run: `TruncatedFinalAnswerEvent`, and the `limits.agent.length_retry_*` policy that asks a cut turn again with a larger budget (Qwen2.5-7B through the `HuggingFaceAdapter`).
   * `demos/usage_telemetry/demo_custom_cost_ledger.py`: Write your own cost ledger by implementing `AbstractCostLedger`, prove it with `CostLedgerCase`, then share it between two budgets with a `Pricing` that reads the model's name: an `ainvoke` and an `astream` under `cost_budget_scope`, and the day's ceiling refusing the second budget.
-  * `demos/usage_telemetry/demo_token_cost_budgeting.py`: `CostBudget` session and day ceilings with a day ledger shared across budgets, a budget built from settings, a call priced and estimated, and refusals routed by `BudgetScope`; plus `BasicSecurityManager`'s EXTERNAL call ceiling.
+  * `demos/usage_telemetry/demo_token_cost_budgeting.py`: `CostBudget` session and day ceilings with a day ledger shared across budgets, a budget built from settings, a call priced and estimated, and refusals routed by `BudgetScope`; plus `SecurityManager`'s EXTERNAL call ceiling.
   * `demos/usage_telemetry/demo_usage_telemetry.py`: Read the token counts, duration and stop reason an adapter attaches to a reply.
 
 ### security
 
-  * `demos/security/demo_bounded_entry_point.py`: An application runs its own compute over an agent's answers with `run_bounded` / `arun_bounded`, outside any tool (the entry point in `demos/security/number_factoring.py`): a `BoundedResult`, a `RaisedInChild` from an input the entry point refuses, and a `ResourceBoundExceededError` from a CPU bound the compute really exceeds.
-  * `demos/security/demo_bounded_tool_evaluation.py`: Tools run in child processes under bounds: the shipped `AdvancedCalculusTool` (`IsolationLevel.BOUNDED`, its bounds given as `BasicSecurityManager(bounded_tools=)`) and a calculator of the adopter's own that declares `IsolationLevel.ISOLATED`, `executables`, `path_grants` and `bounded_construction`, its bounds set under `limits.compute.tools`; one call runs past its wall bound and reaches the model as `ResourceExhaustedError`, another returns a reply over `limits.compute.reply_bytes`, refused as a `SandboxWorkerError` (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/security/demo_bounded_entry_point.py`: An application runs its own compute over an agent's answers with `arun_bounded`, outside any tool (the entry point in `demos/security/number_factoring.py`): a `BoundedResult`, a `RaisedInChild` from an input the entry point refuses, and a `ResourceBoundExceededError` from a CPU bound the compute really exceeds.
+  * `demos/security/demo_bounded_tool_evaluation.py`: Tools run in child processes under bounds: the shipped `AdvancedCalculusTool` (`IsolationLevel.BOUNDED`, its bounds given as `SecurityManager(LocalWorkspace(), bounded_tools=)`) and a calculator of the adopter's own that declares `IsolationLevel.ISOLATED`, `executables`, `path_grants` and `bounded_construction`, its bounds set under `limits.compute.tools`; one call runs past its wall bound and reaches the model as `ResourceExhaustedError`, another returns a reply over `limits.compute.reply_bytes`, refused as a `SandboxWorkerError` (`FAIR_LLM_DEMO_MODEL`).
   * `demos/security/demo_input_validation.py`: The executor screens each tool input against the security manager's patterns before dispatch; a note that matches one is refused with "Input validation failed for tool ..." and is never saved (`FAIR_LLM_DEMO_MODEL`).
-  * `demos/security/demo_network_egress.py`: A network tool declares where it connects (`network_egress`, `reaches_network`); under `BasicSecurityManager(allowed_egress=...)` an allowlisted target dispatches, while a target off the allowlist and an undeclared network tool are refused before the tool runs, reported through `NetworkEgressDeniedEvent` (`FAIR_LLM_DEMO_MODEL`).
-  * `demos/security/demo_secure_configuration.py`: Default-deny capability grants on a local model: an empty `CapabilityBag` refuses the model, a narrow bag lets the agent read a granted file and refuses an ungranted one as `CAPABILITY_DENIED`, the same grants written as `security.grants` build the manager through `BasicSecurityManager.from_settings`, where `security.grants.hosts` refuses a tool whose declared `network_egress` host it does not name before the tool runs; then `ReadFileTool` declared `IsolationLevel.ISOLATED` is refused with `SandboxUnavailableError` on an executor with no security manager, and under one runs every read in a confined child that reaches only the granted paths, reported through `BoundedRunEvent` and `CapabilityDeniedEvent` (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/security/demo_network_egress.py`: A network tool declares where it connects (`network_egress`, `reaches_network`); under `SecurityManager(LocalWorkspace(), allowed_egress=...)` an allowlisted target dispatches, while a target off the allowlist and an undeclared network tool are refused before the tool runs, reported through `NetworkEgressDeniedEvent` (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/security/demo_secure_configuration.py`: Default-deny capability grants on a local model: an empty `CapabilityBag` refuses the model, a narrow bag lets the agent read a granted file and refuses an ungranted one as `CAPABILITY_DENIED`, the same grants written as `security.grants` build the manager through `SecurityManager.from_settings`, where `security.grants.hosts` refuses a tool whose declared `network_egress` host it does not name before the tool runs; then `ReadFileTool` declared `IsolationLevel.ISOLATED` is refused with `SandboxUnavailableError` on an executor with no security manager, and under one runs every read in a confined child that reaches only the granted paths, reported through `BoundedRunEvent` and `CapabilityDeniedEvent` (`FAIR_LLM_DEMO_MODEL`).
 
 ### rag
 
@@ -600,12 +610,12 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/mcp/demo_multi_agent_research_team.py`: The most advanced agent demo. A manager delegates to researcher, analyst and writer workers through `WorkerAgentTool` and `build_worker_manager`; the researcher's web search comes from a Brave Search MCP server fed to its registry by an `MCPToolSource`.
   * `demos/mcp/demo_mcp_agent_tool_calling.py`: Local tools and MCP tools in one agent: feed one `ToolRegistry` from an `MCPToolSource`, list and re-discover a server's tools, then remove the server.
   * `demos/mcp/demo_mcp_hostile_server.py`: A hostile MCP server: what reaches the model by default, and when hardened.
-  * `demos/mcp/demo_mcp_server.py`: Serve your own tool over MCP with `MCPServer`, under the server's own `BasicSecurityManager`, and call it back through `MCPToolSource` over a stdio `MCPServerConfig`; a note quoting a prompt-injection pattern is refused by the server and reaches the model as a failed call (Qwen2.5-7B; it spawns `demos/mcp/notebook_mcp_server.py`).
+  * `demos/mcp/demo_mcp_server.py`: Serve your own tool over MCP with `MCPServer`, under the server's own `SecurityManager`, and call it back through `MCPToolSource` over a stdio `MCPServerConfig`; a note quoting a prompt-injection pattern is refused by the server and reaches the model as a failed call (Qwen2.5-7B; it spawns `demos/mcp/notebook_mcp_server.py`).
 
 ### conformance
 
   * `demos/conformance/demo_chat_model_conformance.py`: Prove a local adapter with the model adapter suite, then probe its real model.
-  * `demos/conformance/demo_security_manager_conformance.py`: Write your own `AbstractSecurityManager` (an SSN screen that holds a capability bag), prove it with `check_conformance`, and run an agent under it through `ToolExecutor`.
+  * `demos/conformance/demo_security_manager_conformance.py`: Subclass `SecurityManager` (an SSN screen), prove it with `check_conformance`, and run an agent under it through `ToolExecutor`.
   * `demos/conformance/demo_tool_conformance.py`: Check a tool you wrote with the tool conformance suite, then use it in an agent.
   * `demos/conformance/demo_vector_store_conformance.py`: Write your own vector store, prove it with `check_conformance`, then search it from an agent through `RAGQueryTool(SimpleRetriever(store))`.
 
@@ -626,7 +636,7 @@ Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework"**
 The FAIR Agentic Framework is organized into a modular architecture. Below is an overview of the most critical components:
 
   * `core/`: Contains the architectural DNA of the framework.
-      * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractAgent`, `AbstractModelAdapter`, `AbstractPlanner`, `AbstractMemory`, `AbstractTool`, `AbstractEmbedder`, `AbstractSecurityManager`). This is the key to the framework's modularity.
+      * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractAgent`, `AbstractModelAdapter`, `AbstractPlanner`, `AbstractMemory`, `AbstractTool`, `AbstractEmbedder`). This is the key to the framework's modularity.
       * `message.py`: Core conversational data structures - `Message`, `Thought`, `Action`, `Observation`, and `FinalAnswer` - that flow between all components.
       * `types.py`: Domain data types such as `Document`, `GradingCriterion`, and `FinalGrade`.
       * `prompts/`: The prompt engineering package - prompt item types in `items.py`, builders in `builders.py`, the wire models in `models.py`, and lazy re-exports of every public name from `__init__.py`.
@@ -639,7 +649,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `action/`: The `ToolExecutor`, `ToolRegistry` (fed by any `ToolSource`, such as MCP, tool search or per-step filtering), and the tool library - built-in tools (`SafeCalculatorTool`, the rooted file tools `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`, `WriteFileTool` (creates a new file), `EditFileTool` (replaces one exact, unique substring of an existing file) and `ReplaceFileTool` (replaces an existing file's whole text), and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and fed to its registry by an `MCPToolSource`.
       * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
-      * `security/`: The `BasicSecurityManager` and `LocalWorkspace`, the backend it uses when given none, with the bounded and isolated child runner behind it (the runner, the launcher a child starts on, Landlock and seccomp confinement, and the code-run entry point; the child worker is `core/sandbox_worker.py`, and the driver over any backend is `core/managed_workspace.py` with `core/stream_run.py`).
+      * `security/`: `LocalWorkspace`, the backend a `SecurityManager` is given to run on this host, with the bounded and isolated child runner behind it (the runner, the launcher a child starts on, Landlock and seccomp confinement, and the code-run entry point; the child worker is `core/sandbox_worker.py`, and the driver over any backend is `core/managed_workspace.py` with `core/stream_run.py`).
   * `config/`: Centralized YAML configuration (`settings.yml`).
   * `utils/`: Utility code - `document_processor`, `chunking` and `response_pool`.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
@@ -663,7 +673,6 @@ fair_llm/
 |   |   |   |-- memory.py
 |   |   |   |-- model_adapter.py
 |   |   |   |-- planner.py
-|   |   |   |-- security.py
 |   |   |   |-- tools.py
 |   |   |   |-- validator.py       (Validator)
 |   |   |   `-- workspace.py
@@ -676,6 +685,7 @@ fair_llm/
 |   |   |-- tool_registry.py
 |   |   |-- prompts/               (prompt items + builders + wire models)
 |   |   |-- sandbox_worker.py      (the child process)
+|   |   |-- security_manager.py    (SecurityManager: screens, grants, bounded runs)
 |   |   |-- stream_run.py          (a named Python run in frames over exec)
 |   |   `-- types.py
 |   |-- evaluation/                (arun_cell, write_report, the grid command line)
@@ -727,7 +737,6 @@ fair_llm/
 |   |   |   |-- react_planner.py           (ReActPlanner)
 |   |   |   `-- streaming.py               (final-answer stream filters)
 |   |   `-- security/
-|   |       |-- basic_security_manager.py
 |   |       |-- bounded_runner.py        (starts and bounds the child)
 |   |       |-- code_run.py              (runs model-written code, isolated)
 |   |       |-- confinement.py           (Landlock + seccomp)

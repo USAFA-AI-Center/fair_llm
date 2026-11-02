@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from fairlib import (
-    AbstractSecurityManager,
     AbstractTool,
     AgentEventBus,
     ChatModel,
@@ -35,6 +34,7 @@ from fairlib import (
     PlannerParseErrorEvent,
     ReActPlanner,
     RoleDefinition,
+    SecurityManager,
     SimpleAgent,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
@@ -52,7 +52,7 @@ def create_agent(
     tools: List[AbstractTool],
     events: AgentEventBus,
     *,
-    security_manager: Optional[AbstractSecurityManager] = None,
+    security_manager: Optional[SecurityManager] = None,
 ) -> SimpleAgent:
     """Build one committee seat: a stateless SimpleAgent over the given tools.
 

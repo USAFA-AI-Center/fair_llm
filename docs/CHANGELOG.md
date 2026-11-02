@@ -10,8 +10,8 @@ project follows Semantic Versioning 2.0.0 as
 ## [Unreleased]
 
 ### Added
-- `ToolCallContext(run_id, call_id, workspace)` (`core/types.py`, a root name) is what one call of a tool holds. Each dispatch builds its own, so two calls at once share nothing. `run_id` is the id of the run the dispatch happens in, never None, since a dispatch outside a run is refused. `call_id` is the `Action`'s, None when it holds none. `workspace` is always a `ManagedWorkspace`, and with no backend, as on every dispatch and inside a bounded child, its members refuse, typed. A tool in a bounded child reads the ids its parent's dispatch held. A worker's tools hold the run of the worker's own `arun`, one per delegation.
-- `ManagedWorkspace` (`core/managed_workspace.py`, a root name) is what a tool calls in place of a backend: `exec(argv, *, cwd=None, stdin=None, limits=None)`, with no level, programs or path grants to pass, and `isolation`. It reads `exec_isolation` from the tool's type, and `executables` and `path_grants` from the instance. With no backend each member raises `SandboxUnavailableError`, whose text says when the call is inside a bounded child; a tool whose class declares no level is refused with `ConfigurationError`. Every dispatch holds one with no backend, so no run goes through it yet.
+- `ToolCallContext(run_id, call_id, workspace)` (`core/types.py`, a root name) is what one call of a tool holds. Each dispatch builds its own, so two calls at once share nothing. `run_id` is the id of the run the dispatch happens in, never None, since a dispatch outside a run is refused. `call_id` is the `Action`'s, None when it holds none. `workspace` is always a `ManagedWorkspace` built for that dispatch: `SecurityManager.workspace_for(tool, tool_name=)` holds the manager's workspace, bus, bag, `compute_bounds=` and `bounded_tools=`, and with no manager, and inside a bounded child, it holds no backend and its members refuse, typed. A tool in a bounded child reads the ids its parent's dispatch held. A worker's tools hold the run of the worker's own `arun`, one per delegation.
+- `ManagedWorkspace` (`core/managed_workspace.py`, a root name) is what a tool calls in place of a backend: `exec(argv, *, cwd=None, stdin=None, limits=None)`, with no level, programs or path grants to pass, and `isolation`. It reads `exec_isolation` from the tool's type, and `executables` and `path_grants` from the instance. With no backend each member raises `SandboxUnavailableError`, whose text says when the call is inside a bounded child; a tool whose class declares no level is refused with `ConfigurationError`. `exec` inside a bounded child refuses on any backend, and `exec` and `run_entry_point` refuse a level no level the backend declares satisfies with `SandboxUnavailableError` carrying `required` and the declared levels, one `REFUSED` event and one audit line, before the backend is called. A backend's own refusal stays its duty.
 - `ManagedWorkspace.exec` cuts `path_grants` to the capability bag at `ISOLATED`, walks each path and `cwd` once, and sends the backend the real paths in `ExecConfinement.paths`. A walk that cannot finish, a declared path that now passes any link, and a `cwd` through a link the dispatch or its bag may write are `ConfigurationError` before anything runs; a `cwd` the cut leaves ungranted is `CapabilityDeniedError` under a bag. A link nothing under the bag can write resolves once. Every path left after the cut and the walk, a bag prefix the cut put in a declared path's place included, must exist and must not be the filesystem root, `/usr`, the interpreter's prefix, or hold or lie inside fairlib's settings, `/proc` or `/dev/shm`; otherwise it is `ConfigurationError` before anything runs, on any backend. Neither the cut nor the walk applies at `BOUNDED`.
 - `ManagedWorkspace.exec` clamps `limits` once to `compute_bounds=`, `limits.compute.*` and the tool's `bounded_tools=` or `limits.compute.tools.<name>` entry. An output cap is a cap on what is kept, not a failure: the backend is not passed it, each stream is cut to it, `ExecResult.truncated` names what was cut, and the call succeeds.
 - `ManagedWorkspace.run_entry_point(entry, payload, *, limits=None)` runs a registered entry point in fairlib's worker through the backend's `exec`, for fairlib's own code tools, a tool declaring `isolation` and compute that is no tool's; it is not on `AbstractWorkspace`. The worker's frame goes on standard input and its reply comes back on standard output, so a backend that shares this host's filesystem runs it. A backend declaring `Isolation(fairlib_inside=False)` is refused with `SandboxUnavailableError` before its `exec` is called, with one `REFUSED` `BoundedRunEvent` and one audit line. It computes the bounds once, holds `limits.compute.request_bytes` and `reply_bytes`, sends `kill_grace_seconds` and `limits.observation.max_result_chars` in the frame, and keeps the CPU, memory and file bounds in the frame alone. `limits.compute.output_bytes` stays the bound that trips. `code_modules` holds the entry's module, with the module of a tool whose body is the run. It leaves one `BoundedRunEvent` with `COMPLETED` or `RAISED`, or the outcome of its failure, and one audit line. What the entry point prints lands on standard error, and `BoundedResult.stdout` and a bound's partial `stdout` are empty; a raw frame reaches neither. An attested dumpable flag other than 0 at `ISOLATED`, or none, raises `SandboxUnavailableError`, and bytes on the stream the worker did not write refuse the reply when the run ends.
@@ -224,7 +224,7 @@ project follows Semantic Versioning 2.0.0 as
   the file has them, as they now read and without line numbers; for a deletion (an empty `new_string`) the lines
   around the cut. `edit_file` builds it from the text it edited, without reading the file again.
 - `demos/file_tools/demo_write_run_fix.py`: an agent with `WriteFileTool`, `EditFileTool`, `ReadFileTool` and
-  `RunPythonTool`, rooted at a case folder and run through `BasicSecurityManager.from_settings(settings)`, creates
+  `RunPythonTool`, rooted at a case folder and run through `SecurityManager.from_settings(settings, LocalWorkspace())`, creates
   `parse_duration` from a spec with `write_file`, changes it with `edit_file` (read the file, replace one exact
   substring), and runs the application's `check.py` (one PASS or FAIL line per case, exit 1 on any failure) after every
   change until it exits 0; the console shows each write as its code and each edit as its old and new text, every run is
@@ -717,10 +717,10 @@ project follows Semantic Versioning 2.0.0 as
   the required and the achieved isolation level, effective bounds, outcome
   `COMPLETED` / `RAISED` / `BOUND_TRIPPED` / `REFUSED` / `FAILED`, the tripped
   bound, duration) is a bus event the trace recorder records.
-  `AbstractSecurityManager.run_bounded` / `arun_bounded` run a registered
+  `SecurityManager.arun_bounded` runs a registered
   entry point (`@bounded_entry_point`, named `package.module:function`, in an
   installed package) with JSON arguments in a child process under
-  `ComputeBounds` and return a `BoundedResult`; `BasicSecurityManager`
+  `ComputeBounds` and returns a `BoundedResult`; `SecurityManager`
   implements both and computes the effective bounds from `limits.compute` at
   call time. The child starts in its own session with a scratch environment
   and no inherited descriptors, and ends when its parent goes away
@@ -753,14 +753,14 @@ project follows Semantic Versioning 2.0.0 as
   compute bounds; a tool that declares nothing and is not named runs
   in-process, and so does a tool declared `BOUNDED` or named while nothing is
   configured. The policy is one function, `ComputeBounds.for_tool`, applied
-  through `dispatch_bounds` by `AbstractSecurityManager.compute_bounds_for`
-  (concrete on the ABC, so every manager answers alike): the tool's own entry
+  through `dispatch_bounds` by `SecurityManager.compute_bounds_for`
+  (so every manager answers alike): the tool's own entry
   clamped to the ceiling, where a per-tool value tightens and never widens,
   and an all-zero result means in-process for a tool that does not declare
   `IsolationLevel.ISOLATED`. `limits.compute.tools` maps a tool name to its
   own `cpu_seconds`, `memory_bytes`, `wall_seconds`, `output_bytes`,
   `file_bytes` and `max_tasks` (0 inherits the ceiling) and ships empty;
-  `BasicSecurityManager(compute_bounds=, bounded_tools=)` is the programmatic
+  `SecurityManager(LocalWorkspace(), compute_bounds=, bounded_tools=)` is the programmatic
   form of `limits.compute` and that map. `AbstractTool.bounded_construction()`
   returns the keyword arguments that rebuild the tool inside the child, `{}`
   by default, so a tool with constructor parameters overrides one method and
@@ -777,7 +777,7 @@ project follows Semantic Versioning 2.0.0 as
   suite checks the declaration (`isolation_declaration`, including that
   contradiction), and `fairlib.core.limits.named_limits` reads a settings
   group of named entries. The mechanism is
-  `AbstractSecurityManager.arun_tool_bounded` (concrete on the ABC, built on
+  `SecurityManager.arun_tool_bounded` (built on
   `arun_bounded`): the tool's class path, its construction arguments and the
   validated input cross to the child as JSON, the fairlib-shipped entry point
   `fairlib.modules.security.bounded_tool:run_tool` rebuilds the tool there,
@@ -797,7 +797,7 @@ project follows Semantic Versioning 2.0.0 as
   optional `kind`, `RaisedInChild.kind` holds it, and the parent raises a
   `ToolInvocationError` of that kind (an input-validation failure stays one).
   Every bounded tool dispatch runs the same shipped entry point, so
-  `run_bounded` / `arun_bounded` take `tool_name`, `BoundedRunEvent.tool_name`
+  `arun_bounded` takes `tool_name`, `BoundedRunEvent.tool_name`
   names the dispatching tool, and the run's texts name the tool in place of
   the entry point; the executor passes the name it dispatches under, so the
   policy's `limits.compute.tools` lookup and the run's name are the registered
@@ -814,7 +814,7 @@ project follows Semantic Versioning 2.0.0 as
   configured bounds. The batch path takes the same branch.
 
 - `ComputeBounds.for_tool`, `dispatch_bounds` and
-  `AbstractSecurityManager.compute_bounds_for` answer a `BoundedDispatch`
+  `SecurityManager.compute_bounds_for` answer a `BoundedDispatch`
   (`bounds`, `required`), a frozen keyword-only value exported from
   `fairlib`, or None for in-process: the effective bounds and the isolation
   level the run requires are one decision. A tool that declares
@@ -885,14 +885,13 @@ project follows Semantic Versioning 2.0.0 as
   `limits.compute.max_tasks` (the systemd scope, whose runtime limit is the
   wall clock) ends it without the agent.
 
-- `AbstractSecurityManager.available_levels()` returns the frozenset of
+- `SecurityManager.available_levels()` returns the frozenset of
   `IsolationLevel` members a run of the manager reaches on this host; the
   `available` set of one `SandboxUnavailableError` is what that refusal found
   and can be narrower (an isolated child that could not confine itself leaves
   out `ISOLATED`, a task bound with no user systemd session reaches no level);
-  the default on the interface is the empty set, so a manager that runs
-  nothing bounded claims nothing, and `BasicSecurityManager` answers from its
-  runner (`BOUNDED` on Linux, `ISOLATED` beside it where the kernel probe
+  `SecurityManager` answers what its workspace declares (on a `LocalWorkspace`,
+  `BOUNDED` on Linux, `ISOLATED` beside it where the kernel probe
   finds the confinement). The `ToolExecutor` holds a tool's isolation
   declaration against the manager's `compute_bounds_for` answer, so an
   override cannot answer it away: a tool that declares
@@ -901,15 +900,15 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError` carrying the manager's `available_levels()`,
   surfaced at the dispatch boundary as a `ToolInvocationError`, never an
   in-process or weaker run. A tool that declares `ISOLATED` runs in an
-  isolated child with no compute bounds configured. `arun_tool_bounded`,
-  `sandbox_code_execution` and `asandbox_code_execution` hold the result of
+  isolated child with no compute bounds configured. `arun_tool_bounded` and
+  `asandbox_code_execution` hold the result of
   every run to the level it required: a result that reports a weaker level,
-  whatever manager's `run_bounded` or `arun_bounded` produced it, raises
+  whatever manager's `arun_bounded` produced it, raises
   `SandboxUnavailableError` carrying the manager's `available_levels()`.
 
 - A manager that holds a capability bag runs bounded and isolated tools: the
   bag crosses to the child as its four sorted lists of grants, already
-  normalized in the parent, and the child binds a `BasicSecurityManager` built
+  normalized in the parent, and the child binds a `SecurityManager` built
   from that bag alone (no settings read, no key, bounds, allowlist or bus)
   around `acall`, so the grants a tool checks there are the same bag. At
   `IsolationLevel.ISOLATED` each granted path prefix is also a kernel rule:
@@ -989,9 +988,9 @@ project follows Semantic Versioning 2.0.0 as
   whatever depth of tree the child left, and a directory it cannot remove is a
   `SandboxWorkerError`. A test scans fairlib for `exec`, `eval` and `compile`
   calls, and the shipped code-run entry point is the only one.
-  `BasicSecurityManager` refuses a run of that entry point at any level but
+  `SecurityManager` refuses a run of that entry point at any level but
   `IsolationLevel.ISOLATED` with `ConfigurationError` before any child starts,
-  a `REFUSED` `BoundedRunEvent`; `sandbox_code_execution` is the way to run
+  a `REFUSED` `BoundedRunEvent`; `asandbox_code_execution` is the way to run
   model-written code. A reply frame that holds more than about a million
   lists, objects and members is refused before it is parsed, a
   `SandboxWorkerError`, so a small reply cannot expand in the agent's memory
@@ -1020,7 +1019,7 @@ project follows Semantic Versioning 2.0.0 as
   for a manager whose allowlist refuses the probe address `conformance.invalid:443` before its host check; the
   finding names the address, and a case whose manager allows it is checked. A case whose `make` is not
   callable is refused with `ConfigurationError` when it is built.
-- `security.grants` in settings (null by default: no bag); `BasicSecurityManager.from_settings` attaches the bag it
+- `security.grants` in settings (null by default: no bag); `SecurityManager.from_settings` attaches the bag it
   lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
   (`describe_config().model_name`), not aliases.
 - `fairlib.core.limits.exact_int(value, name, minimum=0)`: an integer setting or argument read without conversion.
@@ -1050,7 +1049,7 @@ project follows Semantic Versioning 2.0.0 as
   past the cap is read.
 - `ToolCallResult.security_refusal`: the `CapabilityAttenuationError` a call was refused with, else None; an agent
   loop that dispatches through `aexecute_batch` raises it before rendering that batch's observations.
-- `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later
+- `SecurityManager.bind_event_bus`: the bus a manager publishes on, replaced by a later
   bind; `SimpleAgent` and `build_worker_manager` bind theirs through it. The security-manager suite checks it
   (`bind_event_bus_accepts`).
 
@@ -1084,25 +1083,32 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
-- **Breaking:** `BasicSecurityManager` takes `workspace=`, keyword-only, an `AbstractWorkspace` or None for a `LocalWorkspace`. `arun_bounded`, `run_bounded`, `arun_tool_bounded`, `sandbox_code_execution` and `asandbox_code_execution` each go through `ManagedWorkspace.run_entry_point` to that backend's `exec`, one driver per call, and `available_levels` is what the backend declares. A backend that holds only `isolation` and `exec` runs them.
+- **Breaking:** one concrete class, `SecurityManager(workspace, patterns=None, *, allowed_egress=None, capability_bag=None, external_call_ceiling=0, events=None, compute_bounds=None, bounded_tools=None)` in `fairlib.core.security_manager`, a root name, replaces the security manager interface and its basic implementation, whose names and modules are gone. `workspace` is first and required, an `AbstractWorkspace` or `ConfigurationError`, and fairlib's core builds none. `arun_bounded`, `arun_tool_bounded` and `asandbox_code_execution` each go through `ManagedWorkspace.run_entry_point` to that backend's `exec`, one driver per call, and `available_levels` is what the backend declares. A backend that holds only `isolation` and `exec` runs them. Migration: a manager built with no workspace becomes `SecurityManager(LocalWorkspace())`, a `workspace=` keyword becomes the first argument, `from_settings(settings)` becomes `from_settings(settings, LocalWorkspace())`, and a subclass of either former class subclasses `SecurityManager`, and calls `super().__init__(workspace)` when it defines `__init__`. `AgentFactory(workspace=)` names where a loaded agent's runs go; None means a `LocalWorkspace`.
+- **Breaking:** the seams that take a security manager take a `SecurityManager` or a subclass and refuse anything else with `ConfigurationError`, a duck with every method, a mock and an object whose class claims the type included: `ToolExecutor(security_manager=)` and its `security_manager` attribute, `set_security_manager`, `security_manager_scope` and `build_worker_manager(security_manager=)`; a `SimpleAgent` and an `MCPServer` read their executor's. A dispatch reads each manager method plainly, so a hook no longer reads as absent, and a run's only refusal of a manager's read is its capability bag's: an answer that is neither None nor a `CapabilityBag`, or a read that raises, ends the agent's run as a security refusal. Migration: subclass `SecurityManager`.
 - **Breaking:** a named run has one merged output stream. What an entry point prints or writes to descriptor 1 comes back on `BoundedResult.stderr` and on `ResourceBoundExceededError.stderr`, and their `stdout` is empty. `code_run_result` still moves what model-written code printed through `sys.stdout` to `stdout` on a run that returned; a run that raised has it on `stderr`.
 - A cancelled `arun_bounded` returns once the process group is dead, and its one `FAILED` `BoundedRunEvent` is emitted by then. A run cancelled while queued emits one `FAILED` too and starts nothing. The event goes to the bus the manager held when the call started.
 - A bounded run requested inside a bounded child is refused with `SandboxUnavailableError` reading "No bounded run can start here: this call is inside a bounded child". A dispatch payload's malformed `tool` is `SandboxWorkerError` kind `REQUEST` before any child at both levels, a malformed entry point refuses with kind `ENTRY_POINT` before a backend's level refusal, and a memory bound of 28 MiB or under reads as `Bound.MEMORY`.
-- `run_bounded` on a thread with a running loop blocks that loop as before; the run takes a thread of its own and its `BoundedRunEvent` is emitted there.
+- **Breaking:** a bounded run and a code run are async only: `SecurityManager` holds `arun_bounded` and `asandbox_code_execution`, and the synchronous methods of those names without the leading `a`, with the helper thread that let them run on a running loop, are gone. Migration: a sync caller writes `asyncio.run(manager.arun_bounded(...))` or `asyncio.run(manager.asandbox_code_execution(...))` and an async caller awaits; `asyncio.run` on a running loop is Python's own `RuntimeError`, so a caller there awaits. A manager that overrode a synchronous form overrides `arun_bounded`.
 - A launcher hands a stream worker the reason its loader directory could not be granted in `LIBRARY_REFUSAL_VARIABLE`, which the worker removes before an entry point runs. Only a command whose arguments after the interpreter are exactly the worker's holds it, whatever else carries `BACKEND_HOLDS_LEVEL_ARGUMENT`, so a load failure in a named run still names it.
 - A named run whose backend reports a timed out run with no wall bound set raises `ResourceBoundExceededError` with `bound` `WALL` and `limit` 0, and its message names the backend's own clock, not a bound of 0.
 - **Breaking:** `confinement_gap` is not in `fairlib.modules.security.code_run`. `LocalWorkspace`'s launcher makes that check itself, once it has confined itself and before it attests the level or execs anything, for every run at `ISOLATED`, a plain command included: a seccomp filter mode other than the filter, no_new_privs unset, or a path outside every Landlock rule that opens is `SandboxUnavailableError` with nothing run. Migration: code that called it reads `current_isolation()`.
 - `run_code`, `run_script` and `run_tests` read `current_isolation()` and refuse with `SandboxUnavailableError`, naming the level they read, anywhere below `IsolationLevel.ISOLATED`, and read nothing of the kernel, so a backend that shares this host's filesystem and reaches the level can run them; only `LocalWorkspace` has been measured.
 - `RunPythonTool` and `CodeExecutionTool` declare `exec_isolation = IsolationLevel.ISOLATED`. Every rooted tool, `ShellTool` and the two grading tools included, declares `reads_host = True`, and a tool built on those bases inherits it.
-- **Breaking:** `dispatch_bounds`, `bounded_tool_output` and `require_reached_level` live in `fairlib.core.bounded_dispatch`, and `core/interfaces/security.py` holds none of them. Migration: import them from `fairlib.core.bounded_dispatch`. `require_reached_level` stays a root name, `from fairlib import require_reached_level`.
+- **Breaking:** `dispatch_bounds`, `bounded_tool_output` and `require_reached_level` live in `fairlib.core.bounded_dispatch`, and the security manager's module holds none of them. Migration: import them from `fairlib.core.bounded_dispatch`. `require_reached_level` stays a root name, `from fairlib import require_reached_level`.
 - **Breaking:** `bounded_tool_request` and `code_run_arguments` live in `fairlib.core.bounded_request`. Migration: import them from there.
 - `fairlib.core.bounded_dispatch` holds `tool_name_of` and `declared_member`, and `fairlib.core.bounded_request` holds `tool_input_wire` and `program_names_refusal`, which fairlib's own managers, tools and suites read. None of the four is a root name.
 - `dispatch_bounds`, `bounded_tool_request`, `bounded_tool_output` and `tool_name_of` read a tool's `name`, `isolation`, `executables`, `path_grants` and `output_schema` directly, and a read that raises is `ConfigurationError` naming the member. An `isolation` or `executables` whose read raises `AttributeError` is refused, not taken for the default. An `isolation` that is neither an `IsolationLevel` nor None is `ConfigurationError`. An `output_schema` that is not a `ToolOutput` subclass, a plain `BaseModel` included, is the one `ConfigurationError` that says it declares none, before any value is validated. Migration: a caller of `bounded_tool_output` catches `ConfigurationError` for a plain `BaseModel` schema.
 - `require_reached_level` reads the level only from a `BoundedResult`. Any other answer is `SandboxUnavailableError` naming no level, whatever it claims.
 - `fairlib.modules.security.bounded_tool:run_tool` holds the tool it rebuilds to `validate_tool_declarations` before it reads a member, so a wrong declaration in the child is `ConfigurationError` saying which member and what it must be.
 - **Breaking:** `AbstractTool.acall` takes the call's context: `acall(self, tool_input, context)`, with no default. Migration: write `async def acall(self, tool_input: YourInput, context: ToolCallContext) -> ToolOutput:`; a tool that never reads it adds only the parameter. A unit test that calls a tool directly passes `ToolCallContext("t", None, ManagedWorkspace(None, tool))`. A tool that keeps state per run keys it on `context.run_id`.
-- **Breaking:** `AbstractSecurityManager.arun_tool_bounded` is `arun_tool_bounded(tool, tool_input, dispatch, context, *, tool_name=None)` and `bounded_tool_request` is `bounded_tool_request(tool, tool_input, context, *, tool_name=None, capability_bag=None)`. The request holds `run_id` and `call_id` beside `tool_input`, and a value that is not text, or for `call_id` None, is `ConfigurationError` before any child starts. `fairlib.modules.security.bounded_tool:run_tool` takes `run_id` and `call_id`, required, and refuses them the same way. Migration: a manager overriding `arun_tool_bounded` takes `context` and sends its two ids with the request; a direct caller passes the context it builds.
-- `ManagedWorkspace` with no backend outside a bounded child says `No bounded run can start here: no workspace is bound to this call.`
+- **Breaking:** `SecurityManager.arun_tool_bounded` is `arun_tool_bounded(tool, tool_input, dispatch, context, *, tool_name=None)` and `bounded_tool_request` is `bounded_tool_request(tool, tool_input, context, *, tool_name=None, capability_bag=None)`. The request holds `run_id` and `call_id` beside `tool_input`, and a value that is not text, or for `call_id` None, is `ConfigurationError` before any child starts. `fairlib.modules.security.bounded_tool:run_tool` takes `run_id` and `call_id`, required, and refuses them the same way. Migration: a manager overriding `arun_tool_bounded` takes `context` and sends its two ids with the request; a direct caller passes the context it builds.
+- `ManagedWorkspace` with no backend outside a bounded child says `No bounded run can start here: no workspace is bound to this call; a security manager supplies one, so bind SecurityManager(LocalWorkspace()) to the agent's executor.`
+- **Breaking:** when a tool first becomes visible in a run, before its `on_run_start`, the executor refuses with `ConfigurationError` a tool declaring both `isolation` and `exec_isolation`, on any backend and with no manager, and, on a backend whose `Isolation.fairlib_inside` is False, a tool declaring `reads_host`, `isolation` or non-empty `path_grants`. It runs when the tool first becomes visible, once per tool instance per run id, and again on every dispatch, before the call is charged, as `ManagedWorkspace.check_wiring` over the effective manager's workspace. It comes before the capability check and the budget, so a tool the backend cannot host under a denied capability gets this `ConfigurationError`, since no grant can fix a wiring defect. A refusal at a later step ends the run as a refused tool source does, raised to the caller as this `ConfigurationError`, unwrapped, and never rendered to the model, and a refusal inside a worker at either moment ends its manager's run the same way, so the manager's model never reads it. A refused dispatch reaches no tool and charges no budget: it settles typed in `ToolCallResult.security_refusal`, `aexecute` raises it, and an agent's run ends with it before the model reads it. Migration: declare one of `isolation` and `exec_isolation`, and run a host-reading tool on a workspace that shares this host's filesystem. The tool suite's `isolation_declaration` row fails a tool declaring both.
+- `SecurityManager.workspace` is a read-only property holding the workspace the manager was given, and the wiring refusal belongs to `ManagedWorkspace.check_wiring`, so `SecurityManager` holds no method for it. `SecurityManager.workspace_for(tool, *, tool_name=None, events=None)` is the driver one dispatch holds, which the executor calls. `events` is the bus a call publishes on when the manager holds none, and the executor passes its own, so under `ToolExecutor(registry, manager, events=bus)` a call's `BoundedRunEvent` reaches `bus`. A bus on the manager comes first. `arun_bounded` publishes on the manager's bus alone.
+- `Isolation` holds `unavailable_reason: str = ""`, why a level is missing, for a refusal to quote. `LocalWorkspace` fills it from its probe. `ManagedWorkspace` names it in the refusal of a level the backend does not declare, as one bounded line whatever the backend wrote, so a host without Landlock says so through the driver. A custom backend may leave it empty.
+- A worker with no manager anywhere gets one over this host when a delegation carries a child bag. A `build_worker_manager(capability_bag=...)` with no `security_manager` runs on this host alone, and inside a team whose manager has its own workspace its executors and workers take that workspace, each keeping the bag it holds. All of these share one `LocalWorkspace` per process, built when first needed. A worker's executor holding a manager an adopter gave it keeps that manager, over their own `LocalWorkspace()` too, and a manager already over the enclosing manager's workspace is left in place with nothing logged.
+- A tool declaring `exec_isolation` and no `isolation` runs its `acall` in-process whatever `limits.compute.tools.<name>` or `bounded_tools=` names for it, and an entry under its name bounds each command it runs through `context.workspace`. `RunPythonTool` and `CodeExecutionTool` run under their own `wall_seconds` and the settings ceiling, and read no such entry.
+- A level refused through `ManagedWorkspace` names the declared levels; `LocalWorkspace`'s probe reason is in the refusal of its own `exec`.
 - `BoundedRunEvent.entry_point` holds `exec:<argv0>` for a `ManagedWorkspace.exec`, and `Outcome` states what each value means for one.
 - `LinkWalk`, `link_walk`, `lookup_entries`, `link_beneath` and `rule_refusal`, the one check of which reached path no rule may be on, live in `fairlib.core.sandbox_worker`. `confinement.build_rule_set` takes `walk=`, the worker's `link_walk`, and `refuse=`, the worker's `rule_refusal`, as required keywords, and `confinement.loader_directories`, `library_paths`, `library_roots` and `interpreter_loader_refusal` take `refuse=` the same way: the child loads that file with no fairlib import, so the launcher hands in its own load. `confinement.reached_grant_refusal`, `directory_grant_refusal` and `file_grant_refusal` are gone. Migration: read the five names from the worker, pass the keywords, and call `rule_refusal` with `directory=`, `writes=`, `base_prefix=` and `package=`, the paths resolved by the caller.
 - `BoundedRunner.run_command` writes no audit line of its own, since the driver above any backend writes the one for each call.
@@ -1110,7 +1116,7 @@ project follows Semantic Versioning 2.0.0 as
 - `fairlib.core.sandbox.task_bound_refusal(max_tasks)` says why no run can start under a task bound, or `None`; `ComputeBounds` and the settings schema both refuse with its words.
 - **Breaking:** the bounded protocol is version 12, with two request shapes. A worker's request holds `entry_point`, `arguments`, `collect_artifacts` and `settings_text`; a launcher's holds `command`, which is everything it confines itself to or attests on; each refuses the other's fields. Both hold `protocol`, `bounds`, `kill_grace_seconds`, `int_max_str_digits`, `text_chars` and `required`, and neither holds `result_fd`, `work_dir`, `origins` or `grants`. `bounds` holds no `output_bytes`, since the parent holds that bound. The status set gains `not_runnable` (exit code 73), which a parent reports as `SandboxWorkerError` of kind `START`. Migration: a forged worker or a hand-built frame states version 12 and takes its shape from `build_request` or `build_launcher_request`; `parse_request(frame)` reads a worker's request and `parse_launcher_request(frame)` a launcher's.
 - `limits.compute.request_bytes` holds the frame of a named run. A plain `exec` has no frame of its own to hold, so the setting bounds neither its argv nor its `stdin`.
-- **Breaking:** the code-run entry point returns `{"value": ..., "stdout": ...}`: it keeps what the code prints through `sys.stdout` in the child and returns it with the code's value. `sandbox_code_execution` and `asandbox_code_execution` hand the two to `BoundedResult.value` and `.stdout`, so their results are unchanged but for a print flood, which meets the memory bound rather than `limits.compute.output_bytes`. Migration: a caller that names `CODE_RUN_ENTRY_POINT` itself passes its result to `code_run_result`, in `fairlib.core.sandbox`; a manager double answers with the two fields.
+- **Breaking:** the code-run entry point returns `{"value": ..., "stdout": ...}`: it keeps what the code prints through `sys.stdout` in the child and returns it with the code's value. `asandbox_code_execution` hands the two to `BoundedResult.value` and `.stdout`, so its results are unchanged but for a print flood, which meets the memory bound rather than `limits.compute.output_bytes`. Migration: a caller that names `CODE_RUN_ENTRY_POINT` itself passes its result to `code_run_result`, in `fairlib.core.sandbox`; a manager double answers with the two fields.
 - The seccomp filter accepts `prctl(PR_SET_DUMPABLE)` only when both words of its argument are 0, so a process under it can clear its dumpable flag and cannot set it. `confinement.PRCTL_REFUSED_OPTIONS` is gone; `confinement.PR_SET_DUMPABLE` names the option. `exec` sets the flag again, and the core size limit still holds for a program a child executes.
 - A bounded child starts on `fairlib/modules/security/sandbox_launcher.py`, a script private to the runner that imports the standard library only, loads the worker and the confinement module by path, and reaches the isolated level. `core/sandbox_worker.py` loads no file by path, makes its own `prctl` and `close_range` calls, and refuses a run at the isolated level when started with no launcher. What a run does at either level is unchanged.
 - **Breaking:** The sandbox wire lives in `fairlib/core/`: `sandbox_worker.py` and `bounded_io.py` are `fairlib.core.sandbox_worker` and `fairlib.core.bounded_io`, and nothing else about them or the bounded child changes. Migration: import them from `fairlib.core`.
@@ -1671,9 +1677,9 @@ project follows Semantic Versioning 2.0.0 as
   `AbstractCommunicator`, passes it to `build_worker_manager(communicator=)`, and reads the worker summary back with
   `areceive_message`, recognized by its role "tool".
 - New demos: `demos/security/demo_bounded_entry_point.py` (with its helper `demos/security/number_factoring.py`)
-  teaches `run_bounded` / `arun_bounded` as the path for an application's own compute that is not a tool
+  teaches `arun_bounded` as the path for an application's own compute that is not a tool
   (`BoundedResult`, `RaisedInChild`, `ResourceBoundExceededError`); `demos/conformance/demo_security_manager_conformance.py`
-  teaches writing an `AbstractSecurityManager` and proving it with `check_conformance(SecurityManagerCase(...))`, then running
+  teaches subclassing `SecurityManager` and proving it with `check_conformance(SecurityManagerCase(...))`, then running
   an agent under it.
 - New demos: `demos/planner/demo_temporal_context.py` (the Current Time prompt section, `PromptBuilder.temporal_context`
   and the settings `prompts.temporal_context` / `prompts.temporal_context_time`),
@@ -1770,7 +1776,7 @@ project follows Semantic Versioning 2.0.0 as
   `stored_history()`.
 - `demos/mcp/demo_mcp_server.py` teaches serving fairlib tools over MCP: `demos/mcp/notebook_mcp_server.py`, spawned
   by path over a stdio `MCPServerConfig`, serves `save_note` with `MCPServer(ToolExecutor(registry,
-  BasicSecurityManager()))`; an agent calls it through `MCPToolSource`, and a note holding a prompt-injection pattern
+  SecurityManager(LocalWorkspace())))`; an agent calls it through `MCPToolSource`, and a note holding a prompt-injection pattern
   is refused by the server's security manager and reaches the client as a failed tool call.
   `demos/models/demo_custom_chat_model.py` teaches implementing `AbstractModelAdapter` over Ollama's `/api/chat` with
   httpx: `control_token_texts` read from `/api/show`, Ollama's terminal frame mapped to `Usage` and `DoneReason`, a
@@ -1803,7 +1809,7 @@ project follows Semantic Versioning 2.0.0 as
   milliseconds as `CIRCUIT_OPEN`, and after the cooldown a half-open probe the real server answers, closing the
   breaker before the model's answer.
 - `demos/security/demo_network_egress.py` teaches a tool's `network_egress` and `reaches_network` declarations under
-  `BasicSecurityManager(allowed_egress=)`: an allowlisted target dispatches, while an off-list target and an undeclared
+  `SecurityManager(LocalWorkspace(), allowed_egress=)`: an allowlisted target dispatches, while an off-list target and an undeclared
   network tool are refused before the tool runs, with `NetworkEgressDeniedEvent`.
   `demos/security/demo_input_validation.py` teaches the executor's pre-dispatch input screen: a tool input matching a
   security-manager pattern is refused and the tool never runs.
@@ -1840,7 +1846,7 @@ project follows Semantic Versioning 2.0.0 as
   reaches the client as the initialization's `server_version`, a resource is read with its `mime_type`, and a
   prompts/get or resources/read for a name or URI the server does not serve fails with `ConfigurationError` naming it
   (bounded to 80 characters). `MCPServer` has no `name`, `version`, `tool_count`, `prompt_count` or `resource_count`
-  properties. Migration: `MCPServer(registry)` becomes `MCPServer(ToolExecutor(registry, BasicSecurityManager()))`.
+  properties. Migration: `MCPServer(registry)` becomes `MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace())))`.
 - **Breaking:** `MCPPromptSpec`, `MCPPromptArgument` and `MCPResourceSpec` refuse a bad field with
   `ConfigurationError` when built: a role other than "user" or "assistant", a text, name or URI that is not a string,
   an empty prompt name, argument name or resource URI, a `required` that is not a bool, an argument name used twice,
@@ -2069,11 +2075,11 @@ project follows Semantic Versioning 2.0.0 as
   of a `SystemExit`. Both tools need fairlib's isolated worker, as `ShellTool` does, since it alone binds the level they
   read. The adopter's path is unchanged.
 - `require_reached_level(manager, result, required)` is exported from `fairlib`. It returns the `BoundedResult` of a
-  run of `run_bounded` or `arun_bounded` when the level the result reports satisfies `required`, and raises
+  run of `arun_bounded` when the level the result reports satisfies `required`, and raises
   `SandboxUnavailableError` for a weaker level or for a result that is not a `BoundedResult` or reports no
   `IsolationLevel`; a `required` that is not an `IsolationLevel` is a `ConfigurationError`. A manager's override can
-  answer at a weaker level than it was asked for, so a caller that runs compute of its own through either method
-  checks the result with it, as `sandbox_code_execution`, `arun_tool_bounded` and the code tools do.
+  answer at a weaker level than it was asked for, so a caller that runs compute of its own through it
+  checks the result with it, as `asandbox_code_execution`, `arun_tool_bounded` and the code tools do.
 
 - **Breaking:** `AdvancedCalculusTool` takes typed fields, not a command string. Its input, `CalculusInput`, is
   `operation` (`"derivative"` or `"integral"`), `expression` (the function, in Python math syntax), `variable`
@@ -2447,7 +2453,7 @@ project follows Semantic Versioning 2.0.0 as
   `VectorStoreSettings`); `llm.max_retries`; and the top-level `cache` section (`CacheSettings`, `AppSettings.cache`).
   `security`, `rag_system` and `llm` refuse a key they do not declare, so a file that carries any of these except the
   `cache` section is refused with a `ConfigurationError` naming the key; a `cache` section loads and is ignored.
-  `BasicSecurityManager` screens input with its patterns whatever the file says. The `settings.example.yml` of the 13
+  `SecurityManager` screens input with its patterns whatever the file says. The `settings.example.yml` of the 13
   capstone templates (pinned to 0.6.1) and of behavioral-chat (pinned to 0.6.3) carry these keys and drop them when
   they re-pin. Migration: delete the keys and the `cache` section; choose the embedding and re-ranking models,
   `rerank_k` and `use_gpu` in the code that builds the embedder, `CrossEncoderRerankingRetriever` and
@@ -3397,17 +3403,16 @@ project follows Semantic Versioning 2.0.0 as
   `CapabilityBag.from_grants` produces valid bags.
   **Migration:** build bags with `from_grants`.
 
-- **Breaking:** `AbstractSecurityManager.sandbox_code_execution(code, *,
-  language="python", bindings=None, bounds=None)` and
-  `asandbox_code_execution` run the code in an isolated child process and
-  return a `BoundedResult` (issue 48): `value` is the JSON value the code
+- **Breaking:** `SecurityManager.asandbox_code_execution(code, *,
+  language="python", bindings=None, bounds=None)` runs the code in an isolated child process and
+  returns a `BoundedResult` (issue 48): `value` is the JSON value the code
   assigns to a global named `result` (None when unset), `raised` carries the
   exception the code raised (a `result` that is not plain JSON data comes
   back as a raised `ConfigurationError`), and `stdout`, `stderr` and
   `artifacts` carry its output. `bindings` are JSON values the code reads as
-  globals. Both methods are concrete on the ABC and run the shipped entry
+  globals. It runs the shipped entry
   point `fairlib.modules.security.code_run:run_code` (the
-  `CODE_RUN_ENTRY_POINT` constant) through `run_bounded` / `arun_bounded` at
+  `CODE_RUN_ENTRY_POINT` constant) through `arun_bounded` at
   `IsolationLevel.ISOLATED`, a level no caller can lower; the entry point
   refuses to run the code unless the kernel reports the seccomp filter and
   no_new_privs and a Landlock denial holds in its own process. A host without
@@ -3416,15 +3421,13 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`, a language other than python, code that is not
   a str or bindings that are not identifiers mapped to JSON values raise
   `ConfigurationError` before any child starts, and a tripped bound raises
-  `ResourceBoundExceededError`. `BasicSecurityManager` runs no code in the
-  agent's process, and `validate_input` is the only abstract method of
-  `AbstractSecurityManager`.
+  `ResourceBoundExceededError`. `SecurityManager` runs no code in the
+  agent's process.
   **Migration:** read `result.value`, or `result.raised.text` when
   `result.completed` is False, instead of the returned string; pass data
   through `bindings=` rather than formatting it into the code; a manager
-  subclass deletes its `sandbox_code_execution` and
-  `asandbox_code_execution` overrides (the ABC implements both over
-  `run_bounded` and `arun_bounded`); catch `SandboxUnavailableError` where the
+  subclass deletes its `asandbox_code_execution` override (the manager
+  implements it over `arun_bounded`); catch `SandboxUnavailableError` where the
   code may run on a host without isolation.
 
 - The tool conformance suite's executor checks build their `ToolExecutor`
@@ -3510,7 +3513,7 @@ project follows Semantic Versioning 2.0.0 as
   determined is a `ConfigurationError` for every rooted file tool.
   **Migration:** drop the `security` argument (`ShellTool(root, security)`
   raises `TypeError`) and pass a manager that reaches ISOLATED
-  (`BasicSecurityManager` or a subclass) to `ToolExecutor` with a bag granting
+  (`SecurityManager` or a subclass) to `ToolExecutor` with a bag granting
   `shell.exec`, the agent's model and the root:
   `ToolExecutor(registry, manager.with_capability_bag(CapabilityBag.from_grants(
   tools=["shell.exec"], path_prefixes=[str(root)], models=[model_id])))`. Add a
@@ -3560,12 +3563,11 @@ project follows Semantic Versioning 2.0.0 as
   `limits.compute.tools`: it already runs its work in a child of its own.
   Named there, it runs inside a bounded child, and a bounded child does not
   start a bounded child: every call's run is refused with
-  `SandboxUnavailableError` naming the setting. The module function `code_execution_tool.sandbox_code_execution(code,
-  tests)` is removed. The grade is not tamper-proof: the code under test shares
+  `SandboxUnavailableError` naming the setting. `code_execution_tool` holds no module function that runs code. The grade is not tamper-proof: the code under test shares
   the driver's interpreter. Anything that uses multiprocessing fails in the
   child.
   **Migration:** run the tool through a `ToolExecutor` whose manager reaches
-  `IsolationLevel.ISOLATED` (`BasicSecurityManager.from_settings(settings)`),
+  `IsolationLevel.ISOLATED` (`SecurityManager.from_settings(settings, LocalWorkspace())`),
   with a bag granting `code_execution` and the agent's model when a bag is
   used; set `wall_seconds`; read `report.passed` and the other fields instead
   of the text.
@@ -3587,7 +3589,7 @@ project follows Semantic Versioning 2.0.0 as
   still carries it loads and the key is ignored. Search credentials belong
   to the MCP server that provides the search tool.
 
-- `AbstractSecurityManager.validate_input` states that the `ToolExecutor`
+- `SecurityManager.validate_input` states that the `ToolExecutor`
   passes a tool input as its JSON text, so a pattern anchored to the start of
   a field or spanning a newline, tab, quote or backslash meets the field's
   JSON form, and a policy that inspects one field parses the JSON (issue 48).
@@ -3599,7 +3601,7 @@ project follows Semantic Versioning 2.0.0 as
   live repository, what fails in the confined shell, and that the grade is not
   tamper-proof. The README demo index lists `demo_sandboxed_edit_run.py`, and
   `demo_tool_conformance.py` sets the case's `security_manager` to the
-  `BasicSecurityManager` its agent's executor holds.
+  `SecurityManager` its agent's executor holds.
 
 - **Breaking:** `SummarizingMemory` keeps the request of the turn in
   progress (the message `current_request_index` names)
@@ -3755,18 +3757,16 @@ project follows Semantic Versioning 2.0.0 as
   that field), or a `Literal` or union tag whose value is a member of a plain `Enum` or `Flag` (write `Literal["abc"]`
   or use the Enum type). A `Literal` of a `str`/`int` Enum member and every non-strict Enum field register.
   MCP tools are not affected: their input model holds JSON scalar or `Any` fields only.
-- **Breaking:** `AbstractSecurityManager` enforces the capability bag a manager stores. The default
+- **Breaking:** `SecurityManager` enforces the capability bag a manager stores. Its
   `check_tool_capability`, `check_path_capability`, `check_host_capability` and `check_model_capability` read
   `get_capability_bag()`: with no bag every check permits; with a bag, a resource the bag does not grant is refused
-  with `CapabilityDeniedError` carrying the grant kind and the resource. The default `set_capability_bag` accepts
-  `None` and refuses a bag with `ConfigurationError` naming `get_capability_bag`, `set_capability_bag` and
-  `with_capability_bag`, the three methods a manager implements to hold one. The default `validate_network_egress`
+  with `CapabilityDeniedError` carrying the grant kind and the resource. Its `validate_network_egress`
   calls `check_host_capability`. A bounded run requested inside a bounded child is refused with
-  `SandboxUnavailableError` by the inherited bounded-run methods; a manager that overrides them does not inherit
+  `SandboxUnavailableError` by its bounded-run methods; a subclass that overrides them does not inherit
   that refusal and must keep the rule itself, and the security-manager suite's `nested_bounded_run_refused` check
   fails a manager that does not. Migration: a custom manager that is handed a bag implements the three bag methods;
   a manager whose `get_capability_bag` returns a bag and whose `check_*` methods are inherited enforces that bag; a
-  manager that overrides `run_bounded`, `arun_bounded`, `sandbox_code_execution` or `asandbox_code_execution`
+  manager that overrides `arun_bounded` or `asandbox_code_execution`
   refuses a run requested inside a bounded child.
 - **Breaking:** `build_worker_manager` refuses a security manager that carries a bag when no `capability_bag` is
   given (`ConfigurationError`; pass the bag the workers run under, or `capability_bag=CapabilityBag()`, which denies
@@ -3779,7 +3779,7 @@ project follows Semantic Versioning 2.0.0 as
   it, set by hand or stamped by an earlier build under another bag (a tool reused in a team under an equal bag
   builds). With no `capability_bag` a roster tool's own `parent_bag` stands; a tool nested under a delegating worker
   that carries a bag (a `parent_bag` or a `worker_bag`) is held to its delegator's child bag, and one with a
-  hand-set `parent_bag` other than that is refused naming "its delegator's child bag". A security manager that is not an `AbstractSecurityManager` is refused with
+  hand-set `parent_bag` other than that is refused naming "its delegator's child bag". A security manager that is not a `SecurityManager` is refused with
   `ConfigurationError` naming its type. Every refusal of the build is raised before any tool, communicator or clone
   is changed, and a tool used outside the helper is refused when it delegates. A delegation whose child bag grants
   outside the bag of the run delegating to it (a `WorkerAgentTool` wired or changed after the build with a wider
@@ -3804,7 +3804,7 @@ project follows Semantic Versioning 2.0.0 as
   anything but `None` or a `CapabilityBag`, or raises anything but a `ConfigurationError`, is refused with
   `ConfigurationError` naming it (the raised exception chained), never read as carrying no bag. Every read of a
   manager's bag in fairlib reads it so: the run, the dispatch, `build_worker_manager`, the agent factory, the model
-  check and the checks `AbstractSecurityManager` implements; a `ConfigurationError` the read raises passes unchanged,
+  check and the checks `SecurityManager` implements; a `ConfigurationError` the read raises passes unchanged,
   and a `MemoryError` propagates as raised. The enclosing bag is the ceiling; input validation, isolation levels,
   `allowed_egress`, bounded-run policy and the EXTERNAL ceiling stay the executor manager's. A call refused for
   security settles in `aexecute_batch` as a failed `ToolCallResult` whose `security_refusal` is the refusal, so every
@@ -3823,20 +3823,8 @@ project follows Semantic Versioning 2.0.0 as
   `ConfigurationError` naming its type, chained from it. A refused bag read inside the egress check is passed on as
   that refusal: no `NetworkEgressDeniedEvent` and no malformed-host warning is reported for it. A run resets the
   EXTERNAL counters of its executor's own manager only, never of an enclosing manager it inherits.
-- **Breaking:** a security manager that holds `get_capability_bag`, or a method the dispatch reads by name
-  (`check_tool_capability`, `check_external_tool_budget`, `record_external_tool_call`, `compute_bounds_for`,
-  `validate_network_egress`, `available_levels`), as something that is not callable (a property or an instance
-  attribute holding a value), or whose read of it raises, is refused with `ConfigurationError` naming the manager,
-  the method and what it holds, and the refusal ends the agent's run as a refused bag read does; the check is never
-  skipped and the bag never read as absent. `begin_run`, which a `SimpleAgent` run calls on its executor's own
-  manager before its first model call, is read the same way: held as something not callable, or raising when read,
-  it ends the run with that `ConfigurationError` before any model call, and it is called on any manager the
-  executor holds, whatever the manager's truth value. The selftest tool's `bag` command reads
-  `get_external_tool_ceiling` the same way and fails with that refusal. A manager that does not hold the method is
-  read as not offering it. Migration: define the method as a method.
-- **Breaking:** `SimpleAgent` binds its event bus on its executor's security manager only when that manager is an
-  `AbstractSecurityManager`; a manager outside the interface receives no bus, so it publishes no `BoundedRunEvent` or
-  `BudgetExceededEvent` where the agent listens. Migration: subclass `AbstractSecurityManager`.
+- **Breaking:** `SimpleAgent` binds its event bus on its executor's security manager, so its `BoundedRunEvent` and
+  `BudgetExceededEvent` reach where the agent listens.
 - **Breaking:** a bounded child does not start a bounded child. A tool that runs its own bounded run (such as
   `CodeExecutionTool`) and is named under `limits.compute.tools` has its inner run refused with
   `SandboxUnavailableError` naming the setting.
@@ -3895,7 +3883,7 @@ project follows Semantic Versioning 2.0.0 as
   settings that holds an int wider than 64 bits is refused naming its width.
 - **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
   summarizer and the cost budget are exact integers or `ConfigurationError`:
-  `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,
+  `SecurityManager(LocalWorkspace(), external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,
   the `read_file` and write-tool byte caps, `ToolExecutor(max_observation_chars=...)`, `SummarizingMemory`'s
   `observation_snip_chars` and `max_summary_chars`, and `CostBudget(estimated_completion_tokens=...)`
   refuse a string, a float or a bool (such as `"2"`, `2.0`, `True`), a negative value and an int wider than 64 bits.

@@ -21,10 +21,11 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 
 class _EchoTool(AbstractTool):
@@ -101,7 +102,7 @@ def test_executor_denies_ungranted_tool():
     registry.register_tool(_EchoTool())
     registry.register_tool(_ShellishTool())
     bag = CapabilityBag.from_grants(tools=["echo"])
-    security = BasicSecurityManager(capability_bag=bag)
+    security = SecurityManager(LocalWorkspace(), capability_bag=bag)
     executor = ToolExecutor(registry, security)
 
     ok = asyncio.run(dispatch_one(executor, "echo", {"input": "hi"}))
@@ -116,7 +117,7 @@ def test_executor_allows_by_capability_tag():
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
     bag = CapabilityBag.from_grants(tools=["echo.cap"])
-    security = BasicSecurityManager(capability_bag=bag)
+    security = SecurityManager(LocalWorkspace(), capability_bag=bag)
     executor = ToolExecutor(registry, security)
     assert asyncio.run(dispatch_one(executor, "echo", {"input": "x"})) == "x"
 
@@ -124,13 +125,13 @@ def test_executor_allows_by_capability_tag():
 def test_no_bag_permits_all_tools():
     registry = ToolRegistry()
     registry.register_tool(_ShellishTool())
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
     assert asyncio.run(dispatch_one(executor, "shell", {"input": "x"})) == "ran"
 
 
 def test_check_path_and_model_denied():
     bag = CapabilityBag.from_grants(path_prefixes=["/allowed"], models=["m1"])
-    security = BasicSecurityManager(capability_bag=bag)
+    security = SecurityManager(LocalWorkspace(), capability_bag=bag)
     with pytest.raises(CapabilityDeniedError):
         security.check_path_capability("/etc/passwd")
     with pytest.raises(CapabilityDeniedError):
@@ -140,7 +141,7 @@ def test_check_path_and_model_denied():
 
 def test_host_capability_via_validate_network_egress():
     bag = CapabilityBag.from_grants(hosts=["api.example.com:443"])
-    security = BasicSecurityManager(capability_bag=bag)
+    security = SecurityManager(LocalWorkspace(), capability_bag=bag)
     security.validate_network_egress("api.example.com", 443)
     with pytest.raises(CapabilityDeniedError):
         security.validate_network_egress("evil.example.com", 443)
@@ -164,7 +165,7 @@ def test_path_capability_enforced_via_rooted_file_resolve(tmp_path):
     other = tmp_path / "other"
     other.mkdir()
     bag = CapabilityBag.from_grants(path_prefixes=[str(other)])
-    security = BasicSecurityManager(capability_bag=bag)
+    security = SecurityManager(LocalWorkspace(), capability_bag=bag)
     token = set_security_manager(security)
     try:
         with pytest.raises(ToolInvocationError) as exc_info:
@@ -174,7 +175,7 @@ def test_path_capability_enforced_via_rooted_file_resolve(tmp_path):
         reset_security_manager(token)
 
     # Without a bag, root confinement alone still allows sandbox paths.
-    token = set_security_manager(BasicSecurityManager())
+    token = set_security_manager(SecurityManager(LocalWorkspace()))
     try:
         got = resolve_within_root(Path(root), "ok.txt", "read_file")
         assert got.name == "ok.txt"
@@ -209,7 +210,8 @@ def test_with_capability_bag_preserves_egress_and_patterns():
     from fairlib.core.errors import EgressPolicyDeniedError
 
     pattern = re.compile(r"FORBIDDEN")
-    parent = BasicSecurityManager(
+    parent = SecurityManager(
+        LocalWorkspace(),
         patterns=[pattern],
         allowed_egress=[("ok.example", 443)],
         capability_bag=None,
@@ -237,7 +239,7 @@ def test_capability_denied_event_on_tool_deny():
     bus.subscribe(CapabilityDeniedEvent, lambda e: seen.append(e))
     bag = CapabilityBag.from_grants(tools=["echo"])
     executor = ToolExecutor(
-        registry, BasicSecurityManager(capability_bag=bag), events=bus
+        registry, SecurityManager(LocalWorkspace(), capability_bag=bag), events=bus
     )
     with pytest.raises(ToolInvocationError):
         asyncio.run(dispatch_one(executor, "shell", {"input": "x"}))
@@ -261,7 +263,9 @@ def test_executor_path_e2e_rooted_tool(tmp_path):
     )
     registry = ToolRegistry()
     registry.register_tool(ReadFileTool(root=root))
-    executor = ToolExecutor(registry, BasicSecurityManager(capability_bag=bag))
+    executor = ToolExecutor(
+        registry, SecurityManager(LocalWorkspace(), capability_bag=bag)
+    )
     with pytest.raises(ToolInvocationError) as exc_info:
         asyncio.run(dispatch_one(executor, "read_file", {"path": "ok.txt"}))
     assert exc_info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
@@ -281,7 +285,9 @@ def test_glob_respects_path_capability(tmp_path):
     )
     registry = ToolRegistry()
     registry.register_tool(GlobTool(root=root))
-    executor = ToolExecutor(registry, BasicSecurityManager(capability_bag=bag))
+    executor = ToolExecutor(
+        registry, SecurityManager(LocalWorkspace(), capability_bag=bag)
+    )
     rendered = asyncio.run(
         dispatch_one(executor, "glob", {"pattern": "**/*", "limit": 50})
     )
@@ -301,7 +307,7 @@ def test_model_capability_enforced_on_planner():
         gated_script_model("never", model_name="denied-model"), registry
     )
     bag = CapabilityBag.from_grants(models=["allowed-model"], tools=["echo"])
-    security = BasicSecurityManager(capability_bag=bag)
+    security = SecurityManager(LocalWorkspace(), capability_bag=bag)
     with security_manager_scope(security):
         with pytest.raises(CapabilityDeniedError):
             asyncio.run(planner.aplan([], "hi"))
@@ -313,32 +319,16 @@ def test_bare_host_under_port_specific_parent_is_not_subset():
     assert not child.is_subset_of(parent)
 
 
-def test_deny_all_manager_does_not_downgrade_on_with_capability_bag():
-    from fairlib.core.errors import ConfigurationError
-    from fairlib.core.interfaces.security import AbstractSecurityManager
+def test_a_subclass_is_preserved_on_with_capability_bag():
+    """Spawn must not downgrade a SecurityManager subclass."""
 
-    class DenyAll(AbstractSecurityManager):
-        def validate_input(self, input_data, schema=None):
-            return False
-
-        def validate_network_egress(self, host, port):
-            from fairlib.core.errors import EgressPolicyDeniedError
-
-            raise EgressPolicyDeniedError("deny-all", host=host, port=port)
-
-    deny = DenyAll()
-    with pytest.raises(ConfigurationError, match="with_capability_bag"):
-        deny.with_capability_bag(CapabilityBag.from_grants(tools=["echo"]))
-
-
-def test_basic_security_manager_subclass_preserved_on_with_capability_bag():
-    """Spawn must not downgrade a BasicSecurityManager subclass."""
-
-    class Hardened(BasicSecurityManager):
+    class Hardened(SecurityManager):
         def validate_input(self, input_data, schema=None):
             return input_data == "hardened"
 
-    parent = Hardened(capability_bag=CapabilityBag.from_grants(tools=["echo"]))
+    parent = Hardened(
+        LocalWorkspace(), capability_bag=CapabilityBag.from_grants(tools=["echo"])
+    )
     child_bag = CapabilityBag.from_grants(tools=["echo"])
     derived = parent.with_capability_bag(child_bag)
     assert type(derived) is Hardened
@@ -360,8 +350,8 @@ def test_host_check_under_a_scope_meets_the_ambient_child_bag():
 
     parent = CapabilityBag.from_grants(hosts=["example.com:443"], tools=["reader"])
     child = CapabilityBag.from_grants(hosts=[], tools=["reader"])
-    parent_mgr = BasicSecurityManager(capability_bag=parent)
-    child_mgr = BasicSecurityManager(capability_bag=child)
+    parent_mgr = SecurityManager(LocalWorkspace(), capability_bag=parent)
+    child_mgr = SecurityManager(LocalWorkspace(), capability_bag=child)
     with security_manager_scope(parent_mgr):
         current_security_manager().validate_network_egress("example.com", 443)
         with security_manager_scope(child_mgr):
@@ -463,7 +453,7 @@ def test_model_capability_blocks_grading_tool_ainvoke(tmp_path):
         tools=["grade_essay_from_rubric"],
         path_prefixes=[str(tmp_path)],
     )
-    security = BasicSecurityManager(capability_bag=bag)
+    security = SecurityManager(LocalWorkspace(), capability_bag=bag)
     payload = GradeEssayInput(
         rubric_file="rubric.md",
         essay_file="essay.md",
@@ -478,7 +468,7 @@ def test_model_capability_blocks_grading_tool_ainvoke(tmp_path):
     assert "denied-model" in str(exc_info.value.__cause__)
 
 
-# A capability-bag clone of a BasicSecurityManager subclass keeps serving
+# A capability-bag clone of a SecurityManager subclass keeps serving
 # bounded runs. The child below goes through the real worker; its group is
 # force-killed when the test ends and its work directory must be gone.
 
@@ -537,21 +527,23 @@ def bounded_spawned(
 
 
 @_bounded_linux_only
-def test_basic_security_manager_subclass_clone_serves_run_bounded(
-    bounded_work_root, bounded_spawned
-):
+def test_a_subclass_clone_serves_arun_bounded(bounded_work_root, bounded_spawned):
     """The clone with_capability_bag returns keeps the subclass and its bounded runs."""
 
-    class Hardened(BasicSecurityManager):
+    class Hardened(SecurityManager):
         def validate_input(self, input_data, schema=None):
             return input_data == "hardened"
 
-    parent = Hardened(capability_bag=CapabilityBag.from_grants(tools=["echo"]))
+    parent = Hardened(
+        LocalWorkspace(), capability_bag=CapabilityBag.from_grants(tools=["echo"])
+    )
     derived = parent.with_capability_bag(CapabilityBag.from_grants(tools=[]))
     assert type(derived) is Hardened
     assert derived is not parent
-    result = derived.run_bounded(
-        "fairlib.modules.security.sandbox_selftest:echo", {"value": {"k": [1, 2]}}
+    result = asyncio.run(
+        derived.arun_bounded(
+            "fairlib.modules.security.sandbox_selftest:echo", {"value": {"k": [1, 2]}}
+        )
     )
     assert type(result) is BoundedResult
     assert result.completed
@@ -777,8 +769,9 @@ def test_a_denied_direct_model_call_publishes_one_capability_denied_event():
     bus.subscribe(CapabilityDeniedEvent, denials.append)
     bus.subscribe(ModelRequestEvent, requests.append)
     llm.bind_event_bus(bus)
-    security = BasicSecurityManager(
-        capability_bag=CapabilityBag.from_grants(models=["other-model"])
+    security = SecurityManager(
+        LocalWorkspace(),
+        capability_bag=CapabilityBag.from_grants(models=["other-model"]),
     )
     with security_manager_scope(security):
         with pytest.raises(CapabilityDeniedError):

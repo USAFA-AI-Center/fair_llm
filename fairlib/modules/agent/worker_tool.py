@@ -22,6 +22,7 @@ worker's internal transcript cannot pollute the parent's context.
 """
 
 import asyncio
+import threading
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -51,8 +52,8 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.communicator import AbstractCommunicator
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -68,6 +69,7 @@ from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
 )
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
@@ -97,7 +99,29 @@ class _NoBagRestore:
 
 _NO_BAG_RESTORE = _NoBagRestore()
 
-_BagRestoreToken = Union[AbstractSecurityManager, _NoBagRestore, None]
+
+_HOST_WORKSPACE: Optional[AbstractWorkspace] = None
+_HOST_WORKSPACE_LOCK = threading.Lock()
+
+
+def _host_workspace() -> AbstractWorkspace:
+    """The one workspace over this host that a team with no manager anywhere runs on.
+
+    Nobody chose it, so a manager of a team around such a team replaces a manager
+    holding it. An adopter's own LocalWorkspace is another instance and stays theirs.
+    It is built at the first call, and the lock holds threads at that call to one
+    instance, since a team holding another would not be recognized.
+    """
+    global _HOST_WORKSPACE
+    with _HOST_WORKSPACE_LOCK:
+        if _HOST_WORKSPACE is None:
+            from fairlib.modules.security.local_workspace import LocalWorkspace
+
+            _HOST_WORKSPACE = LocalWorkspace()
+        return _HOST_WORKSPACE
+
+
+_BagRestoreToken = Union[SecurityManager, _NoBagRestore, None]
 
 
 def _worker_lock(worker: AbstractAgent) -> asyncio.Lock:
@@ -161,7 +185,8 @@ class WorkerAgentTool(AbstractTool):
     ToolCallResult, so a failing worker becomes a failure observation for
     the manager and never aborts sibling delegations. A security refusal
     is the exception (ToolCallResult.security_refusal): a nested worker's
-    CapabilityAttenuationError or refused bag read, and the refusal of the
+    CapabilityAttenuationError, refused bag read or refused dispatch of a tool
+    whose declarations can never work on its workspace, and the refusal of the
     delegation's own binding when its child bag grants outside the bag of
     the run delegating to it, settle the call and end the manager's run
     instead of reaching its model. The raises acall adds are a delegation
@@ -410,24 +435,22 @@ class WorkerAgentTool(AbstractTool):
 
     def _derive_child_manager(
         self, child: CapabilityBag
-    ) -> Tuple[_BagRestoreToken, AbstractSecurityManager]:
+    ) -> Tuple[_BagRestoreToken, SecurityManager]:
         """Build the child manager and optionally install it on the executor.
 
         Always returns a child_manager for ambient scoping so bare AbstractAgent
         workers (no tool_executor) still run under the attenuated bag.
         When an executor exists, its prior manager is returned for restore.
         """
-        from fairlib.modules.security.basic_security_manager import (
-            BasicSecurityManager,
-        )
-
         executor = self.worker.tool_executor
         if executor is None:
             ambient = current_security_manager()
             if ambient is not None:
                 return _NO_BAG_RESTORE, ambient.with_capability_bag(child)
-            return _NO_BAG_RESTORE, BasicSecurityManager(capability_bag=child)
-        previous: Optional[AbstractSecurityManager] = executor.security_manager
+            return _NO_BAG_RESTORE, SecurityManager(
+                _host_workspace(), capability_bag=child
+            )
+        previous: Optional[SecurityManager] = executor.security_manager
         if previous is None:
             ambient = current_security_manager()
             if ambient is not None:
@@ -437,7 +460,8 @@ class WorkerAgentTool(AbstractTool):
                 # the worker's executor bus, the bus the worker agent binds
                 # on a manager its executor holds when it is built.
                 bus = getattr(executor, "event_bus", None)
-                child_manager = BasicSecurityManager(
+                child_manager = SecurityManager(
+                    _host_workspace(),
                     capability_bag=child,
                     events=bus if isinstance(bus, AgentEventBus) else None,
                 )
@@ -449,7 +473,7 @@ class WorkerAgentTool(AbstractTool):
 
     def _install_child_bag(
         self,
-    ) -> Tuple[_BagRestoreToken, Optional[AbstractSecurityManager]]:
+    ) -> Tuple[_BagRestoreToken, Optional[SecurityManager]]:
         """Attenuate and derive a worker-local security manager with the child bag.
 
         Returns (previous_for_executor_restore, child_manager). child_manager
@@ -480,9 +504,7 @@ class WorkerAgentTool(AbstractTool):
         return self._derive_child_manager(child)
 
     @contextmanager
-    def _child_scope(
-        self, child_manager: Optional[AbstractSecurityManager]
-    ) -> Iterator[None]:
+    def _child_scope(self, child_manager: Optional[SecurityManager]) -> Iterator[None]:
         """Bind child_manager around the delegation, naming this tool when the seam refuses it.
 
         The binding is the seam's (set_security_manager), which holds the

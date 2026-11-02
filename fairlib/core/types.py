@@ -269,10 +269,11 @@ class ToolCallResult:
     refusal as its error's __cause__; security_refusal reads it. That is a
     CapabilityAttenuationError (a manager bound wider than the bag already
     bound, a nested agent's refusal, a worker bag wider than its parent),
-    or the ConfigurationError a security manager's bag answer was refused
+    the ConfigurationError a security manager's bag answer was refused
     with (a read that raised or answered something other than a
-    CapabilityBag, or a method the manager holds that is not callable),
-    wherever the dispatch or the tool read it.
+    CapabilityBag), wherever the dispatch or the tool read it, or the
+    ConfigurationError of a tool whose declarations can never work on the
+    dispatch's workspace.
     """
 
     tool_name: str
@@ -303,8 +304,9 @@ class ToolCallResult:
         It is the error's __cause__ when that is a CapabilityAttenuationError
         by its real type, or a ConfigurationError the typed bag reader
         raised for this call, or the executor settled for it from the
-        dispatch's refused security snapshot, read by identity, so a
-        ConfigurationError the tool raises for itself is not one. An agent
+        dispatch's refused security snapshot or its check of the tool's
+        declarations, read by identity, so a ConfigurationError the tool
+        raises for itself is not one. An agent
         loop that dispatches through aexecute_batch raises it before it
         renders any observation of the batch, so the refusal never reaches
         the model or memory.

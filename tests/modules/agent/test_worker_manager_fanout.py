@@ -300,20 +300,22 @@ def test_duplicate_worker_names_rejected():
 
 
 def test_security_manager_forwarded_to_executor():
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     llm = ChatModel(ScriptedAdapter([]))
     # A manager with no bag; a bagged one is refused without capability_bag=.
-    security = BasicSecurityManager()
+    security = SecurityManager(LocalWorkspace())
     manager = build_worker_manager(llm, [_ro_tool("alpha")], security_manager=security)
     assert manager.tool_executor.security_manager is security
 
 
 def test_security_manager_forwarded_to_worker_executors():
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     llm = ChatModel(ScriptedAdapter([]))
-    security = BasicSecurityManager(allowed_egress=[("mgr.local", 443)])
+    security = SecurityManager(LocalWorkspace(), allowed_egress=[("mgr.local", 443)])
     planner = MagicMock(tool_registry=None, llm=None, max_actions_per_turn=None)
     worker = SimpleAgent(
         llm=llm,
@@ -334,7 +336,7 @@ def test_security_manager_forwarded_to_worker_executors():
     assert manager.tool_executor.security_manager is security
     worker_sm = worker.tool_executor.security_manager
     assert worker_sm is not security
-    assert isinstance(worker_sm, BasicSecurityManager)
+    assert isinstance(worker_sm, SecurityManager)
     assert worker_sm._allowed_egress == security._allowed_egress
 
 
@@ -350,11 +352,12 @@ def test_helper_owned_kwargs_rejected_with_typed_error():
 
 
 def test_propagate_security_manager_skips_existing_manager() -> None:
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
-    restrictive = BasicSecurityManager(allowed_egress=[("leaf.local", 80)])
-    permissive = BasicSecurityManager(allowed_egress=[("mgr.local", 80)])
+    restrictive = SecurityManager(LocalWorkspace(), allowed_egress=[("leaf.local", 80)])
+    permissive = SecurityManager(LocalWorkspace(), allowed_egress=[("mgr.local", 80)])
     leaf_registry = ToolRegistry()
     leaf_executor = ToolExecutor(leaf_registry, security_manager=restrictive)
     leaf = SimpleAgent(
@@ -370,9 +373,10 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
 
 
 def _leaf_tool_with_own_manager(parent_bag=None):
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
-    own = BasicSecurityManager(allowed_egress=[("leaf.local", 80)])
+    own = SecurityManager(LocalWorkspace(), allowed_egress=[("leaf.local", 80)])
     leaf_executor = ToolExecutor(ToolRegistry(), security_manager=own)
     leaf = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
@@ -393,14 +397,15 @@ def test_kept_worker_manager_under_a_bag_is_reported_as_attenuated(caplog) -> No
     import logging
 
     from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     tool, executor, own = _leaf_tool_with_own_manager(
         parent_bag=CapabilityBag.from_grants(tools=["leaf"])
     )
     with caplog.at_level(logging.DEBUG, logger="fairlib.modules.agent"):
-        _propagate_security_manager([tool], BasicSecurityManager())
+        _propagate_security_manager([tool], SecurityManager(LocalWorkspace()))
     assert executor.security_manager is own
     records = [r for r in caplog.records if "'leaf'" in r.getMessage()]
     assert records
@@ -415,12 +420,13 @@ def test_kept_worker_manager_without_a_bag_says_policy_is_not_forwarded(
 ) -> None:
     import logging
 
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     tool, executor, own = _leaf_tool_with_own_manager()
     with caplog.at_level(logging.DEBUG, logger="fairlib.modules.agent"):
-        _propagate_security_manager([tool], BasicSecurityManager())
+        _propagate_security_manager([tool], SecurityManager(LocalWorkspace()))
     assert executor.security_manager is own
     records = [r for r in caplog.records if "'leaf'" in r.getMessage()]
     assert records
@@ -431,10 +437,11 @@ def test_kept_worker_manager_without_a_bag_says_policy_is_not_forwarded(
 
 
 def test_propagate_security_manager_cycle_guard() -> None:
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
-    mgr = BasicSecurityManager(allowed_egress=[("mgr.local", 80)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("mgr.local", 80)])
     reg_a = ToolRegistry()
     reg_b = ToolRegistry()
     worker_a = SimpleAgent(

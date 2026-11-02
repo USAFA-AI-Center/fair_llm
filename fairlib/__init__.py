@@ -245,7 +245,6 @@ _LAZY_LOAD_MAP = {
     "checked_embedding_batch": "fairlib.core.vector_checks",
     "checked_vector_length": "fairlib.core.vector_checks",
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
-    "AbstractSecurityManager": "fairlib.core.interfaces.security",
     "AbstractCommunicator": "fairlib.core.interfaces.communicator",
     "AbstractCheckpoint": "fairlib.core.interfaces.checkpoint",
     "AbstractSessionRecord": "fairlib.core.interfaces.session",
@@ -361,7 +360,7 @@ _LAZY_LOAD_MAP = {
     "RunPythonTool": "fairlib.modules.action.tools.run_python_tool",
     "PythonRunResult": "fairlib.modules.action.tools.run_python_tool",
     # Security
-    "BasicSecurityManager": "fairlib.modules.security.basic_security_manager",
+    "SecurityManager": "fairlib.core.security_manager",
     # MCP (Model Context Protocol) Components
     "MCPToolSource": "fairlib.modules.mcp.client.mcp_tool_source",
     "MCPServer": "fairlib.modules.mcp.server.mcp_server",
@@ -636,7 +635,6 @@ __all__ = [
     "checked_embedding_batch",
     "checked_vector_length",
     "AbstractEmbedder",
-    "AbstractSecurityManager",
     "AbstractCommunicator",
     "AbstractCheckpoint",
     "AbstractSessionRecord",
@@ -747,7 +745,7 @@ __all__ = [
     "RunPythonTool",
     "PythonRunResult",
     # Security
-    "BasicSecurityManager",
+    "SecurityManager",
     # MCP (Model Context Protocol) Components
     "MCPToolSource",
     "MCPServer",
@@ -928,7 +926,6 @@ if TYPE_CHECKING:
     )
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.bounded_dispatch import require_reached_level
-    from fairlib.core.interfaces.security import AbstractSecurityManager
     from fairlib.core.interfaces.communicator import AbstractCommunicator
     from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
     from fairlib.core.interfaces.session import (
@@ -1093,7 +1090,7 @@ if TYPE_CHECKING:
     )
 
     # Security
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
 
     # MCP (Model Context Protocol) Components
     from fairlib.modules.mcp.client.mcp_tool_source import MCPToolSource

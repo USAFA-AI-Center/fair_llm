@@ -36,6 +36,9 @@ _DAY = "2026-11-01"
 _NEXT_DAY = "2026-11-02"
 # The longest a call under test may take; the shipped flock wait is 30 s.
 _BOUND_S = 10.0
+# The longest a test may take to run many fsynced writes in series, which takes
+# seconds on a machine under fsync load. It catches a hang and says nothing of speed.
+_SERIES_BOUND_S = 240.0
 _REPOSITORY = Path(__file__).resolve().parents[2]
 
 
@@ -685,14 +688,38 @@ async def test_a_wait_that_runs_out_is_paid_once_by_the_calls_queued_behind_it(
         assert waits == [True, False, False, True]
 
 
+class _CountsCallsInFlight:
+    """Sets reached once this many ledger calls have been queued on their lane."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, expected: int) -> None:
+        self.reached = threading.Event()
+        lock = threading.Lock()
+        queued = 0
+        real = FileCostLedger._on_lane
+
+        async def counted(ledger: FileCostLedger, step: Callable[[], Any]) -> Any:
+            nonlocal queued
+            call = asyncio.ensure_future(real(ledger, step))
+            # The coroutine runs up to its wait on the lane's future before this returns.
+            await asyncio.sleep(0)
+            with lock:
+                queued += 1
+                if queued == expected:
+                    self.reached.set()
+            return await call
+
+        monkeypatch.setattr(FileCostLedger, "_on_lane", counted)
+
+
 def test_two_event_loops_overlap_and_lose_no_update(
     ledger: FileCostLedger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    entered, proceed = gated_ledger_write(monkeypatch)
+    entered, proceed = gated_ledger_write(monkeypatch, hold_seconds=_SERIES_BOUND_S)
     calls_per_loop = 12
     answers: list[Any] = []
     overlapped: list[bool] = []
     failures: list[BaseException] = []
+    in_flight = _CountsCallsInFlight(monkeypatch, 2 * calls_per_loop)
 
     async def calls() -> list[Any]:
         return await asyncio.gather(
@@ -705,16 +732,17 @@ def test_two_event_loops_overlap_and_lose_no_update(
         )
 
     async def first_loop() -> None:
-        answers.extend(await _bounded(calls()))
+        answers.extend(await asyncio.wait_for(calls(), _SERIES_BOUND_S))
 
     async def second_loop() -> None:
-        assert await asyncio.to_thread(entered.wait, _BOUND_S)
-        # The first loop's write is held open while this loop's calls are in flight.
+        assert await asyncio.to_thread(entered.wait, _SERIES_BOUND_S)
+        # The first loop's write is held open until every call of both loops is on
+        # its way to the one lane, so no call of this loop can have finished.
         running = asyncio.create_task(calls())
-        await asyncio.sleep(0.05)
+        assert await asyncio.to_thread(in_flight.reached.wait, _SERIES_BOUND_S)
         overlapped.append(not running.done())
         proceed.set()
-        answers.extend(await _bounded(running))
+        answers.extend(await asyncio.wait_for(running, _SERIES_BOUND_S))
 
     def run(main: Callable[[], Any]) -> None:
         try:
@@ -729,7 +757,7 @@ def test_two_event_loops_overlap_and_lose_no_update(
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(2 * _BOUND_S)
+        thread.join(2 * _SERIES_BOUND_S)
     proceed.set()
     assert not any(thread.is_alive() for thread in threads)
     assert failures == []
@@ -907,36 +935,52 @@ def test_a_wait_that_runs_out_fails_the_reserves_queued_behind_it_on_every_ledge
     monkeypatch.setattr(ledger_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.5)
     first, second = FileCostLedger(path), FileCostLedger(path)
     outcomes: dict[str, tuple[float, Any]] = {}
+    second_is_queued = threading.Event()
+    in_the_wait = reached_the_lock_wait(monkeypatch, held_until=second_is_queued)
+    lane = first._ledger_lane()
+    submit = lane.executor.submit
+
+    def submit_and_mark(*args: Any, **kwargs: Any) -> Any:
+        submitted = submit(*args, **kwargs)
+        if in_the_wait.is_set():
+            second_is_queued.set()
+        return submitted
+
+    monkeypatch.setattr(lane.executor, "submit", submit_and_mark)
 
     def reserve(name: str, ledger: FileCostLedger) -> None:
         started = time.monotonic()
         outcome = _reserve_outcome(ledger)
         outcomes[name] = (time.monotonic() - started, outcome)
 
+    async def waits_for_the_peer_and_then_takes_the_lock() -> Any:
+        # Issued after the wait ran out, while the peer still holds the lock: this
+        # reserve waits, where a queued step makes one try, and takes the lock once
+        # the peer lets go. A longer wait keeps a slow machine from running it out.
+        monkeypatch.setattr(
+            ledger_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", _BOUND_S
+        )
+        in_the_wait.clear()
+        call = asyncio.ensure_future(first.reserve(_DAY, 0.01, 0.0))
+        assert await asyncio.to_thread(in_the_wait.wait, _BOUND_S)
+        peer.release()
+        return await _bounded(call)
+
     peer = _Peer(path).__enter__()
-    releaser = threading.Timer(0.2, peer.release)
     try:
         waiting = threading.Thread(target=reserve, args=("first", first))
         waiting.start()
-        time.sleep(0.15)
+        assert in_the_wait.wait(_BOUND_S)
         queued = threading.Thread(target=reserve, args=("second", second))
         queued.start()
         waiting.join(_BOUND_S)
         queued.join(_BOUND_S)
-        # Issued after the wait ran out, while the peer still holds the lock:
-        # this reserve waits its whole wait and takes the lock once the peer
-        # lets go.
-        releaser.start()
-        started = time.monotonic()
-        late = asyncio.run(_bounded(first.reserve(_DAY, 0.01, 0.0)))
-        late_waited = time.monotonic() - started
+        late = asyncio.run(waits_for_the_peer_and_then_takes_the_lock())
     finally:
-        releaser.cancel()
-        releaser.join()
         peer.release()
 
     first_waited, first_outcome = outcomes["first"]
-    second_waited, second_outcome = outcomes["second"]
+    _, second_outcome = outcomes["second"]
     assert isinstance(first_outcome, DayLedgerBusyError)
     assert "within 0.50s" in str(first_outcome)
     assert first_waited >= 0.45
@@ -948,9 +992,7 @@ def test_a_wait_that_runs_out_fails_the_reserves_queued_behind_it_on_every_ledge
     assert "a wait on this ledger ran out" in str(second_outcome)
     assert "the lock was busy on its one try" in str(second_outcome)
     assert "past the" not in str(second_outcome)
-    assert second_waited < 0.45
     assert late == pytest.approx(0.01)
-    assert 0.15 <= late_waited < 0.45
     assert _total(path) == pytest.approx(0.01)
 
 

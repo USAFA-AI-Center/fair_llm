@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""EXTERNAL tool-call budget enforced through BasicSecurityManager."""
+"""EXTERNAL tool-call budget enforced through SecurityManager."""
 
 import pytest
 from pydantic import BaseModel
@@ -9,10 +9,11 @@ from fairlib.core.errors import BudgetExceededError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolCallContext
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 
 class _EmptyInput(BaseModel):
@@ -50,7 +51,7 @@ async def test_external_ceiling_blocks_third_call():
     bus = AgentEventBus()
     events = []
     bus.subscribe(BudgetExceededEvent, events.append)
-    security = BasicSecurityManager(external_call_ceiling=2, events=bus)
+    security = SecurityManager(LocalWorkspace(), external_call_ceiling=2, events=bus)
     registry = ToolRegistry()
     registry.register_tool(_ExternalTool())
     executor = ToolExecutor(registry, security_manager=security)
@@ -68,7 +69,7 @@ async def test_external_ceiling_blocks_third_call():
 @pytest.mark.asyncio
 async def test_external_read_consumes_budget():
     """EXTERNAL_READ meters against the same per-run EXTERNAL ceiling."""
-    security = BasicSecurityManager(external_call_ceiling=1)
+    security = SecurityManager(LocalWorkspace(), external_call_ceiling=1)
     registry = ToolRegistry()
     registry.register_tool(_ReadTool())
     registry.register_tool(_ExternalTool())
@@ -83,7 +84,7 @@ async def test_external_read_consumes_budget():
 
 @pytest.mark.asyncio
 async def test_zero_ceiling_is_unlimited():
-    security = BasicSecurityManager(external_call_ceiling=0)
+    security = SecurityManager(LocalWorkspace(), external_call_ceiling=0)
     registry = ToolRegistry()
     registry.register_tool(_ExternalTool())
     executor = ToolExecutor(registry, security_manager=security)
@@ -115,7 +116,7 @@ async def test_failed_input_scan_does_not_consume_external_budget():
     """Failed pre-dispatch validation must not burn EXTERNAL count."""
     from fairlib.core.errors import ToolInvocationError
 
-    security = BasicSecurityManager(external_call_ceiling=1)
+    security = SecurityManager(LocalWorkspace(), external_call_ceiling=1)
     registry = ToolRegistry()
     registry.register_tool(_ExternalTextTool())
     executor = ToolExecutor(registry, security_manager=security)
@@ -136,7 +137,7 @@ def test_capability_clone_shares_counter_and_begin_run_is_owner_only():
     """with_capability_bag clones share one EXTERNAL counter; begin_run is owner-only."""
     from fairlib.core.capability_bag import CapabilityBag
 
-    parent = BasicSecurityManager(external_call_ceiling=1)
+    parent = SecurityManager(LocalWorkspace(), external_call_ceiling=1)
     child = parent.with_capability_bag(CapabilityBag())
     parent.record_external_tool_call()
     assert parent.get_external_tool_count() == 1

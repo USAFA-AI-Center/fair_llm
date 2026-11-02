@@ -19,11 +19,11 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import Action
 from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -40,11 +40,10 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_tool import run_tool
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from fairlib.modules.security.sandbox_selftest import (
     SelftestTool,
-    _ExecSelftestTool,
     _InputSelftestTool,
 )
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -56,7 +55,11 @@ _R = TypeVar("_R")
 _WAIT_SECONDS = 5
 _CHILD_WAIT_SECONDS = 60
 _SELFTEST = "fairlib.modules.security.sandbox_selftest:SelftestTool"
-_NO_WORKSPACE = "No bounded run can start here: no workspace is bound to this call."
+_NO_WORKSPACE = (
+    "No bounded run can start here: no workspace is bound to this call; a security "
+    "manager supplies one, so bind SecurityManager(LocalWorkspace()) to the agent's "
+    "executor."
+)
 
 
 def _run(coroutine: Coroutine[Any, Any, _R]) -> _R:
@@ -124,7 +127,7 @@ class _ExecsWithNoLevel(_Execs):
 
 
 def _executor(
-    tool: AbstractTool, manager: Optional[AbstractSecurityManager] = None, **kwargs: Any
+    tool: AbstractTool, manager: Optional[SecurityManager] = None, **kwargs: Any
 ) -> ToolExecutor:
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -139,8 +142,10 @@ async def _one(
     return results[0]
 
 
-def _in_a_child() -> BasicSecurityManager:
-    return BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=30))
+def _in_a_child() -> SecurityManager:
+    return SecurityManager(
+        LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=30)
+    )
 
 
 class TestTheValue:
@@ -314,15 +319,20 @@ class TestTheRefusals:
         assert str(cause) == _NO_WORKSPACE
         assert "execs" in result.observation
 
-    @pytest.mark.parametrize("member", ["exec", "isolation"])
-    def test_on_a_dispatch_with_a_manager(self, member: str) -> None:
-        manager = BasicSecurityManager()
+    @supported_host_only
+    @pytest.mark.parametrize(
+        ("member", "shown"),
+        [("exec", "exit_code=0"), ("isolation", "fairlib_inside=True")],
+    )
+    def test_on_a_dispatch_with_a_manager_the_call_holds_its_workspace(
+        self, member: str, shown: str
+    ) -> None:
+        manager = SecurityManager(LocalWorkspace())
         result = _run(
             _one(_executor(_Execs(), manager), Action("execs", {"input": member}))
         )
-        cause = self._cause(result)
-        assert type(cause) is SandboxUnavailableError
-        assert str(cause) == _NO_WORKSPACE
+        assert result.succeeded is True
+        assert shown in result.observation
 
     def test_a_refused_exec_is_one_event_on_the_executors_bus(self) -> None:
         bus = AgentEventBus()
@@ -349,11 +359,13 @@ class TestTheRefusals:
         assert result.security_refusal is None
 
     @linux_only
-    @pytest.mark.parametrize("command", ["exec", "workspace_isolation"])
-    def test_inside_a_bounded_child(self, command: str) -> None:
-        tool = _ExecSelftestTool()
+    def test_inside_a_bounded_child(self) -> None:
+        tool = SelftestTool()
         result = _run(
-            _one(_executor(tool, _in_a_child()), Action(tool.name, {"input": command}))
+            _one(
+                _executor(tool, _in_a_child()),
+                Action(tool.name, {"input": "workspace_isolation"}),
+            )
         )
         assert result.succeeded is False
         assert type(result.error) is ToolInvocationError
@@ -411,7 +423,7 @@ class TestTheBoundedRoute:
         tool.isolation = IsolationLevel.ISOLATED
         result = _run(
             _one(
-                _executor(tool, BasicSecurityManager()),
+                _executor(tool, SecurityManager(LocalWorkspace())),
                 Action(tool.name, {"input": "context"}, call_id="call-8"),
                 run_id="run-8",
             )
