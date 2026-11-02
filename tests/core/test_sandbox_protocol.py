@@ -16,9 +16,9 @@ from typing import Any
 
 import pytest
 
+from fairlib.core import sandbox_worker as protocol
 from fairlib.core.sandbox import ComputeBounds, IsolationLevel, is_json_value
-from fairlib.modules.security import sandbox_worker as protocol
-from fairlib.modules.security.sandbox_worker import (
+from fairlib.core.sandbox_worker import (
     FrameDecoder,
     WorkerRequest,
     build_request,
@@ -770,7 +770,7 @@ class TestArtifacts:
 
 class TestReplyReaderArtifacts:
     def _reader(self) -> Any:
-        from fairlib.modules.security.bounded_io import ReplyReader
+        from fairlib.core.bounded_io import ReplyReader
 
         return ReplyReader("m:f", ComputeBounds(), IsolationLevel.BOUNDED, 200, 1)
 
@@ -986,7 +986,7 @@ class TestTheLoaderRefusalOnAChildsLoadFailure:
     """The handshake's library_refusal is named on an import or load failure only."""
 
     def _reader(self, text_chars: int = 200) -> Any:
-        from fairlib.modules.security.bounded_io import ReplyReader
+        from fairlib.core.bounded_io import ReplyReader
 
         return ReplyReader(
             "m:f", ComputeBounds(), IsolationLevel.ISOLATED, text_chars, 42

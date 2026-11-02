@@ -212,7 +212,9 @@ qa-standalone:
 	$(UV) pip install -q --python "$$tmpdir/venv/bin/python" \
 		-c "$$tmpdir/constraints.txt" "$$tmpdir/src[openai,test]"; \
 	cd "$$tmpdir/src"; \
-	"$$tmpdir/venv/bin/python" -m pytest tests/modules/security -q -p no:cacheprovider
+	"$$tmpdir/venv/bin/python" -m pytest tests/modules/security \
+		tests/core/test_sandbox_worker.py tests/core/test_sandbox_protocol.py \
+		-q -p no:cacheprovider
 
 qa-deep: qa qa-security qa-semgrep qa-integrity package-smoke qa-standalone
 

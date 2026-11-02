@@ -1068,6 +1068,7 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- **Breaking:** The sandbox wire lives in `fairlib/core/`: `sandbox_worker.py` and `bounded_io.py` are `fairlib.core.sandbox_worker` and `fairlib.core.bounded_io`, and nothing else about them or the bounded child changes. Migration: import them from `fairlib.core`.
 - **Breaking:** `ModelManager` hands a row's `capture_rendered_prompt` to the `ChatModel` only, never to the factory, as it does `options`, `timeout` and `max_retries`, and a factory that requires the keyword is refused unbuilt. Migration: read `ModelRequest.capture` in `prepare`.
 - **Breaking:** `ChatModel.bind_event_bus` refuses anything but an `AgentEventBus` with `ConfigurationError`. Migration: pass an `AgentEventBus`, or a subclass of it.
 - **Breaking:** `resolve_model_identity` refuses a `describe_config` answer that is not a `ModelDescription` with `ConfigurationError`, as the contract states the answer. Migration: return a `ModelDescription`.

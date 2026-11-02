@@ -17,6 +17,7 @@ from typing import Any, Mapping, Optional
 
 import pytest
 
+from fairlib.core import sandbox_worker as protocol
 from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent
@@ -29,7 +30,6 @@ from fairlib.core.sandbox import (
     JsonValue,
 )
 from fairlib.modules.security import confinement
-from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_runner import BoundedRunner
 from tests.modules.conftest import PATIENCE_SECONDS, linux_only, supported_host_only
@@ -549,8 +549,8 @@ class TestWhatComesBackFromTheWorkDirectory:
     def test_a_value_that_would_expand_past_the_node_ceiling_is_refused(
         self, manager: BasicSecurityManager
     ) -> None:
+        from fairlib.core import bounded_io
         from fairlib.core.errors import SandboxWorkerError
-        from fairlib.modules.security import bounded_io
 
         count = bounded_io.MAX_REPLY_NODES + 1
         with pytest.raises(SandboxWorkerError, match="too_complex"):

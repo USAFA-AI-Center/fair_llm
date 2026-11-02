@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from fairlib.core import sandbox_worker
 from fairlib.modules.security import confinement
 from fairlib.modules.security.confinement import (
     AUDIT_ARCH_AARCH64,
@@ -1709,10 +1710,12 @@ class TestTheSharedPrctl:
         assert code == errno.EINVAL
 
     def test_the_child_modules_load_no_c_library_of_their_own(self) -> None:
-        security = MODULE_PATH.parent
-        for name in ("code_run.py", "sandbox_worker.py"):
-            source = (security / name).read_text(encoding="utf-8")
-            assert "CDLL" not in source, name
+        for path in (
+            MODULE_PATH.parent / "code_run.py",
+            Path(sandbox_worker.__file__),
+        ):
+            source = path.read_text(encoding="utf-8")
+            assert "CDLL" not in source, path.name
 
 
 _LINUX_ONLY = pytest.mark.skipif(

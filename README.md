@@ -668,6 +668,7 @@ fair_llm/
 |   |   |-- tool_executor.py
 |   |   |-- tool_registry.py
 |   |   |-- prompts/               (prompt items + builders + wire models)
+|   |   |-- sandbox_worker.py      (the child process)
 |   |   `-- types.py
 |   |-- evaluation/                (arun_cell, write_report, the grid command line)
 |   |-- modules/
@@ -721,8 +722,7 @@ fair_llm/
 |   |       |-- basic_security_manager.py
 |   |       |-- bounded_runner.py        (starts and bounds the child)
 |   |       |-- code_run.py              (runs model-written code, isolated)
-|   |       |-- confinement.py           (Landlock + seccomp)
-|   |       `-- sandbox_worker.py        (the child process)
+|   |       `-- confinement.py           (Landlock + seccomp)
 |   |-- utils/
 |   |   |-- chunking.py
 |   |   |-- document_processor.py

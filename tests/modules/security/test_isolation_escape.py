@@ -38,6 +38,7 @@ from typing import Any, Iterator, Optional
 import pytest
 
 import fairlib.core.config as config_mod
+from fairlib.core import sandbox_worker as protocol
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import (
@@ -51,7 +52,6 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import StringInput, TextResult
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
 from fairlib.modules.security import bounded_runner, confinement
-from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_runner import BoundedRunner
 from tests.dispatching import dispatch_one

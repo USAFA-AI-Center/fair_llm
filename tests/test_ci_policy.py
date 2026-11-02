@@ -433,7 +433,10 @@ def test_the_standalone_security_row_is_a_make_target() -> None:
     assert (
         "$(UV) export --locked --extra openai --extra test --no-emit-project" in block
     )
-    assert "-m pytest tests/modules/security -q -p no:cacheprovider" in block
+    assert "-m pytest tests/modules/security " in block
+    assert "tests/core/test_sandbox_worker.py" in block
+    assert "tests/core/test_sandbox_protocol.py" in block
+    assert "-q -p no:cacheprovider" in block
     assert "trap" in block
     deep = _makefile_recipe(makefile, "qa-deep")
     assert "qa-standalone" in deep

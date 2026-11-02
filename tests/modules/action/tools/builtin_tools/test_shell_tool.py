@@ -30,6 +30,7 @@ from typing import Any, Optional
 import pytest
 
 import fairlib.core.config as config_mod
+from fairlib.core import bounded_io
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
@@ -53,7 +54,6 @@ from fairlib.modules.action.tools.builtin_tools.shell_tool import (
     ShellResult,
     ShellTool,
 )
-from fairlib.modules.security import bounded_io
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.dispatching import dispatch_one
 from tests.modules.conftest import (

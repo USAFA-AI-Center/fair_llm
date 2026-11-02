@@ -33,6 +33,9 @@ from typing import Any, Optional
 import pytest
 
 import fairlib.core.config as config_mod
+from fairlib.core import bounded_io
+from fairlib.core import sandbox_worker as protocol
+from fairlib.core.bounded_io import OutputPump, ReplyPump, RequestPump
 from fairlib.core.errors import (
     ConfigurationError,
     ResourceBoundExceededError,
@@ -47,9 +50,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     RaisedInChild,
 )
-from fairlib.modules.security import bounded_io, bounded_runner, confinement
-from fairlib.modules.security import sandbox_worker as protocol
-from fairlib.modules.security.bounded_io import OutputPump, ReplyPump, RequestPump
+from fairlib.modules.security import bounded_runner, confinement, sandbox_selftest
 from fairlib.modules.security.bounded_runner import BoundedRunner
 from tests.modules.conftest import (
     OUTLIVES_THE_TEST,
@@ -1641,18 +1642,46 @@ class TestTheSourcesStayClean:
     _IN_THE_PARENT = ("select.select",)
 
     @pytest.mark.parametrize(
-        "name, parent_side",
+        "module, parent_side",
         [
-            ("bounded_runner.py", True),
-            ("bounded_io.py", True),
-            ("sandbox_worker.py", False),
-            ("sandbox_selftest.py", False),
+            (bounded_runner, True),
+            (bounded_io, True),
+            (protocol, False),
+            (sandbox_selftest, False),
         ],
     )
-    def test_no_forbidden_symbol_appears(self, name, parent_side):
-        source = (Path(protocol.__file__).parent / name).read_text(encoding="utf-8")
+    def test_no_forbidden_symbol_appears(self, module, parent_side):
+        source = Path(module.__file__).read_text(encoding="utf-8")
         forbidden = self._EVERYWHERE + (self._IN_THE_PARENT if parent_side else ())
         assert [word for word in forbidden if word in source] == []
+
+
+class TestWhatTheChildReadsAsItStarts:
+    """The worker sits in core and the confinement module in modules/security."""
+
+    def test_the_startup_dependencies_name_the_confinement_module_the_child_loads(
+        self,
+    ):
+        layout = confinement.InterpreterLayout.current()
+        worker = os.path.abspath(protocol.__file__)
+        named = {
+            dependency.label: dependency.path
+            for dependency in bounded_runner._startup_dependencies(worker, layout)
+        }
+        assert named["the worker"] == worker
+        loads = os.path.realpath(confinement.__file__)
+        assert named["the confinement module"] == loads
+        assert os.path.isfile(loads)
+
+    @linux_only
+    def test_the_child_starts_with_core_off_its_path(self, spawned):
+        """Without -I the modules of core, types and trace among them, shadow the standard library's."""
+        BoundedRunner().run(_entry("echo"), {"value": 1}, ComputeBounds())
+        assert spawned[0].args == [
+            sys.executable,
+            "-I",
+            os.path.abspath(protocol.__file__),
+        ]
 
 
 @linux_only
@@ -4085,10 +4114,11 @@ class TestAWriteGrantOnWhatAChildStartsFrom:
         runner = BoundedRunner(str(worker), isolation_probe=_supported)
         _refused_before_the_spawn(spawned, str(worker.parent), str(worker), runner)
 
-    def test_the_confinement_module_beside_the_worker(self, tmp_path, spawned):
-        worker = _made(tmp_path / "w").resolve() / "worker.py"
+    def test_the_confinement_module_the_worker_loads(self, tmp_path, spawned):
+        package = tmp_path.resolve() / "w"
+        worker = _made(package / "core") / "worker.py"
         worker.write_text("raise SystemExit(0)\n")
-        module = worker.parent / "confinement.py"
+        module = _made(package / "modules" / "security") / "confinement.py"
         module.write_text("\n")
         runner = BoundedRunner(str(worker), isolation_probe=_supported)
         _refused_before_the_spawn(spawned, str(module), str(module), runner)
@@ -4312,8 +4342,8 @@ def test_the_startup_set_reads_the_names_its_owners_keep(tmp_path, monkeypatch):
             str(worker), confinement.InterpreterLayout.current()
         )
     }
-    beside = os.path.dirname(os.path.realpath(worker))
-    assert os.path.join(beside, "renamed_confinement.py") in found
+    package = os.path.dirname(os.path.dirname(os.path.realpath(worker)))
+    assert os.path.join(package, "renamed_confinement.py") in found
     assert os.path.join(os.path.dirname(sys.executable), "renamed.cfg") in found
 
 
@@ -5139,7 +5169,7 @@ class TestTheKindOfAWorkerError:
         )
 
     def test_the_child_status_maps_to_its_kind(self):
-        from fairlib.modules.security.bounded_io import ReplyReader
+        from fairlib.core.bounded_io import ReplyReader
 
         Kind = SandboxWorkerError.Kind
         expected = {

@@ -48,7 +48,7 @@ REPO = Path(__file__).resolve().parents[1]
 EXEMPTIONS = REPO / "tests" / "raw_exception_exemptions.txt"
 
 PINNED_EXEMPTIONS = (
-    "fairlib/modules/security/sandbox_worker.py module  # stdlib-only child (module "
+    "fairlib/core/sandbox_worker.py module  # stdlib-only child (module "
     "docstring): it cannot import fairlib.core.limits before it confines itself; its "
     "own exact-type renderers are pinned by the protocol tests in "
     "tests/modules/security/test_bounded_tool.py\n"

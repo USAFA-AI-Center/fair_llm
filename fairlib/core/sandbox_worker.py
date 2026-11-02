@@ -16,11 +16,11 @@ close-on-exec (libffi before 3.5.2, which Python 3.14 initializes when
 ctypes is imported, keeps the interpreter file open), and no program the
 entry point starts inherits it. A child that can mark them neither way
 refuses the run with the seal_failed status. A run that requires the
-isolated level then loads the confinement module from the file beside this
-one, checks that it is the only thread, sets no_new_privs, restricts itself
-with Landlock and installs its seccomp filter on every thread. Only then
-does the watchdog thread start and the wall-clock backstop arm, so no thread
-ever runs unconfined. Any step of the isolated level that does not take
+isolated level then loads the confinement module from its file under
+modules/security, checks that it is the only thread, sets no_new_privs,
+restricts itself with Landlock and installs its seccomp filter on every
+thread. Only then does the watchdog thread start and the wall-clock backstop
+arm, so no thread ever runs unconfined. Any step of the isolated level that does not take
 refuses the run with the isolation_failed status. The reason of either
 refusal is written to the result frame and to descriptor 2; both statuses
 are the host's answer, so the parent reports seal_failed as a host that
@@ -42,9 +42,11 @@ The protocol lives in this file because the child must be one file that
 imports the standard library only: an isolated interpreter does not put the
 script's directory on its path, so a sibling module is reachable only
 through the fairlib package, and importing that package loads configuration
-before the child has confined itself. The parent imports the constants and
-the pure helpers from here. Importing this module does nothing; every
-action sits under the main guard.
+before the child has confined itself. The -I flag the runner passes, not
+anything in this file, is what keeps this directory's modules, types and
+trace among them, from shadowing the standard library's.
+The parent imports the constants and the pure helpers from here. Importing
+this module does nothing; every action sits under the main guard.
 
 Channels. The parent starts the child with four pipes and nothing else,
 and no socket: descriptors 0, 1 and 2, and the write end of a result pipe
@@ -230,7 +232,7 @@ ISOLATION_ISOLATED = "isolated"
 """The level that adds kernel confinement: a Landlock ruleset over the
 filesystem and TCP, and a seccomp filter over sockets, namespaces, tracing
 and signals. The child applies it itself, from the confinement module that
-sits beside this file, and refuses the run when any step does not take."""
+sits under modules/security, and refuses the run when any step does not take."""
 
 ISOLATION_LEVELS: frozenset[str] = frozenset({ISOLATION_BOUNDED, ISOLATION_ISOLATED})
 """Every level a request may require, by the public enum value."""
@@ -436,7 +438,13 @@ _UNIFIED_PREFIX = "0::"
 _PIDS_MAX = "pids.max"
 _READ_LIMIT_BYTES = 4096
 
-_CONFINEMENT_FILE = "confinement.py"
+_CONFINEMENT_FILE = os.path.join("modules", "security", "confinement.py")
+"""Where the confinement module sits, under the fairlib package directory.
+
+This is the one place this module reaches modules/security, the exception to
+the layer rule here. The child starts under -I, so no sibling is on its path,
+and it cannot import fairlib before it has confined itself, because that
+import loads configuration; so it loads confinement by this path."""
 _CONFINEMENT_MODULE = "_fairlib_bounded_confinement"
 _TASK_DIRECTORY = "/proc/self/task"
 _FAILURE_LINE_CHARS = 400
@@ -487,15 +495,21 @@ def _tasks_limit(
     return limit if limit > 0 else None
 
 
+def _confinement_path(worker_file: str) -> str:
+    """Where the worker at worker_file finds the confinement module."""
+    package = os.path.dirname(os.path.dirname(os.path.realpath(worker_file)))
+    return os.path.join(package, _CONFINEMENT_FILE)
+
+
 def _load_confinement() -> Union[ModuleType, str]:
-    """Load the confinement module from the file beside this one, or say why not.
+    """Load the confinement module from its file in this package, or say why not.
 
     The module is loaded by its path, never through the fairlib package,
     whose import reads configuration before the child has confined itself.
     It is registered under a private name before it runs, as a module
     defining dataclasses must be.
     """
-    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), _CONFINEMENT_FILE)
+    path = _confinement_path(__file__)
     spec = importlib.util.spec_from_file_location(_CONFINEMENT_MODULE, path)
     if spec is None or spec.loader is None:
         return f"The confinement module {path} could not be found."

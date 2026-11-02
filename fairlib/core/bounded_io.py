@@ -20,6 +20,7 @@ child.
 import os
 from typing import Mapping, Optional
 
+from fairlib.core import sandbox_worker as protocol
 from fairlib.core.errors import (
     FairlibError,
     GrantKind,
@@ -47,8 +48,7 @@ from fairlib.core.sandbox import (
     is_plain_name,
     isolation_satisfies,
 )
-from fairlib.modules.security import sandbox_worker as protocol
-from fairlib.modules.security.sandbox_worker import (
+from fairlib.core.sandbox_worker import (
     FRAME_ERROR_TOO_LARGE,
     READ_CHUNK_BYTES,
     FrameDecoder,

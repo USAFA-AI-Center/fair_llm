@@ -11,6 +11,8 @@ from typing import Any, Optional
 import pytest
 from pydantic import BaseModel
 
+from fairlib.core import sandbox_worker as protocol
+from fairlib.core.bounded_io import ReplyReader
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
@@ -35,9 +37,7 @@ from fairlib.core.sandbox import (
     RaisedInChild,
 )
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
-from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from fairlib.modules.security.bounded_io import ReplyReader
 from fairlib.modules.security.bounded_tool import run_tool
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.dispatching import dispatch_one
@@ -555,8 +555,8 @@ class TestTheRequestRefusals:
     def test_the_conformance_and_dispatch_predicates_are_one(self) -> None:
         from fairlib.conformance import check_tool_conformance
         from fairlib.conformance.tools import ToolConformanceCase
+        from fairlib.core import bounded_io
         from fairlib.core.sandbox import is_json_value
-        from fairlib.modules.security import bounded_io
 
         assert bounded_io.is_json_value is is_json_value
         report = check_tool_conformance(

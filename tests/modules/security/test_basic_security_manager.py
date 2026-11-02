@@ -936,7 +936,7 @@ class TestTheReplyCeilingIsAFailedRun:
     def test_a_reply_over_the_ceiling_is_a_worker_error_and_a_failed_event(
         self, spawned, compute, monkeypatch
     ):
-        from fairlib.modules.security import bounded_io
+        from fairlib.core import bounded_io
 
         compute(reply_bytes=0)
         monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 4096)

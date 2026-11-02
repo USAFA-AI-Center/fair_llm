@@ -118,6 +118,13 @@ from typing import (
 )
 
 from fairlib.core import config
+from fairlib.core import sandbox_worker as protocol
+from fairlib.core.bounded_io import (
+    OutputPump,
+    ReplyPump,
+    ReplyReader,
+    RequestPump,
+)
 from fairlib.core.capability_bag import bag_from_wire
 from fairlib.core.errors import (
     ConfigurationError,
@@ -151,13 +158,6 @@ from fairlib.core.sandbox import (
 from fairlib.core.security_context import current_isolation
 from fairlib.core.types import SideEffect
 from fairlib.modules.security import confinement
-from fairlib.modules.security import sandbox_worker as protocol
-from fairlib.modules.security.bounded_io import (
-    OutputPump,
-    ReplyPump,
-    ReplyReader,
-    RequestPump,
-)
 
 __all__ = ["VERIFIED_PLATFORMS", "BoundedRunner"]
 
@@ -1089,7 +1089,7 @@ def _startup_dependencies(
 
     The interpreter as it is started, the environment file it looks for
     beside that path and one directory up and the home that file names, the
-    worker and the confinement module beside it, the interpreter's library
+    worker and the confinement module it loads, the interpreter's library
     directories as it reports them and, as trees, their real paths (whose
     .pth files run at the start) and fairlib's package. Each link at the
     top of a library directory is a tree of its own, looked up as the
@@ -1118,13 +1118,7 @@ def _startup_dependencies(
         ]
     found += [
         _Dependency("the worker", worker_path),
-        _Dependency(
-            "the confinement module",
-            os.path.join(
-                os.path.dirname(os.path.realpath(worker_path)),
-                protocol._CONFINEMENT_FILE,
-            ),
-        ),
+        _Dependency("the confinement module", protocol._confinement_path(worker_path)),
     ]
     roots = confinement.library_roots(layout)
     found += [

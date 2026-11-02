@@ -25,13 +25,13 @@ from typing import Any, Iterator, Optional
 
 import pytest
 
-from fairlib.modules.security import confinement, sandbox_selftest
-from fairlib.modules.security import sandbox_worker as protocol
-from fairlib.modules.security.sandbox_worker import (
+from fairlib.core import sandbox_worker as protocol
+from fairlib.core.sandbox_worker import (
     FrameDecoder,
     build_request,
     encode_frame,
 )
+from fairlib.modules.security import confinement, sandbox_selftest
 from tests.modules.conftest import (
     PATIENCE_SECONDS,
     _pid_alive,
@@ -258,9 +258,9 @@ def _snapshot() -> dict[str, Any]:
 
 class TestImportIsInert:
     @linux_only
-    @pytest.mark.parametrize("name", ["sandbox_worker", "sandbox_selftest"])
-    def test_importing_changes_nothing_about_the_process(self, name):
-        dotted = f"fairlib.modules.security.{name}"
+    @pytest.mark.parametrize("dotted", [protocol.__name__, sandbox_selftest.__name__])
+    def test_importing_changes_nothing_about_the_process(self, dotted):
+        package, name = dotted.rsplit(".", 1)
         original = sys.modules.get(dotted)
         before = _snapshot()
         sys.modules.pop(dotted, None)
@@ -275,16 +275,16 @@ class TestImportIsInert:
             # identity holds for the rest of the run.
             if original is not None:
                 sys.modules[dotted] = original
-                setattr(sys.modules["fairlib.modules.security"], name, original)
+                setattr(sys.modules[package], name, original)
         assert _snapshot() == before
 
-    @pytest.mark.parametrize("name", ["sandbox_worker", "sandbox_selftest"])
-    def test_importable_where_the_posix_only_modules_do_not_exist(self, name):
+    @pytest.mark.parametrize("dotted", [protocol.__name__, sandbox_selftest.__name__])
+    def test_importable_where_the_posix_only_modules_do_not_exist(self, dotted):
         code = (
             "import sys\n"
             "for gone in ('resource', 'fcntl', 'pwd', 'grp', 'termios'):\n"
             "    sys.modules[gone] = None\n"
-            f"import fairlib.modules.security.{name} as module\n"
+            f"import {dotted} as module\n"
             "sys.stdout.write('imported ' + module.__name__)\n"
         )
         done = subprocess.run(
@@ -294,7 +294,7 @@ class TestImportIsInert:
             timeout=PATIENCE_SECONDS * 2,
         )
         assert done.returncode == 0, done.stderr
-        assert done.stdout == f"imported fairlib.modules.security.{name}"
+        assert done.stdout == f"imported {dotted}"
 
     def test_the_worker_file_imports_the_standard_library_only(self):
         code = (
@@ -317,9 +317,9 @@ class TestImportIsInert:
         assert done.returncode == 0, done.stderr
         assert done.stdout == "[]"
 
-    @pytest.mark.parametrize("name", ["sandbox_worker", "sandbox_selftest"])
-    def test_no_object_serializer_is_named_in_the_source(self, name):
-        source = (WORKER_PATH.parent / f"{name}.py").read_text()
+    @pytest.mark.parametrize("module", [protocol, sandbox_selftest])
+    def test_no_object_serializer_is_named_in_the_source(self, module):
+        source = Path(module.__file__).read_text()
         for word in ("pickle", "marshal", "shelve", "eval(", "exec("):
             assert word not in source
 
