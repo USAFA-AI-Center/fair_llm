@@ -8,8 +8,7 @@ core/security_manager, which imports this module; this module reads it only as a
 type. What crosses to the child is in core/bounded_request.
 """
 
-import inspect
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Mapping, Optional
 
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -21,9 +20,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.limits import (
     bounded,
-    exact_isinstance,
     exception_text,
-    exception_type_name,
     type_name,
 )
 from fairlib.core.sandbox import (
@@ -34,7 +31,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     isolation_satisfies,
 )
-from fairlib.core.tool_declarations import declares_network_reach
+from fairlib.core.tool_declarations import declares_network_reach, exec_isolation_of
 from fairlib.core.types import ToolOutput
 
 if TYPE_CHECKING:
@@ -84,21 +81,6 @@ def require_reached_level(
     return result
 
 
-def declared_member(tool: "AbstractTool", member: str, tool_name: str) -> Any:
-    """Return what tool declares as member, or refuse a read that raises.
-
-    A caller of compute_bounds_for or arun_tool_bounded may hold a tool no
-    registry checked, and a read that raises is the tool author's defect.
-    """
-    try:
-        return getattr(tool, member)
-    except Exception as exc:
-        raise ConfigurationError(
-            f"Tool {tool_name!r}: reading its {member} raised "
-            f"{exception_type_name(exc)}: {exception_text(exc)}"
-        ) from exc
-
-
 def tool_name_of(tool: "AbstractTool", tool_name: Optional[str] = None) -> str:
     """Return the name a dispatch of tool is keyed by.
 
@@ -106,6 +88,7 @@ def tool_name_of(tool: "AbstractTool", tool_name: Optional[str] = None) -> str:
     so the limits.compute.tools entry an adopter wrote for a registered
     name is the one that applies; otherwise the tool's own name is read,
     and a name that is not an exact str is refused rather than replaced.
+    tool is one validate_tool_declarations has checked.
     """
     if tool_name is not None:
         if type(tool_name) is not str:
@@ -113,7 +96,7 @@ def tool_name_of(tool: "AbstractTool", tool_name: Optional[str] = None) -> str:
                 f"tool_name must be a str or None, not a {type_name(tool_name)}."
             )
         return tool_name
-    name = declared_member(tool, "name", type_name(tool, "tool"))
+    name = tool.name
     if type(name) is not str:
         raise ConfigurationError(
             f"A tool's name must be a str; {type_name(tool, 'tool')} has a "
@@ -159,16 +142,14 @@ def dispatch_bounds(
     named for it: its acall stays here, and an entry under its name bounds each
     command it runs through its workspace.
 
-    tool_name is the name the registry dispatches the tool under, which the
-    executor passes so the settings entry for a registered name is the one
-    consulted; None reads the tool's own name.
+    tool is one validate_tool_declarations has checked. tool_name is the
+    name the registry dispatches the tool under, which the executor passes
+    so the settings entry for a registered name is the one consulted; None
+    reads the tool's own name.
     """
     tool_name = tool_name_of(tool, tool_name)
-    isolation = declared_member(tool, "isolation", tool_name)
-    if (
-        isolation is None
-        and inspect.getattr_static(type(tool), "exec_isolation", None) is not None
-    ):
+    isolation = tool.isolation
+    if isolation is None and exec_isolation_of(tool) is not None:
         return None
     dispatch = ComputeBounds.for_tool(
         tool_name, isolation, ceiling=ceiling, named=named
@@ -218,9 +199,9 @@ def bounded_tool_output(
     the same resource: it is then a CapabilityDeniedError, which the
     executor audits as it audits a denial in-process. Any other report of
     the capability-denied kind is a plain tool failure of the unknown
-    kind, so a child cannot forge an audited denial. An output_schema that
-    is not a ToolOutput subclass is a defect of the tool's declaration, a
-    ConfigurationError. A schema whose own model_validate answers something
+    kind, so a child cannot forge an audited denial. tool is one
+    validate_tool_declarations has checked, so its output_schema is a
+    ToolOutput subclass. A schema whose own model_validate answers something
     other than a ToolOutput gets that value back, and the output check in
     ToolExecutor is the final one.
     """
@@ -252,12 +233,7 @@ def bounded_tool_output(
         raise ToolInvocationError(
             raised.text, tool_name=tool_name, kind=kind, raw_output=raised.type_name
         )
-    schema = declared_member(tool, "output_schema", tool_name)
-    if not (exact_isinstance(schema, type) and issubclass(schema, ToolOutput)):
-        raise ConfigurationError(
-            f"Tool {tool_name!r} declares no output_schema to validate its bounded "
-            "output with: it must be a ToolOutput subclass."
-        )
+    schema = tool.output_schema
     try:
         return schema.model_validate(result.value)
     except Exception as exc:

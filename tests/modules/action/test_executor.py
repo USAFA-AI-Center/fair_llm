@@ -367,9 +367,9 @@ def test_observation_cap_holds_against_a_str_subclass_that_lies_about_len() -> N
     assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
 
 
-# The cap invariant: whatever render() returns, the observation the loop
+# The cap invariant: whatever text render() returns, the observation the loop
 # receives is an exact str no longer than the cap. The zoo covers every
-# dunder a str subclass can lie in, and non-str returns.
+# dunder a str subclass can lie in; a render that is not text is refused.
 
 
 class _SelfStr(str):
@@ -401,8 +401,20 @@ _HOSTILE_RENDERS = [
     _SelfStr("s" * 5000),
     _RaisingStr("r" * 5000),
     _SlicingStr("g" * 5000),
+]
+
+
+class _RaisingObject:
+    def __str__(self) -> str:
+        raise RuntimeError("hostile __str__ of an object")
+
+
+_NOT_TEXT_RENDERS = [
     _ObjectToLyingStr(),
+    _RaisingObject(),
     12345678901234567890,
+    b"bytes",
+    ["a list"],
 ]
 
 
@@ -442,6 +454,23 @@ def test_none_rendering_is_a_typed_tool_failure() -> None:
     executor = ToolExecutor(registry, max_observation_chars=20)
     with pytest.raises(ToolInvocationError):
         asyncio.run(dispatch_one(executor, "hostile_render", {"input": "go"}))
+
+
+@pytest.mark.parametrize("value", _NOT_TEXT_RENDERS, ids=lambda v: type(v).__name__)
+def test_a_rendering_that_is_not_text_is_refused_like_none(value, caplog) -> None:
+    """A render() answering another type is the tool's typed failure, named, never a raw TypeError."""
+    import logging
+
+    registry = ToolRegistry()
+    registry.register_tool(_tool_rendering(value))
+    executor = ToolExecutor(registry)
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
+        with pytest.raises(ToolInvocationError) as info:
+            asyncio.run(dispatch_one(executor, "hostile_render", {"input": "go"}))
+    assert info.value.tool_name == "hostile_render"
+    assert type(value).__name__ in str(info.value)
+    assert not isinstance(info.value.__cause__, TypeError)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 class _RaisingManager(_StringOnlyManager):
@@ -828,9 +857,15 @@ class _OutputSchemaReadRefused(_ReturnsTool):
         raise ValueError("output_schema read refused")
 
 
-@pytest.mark.parametrize("tool_class", [_NoOutputSchemaTool, _OutputSchemaReadRefused])
+@pytest.mark.parametrize(
+    ("tool_class", "fragment"),
+    [
+        (_NoOutputSchemaTool, "declares no ToolOutput output_schema"),
+        (_OutputSchemaReadRefused, "output_schema read refused"),
+    ],
+)
 def test_a_tool_a_custom_registry_holds_without_an_output_schema_is_refused(
-    tool_class: type[_ReturnsTool],
+    tool_class: type[_ReturnsTool], fragment: str
 ) -> None:
     registry = ToolRegistry()
     tool = tool_class(TextResult(result="x"))
@@ -838,7 +873,7 @@ def test_a_tool_a_custom_registry_holds_without_an_output_schema_is_refused(
     with pytest.raises(ToolInvocationError) as ei:
         asyncio.run(dispatch_one(ToolExecutor(registry), "returns", {"input": "x"}))
     assert type(ei.value) is ToolInvocationError
-    assert "declares no ToolOutput output_schema" in str(ei.value)
+    assert fragment in str(ei.value)
 
 
 class _BareRaiseTool(AbstractTool):

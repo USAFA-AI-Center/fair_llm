@@ -21,7 +21,6 @@ and returns only a provenance-tagged WorkerSummaryResult, so the
 worker's internal transcript cannot pollute the parent's context.
 """
 
-import asyncio
 import threading
 import uuid
 from contextlib import contextmanager
@@ -42,6 +41,7 @@ from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
 
+from fairlib.core._loop_lock import LoopLock
 from fairlib.core.capability_bag import CapabilityBag, attenuate
 from fairlib.core.errors import (
     CapabilityAttenuationError,
@@ -87,10 +87,13 @@ _DELEGATION_CHAIN: ContextVar[FrozenSet[int]] = ContextVar(
     "worker_delegation_chain", default=frozenset()
 )
 
-# One delegation lock per WORKER AGENT, shared by every adapter that wraps
-# it, so wrapping one agent under two tool names cannot run it
-# concurrently. Weak keys: the lock lives exactly as long as the worker.
-_WORKER_LOCKS: "WeakKeyDictionary[AbstractAgent, asyncio.Lock]" = WeakKeyDictionary()
+# One delegation lock per WORKER AGENT, shared by every adapter that wraps it, so
+# wrapping one agent under two tool names cannot run it concurrently. A worker
+# can outlive an event loop, as two asyncio.run calls over one team do, so the
+# lock is a LoopLock; a weak key lets the worker go, and the thread lock keeps
+# the map whole for teams run on loops in several threads.
+_WORKER_LOCKS: "WeakKeyDictionary[AbstractAgent, LoopLock]" = WeakKeyDictionary()
+_WORKER_LOCKS_GUARD = threading.Lock()
 
 
 class _NoBagRestore:
@@ -124,13 +127,13 @@ def _host_workspace() -> AbstractWorkspace:
 _BagRestoreToken = Union[SecurityManager, _NoBagRestore, None]
 
 
-def _worker_lock(worker: AbstractAgent) -> asyncio.Lock:
-    """The delegation lock for a worker agent, created on first wrap."""
-    lock = _WORKER_LOCKS.get(worker)
-    if lock is None:
-        lock = asyncio.Lock()
-        _WORKER_LOCKS[worker] = lock
-    return lock
+def _worker_lock(worker: AbstractAgent) -> LoopLock:
+    """The delegation lock for a worker agent, made on first use."""
+    with _WORKER_LOCKS_GUARD:
+        lock = _WORKER_LOCKS.get(worker)
+        if lock is None:
+            lock = _WORKER_LOCKS[worker] = LoopLock()
+        return lock
 
 
 def _agent_id(agent: AbstractAgent, fallback: str) -> str:
@@ -274,9 +277,6 @@ class WorkerAgentTool(AbstractTool):
         if network_egress is not None:
             self.network_egress = network_egress
             self.reaches_network = True
-        # Delegations to one worker agent serialize on a lock keyed by the
-        # agent, not the adapter, so two adapters over the same agent share it.
-        self._delegation_lock = _worker_lock(worker)
 
     def _validate_input_schema(self, input_schema: Type[BaseModel]) -> None:
         """Reject a schema that breaks the delegation contract, at wrap time.
@@ -628,7 +628,9 @@ class WorkerAgentTool(AbstractTool):
         token = _DELEGATION_CHAIN.set(chain | {id(self)})
         previous_sm: _BagRestoreToken = _NO_BAG_RESTORE
         try:
-            async with self._delegation_lock:
+            # Delegations to one worker agent serialize on a lock keyed by the
+            # agent, not the adapter, so two adapters over the same agent share it.
+            async with _worker_lock(self.worker):
                 previous_sm, child_manager = self._install_child_bag()
                 # Ambient contextvar is the single source of truth for the
                 # delegation: model/path/host guards read it even when the

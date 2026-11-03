@@ -44,6 +44,8 @@ from fairlib.conformance.security_managers import SUITE as _SECURITY_MANAGERS
 from fairlib.conformance.security_managers import SecurityManagerCase
 from fairlib.conformance.tool_sources import SUITE as _TOOL_SOURCES
 from fairlib.conformance.tool_sources import ToolSourceCase
+from fairlib.conformance.tools import SUITE as _TOOLS
+from fairlib.conformance.tools import ToolCase
 from fairlib.conformance.vector_stores import SUITE as _VECTOR_STORES
 from fairlib.conformance.vector_stores import VectorStoreCase
 from fairlib.core.errors import ConfigurationError
@@ -65,6 +67,7 @@ _SUITES: Dict[type, Suite] = {
     SecurityManagerCase: _SECURITY_MANAGERS,
     SourceLookupCase: _SOURCE_LOOKUPS,
     TextExtractorCase: _TEXT_EXTRACTORS,
+    ToolCase: _TOOLS,
     ToolSourceCase: _TOOL_SOURCES,
     ValidatorCase: _VALIDATORS,
     VectorStoreCase: _VECTOR_STORES,

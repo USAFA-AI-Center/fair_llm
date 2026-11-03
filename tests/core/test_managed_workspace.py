@@ -266,9 +266,7 @@ class TestTheContractOfTheDeclarations:
     def test_a_declared_value_of_its_kind_passes(
         self, member: str, value: object
     ) -> None:
-        tool = _Tool()
-        setattr(tool, member, value)
-        validate_tool_declarations(tool)
+        validate_tool_declarations(type("_Declared", (_Tool,), {member: value})())
 
 
 class TestTheSignature:
@@ -372,19 +370,16 @@ class TestItReadsTheDeclarations:
         assert seen == [], "with no level there is no required level to name"
         assert len(_audit_lines(audit)) == 1
 
-    def test_an_instance_that_lowers_its_level_still_runs_at_its_class_s(self) -> None:
+    @pytest.mark.parametrize("level", [BOUNDED, None], ids=["bounded", "none"])
+    def test_an_instance_that_holds_its_own_level_runs_nothing(
+        self, level: Optional[IsolationLevel]
+    ) -> None:
         backend = _Backend()
         tool = _Tool()
-        tool.exec_isolation = BOUNDED
-        _run(ManagedWorkspace(backend, tool).exec(["ruff"]))
-        assert backend.calls[0]["required"] is ISOLATED
-
-    def test_an_instance_that_declares_none_still_runs_at_its_class_s(self) -> None:
-        backend = _Backend()
-        tool = _Tool()
-        tool.exec_isolation = None
-        _run(ManagedWorkspace(backend, tool).exec(["ruff"]))
-        assert backend.calls[0]["required"] is ISOLATED
+        tool.exec_isolation = level
+        with pytest.raises(ConfigurationError, match="this instance holds its own"):
+            _run(ManagedWorkspace(backend, tool).exec(["ruff"]))
+        assert backend.calls == []
 
     def test_an_instance_cannot_raise_a_class_with_no_level_into_a_run(self) -> None:
         backend = _Backend()

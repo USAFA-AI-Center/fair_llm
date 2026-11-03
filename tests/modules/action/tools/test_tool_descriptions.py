@@ -22,7 +22,7 @@ _FIELD_PHRASE = re.compile(r"\b(?:the|this tool's|its)\s+([A-Za-z_]\w*)\s+field\
 @pytest.mark.parametrize("key", sorted(CASES))
 def test_description_names_only_declared_fields(key, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    tool = CASES[key](tmp_path).tool
+    tool = CASES[key](tmp_path).make()
     declared = set(tool.input_schema.model_fields)
     named = set(_FIELD_PHRASE.findall(tool.description))
     assert named <= declared, (

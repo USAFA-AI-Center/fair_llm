@@ -137,7 +137,7 @@ def test_contributing_carries_the_design_checklist_and_the_conformance_rules() -
     assert len(re.findall(r"^- \[ \] ", checklist, re.MULTILINE)) >= 10
     conformance = text.split("## Conformance suites", 1)[1].split("\n## ", 1)[0]
     for name in (
-        "check_tool_conformance",
+        "ToolCase",
         "check_conformance",
         "VectorStoreCase",
         "SecurityManagerCase",

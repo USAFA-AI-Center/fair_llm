@@ -26,7 +26,6 @@ from typing import Optional, Sequence, Tuple
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
-from fairlib.core.bounded_request import program_names_refusal
 from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
@@ -34,6 +33,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.limits import limit, optional_float
 from fairlib.core.sandbox import ComputeBounds, ExecResult, IsolationLevel
+from fairlib.core.tool_declarations import program_names_refusal
 from fairlib.core.types import SideEffect, ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import _RootedTool
 

@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Coroutine, Iterable, Mapping, Optional, Sequence
 
-from fairlib.core.bounded_dispatch import declared_member, tool_name_of
+from fairlib.core.bounded_dispatch import tool_name_of
 from fairlib.core.capability_bag import (
     CapabilityBag,
     _path_covered_by_prefix,
@@ -76,7 +76,10 @@ from fairlib.core.stream_run import (
     worker_command,
 )
 from fairlib.core.text_hygiene import log_safe
-from fairlib.core.tool_declarations import validate_tool_declarations
+from fairlib.core.tool_declarations import (
+    exec_isolation_of,
+    validate_tool_declarations,
+)
 from fairlib.core.types import SideEffect
 
 if TYPE_CHECKING:
@@ -231,7 +234,9 @@ class ManagedWorkspace:
         with a backend or with none: its body runs in a child, where exec refuses. A
         backend declaring Isolation.fairlib_inside False shares no filesystem with
         this host, so a tool declaring reads_host, isolation or path_grants is refused
-        on it. A driver with no tool has nothing to refuse.
+        on it. A driver with no tool has nothing to refuse. It reads the tool's
+        declarations plainly, as registration has checked them
+        (validate_tool_declarations).
 
         Raises:
             ConfigurationError: Naming the tool and the declaration.
@@ -241,9 +246,7 @@ class ManagedWorkspace:
         if tool is None:
             return
         name = tool_name_of(tool, self._tool_name)
-        if inspect.getattr_static(
-            type(tool), "exec_isolation", None
-        ) is not None and _declares(tool, "isolation", name):
+        if exec_isolation_of(tool) is not None and _declares(tool, "isolation"):
             raise ConfigurationError(
                 f"Tool {name!r} declares both isolation and exec_isolation. isolation "
                 "runs its body in a child, where exec refuses; declare the one it runs "
@@ -252,7 +255,7 @@ class ManagedWorkspace:
         if self._backend is None or self.isolation.fairlib_inside:
             return
         for member in _HOST_DECLARATIONS:
-            if _declares(tool, member, name):
+            if _declares(tool, member):
                 raise ConfigurationError(
                     f"Tool {name!r} declares {member}, and "
                     f"{type_name(self._backend)} declares "
@@ -402,7 +405,7 @@ class ManagedWorkspace:
     ) -> BoundedResult:
         name = self._run_name()
         record.label = name
-        required = self._run_level(name)
+        required = self._run_level()
         record.required = required
         effective = self._effective(name, required, limits)
         record.bounds = effective
@@ -507,7 +510,7 @@ class ManagedWorkspace:
         validate_tool_declarations(self._tool)
         return tool_name_of(self._tool, self._tool_name)
 
-    def _run_level(self, name: Optional[str]) -> IsolationLevel:
+    def _run_level(self) -> IsolationLevel:
         """The level this run needs: the tool's declaration, or the one it was built with."""
         tool = self._tool
         if tool is None:
@@ -517,9 +520,9 @@ class ManagedWorkspace:
                     f"{type_name(self._required)}."
                 )
             return self._required
-        if inspect.getattr_static(type(tool), "exec_isolation", None) is not None:
+        if exec_isolation_of(tool) is not None:
             return self._declared_level()
-        level = declared_member(tool, "isolation", str(name))
+        level = tool.isolation
         if type(level) is not IsolationLevel:
             raise ConfigurationError(
                 f"Tool {type_name(tool)} runs an entry point and declares neither "
@@ -541,10 +544,7 @@ class ManagedWorkspace:
     def _body_is_the_run(self) -> bool:
         """Whether a run of this driver is the tool's own body, which isolation declares."""
         tool = self._tool
-        return (
-            tool is not None
-            and inspect.getattr_static(type(tool), "exec_isolation", None) is None
-        )
+        return tool is not None and exec_isolation_of(tool) is None
 
     def _named_grants(
         self,
@@ -720,17 +720,12 @@ class ManagedWorkspace:
         )
 
     def _declared_level(self) -> IsolationLevel:
-        """The level the tool's class declares, read statically, so no property runs."""
-        level = inspect.getattr_static(type(self._tool), "exec_isolation", None)
+        """The level the tool's class declares (exec_isolation_of)."""
+        level = exec_isolation_of(self._tool)
         if level is None:
             raise ConfigurationError(
                 f"Tool {type_name(self._tool)} calls exec and its class declares no "
                 "exec_isolation; declare the IsolationLevel its commands run under."
-            )
-        if type(level) is not IsolationLevel:
-            raise ConfigurationError(
-                f"Tool {type_name(self._tool)} declares exec_isolation on its class as "
-                f"a {type_name(level)}, not an IsolationLevel."
             )
         return level
 
@@ -927,13 +922,13 @@ def _is_declaration(value: object) -> bool:
     return type(value) is not PathGrants or bool(value.read or value.write)
 
 
-def _declares(tool: "AbstractTool", member: str, name: str) -> bool:
+def _declares(tool: "AbstractTool", member: str) -> bool:
     """Whether tool declares member on its type or on its instance, so neither hides the other.
 
     A declaration that is a property is the instance's read alone.
     """
     on_type = inspect.getattr_static(type(tool), member, None)
-    return _is_declaration(declared_member(tool, member, name)) or (
+    return _is_declaration(getattr(tool, member)) or (
         inspect.getattr_static(type(on_type), "__get__", None) is None
         and _is_declaration(on_type)
     )
@@ -1089,6 +1084,23 @@ def _refuse_a_moved_declaration(label: str, walk: LinkWalk) -> None:
         )
 
 
+def granted_path_refusal(path: str, *, directory: bool, writes: bool) -> Optional[str]:
+    """Why no isolated child is ever granted path, or None when one may be.
+
+    It is rule_refusal's answer, the one a child's rule build gives, on this
+    process's interpreter and fairlib package: the filesystem root, the
+    interpreter and the fairlib package are never granted. directory says
+    whether path is a directory, and writes whether it is granted for writing.
+    """
+    return rule_refusal(
+        path,
+        directory=directory,
+        writes=writes,
+        base_prefix=os.path.realpath(sys.base_prefix),
+        package=_FAIRLIB_ROOT,
+    )
+
+
 def _refuse_a_path_no_rule_holds(
     label: str, path: str, writes: bool, granted: Optional[str] = None
 ) -> None:
@@ -1108,13 +1120,7 @@ def _refuse_a_path_no_rule_holds(
             f"{IsolationLevel.ISOLATED.value} level each granted path is a real path "
             "to grant, so create it or remove the grant."
         ) from exc
-    refusal = rule_refusal(
-        path,
-        directory=directory,
-        writes=writes,
-        base_prefix=os.path.realpath(sys.base_prefix),
-        package=_FAIRLIB_ROOT,
-    )
+    refusal = granted_path_refusal(path, directory=directory, writes=writes)
     if refusal is not None:
         raised = f"{label} is granted {path}" if granted is None else granted
         raise ConfigurationError(

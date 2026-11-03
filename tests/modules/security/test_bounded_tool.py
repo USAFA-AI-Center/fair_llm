@@ -419,8 +419,9 @@ class TestTheOutput:
         class _Odd(_Echo):
             output_schema = _Plain  # type: ignore[assignment]
 
+        tool = _Odd()
         with pytest.raises(ConfigurationError, match="must be a ToolOutput subclass"):
-            bounded_tool_output(_Odd(), _result())
+            bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
 
 class TestTheKindOnTheWire:
@@ -586,14 +587,22 @@ class TestTheRequestRefusals:
             bounded_tool_request(cls(), StringInput(input="x"), call_context(cls()))
 
     def test_the_conformance_and_dispatch_predicates_are_one(self) -> None:
-        from fairlib.conformance import check_tool_conformance
-        from fairlib.conformance.tools import ToolConformanceCase
+        from fairlib.conformance import ToolCase, check_conformance
         from fairlib.core import bounded_io
         from fairlib.core.sandbox import is_json_value
 
         assert bounded_io.is_json_value is is_json_value
-        report = check_tool_conformance(
-            ToolConformanceCase(_NanConstruction(), StringInput(input="x"), "x")
+        report = asyncio.run(
+            asyncio.wait_for(
+                check_conformance(
+                    ToolCase(
+                        make=_NanConstruction,
+                        example_input=StringInput(input="x"),
+                        expected_fragment="x",
+                    )
+                ),
+                120,
+            )
         )
         finding = next(f for f in report.findings if f.check == "isolation_declaration")
         assert finding.status.value == "failed"
@@ -663,12 +672,15 @@ class TestSelftestToolArguments:
                 )
             )
 
-    def test_a_tool_without_an_output_schema_is_a_typed_refusal(self) -> None:
+    def test_a_tool_without_an_output_schema_is_refused_before_any_child(
+        self,
+    ) -> None:
         class _NoSchema(_Echo):
             output_schema = None  # type: ignore[assignment]
 
-        with pytest.raises(ConfigurationError, match="declares no output_schema"):
-            bounded_tool_output(_NoSchema(), _result())
+        tool = _NoSchema()
+        with pytest.raises(ConfigurationError, match="output_schema must be a ToolOut"):
+            bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
 
 class _AnyKeywords(_Echo):
@@ -2161,7 +2173,7 @@ class _ExecutablesRaisingAttributeError(_Echo):
 
 def test_executables_whose_read_raises_attribute_error_are_refused() -> None:
     tool = _ExecutablesRaisingAttributeError()
-    with pytest.raises(ConfigurationError, match="reading its executables raised"):
+    with pytest.raises(ConfigurationError, match="executables.*reading it raised"):
         bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
 
@@ -2173,5 +2185,5 @@ class _PathGrantsRaising(_Echo):
 
 def test_path_grants_whose_read_raises_are_refused() -> None:
     tool = _PathGrantsRaising()
-    with pytest.raises(ConfigurationError, match="reading its path_grants raised"):
+    with pytest.raises(ConfigurationError, match="path_grants.*reading it raised"):
         bounded_tool_request(tool, StringInput(input="x"), call_context(tool))

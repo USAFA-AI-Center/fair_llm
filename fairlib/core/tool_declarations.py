@@ -3,13 +3,12 @@
 
 A registry, an executor, a planner, a prompt catalog, a security manager and
 the conformance suite all ask the same questions of a tool, so they ask them
-here. The values a tool declares are in core/types. An interface imports from
-this module, so it imports nothing from core/interfaces/.
+here. The values a tool declares are in core/types and core/sandbox.
 """
 
 import inspect
 from collections.abc import Callable, Sequence
-from typing import Any, Optional, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union, cast
 
 from pydantic import BaseModel
 
@@ -23,7 +22,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
-from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.sandbox import IsolationLevel, PathGrants, is_plain_name
 from fairlib.core.text_hygiene import LONE_SURROGATE
 from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.core.types import (
@@ -32,6 +31,12 @@ from fairlib.core.types import (
     ToolOutput,
     fold_label_case,
 )
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.tools import AbstractTool
+
+# Characters of a tool's own declaration quoted in a refusal of it.
+_DECLARED_TEXT_CHARS = 200
 
 # Sentinel a tool declares when it opens no TCP connection on the agent's side;
 # stdio MCP is one such case.
@@ -43,7 +48,7 @@ def is_verified_no_agent_side_egress(egress: object) -> bool:
     return egress is VERIFIED_NO_AGENT_SIDE_EGRESS
 
 
-def declares_network_reach(tool: object) -> bool:
+def declares_network_reach(tool: "AbstractTool") -> bool:
     """Whether a tool says it may open connections while it runs.
 
     True when the tool declares reaches_network, declares outbound targets
@@ -51,18 +56,15 @@ def declares_network_reach(tool: object) -> bool:
     opposite), or has an EXTERNAL or EXTERNAL_READ side effect. The bounded
     child holds no egress allowlist to validate a connection against, so
     this is the predicate that keeps such a tool out of it, asked the same
-    way by the dispatch policy and by the tool conformance suite.
+    way by the dispatch policy and by the tool conformance suite, of a tool
+    validate_tool_declarations has checked.
     """
-    if getattr(tool, "reaches_network", False) is True:
+    if tool.reaches_network is True:
         return True
-    egress = getattr(tool, "network_egress", None)
+    egress = tool.network_egress
     if egress is not None and not is_verified_no_agent_side_egress(egress):
         return True
-    side_effect = getattr(tool, "side_effect", None)
-    return exact_isinstance(side_effect, SideEffect) and side_effect in (
-        SideEffect.EXTERNAL,
-        SideEffect.EXTERNAL_READ,
-    )
+    return tool.side_effect in (SideEffect.EXTERNAL, SideEffect.EXTERNAL_READ)
 
 
 def checked_egress_pairs(egress: object, *, where: str) -> Tuple[Tuple[str, int], ...]:
@@ -190,6 +192,38 @@ def validate_tool_input_schema(tool: object) -> None:
         ) from exc
 
 
+def program_names_refusal(
+    value: object, sequence_types: tuple[type, ...] = (tuple,)
+) -> Optional[str]:
+    """Why value is not a sequence of bare program names, or None when it is one.
+
+    value is held to one of sequence_types exactly, holding only names
+    is_plain_name accepts: bare program names, which the backend looks up
+    on its own search path, so a path is never a declaration. The text
+    returned says what value must be, naming the first of sequence_types,
+    and shows value by its repr only when it is exactly one of
+    sequence_types holding only plain str; any other value is named by its
+    type, since a subclass's repr may raise. Each caller puts its own
+    subject in front of the text.
+    """
+    if type(value) not in sequence_types:
+        shown = f"a {type_name(value)}"
+    else:
+        names = cast("tuple[object, ...] | list[object]", value)
+        if all(is_plain_name(name) for name in names):
+            return None
+        shown = (
+            bounded(repr(names), _DECLARED_TEXT_CHARS)
+            if all(type(name) is str for name in names)
+            else f"a {type_name(value)}"
+        )
+    return (
+        f"must be a {sequence_types[0].__name__} of bare program names, never "
+        f"paths, not {shown}. A program name holds no slash and is not empty, "
+        "'.' or '..'."
+    )
+
+
 def _is_tool_name(value: object) -> bool:
     return exact_isinstance(value, str) and bool(exact_str(value).strip())
 
@@ -210,24 +244,37 @@ def _is_side_effect(value: object) -> bool:
     return exact_isinstance(value, SideEffect)
 
 
-def _is_exec_isolation(value: object) -> bool:
+def _is_level(value: object) -> bool:
     return value is None or exact_isinstance(value, IsolationLevel)
 
 
-def _is_reads_host(value: object) -> bool:
+def _is_bool(value: object) -> bool:
     return exact_isinstance(value, bool)
 
 
-# The members AbstractTool requires, what each must be, and how that is told.
-_REQUIRED_TOOL_DECLARATIONS: Tuple[Tuple[str, str, Callable[[object], bool]], ...] = (
-    ("name", "a non-empty str", _is_tool_name),
-    ("description", "a str", _is_str),
-    ("input_schema", "a BaseModel subclass", _is_input_schema),
-    ("output_schema", "a ToolOutput subclass", _is_output_schema),
-    ("side_effect", "a SideEffect member", _is_side_effect),
-    ("exec_isolation", "an IsolationLevel member or None", _is_exec_isolation),
-    ("reads_host", "a bool", _is_reads_host),
-)
+def _is_program_names(value: object) -> bool:
+    return program_names_refusal(value) is None
+
+
+def _is_path_grants(value: object) -> bool:
+    return value is None or type(value) is PathGrants
+
+
+# The members a tool is held to, in the order they are checked, what each must
+# be, and how that is told.
+_DECLARED: Dict[str, Tuple[str, Callable[[object], bool]]] = {
+    "name": ("a non-empty str", _is_tool_name),
+    "description": ("a str", _is_str),
+    "input_schema": ("a BaseModel subclass", _is_input_schema),
+    "output_schema": ("a ToolOutput subclass", _is_output_schema),
+    "side_effect": ("a SideEffect member", _is_side_effect),
+    "reaches_network": ("a bool", _is_bool),
+    "isolation": ("an IsolationLevel member or None", _is_level),
+    "exec_isolation": ("an IsolationLevel member or None", _is_level),
+    "reads_host": ("a bool", _is_bool),
+    "executables": ("a tuple of bare program names", _is_program_names),
+    "path_grants": ("a PathGrants or None", _is_path_grants),
+}
 
 
 _NOT_DEFINED = object()
@@ -239,30 +286,99 @@ def _type_lacks(tool: object, member: str) -> bool:
     return found is _NOT_DEFINED
 
 
+def exec_isolation_of(tool: object) -> Optional[IsolationLevel]:
+    """The level tool's class declares for the commands acall runs, or None.
+
+    exec_isolation is the class's declaration, read from the class statically,
+    so no property runs and no value an instance holds is seen. Registration
+    refuses a tool whose class holds anything else or whose instance holds its
+    own, so every reader of a checked tool sees the one level.
+
+    Raises:
+        ConfigurationError: The class holds something other than an
+            IsolationLevel or None.
+    """
+    level = inspect.getattr_static(type(tool), "exec_isolation", None)
+    if level is None or type(level) is IsolationLevel:
+        return level
+    raise ConfigurationError(
+        f"Tool {type_name(tool)} declares exec_isolation on its class as a "
+        f"{type_name(level)}, not an IsolationLevel."
+    )
+
+
+def _class_declaration_refusal(
+    tool: object, member: str, where: str
+) -> Optional[ConfigurationError]:
+    """The refusal of a member only the tool's class declares, read statically."""
+    declared = inspect.getattr_static(type(tool), member, _NOT_DEFINED)
+    if declared is _NOT_DEFINED:
+        return ConfigurationError(f"{where}; it is missing.")
+    try:
+        own = object.__getattribute__(tool, "__dict__")
+    except AttributeError:
+        own = {}
+    if member in own:
+        return ConfigurationError(
+            f"{where}, declared on its class; this instance holds its own."
+        )
+    if _DECLARED[member][1](declared):
+        return None
+    return ConfigurationError(f"{where}, got {type_name(declared)}.")
+
+
+def declaration_refusal(tool: object, member: str) -> Optional[ConfigurationError]:
+    """The refusal of tool's member validate_tool_declarations would raise, or None.
+
+    member is one of the members validate_tool_declarations holds a tool to.
+    The refusal is chained from what a read of the member raised. The tool
+    conformance suite asks this of each declaration, so a row and
+    registration refuse the same values in the same words.
+    """
+    expected, holds = _DECLARED[member]
+    where = f"Tool {type_name(tool)} {member} must be {expected}"
+    if member == "exec_isolation":
+        return _class_declaration_refusal(tool, member, where)
+    try:
+        value = getattr(tool, member)
+        held = holds(value)
+    except Exception as exc:  # a read that raises is the tool author's defect
+        if exact_isinstance(exc, AttributeError) and _type_lacks(tool, member):
+            refusal = ConfigurationError(f"{where}; it is missing.")
+        else:
+            refusal = ConfigurationError(
+                f"{where}; reading it raised: {exception_text(exc)}"
+            )
+        refusal.__cause__ = exc
+        return refusal
+    if held:
+        return None
+    if member == "executables":
+        return ConfigurationError(
+            f"Tool {type_name(tool)} executables {program_names_refusal(value)}"
+        )
+    return ConfigurationError(f"{where}, got {type_name(value)}.")
+
+
 def validate_tool_declarations(tool: object) -> None:
     """Refuse a tool that does not hold what AbstractTool requires of it.
 
     Each of name, description, input_schema, output_schema, side_effect,
-    exec_isolation and reads_host must be present and of its kind, so code
-    handed a checked tool reads these members directly. The tool's own
-    objects are classified by their real types. A member that neither the
-    tool nor its type holds is reported as missing, and a read that raises,
-    an AttributeError from inside a property included, is reported with what
-    it raised.
+    reaches_network, isolation, exec_isolation, reads_host, executables and
+    path_grants must be present and of its kind, so code handed a checked tool
+    reads these members directly. exec_isolation is held by the class, never
+    by an instance or a property (exec_isolation_of). ToolRegistry runs this on every tool it holds, and
+    each public entry that takes a tool no registry checked runs it first.
+    The tool's own objects are classified by their real types. A member that
+    neither the tool nor its type holds is reported as missing, and a read
+    that raises, an AttributeError from inside a property included, is
+    reported with what it raised.
 
     Raises:
-        ConfigurationError: Naming the tool's type and the member.
+        ConfigurationError: Naming the tool's type and the member, the first
+            in the order above that is refused (declaration_refusal).
     """
-    for member, expected, holds in _REQUIRED_TOOL_DECLARATIONS:
-        where = f"Tool {type_name(tool)} {member} must be {expected}"
-        try:
-            value = getattr(tool, member)
-            held = holds(value)
-        except Exception as exc:  # a read that raises is the tool author's defect
-            if exact_isinstance(exc, AttributeError) and _type_lacks(tool, member):
-                raise ConfigurationError(f"{where}; it is missing.") from exc
-            raise ConfigurationError(
-                f"{where}; reading it raised: {exception_text(exc)}"
-            ) from exc
-        if not held:
-            raise ConfigurationError(f"{where}, got {type_name(value)}.")
+    for member in _DECLARED:
+        refusal = declaration_refusal(tool, member)
+        if refusal is not None:
+            raise refusal

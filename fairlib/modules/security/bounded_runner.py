@@ -111,7 +111,6 @@ from fairlib.core.bounded_io import (
     ReplyReader,
     RequestPump,
 )
-from fairlib.core.bounded_request import program_names_refusal
 from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
@@ -139,6 +138,7 @@ from fairlib.core.sandbox import (
 )
 from fairlib.core.security_context import current_isolation
 from fairlib.core.stream_run import exit_text, origin_rules
+from fairlib.core.tool_declarations import program_names_refusal
 from fairlib.modules.security import confinement
 
 __all__ = ["VERIFIED_PLATFORMS", "BoundedRunner"]

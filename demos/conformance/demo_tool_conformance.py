@@ -9,12 +9,11 @@ Overview:
     asks a question that needs it.
 
 Teaches:
-    - ToolConformanceCase: the sample input, failing input and settings for one
-        tool's checks
-    - acheck_tool_conformance: the suite's async entry, awaited inside the
-        demo's event loop; it runs every check and returns a report, and it
-        never raises (check_tool_conformance is its synchronous form for a
-        caller with no event loop)
+    - ToolCase: how to make the tool, its example input, failing input and
+        settings for one tool's checks
+    - check_conformance: the one async entry of every conformance suite,
+        awaited inside the demo's event loop; it runs every check on a fresh
+        tool and returns a report, and it never raises
     - ToolInvocationError: the typed way a tool reports a failure
 
 You will see:
@@ -50,13 +49,13 @@ from fairlib import (
     SimpleAgent,
     TextResult,
     ToolCallContext,
-    ToolConformanceCase,
+    ToolCase,
     ToolExecutor,
     ToolInvocationError,
     ToolOutput,
     ToolRegistry,
     WorkingMemory,
-    acheck_tool_conformance,
+    check_conformance,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -70,8 +69,8 @@ _FACTORS_TO_METERS = {
 }
 
 # A tiny usage log the tool appends to on every call. The case's reset hook
-# clears it before each behavioral call, the way a mutating tool's hook
-# would put its sample's target back; after the agent run it shows the
+# clears it before each call the suite makes, the way a mutating tool's hook
+# would put its example's target back; after the agent run it shows the
 # conversions the agent actually asked for.
 _CONVERSION_LOG: list = []
 
@@ -135,24 +134,31 @@ class ErrorStringConverterTool(UnitConverterTool):
         return await super().acall(tool_input, context)
 
 
-def build_case(tool: AbstractTool, watched: Path, label: str) -> ToolConformanceCase:
-    """Every field of ToolConformanceCase, set for one tool.
+def build_case(tool_class: type[AbstractTool], watched: Path, name: str) -> ToolCase:
+    """Every field of ToolCase, set for one tool.
 
-    The sample and the fragment its observation must contain, a failing
-    input the tool must refuse on the typed channel, a directory this
-    READ_ONLY tool must leave untouched, the reset hook, a wall-clock bound
-    on each call, the label the report header carries, and the security
-    manager the tool's dispatch meets.
+    How to make a fresh tool for each check, the example input as a planner
+    sends it and the fragment its observation must contain, a failing input
+    the tool must refuse on the typed channel, inputs the executor runs at
+    once that must each get their own answer, a directory this READ_ONLY
+    tool must leave untouched, the reset hook, a wall-clock bound on each
+    call, the name the report header carries, and the security manager the
+    tool's dispatch meets.
     """
-    return ToolConformanceCase(
-        tool,
-        sample_input=ConvertInput(value=26.2, from_unit="mi", to_unit="km"),
+    return ToolCase(
+        make=tool_class,
+        example_input={"value": 26.2, "from_unit": "mi", "to_unit": "km"},
         expected_fragment="42.1648 km",
-        failing_input=ConvertInput(value=1, from_unit="furlong", to_unit="km"),
+        failing_input={"value": 1, "from_unit": "furlong", "to_unit": "km"},
+        parallel_inputs=(
+            {"value": 1, "from_unit": "mi", "to_unit": "km"},
+            {"value": 1, "from_unit": "ft", "to_unit": "m"},
+            {"value": 1, "from_unit": "nmi", "to_unit": "km"},
+        ),
         watched_root=watched,
         reset=reset_conversion_log,
         timeout_seconds=5.0,
-        label=label,
+        name=name,
         security_manager=SECURITY_MANAGER,
     )
 
@@ -162,7 +168,7 @@ def print_report(report: ConformanceReport) -> None:
     if report.not_observed:
         print(
             "(not_observed means the suite could not see that property on this "
-            "sample; such a line is never a pass)"
+            "example; such a line is never a pass)"
         )
     print()
 
@@ -195,16 +201,16 @@ async def main() -> None:
     with tempfile.TemporaryDirectory(prefix="conformance_watched_") as watched:
         print("\n--- A conforming tool ---")
         case = build_case(
-            UnitConverterTool(), Path(watched), label="unit_converter (capstone build)"
+            UnitConverterTool, Path(watched), name="unit_converter (capstone build)"
         )
-        print_report(await acheck_tool_conformance(case))
+        print_report(await check_conformance(case))
         print("--- The same tool returning an error string instead of raising ---")
         case = build_case(
-            ErrorStringConverterTool(),
+            ErrorStringConverterTool,
             Path(watched),
-            label="unit_converter (error-string twin)",
+            name="unit_converter (error-string twin)",
         )
-        print_report(await acheck_tool_conformance(case))
+        print_report(await check_conformance(case))
 
     print("--- The conforming tool inside a real agent ---")
     reset_conversion_log()

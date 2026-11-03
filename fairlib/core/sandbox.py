@@ -63,6 +63,8 @@ __all__ = [
     "JsonValue",
     "PathGrants",
     "RaisedInChild",
+    "ToolRoute",
+    "ToolRouteKind",
     "bounded_entry_point",
     "code_run_result",
     "is_bounded_entry_point",
@@ -813,6 +815,41 @@ class BoundedDispatch:
                 "BoundedDispatch.required must be an IsolationLevel, not a "
                 f"{type_name(self.required)}."
             )
+
+
+class ToolRouteKind(Enum):
+    """Where a dispatch of a tool runs.
+
+    IN_PROCESS: acall runs in the agent's process. CHILD: the tool is rebuilt
+    in a bounded child at a level and acall runs there. EXEC: acall runs in
+    the agent's process, and every command it starts through its workspace
+    runs at the level its class declares in exec_isolation. REFUSED: the
+    wiring check, the class rule or the dispatch policy refuses the tool, so
+    no dispatch of it runs. The checks a dispatch makes of its call (the
+    capability, the egress declaration, the input scan and the budget) may
+    still refuse a call of a route of another kind.
+    """
+
+    IN_PROCESS = "in_process"
+    CHILD = "child"
+    EXEC = "exec"
+    REFUSED = "refused"
+
+
+@dataclass(frozen=True)
+class ToolRoute:
+    """How an executor runs one tool, as ToolExecutor.route_for answers it.
+
+    Attributes:
+        kind: Where the dispatch runs.
+        reason: Why nothing of the route can run here, empty when it can:
+            for REFUSED the refusal, and for CHILD or EXEC why the executor's
+            security manager does not reach the level the run is held to (none
+            is bound, or it reaches other levels on this host).
+    """
+
+    kind: ToolRouteKind
+    reason: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -17,7 +17,6 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
-    Type,
     cast,
 )
 
@@ -62,7 +61,13 @@ from fairlib.core.log import get_logger
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
-from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
+from fairlib.core.sandbox import (
+    BoundedDispatch,
+    IsolationLevel,
+    ToolRoute,
+    ToolRouteKind,
+    isolation_satisfies,
+)
 from fairlib.core.security_context import (
     _effective_security_manager,
     _mark_security_refusal,
@@ -73,6 +78,7 @@ from fairlib.core.security_context import (
 )
 from fairlib.core.security_manager import SecurityManager, checked_security_manager
 from fairlib.core.tool_declarations import (
+    exec_isolation_of,
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
@@ -278,6 +284,81 @@ def _levels_of(manager: SecurityManager) -> frozenset[IsolationLevel]:
     return answer
 
 
+def _refused(refusal: BaseException) -> ToolRoute:
+    """The REFUSED route a dispatch's refusal answers, its text the reason.
+
+    A raise that is not a FairlibError is a defect of whoever raised it, so
+    the reason names its type before its text.
+    """
+    if exact_isinstance(refusal, FairlibError):
+        return ToolRoute(ToolRouteKind.REFUSED, exception_text(refusal))
+    return ToolRoute(
+        ToolRouteKind.REFUSED,
+        f"{exception_type_name(refusal)}: {exception_text(refusal)}",
+    )
+
+
+def _child_without_a_manager(
+    tool_name: str, dispatch: BoundedDispatch
+) -> SandboxUnavailableError:
+    """The refusal of a dispatch the settings send to a child with no manager to run it."""
+    described = ", ".join(
+        f"{item.name}={getattr(dispatch.bounds, item.name)}"
+        for item in dataclass_fields(dispatch.bounds)
+    )
+    return SandboxUnavailableError(
+        f"Tool '{tool_name}' runs in a child at the {dispatch.required.value} "
+        f"level under compute bounds ({described}) and no security manager "
+        "that runs tools in a child is bound to the executor. Bind one, for "
+        "example ToolExecutor(registry, SecurityManager(LocalWorkspace())); such a tool "
+        "never runs in-process.",
+        required=dispatch.required,
+        available=(),
+    )
+
+
+def _unreached_child(
+    tool_name: str, dispatch: BoundedDispatch, manager: Optional[SecurityManager]
+) -> str:
+    """Why a child run of the tool cannot start here, or empty when it can."""
+    if manager is None:
+        return exception_text(_child_without_a_manager(tool_name, dispatch))
+    return _unreached(
+        manager, dispatch.required, f"A dispatch of tool '{tool_name}' runs in a child"
+    )
+
+
+def _unreached_exec(
+    tool_name: str, level: IsolationLevel, manager: Optional[SecurityManager]
+) -> str:
+    """Why the commands of the tool cannot run here, or empty when they can."""
+    if manager is None:
+        return (
+            f"Tool '{tool_name}' runs its commands at the {level.value} level and "
+            "no security manager is bound to the executor, so no workspace runs "
+            "them. Bind one, for example ToolExecutor(registry, "
+            "SecurityManager(LocalWorkspace()))."
+        )
+    return _unreached(manager, level, f"The commands of tool '{tool_name}' run")
+
+
+def _unreached(manager: SecurityManager, level: IsolationLevel, subject: str) -> str:
+    """Why manager cannot hold a run at level on this host, or empty when it can."""
+    try:
+        levels = _levels_of(manager)
+    except Exception as exc:
+        return (
+            f"{type_name(manager)}.available_levels was refused: {exception_text(exc)}"
+        )
+    if any(isolation_satisfies(reached, level) for reached in levels):
+        return ""
+    shown = ", ".join(sorted(reached.value for reached in levels)) or "no level"
+    return (
+        f"{subject} at the {level.value} level, which {type_name(manager)} does not "
+        f"reach on this host (it reaches {shown})."
+    )
+
+
 def _is_payload_schema(schema: object) -> bool:
     """Whether schema is StringInput or a subclass: a tool that parses its own payload."""
     return isinstance(schema, type) and issubclass(schema, StringInput)
@@ -300,18 +381,9 @@ def _declared_output(tool: AbstractTool, tool_name: str, result: object) -> Tool
             f"Tool '{tool_name}' returned {returned}, which is not a ToolOutput.",
             tool_name=tool_name,
         )
-    try:
-        schema = tool.output_schema
-        if exact_isinstance(schema, type) and issubclass(schema, ToolOutput):
-            declared: Optional[Type[ToolOutput]] = schema
-            declared_name = exact_str(schema.__name__)
-        else:
-            declared, declared_name = None, ""
-    except FairlibError:
-        raise
-    except Exception:  # a schema that cannot be read is no declaration
-        declared, declared_name = None, ""
-    if declared is None:
+    # Registration checked the schema; one reassigned since is no declaration.
+    declared = tool.output_schema
+    if not (exact_isinstance(declared, type) and issubclass(declared, ToolOutput)):
         raise ToolInvocationError(
             f"Tool '{tool_name}' returned {returned} and declares no ToolOutput "
             "output_schema.",
@@ -320,7 +392,7 @@ def _declared_output(tool: AbstractTool, tool_name: str, result: object) -> Tool
     if not exact_isinstance(result, declared):
         raise ToolInvocationError(
             f"Tool '{tool_name}' returned {returned}, which is not an instance of "
-            f"its declared output_schema {declared_name}.",
+            f"its declared output_schema {exact_str(declared.__name__)}.",
             tool_name=tool_name,
         )
     return result
@@ -439,6 +511,9 @@ class ToolExecutor:
         # Which tool instances have started under which run id. The tool is
         # held beside its id, so the id of a dropped tool cannot come back.
         self._started: Dict[str, Dict[int, AbstractTool]] = {}
+        # The starts under way, by run id and tool id, each done once its
+        # on_run_start returns or raises, so a caller at once waits for it.
+        self._starting: Dict[Tuple[str, int], "asyncio.Future[None]"] = {}
         self._events = events
         # Both knobs default to the tool_dispatch config so the scheduling
         # policy lives in the Pydantic schema. required=True turns a missing
@@ -539,8 +614,10 @@ class ToolExecutor:
         none), calls begin_run on the executor's own manager where it holds
         one, opens the registry's tool sources, reads them for step 0, and
         checks the wiring of, and awaits on_run_start on, every tool that has not
-        started under run_id, or under an id minted here when it is None. Leaving
-        closes the sources and resets the binding on every exit.
+        started under run_id, or under an id minted here when it is None. A tool
+        registered inside the run starts at the next refresh_tools or at its first
+        dispatch, whichever comes first, once. Leaving closes the sources and
+        resets the binding on every exit.
 
         A run belongs to the task that entered it and the tasks that task
         starts, so runs on one executor at once stay apart. A source's tools are
@@ -599,10 +676,10 @@ class ToolExecutor:
         source reads nothing, and a tool registered since the last call starts too.
 
         Raises:
-            ConfigurationError: Outside a run; for a tool registration would
-                refuse, a name held twice, a raw failure of a source, or a tool
-                whose declarations can never work. The tools the step had before
-                the call stay in place.
+            ConfigurationError: Outside a run, or in a task that outlives its
+                run; for a tool registration would refuse, a name held twice, a
+                raw failure of a source, or a tool whose declarations can never
+                work. The tools the step had before the call stay in place.
             SandboxWorkerError: When the backend raises outside its contract as
                 the check of a tool's declarations reads its isolation.
         """
@@ -614,30 +691,52 @@ class ToolExecutor:
         """Read the registry's sources for this run, then start each tool first visible."""
         await self._tool_registry.read_sources(context)
         run_id = context.run_id
+        manager = current_security_manager()
+        for tool_name, tool in self.tool_registry.get_all_tools().items():
+            # A run under an id whose start of the tool is under way goes on, so
+            # runs at once under one id start it once.
+            if id(tool) in self._started_under(run_id):
+                continue
+            _check_wiring(tool, tool_name, manager)
+            await self._start(run_id, tool_name, tool)
+
+    def _started_under(self, run_id: str) -> Dict[int, AbstractTool]:
+        """The tools started under run_id, its record kept among the recent ones."""
         started = self._started.pop(run_id, {})
         self._started[run_id] = started
         if len(self._started) > _REMEMBERED_RUNS:
             del self._started[next(iter(self._started))]
-        tool_context = ToolRunContext(run_id=run_id)
-        manager = current_security_manager()
-        for tool_name, tool in self.tool_registry.get_all_tools().items():
-            if id(tool) in started:
-                continue
-            # Marked before the await, so runs at once under one id start it
-            # once; a refusal or a start that fails is unmarked, and the next run
-            # tries again.
-            started[id(tool)] = tool
-            try:
-                _check_wiring(tool, tool_name, manager)
-                try:
-                    await tool.on_run_start(tool_context)
-                except FairlibError:
-                    raise
-                except Exception as exc:
-                    raise ToolInvocationError.wrap(tool_name, exc) from exc
-            except BaseException:
-                del started[id(tool)]
-                raise
+        return started
+
+    async def _start(self, run_id: str, tool_name: str, tool: AbstractTool) -> None:
+        """Await tool's on_run_start under run_id, unless it has started there.
+
+        The tool is marked before the await, so callers at once start it once,
+        and a dispatch at once on the loop waits for that start to end. A start
+        that fails is unmarked and raises, and the next caller tries again.
+        """
+        loop = asyncio.get_running_loop()
+        key = (run_id, id(tool))
+        while id(tool) in self._started_under(run_id):
+            starting = self._starting.get(key)
+            if starting is None or starting.get_loop() is not loop:
+                return
+            await asyncio.shield(starting)
+        started = self._started_under(run_id)
+        started[id(tool)] = tool
+        starting = self._starting[key] = loop.create_future()
+        try:
+            await tool.on_run_start(ToolRunContext(run_id=run_id))
+        except BaseException as exc:
+            started.pop(id(tool), None)
+            if exact_isinstance(exc, Exception) and not exact_isinstance(
+                exc, FairlibError
+            ):
+                raise ToolInvocationError.wrap(tool_name, exc) from exc
+            raise
+        finally:
+            del self._starting[key]
+            starting.set_result(None)
 
     def _current_run_id(self) -> str:
         """The id of this executor's innermost run around this context.
@@ -736,6 +835,8 @@ class ToolExecutor:
         # before the input, the capability check, the budget and the charge, and a
         # refused call reaches no tool and charges nothing.
         _check_wiring(tool, tool_name, manager)
+        # A tool registered since the run's last read starts at its first dispatch.
+        await self._start(self._current_run_id(), tool_name, tool)
 
         model = self._normalize_input(tool, tool_input)
 
@@ -812,14 +913,7 @@ class ToolExecutor:
             if dispatch is None:
                 result = await tool.acall(model, context)
             elif manager is None:
-                # _dispatch_for refuses this case itself; the guard keeps the
-                # invariant typed rather than assumed.
-                raise SandboxUnavailableError(
-                    f"Tool '{tool_name}' runs in a child and no security manager "
-                    "is bound to the executor.",
-                    required=dispatch.required,
-                    available=(),
-                )
+                raise _child_without_a_manager(tool_name, dispatch)
             else:
                 # The manager decided this dispatch runs in a child and owns the
                 # mechanism: the tool is rebuilt in the child and its
@@ -905,12 +999,17 @@ class ToolExecutor:
         # and fails the call typed, checked by _declared_output.
         result = _declared_output(tool, tool_name, result)
 
+        # The rendered text is the tool's object too: anything but text is refused
+        # by its real type, and nothing of it is converted through its own methods.
         rendered = result.render()
-        if rendered is None:
+        if not exact_isinstance(rendered, str):
+            problem = (
+                "tool returned no rendered output"
+                if rendered is None
+                else f"tool rendered a {type_name(rendered)}, not text"
+            )
             raise ToolInvocationError(
-                synthetic_tool_observation(
-                    tool_name, "tool returned no rendered output", dispatched=True
-                ),
+                synthetic_tool_observation(tool_name, problem, dispatched=True),
                 tool_name=tool_name,
                 raw_output=type_name(result),
             )
@@ -945,10 +1044,10 @@ class ToolExecutor:
         isolation declaration or its limits.compute.tools entry, under the
         configured ceiling) and answers the bounds and the required level
         together. With no manager bound, the same policy is read from the
-        settings alone, and a dispatch it answers with cannot be run: that
-        is a SandboxUnavailableError naming the fix, never an in-process
-        run of a tool that must run in a child. A manager without the
-        policy method is treated the same way.
+        settings alone, and a dispatch it answers with cannot be run: the
+        dispatch raises a SandboxUnavailableError naming the fix
+        (_child_without_a_manager), never an in-process run of a tool that
+        must run in a child.
 
         The tool's isolation declaration is held against the manager's
         answer, whoever wrote the policy: a tool that declares
@@ -971,22 +1070,43 @@ class ToolExecutor:
                 )
             _hold_to_declaration(tool, tool_name, decided, manager)
             return decided
-        dispatch = dispatch_bounds(tool, tool_name=tool_name)
-        if dispatch is None:
-            return None
-        described = ", ".join(
-            f"{item.name}={getattr(dispatch.bounds, item.name)}"
-            for item in dataclass_fields(dispatch.bounds)
-        )
-        raise SandboxUnavailableError(
-            f"Tool '{tool_name}' runs in a child at the {dispatch.required.value} "
-            f"level under compute bounds ({described}) and no security manager "
-            "that runs tools in a child is bound to the executor. Bind one, for "
-            "example ToolExecutor(registry, SecurityManager(LocalWorkspace())); such a tool "
-            "never runs in-process.",
-            required=dispatch.required,
-            available=(),
-        )
+        return dispatch_bounds(tool, tool_name=tool_name)
+
+    def route_for(self, tool_name: str) -> ToolRoute:
+        """Return where a dispatch of tool_name by this executor runs, decided as the dispatch decides it.
+
+        The answer reads, through the dispatch's own code, the effective
+        security manager, the wiring check, the class rule and the dispatch
+        policy, and for a CHILD or EXEC route the levels that manager reaches.
+        REFUSED is the answer of the wiring check or the class rule, or a
+        refusal of the policy; a CHILD route with a reason is refused at
+        dispatch, and an EXEC route with a reason runs acall, each command it
+        starts refused. The checks a dispatch makes of its call (the
+        capability, the egress declaration, the input scan and the budget)
+        may still refuse a call of a route that answers otherwise. Nothing
+        runs and nothing is charged. A tool a source lists is found only
+        inside the run that read it.
+        """
+        security = self._security_snapshot()
+        if security.refusal is not None:
+            return _refused(security.refusal)
+        manager = security.manager
+        try:
+            tool = self.tool_registry.get_by_name(tool_name)
+            _check_wiring(tool, tool_name, manager)
+            decided = self._dispatch_for(tool, tool_name, manager)
+            level = exec_isolation_of(tool)
+        except Exception as exc:
+            return _refused(exc)
+        if decided is not None:
+            return ToolRoute(
+                ToolRouteKind.CHILD, _unreached_child(tool_name, decided, manager)
+            )
+        if level is not None:
+            return ToolRoute(
+                ToolRouteKind.EXEC, _unreached_exec(tool_name, level, manager)
+            )
+        return ToolRoute(ToolRouteKind.IN_PROCESS)
 
     async def aexecute_batch(
         self,

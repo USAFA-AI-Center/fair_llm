@@ -819,6 +819,61 @@ async def test_a_tool_registered_during_a_run_starts_at_the_next_refresh() -> No
 
 
 @pytest.mark.asyncio
+async def test_a_tool_registered_during_a_run_starts_at_its_first_dispatch() -> None:
+    registry = ToolRegistry()
+    executor = ToolExecutor(registry)
+    tool = _Tool("late_registered")
+    async with executor.run(run_id="r"):
+        registry.register_tool(tool)
+        for _ in range(2):
+            (result,) = await executor.aexecute_batch(
+                [Action(tool_name="late_registered", tool_input={"text": "hi"})]
+            )
+            assert result.succeeded, result.observation
+            assert tool.run_ids == ["r"]
+        await executor.refresh_tools(1)
+    assert tool.run_ids == ["r"]
+
+
+@pytest.mark.asyncio
+async def test_calls_at_once_of_a_tool_registered_during_a_run_start_it_once_first() -> (
+    None
+):
+    class _SlowStart(_Tool):
+        def __init__(self, name: str) -> None:
+            super().__init__(name)
+            self.seen: List[List[str]] = []
+
+        async def on_run_start(self, context: ToolRunContext) -> None:
+            await asyncio.sleep(0.02)
+            await super().on_run_start(context)
+
+        async def acall(
+            self, tool_input: _Input, context: ToolCallContext
+        ) -> ToolOutput:
+            self.seen.append(list(self.run_ids))
+            return TextResult(result=tool_input.text)
+
+    registry = ToolRegistry()
+    executor = ToolExecutor(registry, parallel_read_only=True, max_parallel_tools=3)
+    tool = _SlowStart("slow_start")
+    async with executor.run(run_id="r"):
+        registry.register_tool(tool)
+        results = await asyncio.wait_for(
+            executor.aexecute_batch(
+                [
+                    Action(tool_name="slow_start", tool_input={"text": text})
+                    for text in ("a", "b", "c")
+                ]
+            ),
+            5,
+        )
+    assert [result.observation for result in results] == ["a", "b", "c"]
+    assert tool.run_ids == ["r"]
+    assert tool.seen == [["r"], ["r"], ["r"]]
+
+
+@pytest.mark.asyncio
 async def test_two_runs_at_once_under_one_id_start_a_tool_once() -> None:
     tool = _Tool("own")
     registry = ToolRegistry()
@@ -1375,3 +1430,86 @@ def test_the_root_exports_the_stdio_egress_declaration() -> None:
 
     assert "VERIFIED_NO_AGENT_SIDE_EGRESS" in fairlib.__all__
     assert fairlib.VERIFIED_NO_AGENT_SIDE_EGRESS is VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
+# Starting a tool once per run id.
+
+
+@pytest.mark.asyncio
+async def test_a_tool_a_source_adds_late_starts_once_per_run_id_where_it_appears() -> (
+    None
+):
+    from fairlib.conformance.partners import MinimalToolSource
+
+    early = _Tool("early")
+    late = _Tool("late")
+    registry = ToolRegistry()
+    registry.register_tool(early)
+    registry.add_source(MinimalToolSource((late,), from_step=3))
+    executor = ToolExecutor(registry)
+    started_at: List[int] = []
+    for run_id in ("one", "two"):
+        async with executor.run(run_id=run_id):
+            assert early.run_ids[-1] == run_id
+            for step in range(1, 6):
+                before = len(late.run_ids)
+                await executor.refresh_tools(step)
+                if len(late.run_ids) > before:
+                    started_at.append(step)
+                if step >= 3:
+                    (result,) = await executor.aexecute_batch(
+                        [Action(tool_name="late", tool_input={"text": "hi"})]
+                    )
+                    assert result.succeeded, result.observation
+    assert early.run_ids == ["one", "two"]
+    assert late.run_ids == ["one", "two"]
+    assert started_at == [3, 3]
+
+
+@pytest.mark.asyncio
+async def test_a_run_under_a_used_id_starts_no_tool_again() -> None:
+    from fairlib.conformance.partners import MinimalToolSource
+
+    late = _Tool("late")
+    executor = ToolExecutor(_registry(MinimalToolSource((late,), from_step=3)))
+    for _ in range(2):
+        async with executor.run(run_id="same"):
+            for step in range(1, 5):
+                await executor.refresh_tools(step)
+    assert late.run_ids == ["same"]
+
+
+# A task that outlives its run.
+
+
+@pytest.mark.asyncio
+async def test_a_task_outliving_its_run_cannot_read_tools_back_into_it() -> None:
+    tool = _Tool("from_source")
+    source = _Source(tools=[tool])
+    executor = ToolExecutor(_registry(source))
+    ended = asyncio.Event()
+
+    async def outlives() -> tuple:
+        await ended.wait()
+        try:
+            await executor.refresh_tools(2)
+        except ConfigurationError as exc:
+            return exc, executor.tool_registry.get_all_tools()
+        return None, executor.tool_registry.get_all_tools()
+
+    task: Optional[asyncio.Task] = None
+    try:
+        async with executor.run(run_id="r"):
+            assert "from_source" in executor.tool_registry.get_all_tools()
+            task = asyncio.get_running_loop().create_task(outlives())
+        calls_at_the_end = list(source.calls)
+        ended.set()
+        refusal, visible = await asyncio.wait_for(task, 5)
+    finally:
+        if task is not None:
+            task.cancel()
+    assert type(refusal) is ConfigurationError
+    assert "ended" in str(refusal)
+    assert visible == {}
+    assert source.calls == calls_at_the_end
+    assert tool.run_ids == ["r"]

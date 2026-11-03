@@ -37,6 +37,7 @@ from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
     DocumentProcessingError,
+    ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import FairlibEvent, Verdict
@@ -77,7 +78,12 @@ from fairlib.core.types import (
     Document,
     ModelCapabilities,
     ModelDescription,
+    SideEffect,
+    StringInput,
     TaskSpec,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
     ToolSourceContext,
     VerificationContext,
     VerificationResult,
@@ -410,15 +416,43 @@ def _scenario_step(scenario: ModelScenario) -> _Step:
     return Message.assistant("a scripted reply")
 
 
-class MinimalToolSource(ToolSource):
-    """The tools it was given, the same at every step; it opens and closes nothing."""
+class MinimalTool(AbstractTool):
+    """Echoes its input text back; refuses an empty input with ToolInvocationError.
 
-    def __init__(self, tools: Sequence[AbstractTool] = ()) -> None:
+    It declares only the members AbstractTool requires, reads nothing of its
+    context and keeps no state.
+    """
+
+    name = "minimal_echo"
+    description = "Echo the input text back."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if not tool_input.input:
+            raise ToolInvocationError("There is no text to echo.", tool_name=self.name)
+        return TextResult(result=tool_input.input)
+
+
+class MinimalToolSource(ToolSource):
+    """The tools it was given, from step from_step of a run on; it opens and closes nothing.
+
+    Before from_step it lists none, so with from_step above 0 its tools first
+    become visible in the middle of a run.
+    """
+
+    def __init__(
+        self, tools: Sequence[AbstractTool] = (), *, from_step: int = 0
+    ) -> None:
         self.id = "minimal"
         self._tools = tuple(tools)
+        self._from_step = from_step
 
     async def tools(self, context: ToolSourceContext) -> Sequence[AbstractTool]:
-        return self._tools
+        return self._tools if context.step >= self._from_step else ()
 
 
 async def minimal_action_verifier(context: VerificationContext) -> VerificationResult:
@@ -515,6 +549,7 @@ __all__ = [
     "MinimalCostLedger",
     "MinimalEmbedder",
     "MinimalRetriever",
+    "MinimalTool",
     "MinimalToolSource",
     "MinimalVectorStore",
     "ScriptedAdapter",

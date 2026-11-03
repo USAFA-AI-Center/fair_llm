@@ -9,6 +9,7 @@ from typing import Any, Optional
 import pytest
 
 from fairlib.core.errors import (
+    ConfigurationError,
     ResourceBoundExceededError,
     ResourceExhaustedError,
     SandboxUnavailableError,
@@ -745,14 +746,14 @@ class TestTheDeclarationIsABackstop:
         )
         assert manager.required == [IsolationLevel.ISOLATED]
 
-    def test_a_declaration_that_is_not_a_level_is_refused_under_an_override(
+    def test_a_declaration_that_is_not_a_level_is_refused_at_registration(
         self,
     ) -> None:
         tool = _Declared()
         tool.isolation = "isolated"  # type: ignore[assignment]
         manager = _AnswersNone(_result())
-        with pytest.raises(ToolInvocationError, match="must be an IsolationLevel"):
-            _run(_executor(tool, manager), "declared_tool", "x")
+        with pytest.raises(ConfigurationError, match="must be an IsolationLevel"):
+            _executor(tool, manager)
         assert tool.calls == []
 
 
@@ -887,14 +888,13 @@ class TestAnInstanceWeakerThanItsClass:
         assert _run(_executor(tool, None), "plain_tool", "x") == "in-process x"
         assert tool.calls == ["x"]
 
-    def test_a_value_that_is_not_a_level_keeps_its_message_with_no_manager(
+    def test_a_value_that_is_not_a_level_is_refused_at_registration_with_no_manager(
         self,
     ) -> None:
         tool = _Declared()
         tool.isolation = "isolated"  # type: ignore[assignment]
-        with pytest.raises(ToolInvocationError) as info:
-            _run(_executor(tool, None), "declared_tool", "x")
-        cause = info.value.__cause__
-        assert type(cause) is not SandboxUnavailableError
-        assert "must be an IsolationLevel or None" in str(cause)
+        with pytest.raises(ConfigurationError) as info:
+            _executor(tool, None)
+        assert type(info.value) is ConfigurationError
+        assert "must be an IsolationLevel member or None, got str" in str(info.value)
         assert tool.calls == []

@@ -23,6 +23,7 @@ from fairlib.core.errors import (
     ToolNotFoundError,
 )
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.sandbox import IsolationLevel, PathGrants
 from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -384,6 +385,120 @@ def test_register_tool_refuses_a_required_member_of_the_wrong_kind(member, value
     setattr(tool, member, value)
     with pytest.raises(ConfigurationError, match=member):
         ToolRegistry().register_tool(tool)
+
+
+class _ClaimsALevel:
+    """A value whose __class__ claims IsolationLevel; its real type is its own."""
+
+    __class__ = IsolationLevel  # type: ignore[assignment]
+
+
+@pytest.mark.parametrize(
+    ("member", "value", "fragment"),
+    [
+        ("isolation", "isolated", "IsolationLevel member or None, got str"),
+        ("isolation", 1, "IsolationLevel member or None, got int"),
+        ("isolation", _ClaimsALevel(), "IsolationLevel member or None"),
+        ("reaches_network", "yes", "a bool, got str"),
+        ("reaches_network", None, "a bool, got NoneType"),
+        ("reads_host", 1, "a bool, got int"),
+        ("reads_host", None, "a bool, got NoneType"),
+        ("executables", ["sh"], "must be a tuple of bare program names"),
+        ("executables", "sh", "must be a tuple of bare program names"),
+        ("executables", ("",), "must be a tuple of bare program names"),
+        ("executables", ("/bin/sh",), "never paths"),
+        ("executables", ("sh", 3), "must be a tuple of bare program names"),
+        ("path_grants", "/tmp", "a PathGrants or None, got str"),
+        ("path_grants", {"read": ()}, "a PathGrants or None, got dict"),
+    ],
+    ids=lambda value: type(value).__name__ if not isinstance(value, str) else value,
+)
+def test_register_tool_refuses_a_declared_value_of_the_wrong_shape(
+    member, value, fragment
+):
+    tool = _DeclaresEverything()
+    setattr(tool, member, value)
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match=member) as caught:
+        registry.register_tool(tool)
+    assert fragment in str(caught.value)
+    assert registry.get_all_tools() == {}
+
+
+@pytest.mark.parametrize(
+    ("member", "value"),
+    [
+        ("isolation", None),
+        ("isolation", IsolationLevel.BOUNDED),
+        ("reaches_network", True),
+        ("reads_host", True),
+        ("executables", ()),
+        ("executables", ("sh", "python3")),
+        ("path_grants", None),
+        ("path_grants", PathGrants()),
+    ],
+)
+def test_register_tool_keeps_a_declared_value_of_its_shape(member, value):
+    tool = _DeclaresEverything()
+    setattr(tool, member, value)
+    ToolRegistry().register_tool(tool)
+
+
+class _ExecIsolatedClass(_DeclaresEverything):
+    exec_isolation = IsolationLevel.ISOLATED
+
+
+class _StringExecIsolationClass(_DeclaresEverything):
+    exec_isolation = "isolated"  # type: ignore[assignment]
+
+
+class _PropertyExecIsolation(_DeclaresEverything):
+    @property
+    def exec_isolation(self) -> IsolationLevel:  # type: ignore[override]
+        return IsolationLevel.ISOLATED
+
+
+def test_register_tool_keeps_an_exec_isolation_its_class_declares():
+    ToolRegistry().register_tool(_ExecIsolatedClass())
+
+
+@pytest.mark.parametrize(
+    ("tool", "fragment"),
+    [
+        (_StringExecIsolationClass(), "IsolationLevel member or None, got str"),
+        (_PropertyExecIsolation(), "IsolationLevel member or None, got property"),
+    ],
+    ids=["str", "property"],
+)
+def test_register_tool_refuses_an_exec_isolation_its_class_holds_of_another_kind(
+    tool, fragment
+):
+    with pytest.raises(ConfigurationError, match="exec_isolation") as caught:
+        ToolRegistry().register_tool(tool)
+    assert fragment in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "value", [IsolationLevel.ISOLATED, None], ids=["a level", "none"]
+)
+def test_register_tool_refuses_an_exec_isolation_an_instance_holds(value):
+    tool = _DeclaresEverything()
+    tool.exec_isolation = value
+    with pytest.raises(ConfigurationError, match="exec_isolation") as caught:
+        ToolRegistry().register_tool(tool)
+    assert "this instance holds its own" in str(caught.value)
+
+
+class _IsolationReadRaises(_DeclaresEverything):
+    @property
+    def isolation(self):  # type: ignore[override]
+        raise OSError("no reading this")
+
+
+def test_a_declared_value_whose_read_raises_is_refused_at_registration():
+    with pytest.raises(ConfigurationError, match="isolation") as caught:
+        ToolRegistry().register_tool(_IsolationReadRaises())
+    assert "reading it raised: no reading this" in str(caught.value)
 
 
 def test_register_tool_keeps_a_tool_holding_every_required_member():

@@ -9,8 +9,6 @@ import pytest
 from pydantic import BaseModel
 
 from fairlib.core.bounded_dispatch import (
-    bounded_tool_output,
-    declared_member,
     dispatch_bounds,
     require_reached_level,
     tool_name_of,
@@ -166,22 +164,13 @@ def _answer() -> BoundedResult:
     return _reported(IsolationLevel.BOUNDED, {"result": "ok"})  # type: ignore[return-value]
 
 
-@pytest.mark.parametrize("error", [RuntimeError, AttributeError])
-def test_a_name_whose_read_raises_is_refused_typed(error) -> None:
-    class _Tool(_Echo):
-        name = _raising(error)  # type: ignore[assignment]
-
-    with pytest.raises(ConfigurationError, match="reading its name raised"):
-        tool_name_of(_Tool())
-
-
-def test_a_tool_holding_no_name_is_refused_typed() -> None:
+def test_a_tool_holding_no_name_is_refused_by_the_dispatch_policy() -> None:
     class _Tool(AbstractTool):
         async def acall(self, tool_input: Any, context: ToolCallContext) -> ToolOutput:
             return TextResult(result="")
 
-    with pytest.raises(ConfigurationError, match="reading its name raised"):
-        tool_name_of(_Tool())
+    with pytest.raises(ConfigurationError, match="name must be a non-empty str"):
+        _Bare(LocalWorkspace()).compute_bounds_for(_Tool())
 
 
 def test_a_name_of_the_wrong_type_is_refused_typed() -> None:
@@ -205,15 +194,8 @@ def test_an_isolation_of_the_wrong_type_is_refused_typed(declared) -> None:
     tool.isolation = declared
     with pytest.raises(ConfigurationError, match="isolation must be an IsolationLevel"):
         dispatch_bounds(tool)
-
-
-@pytest.mark.parametrize("error", [RuntimeError, AttributeError])
-def test_an_isolation_whose_read_raises_is_refused_not_taken_for_none(error) -> None:
-    class _Tool(_Echo):
-        isolation = _raising(error)  # type: ignore[assignment]
-
-    with pytest.raises(ConfigurationError, match="reading its isolation raised"):
-        dispatch_bounds(_Tool())
+    with pytest.raises(ConfigurationError, match="isolation must be an IsolationLevel"):
+        _Bare(LocalWorkspace()).compute_bounds_for(tool)
 
 
 class _NotAToolOutput(BaseModel):
@@ -223,20 +205,13 @@ class _NotAToolOutput(BaseModel):
 @pytest.mark.parametrize(
     "schema", [7, None, TextResult(result="an instance"), _NotAToolOutput]
 )
-def test_an_output_schema_of_the_wrong_type_is_refused_typed(schema) -> None:
+def test_an_output_schema_of_the_wrong_type_is_refused_before_any_child(
+    schema,
+) -> None:
     tool = _Echo()
     tool.output_schema = schema
-    with pytest.raises(ConfigurationError, match="declares no output_schema"):
-        bounded_tool_output(tool, _answer())
-
-
-@pytest.mark.parametrize("error", [RuntimeError, AttributeError])
-def test_an_output_schema_whose_read_raises_is_refused_typed(error) -> None:
-    class _Tool(_Echo):
-        output_schema = _raising(error)  # type: ignore[assignment]
-
-    with pytest.raises(ConfigurationError, match="reading its output_schema raised"):
-        bounded_tool_output(_Tool(), _answer())
+    with pytest.raises(ConfigurationError, match="output_schema must be a ToolOutput"):
+        _Bare(LocalWorkspace()).compute_bounds_for(tool)
 
 
 def test_an_answer_whose_isolation_read_raises_is_refused_as_any_other() -> None:
@@ -262,9 +237,9 @@ def test_an_answer_claiming_the_level_is_not_read_for_it() -> None:
 _DECLARED_MEMBERS = ("name", "isolation", "output_schema", "executables", "path_grants")
 
 
-def test_a_declared_member_reads_as_the_tool_declares_it() -> None:
-    assert declared_member(_Echo(), "isolation", "echo_tool") is IsolationLevel.BOUNDED
-    assert declared_member(_Echo(), "output_schema", "echo_tool") is TextResult
+def test_the_dispatch_policy_reads_a_checked_tool_as_it_declares_itself() -> None:
+    assert dispatch_bounds(_Echo()) is None
+    assert tool_name_of(_Echo()) == "echo_tool"
 
 
 @pytest.mark.parametrize("error", [RuntimeError, AttributeError])
@@ -274,10 +249,9 @@ def test_a_declared_member_whose_read_raises_is_refused_naming_it(
 ) -> None:
     tool = type("_Tool", (_Echo,), {member: _raising(error)})()
     with pytest.raises(ConfigurationError) as info:
-        declared_member(tool, member, "echo_tool")
-    assert str(info.value).startswith(
-        f"Tool 'echo_tool': reading its {member} raised {error.__name__}: "
-    )
+        _Bare(LocalWorkspace()).compute_bounds_for(tool)
+    assert f"_Tool {member} must be " in str(info.value)
+    assert "reading it raised: the tool's own read failed" in str(info.value)
     assert type(info.value.__cause__) is error
 
 

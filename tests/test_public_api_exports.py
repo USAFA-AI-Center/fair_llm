@@ -238,11 +238,9 @@ def test_conformance_suite_importable_from_fairlib() -> None:
         ConformanceFinding,
         ConformanceReport,
         SecurityManagerCase,
-        ToolConformanceCase,
+        ToolCase,
         VectorStoreCase,
-        acheck_tool_conformance,
         check_conformance,
-        check_tool_conformance,
     )
 
     assert CheckStatus.NOT_OBSERVED.value == "not_observed"
@@ -250,9 +248,7 @@ def test_conformance_suite_importable_from_fairlib() -> None:
     assert ConformanceCase is not None
     assert SecurityManagerCase is not None
     assert VectorStoreCase is not None
-    assert callable(check_tool_conformance)
-    assert callable(acheck_tool_conformance)
-    assert ToolConformanceCase is not None
+    assert ToolCase is not None
     assert ConformanceFinding is not None
     assert ConformanceReport is not None
 
@@ -457,7 +453,6 @@ _PLUMBING_NAMES = (
     "JsonFinalAnswerStreamFilter",
     "KVFinalAnswerStreamFilter",
     "CallDeadlineError",
-    "ResetHookError",
     "attenuate",
     "CircuitBreakerRegistry",
     "BreakerState",

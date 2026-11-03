@@ -37,7 +37,6 @@ _SUITE_IMPORTS: Mapping[str, Set[str]] = {
     "tools.py": {
         "fairlib.core.tool_executor",
         "fairlib.core.tool_registry",
-        "fairlib.modules.security",
     },
 }
 

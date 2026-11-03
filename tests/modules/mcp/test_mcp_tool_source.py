@@ -53,6 +53,7 @@ class _Server:
         self.disconnects: List[str] = []
         self.calls: List[tuple[str, Dict[str, Any]]] = []
         self.refuse: Dict[str, Exception] = {}
+        self.list_delay = 0.0
 
     def declare(self, server: str, *names: str) -> None:
         self.tools[server] = [_definition(name) for name in names]
@@ -77,6 +78,7 @@ def fake_server(monkeypatch: pytest.MonkeyPatch) -> _Server:
             server.disconnects.append(self.name)
 
         async def list_tools(self) -> List[Dict[str, Any]]:
+            await asyncio.sleep(server.list_delay)
             return list(server.tools.get(self.name, []))
 
         async def call_tool(self, name: str, arguments: Dict[str, Any]) -> str:
@@ -277,6 +279,32 @@ async def test_a_server_name_extending_an_unconnected_one_is_refused(
     source = MCPToolSource([_config("docs")])
     with pytest.raises(ConfigurationError, match="underscore boundary"):
         await source.add_server(_config("docs_internal"))
+
+
+def test_a_source_kept_across_event_loops_discovers_at_once_on_each(
+    fake_server: _Server,
+) -> None:
+    fake_server.declare("docs", "search")
+    fake_server.list_delay = 0.01
+    source = MCPToolSource([_config("docs")])
+
+    async def contended() -> List[str]:
+        await source.open(_CONTEXT)
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(
+                    source.discover_tools(),
+                    source.discover_tools(),
+                    source.remove_server("other"),
+                ),
+                10,
+            )
+            return await _names(source)
+        finally:
+            await source.close()
+
+    assert asyncio.run(contended()) == ["mcp_docs_search"]
+    assert asyncio.run(contended()) == ["mcp_docs_search"]
 
 
 @pytest.mark.asyncio

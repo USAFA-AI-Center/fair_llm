@@ -16,6 +16,7 @@ from typing import Any, Coroutine, List, Optional, Sequence
 
 import pytest
 
+from fairlib.conformance.partners import MinimalToolSource
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
@@ -50,7 +51,6 @@ from fairlib.core.types import (
     ToolCallContext,
     ToolOutput,
     ToolRunContext,
-    ToolSourceContext,
 )
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -541,7 +541,7 @@ class TestTheWiringRefusal:
         with pytest.raises(ConfigurationError, match="reads_host"):
             _run(enters())
 
-    def test_a_declaration_read_that_raises_is_refused_typed(self) -> None:
+    def test_a_declaration_read_that_raises_is_refused_at_registration(self) -> None:
         class Junk(_Plain):
             name = "junk"
 
@@ -549,14 +549,10 @@ class TestTheWiringRefusal:
             def isolation(self) -> Any:  # type: ignore[override]
                 raise OSError("no reading this")
 
-        executor = _executor([Junk()], SecurityManager(_Backend(fairlib_inside=False)))
-
-        async def enters() -> None:
-            async with executor.run():
-                pytest.fail("the run's body ran")
-
-        with pytest.raises(ConfigurationError, match="reading its isolation raised"):
-            _run(enters())
+        with pytest.raises(
+            ConfigurationError, match="isolation.*reading it raised: no reading this"
+        ):
+            _executor([Junk()], SecurityManager(_Backend(fairlib_inside=False)))
 
     def test_a_refusal_unmarks_as_a_failed_start_does(self) -> None:
         tool = _ReadsHost()
@@ -609,18 +605,10 @@ class TestTheWiringRefusal:
             _run(enters())
 
 
-class _AddsAtStep(ToolSource):
-    """A source that lists one tool from a given step on."""
+class _AddsAtStep(MinimalToolSource):
+    """The partner source listing one tool from a given step on, counting its closes."""
 
-    id = "adds_at_a_step"
-
-    def __init__(self, tool: AbstractTool, step: int) -> None:
-        self.tool = tool
-        self.step = step
-        self.closed = 0
-
-    async def tools(self, context: ToolSourceContext) -> Sequence[AbstractTool]:
-        return (self.tool,) if context.step >= self.step else ()
+    closed = 0
 
     async def close(self) -> None:
         self.closed += 1
@@ -703,7 +691,7 @@ class TestARealAgentMeetsTheRefusal:
 
     def test_a_source_adding_a_rooted_tool_at_step_three(self, tmp_path: Path) -> None:
         rooted = ReadFileTool(tmp_path)
-        source = _AddsAtStep(rooted, 3)
+        source = _AddsAtStep((rooted,), from_step=3)
         adapter = _Adapter([_calls("plain")] * 3 + [_final("never read")])
         agent = self._agent(
             source, adapter, SecurityManager(_Backend(fairlib_inside=False))
@@ -729,7 +717,7 @@ class TestARealAgentMeetsTheRefusal:
     def test_the_same_source_on_a_backend_with_fairlib_inside_runs_on(
         self, tmp_path: Path
     ) -> None:
-        source = _AddsAtStep(ReadFileTool(tmp_path), 3)
+        source = _AddsAtStep((ReadFileTool(tmp_path),), from_step=3)
         adapter = _Adapter([_calls("plain")] * 3 + [_final("finished")])
         agent = self._agent(source, adapter, SecurityManager(_Backend()))
         assert _run(agent.arun("go")) == "finished"
@@ -1068,7 +1056,7 @@ class TestARefusalInAWorkerEndsTheTeamsRun:
     def test_a_tool_first_visible_at_a_workers_later_step(self, tmp_path: Path) -> None:
         registry = ToolRegistry()
         registry.register_tool(_Plain())
-        registry.add_source(_AddsAtStep(ReadFileTool(tmp_path), 1))
+        registry.add_source(_AddsAtStep((ReadFileTool(tmp_path),), from_step=1))
         manager_adapter = _Adapter(
             [_delegates("helper", "go"), _delegates_nothing("goes on")]
         )

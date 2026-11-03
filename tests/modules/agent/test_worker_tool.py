@@ -1377,3 +1377,37 @@ def test_a_build_with_no_bag_takes_a_source_fed_worker():
     tool = _tool(_source_fed_worker())
     build_worker_manager(ChatModel(ScriptedAdapter([])), [tool])
     assert tool.effective_child_bag() is None
+
+
+def test_the_delegation_lock_holds_across_event_loops():
+    # One worker agent outlives an event loop: delegations contended on a
+    # second loop wait on a lock of that loop, never one bound to the first.
+    class _SlowWorker(AbstractAgent):
+        def __init__(self):
+            self.in_flight = 0
+            self.max_in_flight = 0
+
+        async def arun(self, user_input):
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            await asyncio.sleep(0.02)
+            self.in_flight -= 1
+            return f"done:{user_input}"
+
+    worker = _SlowWorker()
+    tool = _tool(worker, name="across_loops")
+
+    async def contended():
+        await asyncio.wait_for(
+            asyncio.gather(
+                *(
+                    tool.acall(WorkerSubtaskInput(subtask=text), call_context(tool))
+                    for text in ("one", "two", "three")
+                )
+            ),
+            10,
+        )
+
+    for _ in range(3):
+        asyncio.run(contended())
+    assert worker.max_in_flight == 1

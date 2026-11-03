@@ -9,7 +9,7 @@ from typing import Any, Coroutine, List, Optional, TypeVar
 import pytest
 
 import fairlib
-from fairlib.conformance.tools import ToolConformanceCase, acheck_tool_conformance
+from fairlib.conformance import ToolCase, check_conformance
 from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
@@ -565,22 +565,29 @@ class TestAWorker:
 
 
 class TestTheConformanceHarness:
-    def test_a_direct_call_hands_a_context_built_with_public_names(self) -> None:
-        tool = _Holder()
-        case = ToolConformanceCase(tool=tool, sample_input=StringInput(input="x"))
-        assert _run(case.call(StringInput(input="x"))) == TextResult(result="x")
-        context = tool.held[0]
-        assert type(context) is ToolCallContext
-        assert type(context.run_id) is str and context.run_id
-        assert context.call_id is None
-        assert type(context.workspace) is ManagedWorkspace
+    def test_every_call_the_suite_makes_hands_a_context_built_with_public_names(
+        self,
+    ) -> None:
+        held: List[ToolCallContext] = []
+
+        class _Shared(_Holder):
+            def __init__(self) -> None:
+                self.held = held
+
+        _run(check_conformance(ToolCase(make=_Shared, example_input={"input": "x"})))
+        assert held
+        for context in held:
+            assert type(context) is ToolCallContext
+            assert type(context.run_id) is str and context.run_id
+            assert context.call_id is None
+            assert type(context.workspace) is ManagedWorkspace
 
     def test_the_suite_passes_a_tool_on_the_contract(self) -> None:
         report = _run(
-            acheck_tool_conformance(
-                ToolConformanceCase(
-                    tool=_Holder(),
-                    sample_input=StringInput(input="text long enough to be cut " * 8),
+            check_conformance(
+                ToolCase(
+                    make=_Holder,
+                    example_input=StringInput(input="text long enough to be cut " * 8),
                 )
             )
         )
@@ -588,10 +595,10 @@ class TestTheConformanceHarness:
 
     def test_the_child_construction_row_builds_a_request(self) -> None:
         report = _run(
-            acheck_tool_conformance(
-                ToolConformanceCase(
-                    tool=SelftestTool(),
-                    sample_input=StringInput(input="echo:x"),
+            check_conformance(
+                ToolCase(
+                    make=SelftestTool,
+                    example_input=StringInput(input="echo:x"),
                     security_manager=_in_a_child(),
                 )
             )

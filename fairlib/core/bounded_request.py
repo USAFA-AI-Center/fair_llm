@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Optional, cast
 from pydantic import BaseModel, SecretBytes, SecretStr
 from pydantic_core import to_jsonable_python
 
-from fairlib.core.bounded_dispatch import declared_member, tool_name_of
+from fairlib.core.bounded_dispatch import tool_name_of
 from fairlib.core.capability_bag import CapabilityBag, bag_to_wire
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
 from fairlib.core.limits import (
@@ -31,18 +31,14 @@ from fairlib.core.sandbox import (
     JsonValue,
     PathGrants,
     is_json_value,
-    is_plain_name,
     names_missing_module,
 )
+from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.tool_input_schema import input_wire_dump
 from fairlib.core.types import ToolCallContext
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractTool
-
-
-_DECLARED_TEXT_CHARS = 200
-"""Characters of a tool's own declaration quoted in a refusal of it."""
 
 
 _MAIN_MODULE = "__main__"
@@ -115,13 +111,14 @@ def bounded_tool_request(
     process, so the child rebuilds the same bag without expanding a path
     again against its own home and working directory.
 
-    When the tool declares host programs, the request also carries an
-    executables entry: the list of the bare program names it declares,
-    absent when it declares none. A declaration that is not a tuple of
-    bare program names is refused here. When the tool declares path_grants,
-    the request carries a path_grants entry, a mapping of read and write to
-    the lists of its paths, absent when it declares none; a declaration
-    that is not a PathGrants is refused here. The entry point takes
+    The tool is first held to what registration asks of it
+    (validate_tool_declarations), so a declaration of the wrong kind is
+    refused here, naming the member. When the tool declares host programs,
+    the request also carries an executables entry: the list of the bare
+    program names it declares, absent when it declares none. When the tool
+    declares path_grants, the request carries a path_grants entry, a mapping
+    of read and write to the lists of its paths, absent when it declares
+    none. The entry point takes
     neither argument: the backend resolves and grants them for an isolated
     dispatch and removes both entries before the entry point runs, as
     fairlib's runner does for every dispatch.
@@ -142,6 +139,7 @@ def bounded_tool_request(
     builds its own context around them. A run id that is not a str and a call
     id that is neither a str nor None are refused here.
     """
+    validate_tool_declarations(tool)
     tool_name = tool_name_of(tool, tool_name)
     run_id, call_id = context.run_id, context.call_id
     if type(run_id) is not str:
@@ -246,8 +244,8 @@ def bounded_tool_request(
                     f"Tool {tool_name!r}: bounded_construction() supplies {key!r}, "
                     "which its constructor does not take."
                 )
-    programs = _declared_executables(tool, tool_name)
-    paths = _declared_path_grants(tool, tool_name)
+    programs: list[JsonValue] = list(tool.executables)
+    paths = PathGrants() if tool.path_grants is None else tool.path_grants
     request: dict[str, JsonValue] = {
         "tool": f"{module}:{qualname}",
         "construction": arguments,
@@ -374,66 +372,3 @@ def _wire_leaf(item: object, path: str, tool_name: str) -> JsonValue:
     if not is_json_value(converted):
         raise refuse(f"a {type_name(item)} value")
     return converted
-
-
-def program_names_refusal(
-    value: object, sequence_types: tuple[type, ...] = (tuple,)
-) -> Optional[str]:
-    """Why value is not a sequence of bare program names, or None when it is one.
-
-    value is held to one of sequence_types exactly, holding only names
-    is_plain_name accepts: bare program names, which the backend looks up
-    on its own search path, so a path is never a declaration. The text
-    returned says what value must be,
-    naming the first of sequence_types, and shows value by its repr only
-    when it is exactly one of sequence_types holding only plain str; any
-    other value is named by its type, since a subclass's repr may raise.
-    Each caller puts its own subject in front of the text.
-    """
-    if type(value) not in sequence_types:
-        shown = f"a {type_name(value)}"
-    else:
-        names = cast("tuple[object, ...] | list[object]", value)
-        if all(is_plain_name(name) for name in names):
-            return None
-        shown = (
-            bounded(repr(names), _DECLARED_TEXT_CHARS)
-            if all(type(name) is str for name in names)
-            else f"a {type_name(value)}"
-        )
-    return (
-        f"must be a {sequence_types[0].__name__} of bare program names, never "
-        f"paths, not {shown}. A program name holds no slash and is not empty, "
-        "'.' or '..'."
-    )
-
-
-def _declared_executables(tool: "AbstractTool", tool_name: str) -> list[JsonValue]:
-    """The host programs the tool declares, as the list the request carries.
-
-    The backend resolves them, and only for an isolated dispatch; here the
-    declaration is held to its shape, a tuple of bare program names.
-    """
-    declared = declared_member(tool, "executables", tool_name)
-    refusal = program_names_refusal(declared)
-    if refusal is not None:
-        raise ConfigurationError(f"Tool {tool_name!r}: executables {refusal}")
-    return list(declared)
-
-
-def _declared_path_grants(tool: "AbstractTool", tool_name: str) -> PathGrants:
-    """The host paths the tool declares, read once for the request.
-
-    The backend turns them into rules, and only for an isolated dispatch;
-    here the declaration is held to its type, a PathGrants, and None grants
-    nothing.
-    """
-    declared = declared_member(tool, "path_grants", tool_name)
-    if declared is None:
-        return PathGrants()
-    if type(declared) is not PathGrants:
-        raise ConfigurationError(
-            f"Tool {tool_name!r}: path_grants must be a PathGrants, not a "
-            f"{type_name(declared)}."
-        )
-    return declared

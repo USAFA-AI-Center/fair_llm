@@ -52,6 +52,7 @@ from fairlib.core.sandbox import (
     code_run_result,
 )
 from fairlib.core.security_context import _bag_of
+from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.types import ToolCallContext, ToolOutput
 
 if TYPE_CHECKING:
@@ -523,8 +524,11 @@ class SecurityManager:
         SandboxUnavailableError. A tool that reaches the network is refused with
         ConfigurationError, since a child holds no egress allowlist. tool_name is
         the name the registry dispatches the tool under, which the executor passes
-        and this policy keys on; None reads the tool's own name.
+        and this policy keys on; None reads the tool's own name. A tool that does
+        not hold what registration asks of it is refused with ConfigurationError
+        naming the member (validate_tool_declarations).
         """
+        validate_tool_declarations(tool)
         return dispatch_bounds(
             tool,
             tool_name=tool_name,
@@ -723,8 +727,10 @@ class SecurityManager:
         bag denies it too. A dispatch that is not what compute_bounds_for answered, or
         what cannot cross to a child, is ConfigurationError before any child starts.
         tool_name is the name the registry dispatches tool under, which names the run;
-        None reads the tool's own name.
+        None reads the tool's own name. A tool that does not hold what registration
+        asks of it is ConfigurationError naming the member.
         """
+        validate_tool_declarations(tool)
         if type(dispatch) is not BoundedDispatch:
             raise ConfigurationError(
                 "arun_tool_bounded takes the BoundedDispatch compute_bounds_for "

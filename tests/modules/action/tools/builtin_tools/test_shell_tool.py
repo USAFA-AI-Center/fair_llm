@@ -318,11 +318,11 @@ def test_the_executor_screen_still_refuses_before_anything_runs(root):
     assert not marker.exists()
 
 
-def test_an_instance_below_its_class_level_runs_at_the_class_level(root):
+def test_an_instance_level_below_its_class_level_is_refused_at_registration(root):
     tool = ShellTool(root)
     tool.exec_isolation = IsolationLevel.BOUNDED
-    _, backend, _ = _scripted_call(tool, _answer())
-    assert backend.calls[0]["required"] is IsolationLevel.ISOLATED
+    with pytest.raises(ConfigurationError, match="this instance holds its own"):
+        ToolRegistry().register_tool(tool)
 
 
 def test_a_bounded_binding_refuses_naming_the_level(root):

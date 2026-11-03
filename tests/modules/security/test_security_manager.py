@@ -109,6 +109,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.sandbox import (
     Bound,
@@ -120,7 +121,7 @@ from fairlib.core.sandbox import (
     Isolation,
     IsolationLevel,
 )
-from fairlib.core.types import StringInput
+from fairlib.core.types import SideEffect, StringInput, TextResult
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.modules.conftest import (
     OUTLIVES_THE_TEST,
@@ -739,12 +740,26 @@ class TestBindEventBus:
         assert events[0].outcome is Outcome.COMPLETED
 
 
-class _DeclaringTool:
-    """The two attributes the policy reads, as a bare object."""
+class _DeclaringTool(AbstractTool):
+    """A tool declaring a name and an isolation, the two members the policy keys on."""
+
+    description = "Declares what the dispatch policy reads."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
 
     def __init__(self, name: str, isolation: object) -> None:
         self.name = name
-        self.isolation = isolation
+        self.isolation = isolation  # type: ignore[assignment]
+
+    async def acall(self, tool_input: Any, context: Any) -> TextResult:
+        return TextResult(result="")
+
+
+def test_the_dispatch_policy_refuses_a_tool_registration_would_refuse() -> None:
+    manager = SecurityManager(LocalWorkspace())
+    with pytest.raises(ConfigurationError, match="isolation must be an IsolationLevel"):
+        manager.compute_bounds_for(_DeclaringTool("t", "bounded"))
 
 
 def _bounded(bounds: ComputeBounds) -> Any:

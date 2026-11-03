@@ -44,9 +44,10 @@ class AbstractTool(ABC):
     ToolCallContext and renders the returned output, so a tool never sees a raw
     string and never returns one. ToolRegistry refuses a tool that does not
     hold name, description, input_schema, output_schema and side_effect, or
-    that holds an exec_isolation or a reads_host of another kind
-    (validate_tool_declarations). A class an agent document names is built as
-    cls(), so it requires no argument.
+    that holds a reaches_network, isolation, exec_isolation, reads_host,
+    executables or path_grants of another kind (validate_tool_declarations),
+    so fairlib reads each of them as declared. A class an agent document
+    names is built as cls(), so it requires no argument.
 
     name is the key the planner dispatches on and the text the model writes
     to call the tool, so every reply format must be able to write it: it is
@@ -124,13 +125,13 @@ class AbstractTool(ABC):
     # does not satisfy the class declaration.
     isolation: Optional[IsolationLevel] = None
     # Declare on the class the isolation the commands of this tool need when acall
-    # stays in the agent's process and runs them through context.workspace.exec. An
-    # instance cannot lower it, and a tool that leaves None, the default, cannot
-    # call exec. A tool running a command at IsolationLevel.ISOLATED declares each
-    # program it starts in executables and every path it needs in path_grants, since
-    # it is granted nothing else, and under a capability bag only what the bag also
-    # grants. Do not also declare isolation: a tool declaring both can never run its
-    # commands.
+    # stays in the agent's process and runs them through context.workspace.exec.
+    # Registration refuses one an instance holds or a property computes, and a tool
+    # that leaves None, the default, cannot call exec. A tool running a command at
+    # IsolationLevel.ISOLATED declares each program it starts in executables and
+    # every path it needs in path_grants, since it is granted nothing else, and
+    # under a capability bag only what the bag also grants. Do not also declare
+    # isolation: a tool declaring both can never run its commands.
     exec_isolation: Optional[IsolationLevel] = None
     # Declare True when acall reads this host's files itself, as it can then run
     # only on a workspace whose Isolation.fairlib_inside is True. A tool declaring
@@ -191,12 +192,12 @@ class AbstractTool(ABC):
         """Start the state this tool keeps per run; the default does nothing.
 
         Awaited once per tool instance per run id, when the instance first
-        becomes visible under that id. An executor remembers 1024 run ids, so a
-        run id evicted after 1024 others fires it again, as a new executor or
-        process does; a tool that keeps runs apart keys its state by
-        context.run_id. It is no dispatch: it runs in the parent, under no
-        isolation, egress check or bound. A FairlibError propagates, any other
-        failure is a ToolInvocationError naming the tool, and either fails the run.
+        becomes visible under that id. A new executor or process, or an id an
+        executor forgot after 1024 others, fires it again, so a tool that keeps
+        runs apart keys its state by context.run_id. It is no dispatch: it runs
+        in the parent, under no isolation, egress check or bound. A FairlibError
+        propagates, any other failure is a ToolInvocationError naming the tool,
+        and either fails the run, or the call whose dispatch started the tool.
         """
         return None
 

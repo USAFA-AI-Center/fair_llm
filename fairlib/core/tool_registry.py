@@ -59,9 +59,7 @@ def _check_admission(tool: AbstractTool) -> None:
     validate_tool_declarations(tool)
     validate_tool_name(tool)
     validate_tool_input_schema(tool)
-    validate_network_egress_declaration(
-        getattr(tool, "network_egress", None), tool_name=tool.name
-    )
+    validate_network_egress_declaration(tool.network_egress, tool_name=tool.name)
 
 
 @dataclass
@@ -81,10 +79,14 @@ _HOLDS: Dict[int, _SourceHold] = {}
 
 @dataclass
 class _RunView:
-    """The tools one run read from a registry's sources, shared with the tasks it starts."""
+    """The tools one run read from a registry's sources, shared with the tasks it starts.
+
+    closed is True once the run has ended, and a closed view is never filled again.
+    """
 
     registry: "ToolRegistry"
     tools: Dict[str, AbstractTool] = field(default_factory=dict)
+    closed: bool = False
 
 
 # The views of the runs that enclose this context, innermost last. A task a run
@@ -291,8 +293,9 @@ class ToolRegistry:
         """Hold every source open around one run; ToolExecutor.run enters this.
 
         It gives the run its own view for read_sources to fill. The view empties
-        when the run ends, so a task that outlives the run reads the registered
-        tools only. Each hold is released on every exit, the latest first. A
+        and closes when the run ends, so a task that outlives the run reads the
+        registered tools only and cannot read the sources again. Each hold is
+        released on every exit, the latest first. A
         failed close is logged, and a cancellation during one still lets the
         rest close.
         """
@@ -306,6 +309,7 @@ class ToolRegistry:
             yield
         finally:
             self._runs_holding -= 1
+            view.closed = True
             view.tools = {}
             interrupted: Optional[BaseException] = None
             for source_id, hold in reversed(held):
@@ -325,14 +329,20 @@ class ToolRegistry:
         with the tools it had. ToolExecutor awaits this.
 
         Raises:
-            ConfigurationError: Outside hold_sources; for a tool that registration
-                would refuse, a name held twice, or a raw failure of a source.
+            ConfigurationError: Outside hold_sources, or in a task that outlives
+                the run around it; for a tool that registration would refuse, a
+                name held twice, or a raw failure of a source.
         """
         run_view = self._run_view()
         if run_view is None:
             raise ConfigurationError(
                 "Tool sources were read outside hold_sources; a run reads them "
                 "inside: async with executor.run(): ..."
+            )
+        if run_view.closed:
+            raise ConfigurationError(
+                "Tool sources were read after the run that held them ended; a task "
+                "that outlives its run reads the registered tools only."
             )
         view: Dict[str, AbstractTool] = {}
         owners: Dict[str, str] = {}

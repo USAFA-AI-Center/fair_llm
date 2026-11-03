@@ -7,6 +7,7 @@ The tools of MCP servers, as a ToolSource that feeds a registry.
 import asyncio
 from typing import Dict, List, Sequence
 
+from fairlib.core._loop_lock import LoopLock
 from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError, MCPError
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
@@ -65,7 +66,8 @@ class MCPToolSource(ToolSource):
         # one server's name can be a literal prefix of another's (docs vs
         # docs_internal), so a prefix match can claim a sibling server's tools.
         self._server_tools: Dict[str, Dict[str, MCPToolAdapter]] = {}
-        self._discovery_lock = asyncio.Lock()
+        # A source can outlive an event loop, so its lock is one per loop.
+        self._discovery_lock = LoopLock()
         self._holds = 0
         for config in servers:
             self._refuse_server_name(config.name)

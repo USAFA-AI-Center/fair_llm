@@ -133,7 +133,7 @@ it ships:
 | Suite | Entry point | Run over the shipped code by |
 |---|---|---|
 | Model adapters | `check_conformance` with a `ModelAdapterCase`; `probe_live_adapter` tries one on its real transport, apart from the suite | `tests/conformance/test_model_adapter_conformance.py`, `tests/modules/mal/conformance/` (every shipped adapter, on a recording fake transport) |
-| Tools | `check_tool_conformance` (and `acheck_tool_conformance`) with a `ToolConformanceCase` | `tests/conformance/test_tool_conformance.py`, `tests/modules/action/tools/test_shipped_tools_conform.py` |
+| Tools | `check_conformance` with a `ToolCase` | `tests/conformance/test_tool_conformance.py`, `tests/modules/action/tools/test_shipped_tools_conform.py` |
 | Vector stores | `check_conformance` with a `VectorStoreCase` | `tests/modules/memory/conformance/` |
 | Security managers | `check_conformance` with a `SecurityManagerCase` | `tests/conformance/test_security_manager_conformance.py` |
 
@@ -146,7 +146,7 @@ it ships:
   runs define the behavior every adapter shows: a new adapter makes them
   green, it does not rewrite them.
 - A new tool implements `AbstractTool` from `fairlib/core/interfaces/tools.py`
-  and passes `check_tool_conformance`. Its description for the model is
+  and passes `check_conformance(ToolCase(make=...))`. Its description for the model is
   generated from its schemas, never written by hand.
 - A new vector store or security manager passes its suite the same way.
 - A new interface member comes with a conformance check for it.

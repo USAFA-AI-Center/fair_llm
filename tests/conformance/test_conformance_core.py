@@ -132,7 +132,7 @@ def test_the_tool_and_adapter_suites_share_the_report_types() -> None:
     from fairlib.conformance import _report as report_module
     from fairlib.conformance import model_adapters, tools
 
-    assert tools.ConformanceReport is report_module.ConformanceReport
+    assert tools.failed is report_module.failed
     assert model_adapters.ConformanceReport is report_module.ConformanceReport
     assert "ConformanceReport" not in tools.__all__
     assert "CheckStatus" not in tools.__all__
