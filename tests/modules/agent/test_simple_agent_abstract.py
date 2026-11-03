@@ -734,11 +734,17 @@ def _echo_registry():
     return registry
 
 
-def _one_call_then_done(call_id=None):
+def _one_call_then_done(provider_call_id=None):
     return [
         ToolCallBatch(
             thought=Thought(text="think"),
-            actions=(Action(tool_name="echo", tool_input="x", call_id=call_id),),
+            actions=(
+                Action(
+                    tool_name="echo",
+                    tool_input="x",
+                    provider_call_id=provider_call_id,
+                ),
+            ),
         ),
         FinalAnswer(text="done"),
     ]
@@ -847,7 +853,7 @@ class TestTheObservationIsCheckedAtCommit:
                         TextBlock(step.thought.text),
                         *(
                             ToolCallBlock(
-                                action.call_id,
+                                action.provider_call_id,
                                 action.tool_name,
                                 {"input": action.tool_input},
                             )
@@ -1238,6 +1244,163 @@ class TestTheOversizedTurnRefusal:
     def test_no_count_bounds_nothing(self):
         from fairlib.modules.agent.turn_normalize import normalize_step
 
-        thought, actions = normalize_step(_echo_batch(30), max_actions_per_turn=None)
-        assert thought.text == "call"
-        assert len(actions) == 30
+        batch, call_ids, refusals = normalize_step(
+            _echo_batch(30), max_actions_per_turn=None
+        )
+        assert batch.thought.text == "call"
+        assert len(batch.actions) == len(call_ids) == 30
+        assert refusals == {}
+
+
+class _BadRepr:
+    def __repr__(self) -> str:
+        raise RuntimeError("repr failed")
+
+
+class _Uncopyable:
+    def __deepcopy__(self, memo):
+        raise RuntimeError("cannot copy")
+
+
+class TestCallIdsAreMintedAtNormalization:
+    def test_every_action_gets_a_fresh_uuid_and_keeps_its_provider_id(self):
+        import re
+
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        batch = ToolCallBatch(
+            thought=Thought(text="t"),
+            actions=(
+                Action("echo", "x", provider_call_id="call_0"),
+                Action("echo", "y", provider_call_id="call_0"),
+                Action("echo", "z"),
+            ),
+        )
+        minted, call_ids, _ = normalize_step(batch, max_actions_per_turn=None)
+        actions = minted.actions
+        assert [action.call_id for action in actions] == list(call_ids)
+        assert all(re.fullmatch("[0-9a-f]{32}", call_id) for call_id in call_ids)
+        assert len(set(call_ids)) == 3
+        assert [a.provider_call_id for a in actions] == ["call_0", "call_0", None]
+        assert [a.tool_input for a in actions] == ["x", "y", "z"]
+
+    def test_a_call_id_the_planner_set_is_replaced(self):
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        batch = ToolCallBatch(
+            thought=Thought(text="t"), actions=(Action("echo", "x", call_id="mine"),)
+        )
+        minted, _, _ = normalize_step(batch, max_actions_per_turn=None)
+        actions = minted.actions
+        assert actions[0].call_id != "mine"
+        assert actions[0].provider_call_id is None
+
+    def test_a_second_normalization_mints_new_ids(self):
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        _, first, _ = normalize_step(_echo_batch(2), max_actions_per_turn=None)
+        _, second, _ = normalize_step(_echo_batch(2), max_actions_per_turn=None)
+        assert not set(first) & set(second)
+
+    @pytest.mark.parametrize(
+        "tool_input",
+        [
+            object(),
+            {"when": object()},
+            _BadRepr(),
+            _Uncopyable(),
+            {1j: "x"},
+            {"x": float("nan")},
+        ],
+        ids=["object", "nested", "bad repr", "uncopyable", "complex key", "nan"],
+    )
+    def test_an_input_that_is_not_json_is_refused_typed_for_that_call(self, tool_input):
+        from fairlib.core.errors import ToolInputValidationError
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        batch = ToolCallBatch(
+            thought=Thought(text="t"),
+            actions=(Action("echo", "ok"), Action("calc", tool_input)),
+        )
+        minted, _, refusals = normalize_step(batch, max_actions_per_turn=None)
+        assert len(minted.actions) == 2
+        assert list(refusals) == [1]
+        refusal = refusals[1]
+        assert type(refusal) is ToolInputValidationError
+        assert refusal.tool_name == "calc"
+        assert "not JSON" in refusal.render_observation()
+
+    def test_json_inputs_of_every_shape_are_taken(self):
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        inputs = ["text", {"a": [1, 2.5, None, True]}, [1, "x"], 3, None]
+        batch = ToolCallBatch(
+            thought=Thought(text="t"),
+            actions=tuple(Action("echo", given) for given in inputs),
+        )
+        minted, _, refusals = normalize_step(batch, max_actions_per_turn=None)
+        assert refusals == {}
+        assert [a.tool_input for a in minted.actions] == inputs
+
+
+class _ToolCallBlockPlanner(_FakePlanner):
+    """Stores each step as ToolCallBlocks, as a native planner does."""
+
+    def format_turn_for_memory(self, step) -> Message:
+        self.format_calls.append(step)
+        if isinstance(step, FinalAnswer):
+            return Message.assistant(step.text)
+        return Message(
+            role="assistant",
+            content=tuple(
+                ToolCallBlock(a.provider_call_id, a.tool_name, a.tool_input)
+                for a in step.actions
+            ),
+        )
+
+    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+        return Message.tool_result(call_id, observation)
+
+
+class TestARefusedInputOnANativePlannerDoesNotAbortTheRun:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "tool_input, type_label",
+        [({1, 2}, "set"), (_BadRepr(), "_BadRepr"), (float("nan"), "float")],
+        ids=["set", "bad repr", "nan"],
+    )
+    async def test_the_stored_step_holds_a_stand_in_and_the_model_reads_the_refusal(
+        self, tool_input, type_label
+    ):
+        planner = _ToolCallBlockPlanner(
+            [
+                ToolCallBatch(
+                    thought=Thought(text="t"),
+                    actions=(
+                        Action("echo", {"input": "x"}, provider_call_id="p1"),
+                        Action("echo", tool_input, provider_call_id="p2"),
+                    ),
+                ),
+                FinalAnswer(text="done"),
+            ]
+        )
+        agent = SimpleAgent(
+            llm=ChatModel(
+                ScriptedAdapter([], capabilities=fake_capabilities(tool_results=True))
+            ),
+            planner=planner,
+            tool_executor=ToolExecutor(_echo_registry()),
+            memory=WorkingMemory(),
+        )
+        assert await agent.arun("hi") == "done"
+        history = await agent.memory.aget_history()
+        roles = [m.role for m in history]
+        assert roles == ["user", "assistant", "tool", "tool", "assistant"]
+        blocks = history[1].content
+        assert [dict(b.arguments) for b in blocks] == [
+            {"input": "x"},
+            {"refused_input": type_label},
+        ]
+        assert [b.id for b in blocks] == ["p1", "p2"]
+        assert "not JSON" in history[3].text
+        assert planner.format_calls[0].actions[0].tool_input == {"input": "x"}

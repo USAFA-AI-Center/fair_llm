@@ -33,6 +33,7 @@ from fairlib.core.session_records import (
     RangeCause,
     Reset,
     Rewound,
+    Status,
 )
 
 CallStateName = Literal[
@@ -412,6 +413,40 @@ def _turn_fold(records: Sequence[LogRecord]) -> TurnFold:
     return TurnFold(step, calls)
 
 
+def _last_request(
+    records: Sequence[LogRecord],
+) -> Optional[Tuple[Optional[int], bool]]:
+    """Fold SessionLog.last_request from records held at the index of their position."""
+    target: Optional[int] = None
+    scope = _in_scope(records)
+    while True:
+        users = [
+            index
+            for index, record in enumerate(scope)
+            if isinstance(record, Commit) and record.kind == "user"
+        ]
+        if not users:
+            return None if target is None else (target, False)
+        later = [
+            record for record in scope[users[-1] + 1 :] if isinstance(record, Commit)
+        ]
+        if any(commit.kind != "correction" for commit in later):
+            break
+        position = scope[users[-1]].position
+        start = position
+        while start > 0 and not records[start - 1].boundary:
+            start -= 1
+        if not any(isinstance(record, Status) for record in records[start:position]):
+            return target, False
+        target = start
+        scope = _in_scope(records[:start])
+    steps = [commit for commit in later if commit.kind == "step"]
+    if not steps or not steps[-1].call_ids:
+        return target, False
+    observed = {commit.call_ids[0] for commit in later if commit.kind == "observation"}
+    return target, all(call_id in observed for call_id in steps[-1].call_ids)
+
+
 class SessionLog:
     """One session's records, held in this process, under a minted id.
 
@@ -459,6 +494,23 @@ class SessionLog:
     def pending(self) -> Tuple[InputRequest, ...]:
         """What a paused run waits on, read with no run."""
         return self.turn.pending
+
+    @property
+    def last_request(self) -> Optional[Tuple[Optional[int], bool]]:
+        """What a new request finds of the last one, or None with no user turn.
+
+        An agent reads it before it appends a new user turn. The first value is
+        the position a Rewound returns to so the view drops a bare user turn, or
+        None when there is none. A bare user turn is one a run appended with its
+        Status and nothing but corrections after it, as a run whose planner
+        replies never parsed leaves; a user turn appended with no Status, as a
+        memory's add_message writes one, stands. The second value says whether,
+        once that turn is dropped, the last request has a settled step after it
+        and no final answer: it ended without an answer, and the new request
+        reads as its own only after a correction saying so. None means the
+        scope holds no user turn, so a run that would resume has none to resume.
+        """
+        return _last_request(self._records)
 
     def bind_event_bus(self, bus: AgentEventBus) -> None:
         """Publish every later record on bus, in place of any bus bound before."""

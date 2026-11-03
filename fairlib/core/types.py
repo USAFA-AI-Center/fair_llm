@@ -254,10 +254,9 @@ class ToolCallResult:
             neighbours, every other member is a sequential barrier. An unknown
             tool is MUTATING.
         error: The typed ToolInvocationError when succeeded is False, else None.
-        call_id: The provider call id copied from the Action that produced
-            this result, when the planner supplied one. None for text
-            planners; a native tool-calling planner uses it to key the
-            observation back to the provider's tool_call_id.
+        call_id: The call_id copied from the Action that produced this
+            result: in the agent's loop, the id fairlib minted for the call,
+            never the provider's.
         output: The ToolOutput the call returned, an instance of the tool's
             output_schema (validated in the parent when the call ran in a
             child), from which the observation was rendered; it is whole when

@@ -5,8 +5,9 @@ Lifecycle hooks veto or modify a request or a tool call inside the agent loop.
 Overview:
     A help desk agent has a calculator, a recent_tickets tool, and a
     weather_lookup tool its policy forbids. The policy is a subclass of
-    AbstractLifecycleHooks with one method per hook point: pre_model drops
-    the @helpdesk mention from the request before the model reads it,
+    AbstractLifecycleHooks with one method per hook point: pre_model rewrites
+    the request without the @helpdesk mention (until a later fairlib change,
+    the model reads the stored original request and then the rewrite),
     pre_tool vetoes every tool but safe_calculator and recent_tickets and
     caps how many tickets one call may read, and post_tool labels each
     observation [audited]. A request for more tickets than the cap and a
@@ -31,7 +32,8 @@ Teaches:
         out of memory
 
 You will see:
-    Each turn's hook lines, with the before and after of every change: the
+    Each turn's hook lines, with the before and after of every change, and a
+    note that the model reads the original request and then the rewrite: the
     model asks recent_tickets for six tickets and the hook lowers the limit
     to three. Then the observations memory holds: the three tickets the tool
     returned, prefixed [audited], and the weather call blocked before it
@@ -167,8 +169,8 @@ class HelpDeskPolicy(AbstractLifecycleHooks):
     async def pre_model(self, context: PreModelHookContext) -> HookResult:
         # Only the first step carries the user's request; later steps
         # continue from the observations in history. The rewrite is for this
-        # step only: memory keeps the request as the user wrote it, and the
-        # later steps read it from there.
+        # step only: memory keeps the request as the user wrote it, and every
+        # step reads it from there.
         if context.current_request is None:
             return HookResult.proceed_default()
         request = context.current_request.removeprefix(MENTION)
@@ -224,6 +226,11 @@ def _on_hook(event: LifecycleHookEvent) -> None:
     if event.action is LifecycleHookAction.MODIFY:
         print(f"    before: {event.original_value}")
         print(f"    after:  {event.modified_value}")
+        if event.hook_point is LifecycleHookPoint.PRE_MODEL:
+            print(
+                "    note: until a later fairlib change, the model reads the "
+                "original request from memory and then this rewrite"
+            )
 
 
 async def main() -> None:

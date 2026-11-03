@@ -70,7 +70,7 @@ def test_the_planner_reads_the_view_of_the_log(mock_components):
     asyncio.run(agent.arun("second"))
 
     history = mock_components["planner"].aplan.await_args.args[0]
-    assert [message.text for message in history] == ["first", "turn"]
+    assert [message.text for message in history] == ["first", "turn", "second"]
 
 
 def _real_agent(role_description=None, **overrides):

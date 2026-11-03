@@ -8,6 +8,7 @@ before a Message is committed.
 """
 
 import base64
+import copy
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
@@ -40,6 +41,7 @@ from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
     exception_text,
+    exception_type_name,
     optional_float,
     optional_int,
     optional_str,
@@ -856,17 +858,30 @@ class Thought:
 
 @dataclass(frozen=True)
 class Action:
-    """A planner's decision to call one tool."""
+    """A planner's decision to call one tool.
+
+    call_id is fairlib's id for the call. The agent mints a fresh uuid for
+    every action when the step enters its loop, replacing whatever a planner
+    set, and every reader of the call (the tool's context, hooks, the
+    verifier, events, the stored step) reads it. A planner leaves it None.
+
+    provider_call_id is the id the provider gave the call, which a native
+    tool-calling planner sets so its tool-result turn answers the call on the
+    wire. Text planners leave it None. It is kept apart from call_id because
+    a provider may give two calls one id.
+    """
 
     # Must match a name in the tool registry.
     tool_name: str
 
-    # A string or structured object, depending on the tool's input schema.
+    # JSON data, a string or a structured object, as the tool's input schema
+    # takes it. Input that is not JSON data is refused when the step enters
+    # the agent's loop, as a failed call.
     tool_input: Any
 
-    # The provider's own tool_call_id for native tool-calling planners, so the
-    # observation round-trips as an id-keyed result. Text planners leave it None.
     call_id: Optional[str] = None
+
+    provider_call_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -1053,10 +1068,14 @@ def normalize_user_input(user_input: object) -> Tuple[Message, str]:
     Only a role="user" Message or a non-empty str is accepted: an empty turn
     would give the model neither a request nor anything to continue from. A
     Message holding a provenance is refused, so user input never claims to be
-    an observation, a correction, a summary or a re-grounded artifact.
+    an observation, a correction, a summary or a re-grounded artifact. A
+    Message comes back as a copy whose metadata holds its own copy of every
+    value, so no later edit of a container the caller holds reaches a record
+    the agent keeps.
 
     Raises:
-        InvalidAgentInputError: When user_input is anything else.
+        InvalidAgentInputError: When user_input is anything else, or a
+            Message's metadata cannot be copied.
     """
     if isinstance(user_input, Message):
         if user_input.role != "user":
@@ -1077,7 +1096,15 @@ def normalize_user_input(user_input: object) -> Tuple[Message, str]:
                 "The agent received a user Message with empty "
                 "content; a user turn requires non-empty text."
             )
-        return user_input, content
+        try:
+            metadata = copy.deepcopy(dict(user_input.metadata))
+        except Exception as exc:
+            raise InvalidAgentInputError(
+                "The agent received a user Message whose metadata could not be "
+                f"copied ({exception_type_name(exc)}); a user turn's metadata "
+                "values must be copyable."
+            ) from exc
+        return replace(user_input, metadata=metadata), content
     if not isinstance(user_input, str):
         raise InvalidAgentInputError(
             "A user turn is a non-empty str or a user Message; the agent "

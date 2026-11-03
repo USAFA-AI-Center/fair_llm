@@ -104,9 +104,9 @@ class TestAgentStepEvent:
 
         await agent.arun("hi")
 
-        # First (and only) step sees an empty history - the user
-        # message is in turn_messages, not yet committed at step start.
-        assert events[0].history_length == 0
+        # The user turn is committed before the first step, so the first
+        # (and only) step sees it in the history.
+        assert events[0].history_length == 1
 
 
 # PlannerParseErrorEvent

@@ -18,6 +18,9 @@ Overview:
 Teaches:
     - AbstractPlanner: implement plan, aplan and format_turn_for_memory, and
         override the llm and tool_registry properties
+    - aplan(messages, user_input): messages are everything the model reads,
+        the user's request included; user_input only tells a first step from
+        a continuation, so the planner never sends it again
     - aplan(generation_options=...): the run's options for this call,
         forwarded to the model as keyword arguments
     - PromptBuilder.add_tool_registry and render_tool_catalog: the tool
@@ -108,13 +111,9 @@ class LinePlanner(AbstractPlanner):
             "ANSWER <your answer for the user>"
         )
 
-    def build_request(
-        self, messages: List[Message], user_input: Optional[str]
-    ) -> List[Message]:
-        """The system prompt, the history, then this turn's user message, if any."""
+    def build_request(self, messages: List[Message]) -> List[Message]:
+        """The system prompt, then the messages: on a first step they end with the request."""
         request = [Message.system(self.system_prompt()), *messages]
-        if user_input is not None:
-            request.append(Message.user(user_input))
         return coalesce_user_turns(request)
 
     def parse(self, reply: Message) -> Union[ToolCallBatch, FinalAnswer]:
@@ -155,9 +154,9 @@ class LinePlanner(AbstractPlanner):
     ) -> Union[ToolCallBatch, FinalAnswer]:
         options: Mapping[str, Any] = kwargs.get("generation_options") or {}
         print(f"  [planner] step {kwargs.get('step')}, generation_options {options}")
-        reply = await self._llm.ainvoke(
-            self.build_request(messages, user_input), **options
-        )
+        # messages already hold the user's request; user_input only tells a
+        # first step (the request's text) from a continuation (None).
+        reply = await self._llm.ainvoke(self.build_request(messages), **options)
         print(f"  [planner] the model replied: {reply.text}")
         return self.parse(reply)
 

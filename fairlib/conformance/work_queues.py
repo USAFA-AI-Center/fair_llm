@@ -13,6 +13,7 @@ the step, so a broken member fails its own row alone.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -26,6 +27,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    TypeVar,
     cast,
 )
 
@@ -86,6 +88,8 @@ from fairlib.modules.orchestration.limits import (
 )
 from fairlib.modules.orchestration.runner import CheckpointWorkRunner
 
+_T = TypeVar("_T")
+
 _DUTY_ENQUEUE = "AbstractWorkQueue.enqueue"
 _DUTY_CLAIM = "AbstractWorkQueue.claim"
 _DUTY_FENCE = "AbstractWorkQueue.confirm_claim"
@@ -125,9 +129,9 @@ _NOT_ASKED = InputResponse("suite-never-asked", allowed=True)
 _CLAIMERS = 8
 _JOBS_RACED = 3
 # The attempt the backoff row runs a resumed job on, and the shortest backoff
-# of that attempt the row can tell apart from a slow run.
+# of that attempt the row runs on; the default settings give that attempt 2 s.
 _BACKOFF_ATTEMPT = 3
-_LEAST_TELLING_BACKOFF = 1.0
+_LEAST_TELLING_BACKOFF = 2.0
 
 
 class _Unmet(FairlibError):
@@ -419,6 +423,122 @@ async def _all_refused(
         if problem:
             return problem
     return ""
+
+
+class _TimedQueue(AbstractWorkQueue):
+    """Passes every call to the queue under test and adds up the time inside them.
+
+    Calls that overlap count once, so inside is the time some call of the
+    queue was running, and claimed is the last job claim answered.
+    """
+
+    def __init__(self, queue: AbstractWorkQueue) -> None:
+        self._queue = queue
+        self._open = 0
+        self._since = 0.0
+        self.inside = 0.0
+        self.claimed: Optional[JobRecord] = None
+
+    async def _timed(self, call: Callable[[], Awaitable[_T]]) -> _T:
+        if self._open == 0:
+            self._since = time.perf_counter()
+        self._open += 1
+        try:
+            return await call()
+        finally:
+            self._open -= 1
+            if self._open == 0:
+                self.inside += time.perf_counter() - self._since
+
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        self._queue.bind_event_bus(events)
+
+    async def enqueue(
+        self, payload: Mapping[str, Any], *, job_id: Optional[str] = None
+    ) -> JobRecord:
+        return await self._timed(lambda: self._queue.enqueue(payload, job_id=job_id))
+
+    async def claim(self, *, worker_id: str) -> Optional[JobRecord]:
+        self.claimed = await self._timed(lambda: self._queue.claim(worker_id=worker_id))
+        return self.claimed
+
+    async def confirm_claim(
+        self, job_id: str, *, worker_id: str, lease_token: str
+    ) -> None:
+        await self._timed(
+            lambda: self._queue.confirm_claim(
+                job_id, worker_id=worker_id, lease_token=lease_token
+            )
+        )
+
+    async def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
+        await self._timed(
+            lambda: self._queue.renew(
+                job_id, worker_id=worker_id, lease_token=lease_token
+            )
+        )
+
+    async def complete(
+        self,
+        job_id: str,
+        *,
+        succeeded: bool,
+        error: Optional[str] = None,
+        worker_id: str,
+        lease_token: str,
+        result: Optional[str] = None,
+    ) -> JobRecord:
+        return await self._timed(
+            lambda: self._queue.complete(
+                job_id,
+                succeeded=succeeded,
+                error=error,
+                worker_id=worker_id,
+                lease_token=lease_token,
+                result=result,
+            )
+        )
+
+    async def release(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        lease_token: str,
+        error: Optional[str] = None,
+    ) -> JobRecord:
+        return await self._timed(
+            lambda: self._queue.release(
+                job_id, worker_id=worker_id, lease_token=lease_token, error=error
+            )
+        )
+
+    async def park(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        lease_token: str,
+        requests: Sequence[InputRequest],
+    ) -> JobRecord:
+        return await self._timed(
+            lambda: self._queue.park(
+                job_id, worker_id=worker_id, lease_token=lease_token, requests=requests
+            )
+        )
+
+    async def resume(
+        self, job_id: str, responses: Sequence[InputResponse]
+    ) -> JobRecord:
+        return await self._timed(lambda: self._queue.resume(job_id, responses))
+
+    async def get(self, job_id: str) -> Optional[JobRecord]:
+        return await self._timed(lambda: self._queue.get(job_id))
+
+    async def list_jobs(
+        self, *, status: Optional[JobStatus] = None
+    ) -> Sequence[JobRecord]:
+        return await self._timed(lambda: self._queue.list_jobs(status=status))
 
 
 async def _run_one(case: WorkQueueCase, queue: AbstractWorkQueue) -> object:
@@ -1143,21 +1263,40 @@ async def _resumed_first_claim_charges_no_attempt(
 
 
 async def _resumed_run_body(case: WorkQueueCase, queue: AbstractWorkQueue) -> str:
-    """A job on its third attempt is parked and resumed, then the runner runs it."""
+    """A job on its third attempt is parked and resumed, then the runner runs it.
+
+    The runner's own time is the run's time less the time inside the queue's
+    calls, so a slow queue never reads as a backoff. A run that slept the
+    backoff spends all of it outside the queue, and the row fails at half the
+    backoff, 1 s or more. A run that did not sleep it spends only the runner's
+    own steps there, measured at about a millisecond over MinimalWorkQueue and
+    FileWorkQueue on a host also running the full test suite.
+    """
     wait = backoff_for_attempt(orchestration_limits(), _BACKOFF_ATTEMPT)
     job = await _enqueued(case, queue)
     for _ in range(_BACKOFF_ATTEMPT - 1):
         await _released(case, queue, await _claimed(case, queue, job.job_id))
     await _parked(case, queue, await _claimed(case, queue, job.job_id))
     await _resumed(case, queue, job.job_id)
-    try:
-        ran = await asyncio.wait_for(_run_one(case, queue), wait)
-    except asyncio.TimeoutError:
+    timed = _TimedQueue(queue)
+    started = time.perf_counter()
+    ran = await _run_one(case, timed)
+    outside = time.perf_counter() - started - timed.inside
+    if outside < wait / 2:
+        return _ran_problem(ran)
+    spent = (
+        f"run_one of the resumed job spent {outside:.2f} s outside the queue's "
+        f"calls and {timed.inside:.2f} s inside them, half the {wait:g} s "
+        f"backoff of attempt {_BACKOFF_ATTEMPT} or more"
+    )
+    if timed.claimed is None:
+        return f"{spent}; the claim after resume answered no job"
+    if timed.claimed.resumed is not True:
         return (
-            f"run_one of the resumed job ran past {wait:g} s, the backoff of attempt "
-            f"{_BACKOFF_ATTEMPT}: the claim after resume did not answer resumed True"
+            f"{spent}; the claim after resume answered resumed "
+            f"{timed.claimed.resumed!r}, not True"
         )
-    return _ran_problem(ran)
+    return spent
 
 
 async def _a_crashed_resumed_job_is_charged(

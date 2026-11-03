@@ -95,7 +95,9 @@ class _NativeStepsPlanner(_StepsPlanner):
                 TextBlock(step.thought.text),
                 *(
                     ToolCallBlock(
-                        action.call_id, action.tool_name, {"input": action.tool_input}
+                        action.provider_call_id,
+                        action.tool_name,
+                        {"input": action.tool_input},
                     )
                     for action in step.actions
                 ),
@@ -159,11 +161,13 @@ def _turn(*actions: Action) -> ToolCallBatch:
     return ToolCallBatch(thought=Thought(text="t"), actions=tuple(actions))
 
 
-def _call(tool_name: str, tool_input, call_id=None) -> Action:
+def _call(tool_name: str, tool_input, provider_call_id=None) -> Action:
     """A call; a str input is the one field of a StringInput tool."""
     if isinstance(tool_input, str):
         tool_input = {"input": tool_input}
-    return Action(tool_name=tool_name, tool_input=tool_input, call_id=call_id)
+    return Action(
+        tool_name=tool_name, tool_input=tool_input, provider_call_id=provider_call_id
+    )
 
 
 def _registry(*tools: AbstractTool) -> ToolRegistry:

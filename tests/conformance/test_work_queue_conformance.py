@@ -15,6 +15,7 @@ from typing import Any, Optional
 import pytest
 
 import fairlib
+import fairlib.conformance.work_queues as work_queue_suite
 from fairlib import WorkQueueCase, check_conformance
 from fairlib.conformance import CheckStatus, ConformanceReport
 from fairlib.conformance.partners import MinimalWorkQueue, minimal_lease_expiry
@@ -26,6 +27,10 @@ from fairlib.core.persistence import strict_json_data
 from fairlib.core.session_records import InputRequest
 from fairlib.core.types import JobRecord, JobStatus
 from fairlib.modules.orchestration import FileWorkQueue
+from fairlib.modules.orchestration.limits import (
+    backoff_for_attempt,
+    orchestration_limits,
+)
 
 # The longest a whole suite run may take; a call under test has its own bound.
 _RUN_BOUND_S = 120.0
@@ -598,12 +603,17 @@ def test_a_step_another_row_owns_reads_not_observed_naming_it() -> None:
     assert "enqueue raised ConfigurationError" in blocked.detail
 
 
-def test_the_backoff_row_is_not_observed_when_settings_leave_no_backoff() -> None:
-    with _caps(base_backoff_seconds=0.1):
+@pytest.mark.parametrize("base", [0.1, 0.375])
+def test_the_backoff_row_is_not_observed_when_settings_leave_no_backoff(
+    base: float,
+) -> None:
+    """Attempt 3 waits four times the base: 0.4 s and 1.5 s are both under 2 s."""
+    with _caps(base_backoff_seconds=base):
         report = _check(_case(MinimalWorkQueue))
     finding = _finding(report, "resumed_claim_runs_without_backoff")
     assert finding.status is CheckStatus.NOT_OBSERVED
     assert "too short to tell" in finding.detail
+    assert "needs 2 s or more" in finding.detail
     assert not report.failures, report.render()
 
 
@@ -611,8 +621,69 @@ def test_the_backoff_row_names_the_wait_it_saw() -> None:
     detail = _finding(
         _check(_case(_RetryForgetsResumed)), "resumed_claim_runs_without_backoff"
     ).detail
-    assert "ran past 2 s" in detail
-    assert "resumed True" in detail
+    assert "outside the queue's calls" in detail
+    assert "half the 2 s backoff of attempt 3 or more" in detail
+    assert "slept" not in detail
+    assert detail.endswith("the claim after resume answered resumed False, not True")
+
+
+class _SlowRunner(work_queue_suite.CheckpointWorkRunner):
+    """A runner that spends its attempt-3 backoff on its own before each run."""
+
+    async def run_one(self, *args: Any, **kwargs: Any) -> Any:
+        limits = orchestration_limits()
+        await asyncio.sleep(backoff_for_attempt(limits, _ATTEMPTS))
+        return await super().run_one(*args, **kwargs)
+
+
+class _ResumedClaimFindsNothing(MinimalWorkQueue):
+    """The first claim after a resume answers no job."""
+
+    async def claim(self, *, worker_id):
+        record = await super().claim(worker_id=worker_id)
+        if record is not None and record.resumed:
+            return None
+        return record
+
+
+def test_a_slow_runner_over_a_resumed_claim_names_only_the_times(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(work_queue_suite, "CheckpointWorkRunner", _SlowRunner)
+    finding = _finding(
+        _check(_case(MinimalWorkQueue)), "resumed_claim_runs_without_backoff"
+    )
+    assert finding.status is CheckStatus.FAILED
+    assert "outside the queue's calls" in finding.detail
+    assert finding.detail.endswith("half the 2 s backoff of attempt 3 or more")
+
+
+def test_a_slow_run_whose_claim_found_nothing_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(work_queue_suite, "CheckpointWorkRunner", _SlowRunner)
+    detail = _finding(
+        _check(_case(_ResumedClaimFindsNothing)), "resumed_claim_runs_without_backoff"
+    ).detail
+    assert detail.endswith(
+        "half the 2 s backoff of attempt 3 or more; the claim after resume "
+        "answered no job"
+    )
+
+
+class _SlowResumedClaim(MinimalWorkQueue):
+    """Conforms, but its claim after a resume on a later attempt outlasts that attempt's backoff."""
+
+    async def claim(self, *, worker_id):
+        record = await super().claim(worker_id=worker_id)
+        if record is not None and record.resumed and record.attempt > 1:
+            limits = orchestration_limits()
+            await asyncio.sleep(backoff_for_attempt(limits, record.attempt) + 0.5)
+        return record
+
+
+def test_a_slow_queue_does_not_read_as_a_backoff() -> None:
+    _proved(_check(_case(_SlowResumedClaim)))
 
 
 def test_a_case_whose_expire_raises_leaves_the_reclaim_rows_not_observed() -> None:

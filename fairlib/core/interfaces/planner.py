@@ -114,12 +114,18 @@ class AbstractPlanner(abc.ABC):
         Synchronously determines the next step for the agent.
 
         Args:
-            messages: A list of Message objects representing the full
-                      conversation history.
-            user_input: The user's message for this turn, or None for a
-                      continuation turn - a mid-run step driven by an
-                      observation already in history. None is the one
-                      continuation signal; an empty string is never used.
+            messages: What the model reads: the conversation history, in
+                order. On the first step of a run it ends with the run's
+                request as a user turn, and a request rewritten for that step
+                follows it as the last user turn; a run that continues a saved
+                turn passes that turn as it stands. A planner renders messages
+                and never appends user_input after them.
+            user_input: The text of the run's request on the first step of a
+                run (the rewrite's text when the request was rewritten), or
+                None on a continuation step, a mid-run step driven by an
+                observation already in messages. It tells a first step from a
+                continuation; the request itself is read from messages. None is
+                the one continuation signal; an empty string is never used.
             **kwargs: Implementation-specific arguments. Two keys are part of
                 the agent contract: step, the agent loop step, and
                 generation_options, a mapping of provider-neutral generation
@@ -143,12 +149,18 @@ class AbstractPlanner(abc.ABC):
         plan in asyncio applications so the event loop is not blocked.
 
         Args:
-            messages: A list of Message objects representing the full
-                      conversation history.
-            user_input: The user's message for this turn, or None for a
-                      continuation turn - a mid-run step driven by an
-                      observation already in history. None is the one
-                      continuation signal; an empty string is never used.
+            messages: What the model reads: the conversation history, in
+                order. On the first step of a run it ends with the run's
+                request as a user turn, and a request rewritten for that step
+                follows it as the last user turn; a run that continues a saved
+                turn passes that turn as it stands. A planner renders messages
+                and never appends user_input after them.
+            user_input: The text of the run's request on the first step of a
+                run (the rewrite's text when the request was rewritten), or
+                None on a continuation step, a mid-run step driven by an
+                observation already in messages. It tells a first step from a
+                continuation; the request itself is read from messages. None is
+                the one continuation signal; an empty string is never used.
             **kwargs: Implementation-specific arguments. Two keys are part of
                 the agent contract: step, the agent loop step, and
                 generation_options, a mapping of provider-neutral generation
@@ -218,11 +230,15 @@ class AbstractPlanner(abc.ABC):
         came from plan.
 
         Args:
-            step: Exactly what aplan returned - a ToolCallBatch or a
-                FinalAnswer. The planner serializes all of a batch's actions
-                in the one assistant message so the turn round-trips through
-                its parser; a batch of one serializes as the planner's
-                single-call format.
+            step: What aplan returned - a ToolCallBatch or a FinalAnswer. A
+                batch's actions carry the call ids fairlib minted, and a
+                refused input that is not JSON data is replaced by an object
+                naming its type. The planner serializes all of a batch's
+                actions in the one assistant message so the turn round-trips
+                through its parser; a batch of one serializes as the planner's
+                single-call format. A planner that writes a ToolCallBlock for
+                an action keys it by the action's provider_call_id, or by its
+                call_id when provider_call_id is None or empty.
 
         Returns:
             A single assistant-role Message ready to add to memory.
@@ -270,12 +286,13 @@ class AbstractPlanner(abc.ABC):
             tool_name: The tool that produced the result.
             observation: The result text, including any appended guidance
                 such as a schema hint on a validation failure.
-            call_id: The provider call id from the Action that produced this
-                result, when the planner supplied one. It is copied from the
-                provider's own structured tool-call identifier, never parsed
-                from free-text model or tool content. The default role
-                "user" shape does not use it; a native planner override
-                emits a role "tool" message keyed by it.
+            call_id: The id this result answers on the wire: the
+                provider_call_id of the Action that produced it when the
+                planner set one that is not empty, else the call id fairlib
+                minted for the call. The default role "user" shape does not
+                use it; a native planner override emits a role "tool" message
+                keyed by it, matching the ToolCallBlock its
+                format_turn_for_memory wrote for the same Action.
 
         Returns:
             A single observation Message ready to add to memory.

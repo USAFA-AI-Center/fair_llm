@@ -161,12 +161,16 @@ async def main() -> None:
         runner_a = CheckpointWorkRunner(queue, worker_id="worker-a", sessions=sessions)
         worker_a = asyncio.create_task(runner_a.run_one(agent_a))
 
-        # The runner saves the session each time it renews the lease. Stop
-        # worker-a once that save holds its first step, the way a host can
-        # die mid-job: a dead worker releases nothing.
+        # The runner saves the session each time it renews the lease. The
+        # request is saved first; stop worker-a once a save also holds its
+        # first step (the model's turn), the way a host can die mid-job: a
+        # dead worker releases nothing.
         while not worker_a.done():
             await asyncio.sleep(0.1)
-            if sessions.exists("job-calc") and sessions.load("job-calc").messages:
+            if not sessions.exists("job-calc"):
+                continue
+            saved = sessions.load("job-calc").messages
+            if any(message.role == "assistant" for message in saved):
                 worker_a.cancel()
                 break
         try:

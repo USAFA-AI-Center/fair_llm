@@ -258,7 +258,7 @@ class LifecycleHookEvent(FairlibEvent):
         action: Whether the hook proceeded, modified, or vetoed.
         reason: Optional explanation from the hook.
         tool_name: Tool involved on pre_tool and post_tool hooks.
-        call_id: Provider call id on tool transitions, when known.
+        call_id: fairlib's id for the call on tool transitions, when known.
         batch_index: Index of the call within the turn's batch; None for pre-model hooks.
         original_value: Pre-hook value, truncated.
         modified_value: Replacement value when action is MODIFY, truncated.

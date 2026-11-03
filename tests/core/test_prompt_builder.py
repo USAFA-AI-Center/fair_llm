@@ -291,8 +291,8 @@ def test_history_feeds_the_message_list_not_the_system_prompt(
 
 def test_repeated_user_input_is_not_dropped(builder: PromptBuilder) -> None:
     # A user repeating an earlier message verbatim ("yes", "ok") is a NEW
-    # turn: only the LAST history entry (the validator path's pre-committed
-    # user turn) suppresses the append. Matching anywhere in history would
+    # turn: only the LAST history entry (the agent's committed user turn)
+    # suppresses the append. Matching anywhere in history would
     # invoke the model with no current user turn.
     history = [
         Message.user("yes"),
@@ -305,8 +305,8 @@ def test_repeated_user_input_is_not_dropped(builder: PromptBuilder) -> None:
 
 
 def test_precommitted_last_user_turn_is_not_duplicated(builder: PromptBuilder) -> None:
-    # The validator path commits the user turn before building; the builder
-    # must not append it a second time.
+    # The agent commits the user turn before building; the builder must not
+    # append it a second time.
     history = [
         Message.assistant("Earlier answer."),
         Message.user("What is 2+2?"),
@@ -314,6 +314,23 @@ def test_precommitted_last_user_turn_is_not_duplicated(builder: PromptBuilder) -
     messages = builder.build_message_list(history, "What is 2+2?")
     user_turns = [m for m in messages if m.role == "user" and m.text == "What is 2+2?"]
     assert len(user_turns) == 1
+
+
+def test_a_stored_request_is_compared_on_its_text(builder: PromptBuilder) -> None:
+    # A pinned request with metadata is the request it holds the text of: it
+    # reaches the model once, as stored.
+    stored = Message.user("Solve it.", metadata={"k": 1}, importance="pinned")
+    messages = builder.build_message_list([stored], "Solve it.")
+    assert messages[-1] is stored
+
+
+def test_a_framework_turn_with_the_requests_text_is_not_the_request(
+    builder: PromptBuilder,
+) -> None:
+    # A correction holds a provenance, so it never stands in for the request.
+    note = Message.user("Solve it.", provenance=Provenance.CORRECTION)
+    messages = builder.build_message_list([note], "Solve it.")
+    assert messages[-1].text == "Solve it.\n\nSolve it."
 
 
 def test_system_prompt_bytes_stable_across_renders(builder: PromptBuilder) -> None:

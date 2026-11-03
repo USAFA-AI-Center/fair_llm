@@ -213,10 +213,11 @@ class AbstractTool(ABC):
                 and type checkers accept that as the override.
             context: This call's own, which most tools never read. A tool that
                 keeps state per run keys it on context.run_id, and reads
-                context.call_id, which may be None, to name this call. A tool
-                that runs a program awaits context.workspace.exec, which reads
-                what the tool declares and refuses, typed, where nothing can
-                run, so the tool writes no check. A tool keeps none of it past
+                context.call_id, fairlib's id for the call or None when the
+                Action holds none, to name this call. A tool that runs a
+                program awaits context.workspace.exec, which reads what the
+                tool declares and refuses, typed, where nothing can run, so
+                the tool writes no check. A tool keeps none of it past
                 the call. In a bounded child the two ids are the dispatch's and
                 the workspace is one that always refuses.
 

@@ -292,9 +292,27 @@ class TestNormalizeUserInput:
         assert message.role == "user"
         assert text == "hello"
 
-    def test_a_user_message_is_kept(self) -> None:
+    def test_a_user_message_is_kept_as_a_copy(self) -> None:
         message = Message.user("hello", importance="pinned")
-        assert normalize_user_input(message) == (message, "hello")
+        kept, text = normalize_user_input(message)
+        assert (kept, text) == (message, "hello")
+        assert kept is not message
+
+    def test_the_copy_holds_no_container_the_caller_holds(self) -> None:
+        tags = ["first"]
+        message = Message.user("hello", metadata={"tags": tags, "deep": {"t": tags}})
+        kept, _ = normalize_user_input(message)
+        tags.append("added later")
+        assert kept.metadata == {"tags": ["first"], "deep": {"t": ["first"]}}
+
+    def test_metadata_that_cannot_be_copied_is_refused_typed(self) -> None:
+        class _Uncopyable:
+            def __deepcopy__(self, memo):
+                raise RuntimeError("cannot copy")
+
+        message = Message.user("hello", metadata={"lock": _Uncopyable()})
+        with pytest.raises(InvalidAgentInputError, match="metadata"):
+            normalize_user_input(message)
 
     @pytest.mark.parametrize(
         "bad",

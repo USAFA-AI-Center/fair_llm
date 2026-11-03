@@ -567,26 +567,21 @@ def order_name(events, call_index):
 
 
 def test_batch_call_ids_reach_the_observation_formatter(mock_components, build_agent):
-    """The call id a planner puts on an Action arrives at
-    format_observation_for_memory via the ToolCallResult, per call."""
+    """Every observation is formatted with an id: the provider's id a
+    planner put on the Action, else the id fairlib minted for the call."""
     agent = build_agent(mock_components)
     batch = ToolCallBatch(
         thought=Thought(text="two keyed reads"),
         actions=(
-            Action("read_a", {"input": "x"}, call_id="call_A"),
+            Action("read_a", {"input": "x"}, provider_call_id="call_A"),
             Action("read_b", {"input": "y"}),
         ),
     )
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="done")]
     )
-    import dataclasses
-
     mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[
-            dataclasses.replace(_result("read_a"), call_id="call_A"),
-            _result("read_b"),
-        ]
+        return_value=[_result("read_a"), _result("read_b")]
     )
     mock_components["tool_executor"].aexecute = AsyncMock()
 
@@ -597,26 +592,31 @@ def test_batch_call_ids_reach_the_observation_formatter(mock_components, build_a
         c for c in calls if c.args and c.args[0] in ("read_a", "read_b")
     ]
     assert observation_calls[0].kwargs.get("call_id") == "call_A"
-    assert observation_calls[1].kwargs.get("call_id") is None
+    step_ids = next(
+        r.call_ids
+        for r in agent.session_log.records
+        if getattr(r, "kind", None) == "step" and r.call_ids
+    )
+    assert observation_calls[1].kwargs.get("call_id") == step_ids[1]
 
 
 def test_single_action_call_id_reaches_the_observation_formatter(
     mock_components, build_agent
 ):
-    """A batch-of-one turn threads the Action's call_id to
+    """A batch-of-one turn threads the Action's provider id to
     format_observation_for_memory like any batch member."""
     agent = build_agent(mock_components)
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(
                 thought=Thought(text="one keyed tool"),
-                actions=(Action("solo", {"input": "x"}, call_id="call_solo"),),
+                actions=(Action("solo", {"input": "x"}, provider_call_id="call_solo"),),
             ),
             FinalAnswer(text="done"),
         ]
     )
     mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[dataclasses.replace(_result("solo"), call_id="call_solo")]
+        return_value=[_result("solo")]
     )
 
     assert asyncio.run(agent.arun("go")) == "done"

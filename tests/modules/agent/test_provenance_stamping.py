@@ -84,10 +84,12 @@ def _agent(planner: AbstractPlanner, model: ChatModel, **kwargs) -> SimpleAgent:
     )
 
 
-def _call(call_id=None) -> ToolCallBatch:
+def _call(provider_call_id=None) -> ToolCallBatch:
     return ToolCallBatch(
         thought=Thought(text="think"),
-        actions=(Action(tool_name="echo", tool_input="x", call_id=call_id),),
+        actions=(
+            Action(tool_name="echo", tool_input="x", provider_call_id=provider_call_id),
+        ),
     )
 
 
@@ -133,7 +135,9 @@ async def test_a_keyed_tool_observation_is_stamped_too():
                 role="assistant",
                 content=(
                     TextBlock(step.thought.text),
-                    ToolCallBlock(step.actions[0].call_id, "echo", {"input": "x"}),
+                    ToolCallBlock(
+                        step.actions[0].provider_call_id, "echo", {"input": "x"}
+                    ),
                 ),
             )
 

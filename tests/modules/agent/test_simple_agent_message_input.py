@@ -4,7 +4,7 @@
 # A caller that wants to attach Message.importance="pinned" or
 # Message.metadata to the user turn must be able to construct the Message
 # itself and hand it to the agent. The agent then uses it verbatim in
-# turn_messages instead of constructing a default Message from a string.
+# the stored user turn instead of constructing a default Message from a string.
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
@@ -40,7 +40,8 @@ def test_arun_accepts_message_and_preserves_importance_and_metadata(
     add_calls = [message for message in mock_components["memory"].get_history()]
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert len(user_msgs) == 1
-    assert user_msgs[0] is pinned_msg, "Caller's Message instance must be used verbatim"
+    assert user_msgs[0] == pinned_msg
+    assert user_msgs[0] is not pinned_msg, "the agent keeps a copy of the caller's"
     assert user_msgs[0].importance == "pinned"
     assert user_msgs[0].metadata == {"answer_seen": True, "turn_index": 5}
 

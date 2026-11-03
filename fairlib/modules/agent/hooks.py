@@ -8,6 +8,7 @@ HookResult to loop state: a veto becomes a final answer or a synthetic failed
 observation, an override replaces the request, tool input, or observation.
 """
 
+import dataclasses
 from typing import List, Optional, Tuple
 
 from fairlib.core.errors import LifecycleHookError
@@ -30,6 +31,7 @@ from fairlib.modules.agent.screening import (
     bound_feedback,
     copied_output,
 )
+from fairlib.modules.agent.turn_normalize import tool_input_refusal
 
 logger = get_logger(__name__)
 
@@ -109,7 +111,11 @@ async def run_pre_tool_hook(
     action: Action,
     batch_index: Optional[int] = None,
 ) -> Tuple[Action, Optional[str]]:
-    """Return (action, veto_observation) after the pre-tool hook."""
+    """Return (action, veto_observation) after the pre-tool hook.
+
+    An override whose input is not JSON data settles the call as a failed
+    call that never runs, as a refused planner input does.
+    """
     if lifecycle_hooks is None or LifecycleHookPoint.PRE_TOOL not in active_points:
         return action, None
     context = PreToolHookContext(
@@ -134,10 +140,15 @@ async def run_pre_tool_hook(
             action.tool_name, reason, dispatched=False
         )
     if result.override_tool_input is not None:
-        return Action(
-            tool_name=action.tool_name,
-            tool_input=defensive_copy(result.override_tool_input),
-            call_id=action.call_id,
+        refusal = tool_input_refusal(result.override_tool_input)
+        if refusal is not None:
+            return action, synthetic_tool_observation(
+                action.tool_name,
+                f"a lifecycle hook replaced its input, and {refusal}",
+                dispatched=False,
+            )
+        return dataclasses.replace(
+            action, tool_input=defensive_copy(result.override_tool_input)
         ), None
     return action, None
 

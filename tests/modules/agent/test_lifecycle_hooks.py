@@ -132,7 +132,9 @@ async def test_pre_tool_modify_event_records_before_after(agent_components):
     hooks = CallableLifecycleHooks(pre_tool=rewrite)
     agent = _build_agent(agent_components, events=bus, lifecycle_hooks=hooks)
     thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "1+1"}, call_id="call-1")
+    action = Action(
+        tool_name="calc", tool_input={"expr": "1+1"}, provider_call_id="call-1"
+    )
     agent_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(thought=thought, actions=(action,)),
@@ -157,7 +159,12 @@ async def test_pre_tool_modify_event_records_before_after(agent_components):
         and e.action == LifecycleHookAction.MODIFY
     ]
     assert len(modify_events) == 1
-    assert modify_events[0].call_id == "call-1"
+    step_ids = next(
+        r.call_ids
+        for r in agent.session_log.records
+        if getattr(r, "kind", None) == "step" and r.call_ids
+    )
+    assert modify_events[0].call_id == step_ids[0] != "call-1"
     assert '"expr": "1+1"' in modify_events[0].original_value
     assert '"audited": true' in modify_events[0].modified_value.lower()
 
@@ -791,7 +798,11 @@ def test_serialize_hook_audit_value_survives_bad_repr():
 
 @pytest.mark.asyncio
 async def test_pre_tool_hook_survives_bad_repr_tool_input(agent_components):
-    async def noop(_ctx: PreToolHookContext) -> HookResult:
+    """An input that is not JSON settles as a failed call no hook sees."""
+    seen: List[PreToolHookContext] = []
+
+    async def noop(ctx: PreToolHookContext) -> HookResult:
+        seen.append(ctx)
         return HookResult.proceed_default()
 
     hooks = CallableLifecycleHooks(pre_tool=noop)
@@ -814,8 +825,12 @@ async def test_pre_tool_hook_survives_bad_repr_tool_input(agent_components):
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
 
-    await agent.arun("compute")
-    agent_components["tool_executor"].aexecute.assert_awaited_once()
+    assert await agent.arun("compute") == "done"
+    agent_components["tool_executor"].aexecute.assert_not_awaited()
+    agent_components["tool_executor"].aexecute_batch.assert_not_awaited()
+    assert seen == []
+    formatted = agent_components["planner"].format_observation_for_memory.call_args
+    assert "not JSON" in formatted.args[1]
 
 
 @pytest.mark.asyncio
@@ -1082,9 +1097,9 @@ async def test_empty_override_request_is_a_typed_consumer_bug(agent_components):
 async def test_uncopyable_override_tool_input_does_not_abort_the_run(
     agent_components,
 ):
-    # A hook override carrying an uncopyable value (e.g. an object holding
-    # a lock) is passed by reference: an audit-copy failure must never
-    # abort a run whose input the executor accepts.
+    # A hook override carrying an uncopyable value (an object holding a
+    # lock, say) is not JSON data: the call settles as a failed call that
+    # never runs, and the run goes on.
     import threading
 
     class Uncopyable:
@@ -1112,9 +1127,13 @@ async def test_uncopyable_override_tool_input_does_not_abort_the_run(
     )
 
     assert await agent.arun("compute") == "done"
-    batch_calls = agent_components["tool_executor"].aexecute_batch.await_args_list
-    dispatched = batch_calls[0].args[0][0]
-    assert dispatched.tool_input is payload
+    agent_components["tool_executor"].aexecute_batch.assert_not_awaited()
+    observation = next(
+        r.message.text
+        for r in agent.session_log.records
+        if getattr(r, "kind", None) == "observation"
+    )
+    assert "did not run" in observation and "not JSON" in observation
 
 
 class _MisnamedAsyncHooks(AbstractLifecycleHooks):

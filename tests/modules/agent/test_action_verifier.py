@@ -1,5 +1,6 @@
 # <NOT_REVIEWED>
 import dataclasses
+import re
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
 
@@ -214,7 +215,7 @@ async def test_action_verifier_error_aborts_run(agent_components):
     bus.subscribe(ActionVerificationEvent, events.append)
     agent = _build_agent(agent_components, events=bus, action_verifier=broken)
     thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "1+1"}, call_id="c1")
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"}, provider_call_id="c1")
     agent_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
@@ -229,7 +230,8 @@ async def test_action_verifier_error_aborts_run(agent_components):
     assert excinfo.value.step == 0
     assert len(events) == 1
     assert events[0].passed is False
-    assert events[0].call_id == "c1"
+    # The aborted turn appends nothing, so the id is read off the event.
+    assert re.fullmatch("[0-9a-f]{32}", events[0].call_id or "")
 
 
 @pytest.mark.asyncio
@@ -445,6 +447,8 @@ async def test_non_str_feedback_becomes_action_verification_error(agent_componen
 
 @pytest.mark.asyncio
 async def test_verification_event_carries_call_id(agent_components):
+    """The event carries fairlib's id for the call, never the provider's."""
+
     async def always_pass(_ctx: VerificationContext) -> VerificationResult:
         return VerificationResult.approve()
 
@@ -453,7 +457,9 @@ async def test_verification_event_carries_call_id(agent_components):
     agent.events.subscribe(ActionVerificationEvent, events.append)
 
     thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "2+2"}, call_id="call-xyz")
+    action = Action(
+        tool_name="calc", tool_input={"expr": "2+2"}, provider_call_id="call-xyz"
+    )
     agent_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(thought=thought, actions=(action,)),
@@ -472,7 +478,12 @@ async def test_verification_event_carries_call_id(agent_components):
 
     await agent.arun("compute")
     assert len(events) == 1
-    assert events[0].call_id == "call-xyz"
+    step_ids = next(
+        r.call_ids
+        for r in agent.session_log.records
+        if getattr(r, "kind", None) == "step" and r.call_ids
+    )
+    assert events[0].call_id == step_ids[0] != "call-xyz"
     assert events[0].passed is True
 
 

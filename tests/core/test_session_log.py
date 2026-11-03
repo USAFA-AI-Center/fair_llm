@@ -1192,3 +1192,46 @@ class TestRootExports:
 
     def test_the_root_session_record_is_still_the_stored_session(self) -> None:
         assert fairlib.SessionRecord is fairlib.core.session.SessionRecord
+
+
+class TestLastRequest:
+    @pytest.mark.asyncio
+    async def test_a_scope_with_no_user_turn_reads_none(self) -> None:
+        log = SessionLog()
+        assert log.last_request is None
+        await log.append([Status(SessionStatus.RUNNING), _user("a")])
+        await log.reset()
+        assert log.last_request is None
+
+    @pytest.mark.asyncio
+    async def test_an_answered_request_leaves_nothing_to_do(self) -> None:
+        log = SessionLog()
+        await log.append([Status(SessionStatus.RUNNING), _user("a")])
+        await log.append([_step("one"), Status(SessionStatus.COMPLETED)])
+        assert log.last_request == (None, False)
+
+    @pytest.mark.asyncio
+    async def test_a_bare_user_turn_reads_the_position_to_rewind_to(self) -> None:
+        log = SessionLog()
+        await log.append([Status(SessionStatus.RUNNING), _user("a")])
+        await log.append([_step("one"), Status(SessionStatus.COMPLETED)])
+        boundary = log.position
+        await log.append([Status(SessionStatus.RUNNING), _user("lost")])
+        await log.append([Status(SessionStatus.FAILED)])
+        assert log.last_request == (boundary, False)
+
+    @pytest.mark.asyncio
+    async def test_a_request_past_a_settled_step_with_no_answer_reads_unanswered(
+        self,
+    ) -> None:
+        log = SessionLog()
+        await log.append([Status(SessionStatus.RUNNING), _user("a")])
+        await log.append([_step("s", "c1"), _observation("c1")])
+        await log.append([Status(SessionStatus.FAILED)])
+        assert log.last_request == (None, True)
+
+    @pytest.mark.asyncio
+    async def test_a_user_turn_a_memory_added_stands(self) -> None:
+        log = SessionLog()
+        await log.append([_user("rule")])
+        assert log.last_request == (None, False)

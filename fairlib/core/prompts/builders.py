@@ -325,6 +325,9 @@ class PromptBuilder:
     ) -> List[Message]:
         """Build the message list for the model: system prompt, history, then the user turn.
 
+        user_input is added as a user turn unless the last history entry is
+        the conversation's own user turn with that text, so a stored request
+        reaches the model once, as stored, with its importance and its media.
         Adjacent user messages are joined into one (coalesce_user_turns), so
         an observation and the continuation after it reach the model as one
         user turn; the history itself is not changed.
@@ -339,12 +342,16 @@ class PromptBuilder:
 
         # Falsy check on purpose: None and "" both mean no user message this turn.
         if user_input:
-            message = Message.user(user_input)
-            # Skip only when this turn is already the last history entry (the
-            # validator path pre-commits it); matching anywhere in history
+            # Compared on the last entry only: matching anywhere in history
             # would drop a repeated "yes" or "ok" as a false duplicate.
-            if not history or history[-1] != message:
-                messages.append(message)
+            last = history[-1] if history else None
+            if (
+                last is None
+                or last.role != "user"
+                or last.provenance is not None
+                or last.text != user_input
+            ):
+                messages.append(Message.user(user_input))
 
         return coalesce_user_turns(messages)
 

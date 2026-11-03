@@ -9,13 +9,26 @@ front, the answers and a digest of the event types in order. A cell matches its
 recording unless EXPECTED names it, and a named cell differs exactly as its kind
 says.
 
-In the orphan rule kind, where the recorded WorkingMemory window cut a step from
-its observations, the planner reads the window without those observations, and
-nothing else differs. In the role gate kind, on the native planner, the recorded
-cut reached the model as a tool turn with no call and the role gate refused the
-turn with ConfigurationError; the agent refuses no turn, so the answers of those
-turns differ. In the aliasing kind, the recorded memory lost what a caller or a
-planner removed from the list it was handed; the agent's memory keeps it.
+The parent committed the plain path's user turn after step 0 and the validator
+path's before it; the agent commits it before step 0 on both. In the user turn
+at step zero kind, each turn's first planner input ends with its user turn and
+nothing else differs. In the always-approve path kind, the plain path runs
+exactly as its cell's always-approve validator path, which moves a compaction
+one message earlier, and the unanswered request kind holds once each first
+input has its user turn. In the pinned once kind, the request at the step 0 of
+a pinned turn holds it once.
+
+In the unanswered request kind, a user turn whose run failed with no settled
+step is dropped by the next run, and after a request that failed past a settled
+step the next request opens with a note saying so; answers stand. In the orphan rule
+kind, where the recorded WorkingMemory window cut a step from its observations,
+the planner reads the window without those observations, and nothing else
+differs. In the role gate kind, on the native planner, the recorded cut reached
+the model as a tool turn with no call and the role gate refused the turn with
+ConfigurationError; the agent refuses no turn, so the answers of those turns
+differ. In the aliasing kind, the recorded memory lost what a caller or a
+planner removed from the list it was handed; the agent's memory keeps it. Two
+kinds named together with "and" hold both.
 
 The session log publishes its records on the agent's bus, so the event types it
 adds (RECORD_EVENTS) are left out of the comparison. A memory other than the two
@@ -28,7 +41,7 @@ import hashlib
 import json
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, cast
 
 import pytest
 
@@ -51,6 +64,7 @@ from fairlib.core.message import (
     DoneReason,
     FinalAnswer,
     Message,
+    Provenance,
     Thought,
     ToolCallBatch,
     ToolCallBlock,
@@ -80,30 +94,244 @@ MEMORIES = ("working", "summarizing")
 PLANNERS = ("json", "native")
 PATHS = ("none", "validator_approve", "validator_rewrite", "validator_exhaust")
 CELL_SECONDS = 60
+SUMMARIZED_PAST = 10
 REFUSED = "EXC ConfigurationError"
 OBSERVATION_OPEN = "<observation"
 OBSERVATION_CLOSE = "</observation>"
-RECORD_EVENTS = frozenset({"Commit", "Range", "Reset"})
+RECORD_EVENTS = frozenset({"Commit", "Range", "Reset", "Rewound", "Status"})
 
 Cell = Tuple[str, str, str, str]
 
 # Each named cell: its kind and the count the kind is held to, which is the
-# planner inputs that differ (orphan rule, aliasing) or the turns the parent
-# refused (role gate). Only the sixty-turn scenario runs past WorkingMemory's
-# window, and SummarizingMemory differs nowhere.
-EXPECTED: Dict[Cell, Tuple[str, int]] = {
-    ("8_sixty_turn", "working", "json", "none"): ("orphan rule", 25),
-    ("8_sixty_turn", "working", "json", "validator_approve"): ("orphan rule", 18),
-    ("8_sixty_turn", "working", "json", "validator_rewrite"): ("orphan rule", 18),
-    ("8_sixty_turn", "working", "json", "validator_exhaust"): ("orphan rule", 35),
-    ("8_sixty_turn", "working", "native", "none"): ("role gate", 53),
-    ("8_sixty_turn", "working", "native", "validator_approve"): ("role gate", 15),
-    ("8_sixty_turn", "working", "native", "validator_rewrite"): ("role gate", 15),
-    ("8_sixty_turn", "working", "native", "validator_exhaust"): ("role gate", 25),
+# planner inputs that differ, the turns the parent refused (role gate) or the
+# requests that differ (pinned once). The parent committed the plain path's
+# user turn after step 0 and the validator path's before it.
+EXPECTED: Dict[Cell, Tuple[str, Any]] = {
+    ("1_answer_only", "working", "json", "none"): ("user turn at step zero", 1),
+    ("1_answer_only", "working", "native", "none"): ("user turn at step zero", 1),
+    ("1_answer_only", "summarizing", "json", "none"): ("user turn at step zero", 1),
+    ("1_answer_only", "summarizing", "native", "none"): ("user turn at step zero", 1),
+    ("2_one_tool", "working", "json", "none"): ("user turn at step zero", 1),
+    ("2_one_tool", "working", "native", "none"): ("user turn at step zero", 1),
+    ("2_one_tool", "summarizing", "json", "none"): ("user turn at step zero", 1),
+    ("2_one_tool", "summarizing", "native", "none"): ("user turn at step zero", 1),
+    ("3_batch", "working", "json", "none"): ("user turn at step zero", 1),
+    ("3_batch", "working", "native", "none"): ("user turn at step zero", 1),
+    ("3_batch", "summarizing", "json", "none"): ("user turn at step zero", 1),
+    ("3_batch", "summarizing", "native", "none"): ("user turn at step zero", 1),
+    ("5_length_cut", "working", "json", "none"): ("user turn at step zero", 4),
+    ("5_length_cut", "working", "native", "none"): ("user turn at step zero", 4),
+    ("6_tool_failure", "working", "json", "none"): ("user turn at step zero", 3),
+    ("6_tool_failure", "working", "native", "none"): ("user turn at step zero", 3),
+    ("6_tool_failure", "summarizing", "json", "none"): ("user turn at step zero", 3),
+    ("6_tool_failure", "summarizing", "native", "none"): ("user turn at step zero", 3),
+    ("9_save_restore", "working", "json", "none"): ("user turn at step zero", 5),
+    ("9_save_restore", "working", "native", "none"): ("user turn at step zero", 5),
+    ("9_save_restore", "summarizing", "json", "none"): ("user turn at step zero", 5),
+    ("9_save_restore", "summarizing", "native", "none"): ("user turn at step zero", 5),
+    ("aliasing_planner_edits_its_list", "summarizing", "json", "none"): (
+        "user turn at step zero",
+        3,
+    ),
+    ("aliasing_planner_edits_its_list", "summarizing", "native", "none"): (
+        "user turn at step zero",
+        3,
+    ),
+    ("aliasing_caller_clears_its_list", "summarizing", "json", "none"): (
+        "user turn at step zero",
+        4,
+    ),
+    ("aliasing_caller_clears_its_list", "summarizing", "native", "none"): (
+        "user turn at step zero",
+        4,
+    ),
+    ("4_parse_failure", "working", "json", "none"): (
+        "user turn at step zero and unanswered request",
+        (4, 1),
+    ),
+    ("4_parse_failure", "working", "native", "none"): (
+        "user turn at step zero and unanswered request",
+        (4, 1),
+    ),
+    ("4_parse_failure", "summarizing", "json", "none"): ("always-approve path", 5),
+    ("4_parse_failure", "summarizing", "native", "none"): ("always-approve path", 5),
+    ("5_length_cut", "summarizing", "json", "none"): ("always-approve path", 5),
+    ("5_length_cut", "summarizing", "native", "none"): ("always-approve path", 5),
+    ("7_degraded", "working", "json", "none"): (
+        "user turn at step zero and unanswered request",
+        (4, 1),
+    ),
+    ("7_degraded", "working", "native", "none"): (
+        "user turn at step zero and unanswered request",
+        (4, 1),
+    ),
+    ("7_degraded", "summarizing", "json", "none"): (
+        "user turn at step zero and unanswered request",
+        (4, 1),
+    ),
+    ("7_degraded", "summarizing", "native", "none"): (
+        "user turn at step zero and unanswered request",
+        (4, 1),
+    ),
+    ("8_sixty_turn", "working", "json", "none"): ("always-approve path", 70),
+    ("8_sixty_turn", "working", "native", "none"): ("always-approve path", 61),
+    ("8_sixty_turn", "summarizing", "json", "none"): ("always-approve path", 103),
+    ("8_sixty_turn", "summarizing", "native", "none"): ("always-approve path", 103),
     ("aliasing_planner_edits_its_list", "working", "json", "none"): ("aliasing", 4),
     ("aliasing_planner_edits_its_list", "working", "native", "none"): ("aliasing", 2),
     ("aliasing_caller_clears_its_list", "working", "json", "none"): ("aliasing", 4),
     ("aliasing_caller_clears_its_list", "working", "native", "none"): ("aliasing", 4),
+    ("8_sixty_turn", "summarizing", "json", "validator_approve"): ("pinned once", 5),
+    ("8_sixty_turn", "summarizing", "json", "validator_rewrite"): ("pinned once", 5),
+    ("8_sixty_turn", "working", "json", "validator_approve"): (
+        "orphan rule and pinned once",
+        (18, 5),
+    ),
+    ("8_sixty_turn", "working", "json", "validator_rewrite"): (
+        "orphan rule and pinned once",
+        (18, 5),
+    ),
+    ("8_sixty_turn", "working", "native", "validator_approve"): ("role gate", 15),
+    ("8_sixty_turn", "working", "native", "validator_rewrite"): ("role gate", 15),
+    ("4_parse_failure", "working", "json", "validator_approve"): (
+        "unanswered request",
+        1,
+    ),
+    ("4_parse_failure", "working", "json", "validator_rewrite"): (
+        "unanswered request",
+        1,
+    ),
+    ("4_parse_failure", "working", "json", "validator_exhaust"): (
+        "unanswered request",
+        6,
+    ),
+    ("4_parse_failure", "working", "native", "validator_approve"): (
+        "unanswered request",
+        1,
+    ),
+    ("4_parse_failure", "working", "native", "validator_rewrite"): (
+        "unanswered request",
+        1,
+    ),
+    ("4_parse_failure", "working", "native", "validator_exhaust"): (
+        "unanswered request",
+        6,
+    ),
+    ("4_parse_failure", "summarizing", "json", "validator_approve"): (
+        "unanswered request",
+        1,
+    ),
+    ("4_parse_failure", "summarizing", "json", "validator_rewrite"): (
+        "unanswered request",
+        1,
+    ),
+    ("4_parse_failure", "summarizing", "json", "validator_exhaust"): (
+        "unanswered request",
+        6,
+    ),
+    ("4_parse_failure", "summarizing", "native", "validator_approve"): (
+        "unanswered request",
+        1,
+    ),
+    ("4_parse_failure", "summarizing", "native", "validator_rewrite"): (
+        "unanswered request",
+        1,
+    ),
+    ("4_parse_failure", "summarizing", "native", "validator_exhaust"): (
+        "unanswered request",
+        6,
+    ),
+    ("5_length_cut", "working", "json", "validator_exhaust"): ("unanswered request", 5),
+    ("5_length_cut", "working", "native", "validator_exhaust"): (
+        "unanswered request",
+        5,
+    ),
+    ("5_length_cut", "summarizing", "json", "validator_exhaust"): (
+        "unanswered request",
+        5,
+    ),
+    ("5_length_cut", "summarizing", "native", "validator_exhaust"): (
+        "unanswered request",
+        5,
+    ),
+    ("6_tool_failure", "working", "json", "validator_exhaust"): (
+        "unanswered request",
+        4,
+    ),
+    ("6_tool_failure", "working", "native", "validator_exhaust"): (
+        "unanswered request",
+        4,
+    ),
+    ("6_tool_failure", "summarizing", "json", "validator_exhaust"): (
+        "unanswered request",
+        4,
+    ),
+    ("6_tool_failure", "summarizing", "native", "validator_exhaust"): (
+        "unanswered request",
+        4,
+    ),
+    ("7_degraded", "working", "json", "validator_approve"): ("unanswered request", 4),
+    ("7_degraded", "working", "json", "validator_rewrite"): ("unanswered request", 6),
+    ("7_degraded", "working", "json", "validator_exhaust"): ("unanswered request", 4),
+    ("7_degraded", "working", "native", "validator_approve"): ("unanswered request", 4),
+    ("7_degraded", "working", "native", "validator_rewrite"): ("unanswered request", 6),
+    ("7_degraded", "working", "native", "validator_exhaust"): ("unanswered request", 4),
+    ("7_degraded", "summarizing", "json", "validator_approve"): (
+        "unanswered request",
+        4,
+    ),
+    ("7_degraded", "summarizing", "json", "validator_rewrite"): (
+        "unanswered request",
+        6,
+    ),
+    ("7_degraded", "summarizing", "json", "validator_exhaust"): (
+        "unanswered request",
+        4,
+    ),
+    ("7_degraded", "summarizing", "native", "validator_approve"): (
+        "unanswered request",
+        4,
+    ),
+    ("7_degraded", "summarizing", "native", "validator_rewrite"): (
+        "unanswered request",
+        6,
+    ),
+    ("7_degraded", "summarizing", "native", "validator_exhaust"): (
+        "unanswered request",
+        4,
+    ),
+    ("8_sixty_turn", "working", "json", "validator_exhaust"): (
+        "unanswered request",
+        117,
+    ),
+    ("8_sixty_turn", "summarizing", "json", "validator_exhaust"): (
+        "unanswered request",
+        117,
+    ),
+    ("8_sixty_turn", "summarizing", "native", "validator_exhaust"): (
+        "unanswered request",
+        117,
+    ),
+    ("9_save_restore", "working", "json", "validator_exhaust"): (
+        "unanswered request",
+        9,
+    ),
+    ("9_save_restore", "working", "native", "validator_exhaust"): (
+        "unanswered request",
+        9,
+    ),
+    ("9_save_restore", "summarizing", "json", "validator_exhaust"): (
+        "unanswered request",
+        9,
+    ),
+    ("9_save_restore", "summarizing", "native", "validator_exhaust"): (
+        "unanswered request",
+        9,
+    ),
+    ("8_sixty_turn", "working", "native", "validator_exhaust"): (
+        "role gate and unanswered request",
+        25,
+    ),
 }
 
 
@@ -111,6 +339,19 @@ def digest(data: Any) -> str:
     """A short stable digest of plain data."""
     text = json.dumps(data, sort_keys=True, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+# The entry of the note that opens a request after one left without an answer.
+UNANSWERED_NOTE = (
+    digest(
+        Message.user(
+            "The previous request ended without an answer. "
+            "The next message is a new request.",
+            provenance=Provenance.CORRECTION,
+        ).to_dict()
+    )
+    + "u"
+)
 
 
 def _text(data: Dict[str, Any]) -> str:
@@ -289,7 +530,11 @@ class _NativePlanner(AbstractPlanner):
         for call in data["tool"]:
             self.minted += 1
             actions.append(
-                Action(call["name"], call["input"], call_id=f"call{self.minted}")
+                Action(
+                    call["name"],
+                    call["input"],
+                    provider_call_id=f"call{self.minted}",
+                )
             )
         return ToolCallBatch(Thought(""), tuple(actions), usage=reply.usage)
 
@@ -297,7 +542,8 @@ class _NativePlanner(AbstractPlanner):
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text, usage=step.usage)
         blocks = tuple(
-            ToolCallBlock(a.call_id, a.tool_name, a.tool_input) for a in step.actions
+            ToolCallBlock(a.provider_call_id, a.tool_name, a.tool_input)
+            for a in step.actions
         )
         return Message(role="assistant", content=blocks, usage=step.usage)
 
@@ -367,7 +613,7 @@ class _Cell:
         if self.memory_kind == "summarizing":
             return SummarizingMemory(
                 self.summ,
-                max_history_length=10,
+                max_history_length=SUMMARIZED_PAST,
                 messages_to_keep_at_end=4,
                 events=self.bus,
             )
@@ -715,7 +961,9 @@ def differences(recorded: Dict[str, Any], observed: Dict[str, Any]) -> Dict[str,
     }
 
 
-def check_orphan_rule(recorded: Dict[str, Any], observed: Dict[str, Any], count: int):
+def check_orphan_rule(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+):
     """Only the observations a window cut from their step leave the planner's input."""
     found = differences(recorded, observed)
     assert recorded["answers"] == observed["answers"]
@@ -731,14 +979,12 @@ def check_orphan_rule(recorded: Dict[str, Any], observed: Dict[str, Any], count:
         assert recorded["calls"][i][::2] == observed["calls"][i][::2]
 
 
-def check_role_gate(recorded: Dict[str, Any], observed: Dict[str, Any], count: int):
+def check_role_gate(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+):
     """The turns the recorded role gate refused run; every other answer stands."""
-    refused = [i for i, a in enumerate(recorded["answers"]) if a == REFUSED]
-    assert len(refused) == count
-    assert REFUSED not in observed["answers"]
+    refused = _refused_answers(recorded, observed, count)
     found = differences(recorded, observed)
-    assert found["answer_counts"][0] == found["answer_counts"][1]
-    assert set(found["answers"]) <= set(refused)
     before, after = _plans(recorded), _plans(observed)
     first = found["plans"][0]
     assert before[first][0] == refused[0]
@@ -746,8 +992,27 @@ def check_role_gate(recorded: Dict[str, Any], observed: Dict[str, Any], count: i
     assert _without_front_entries(before[first][3]) == after[first][3]
 
 
-def check_aliasing(recorded: Dict[str, Any], observed: Dict[str, Any], count: int):
-    """What an edit of a returned list removed is still in the planner's input."""
+def _refused_answers(
+    recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+) -> List[int]:
+    """The turns the recorded role gate refused, the only answers that differ."""
+    refused = [i for i, a in enumerate(recorded["answers"]) if a == REFUSED]
+    assert len(refused) == count
+    assert REFUSED not in observed["answers"]
+    found = differences(recorded, observed)
+    assert found["answer_counts"][0] == found["answer_counts"][1]
+    assert set(found["answers"]) <= set(refused)
+    return refused
+
+
+def check_aliasing(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+):
+    """What an edit of a returned list removed is still in the planner's input.
+
+    Each turn's first input also holds its user turn, which is taken out first.
+    """
+    observed = _step_zero_user_taken_out(recorded, observed)
     refused = [i for i, a in enumerate(recorded["answers"]) if a == REFUSED]
     assert REFUSED not in observed["answers"]
     found = differences(recorded, observed)
@@ -767,10 +1032,306 @@ def check_aliasing(recorded: Dict[str, Any], observed: Dict[str, Any], count: in
     assert changed == count
 
 
-CHECKS = {
-    "orphan rule": check_orphan_rule,
-    "role gate": check_role_gate,
+def _first_plans(plans: List[list]) -> List[int]:
+    """The position of each turn's first planner input."""
+    return [i for i, plan in enumerate(plans) if i == 0 or plan[:2] != plans[i - 1][:2]]
+
+
+def _turns(plans: List[list]) -> List[Tuple[int, int]]:
+    """Each turn's planner inputs, as the range of their positions."""
+    firsts = _first_plans(plans)
+    return list(zip(firsts, firsts[1:] + [len(plans)]))
+
+
+def _with_plans(observed: Dict[str, Any], plans: List[list]) -> Dict[str, Any]:
+    """observed with its planner inputs replaced, encoded as a recording holds them."""
+    table = list(observed["table"])
+    held = set(table)
+    table += [
+        entry
+        for entry in dict.fromkeys(e for plan in plans for e in plan[3])
+        if entry not in held
+    ]
+    index = {entry: i for i, entry in enumerate(table)}
+    coded = _encode([[index[entry] for entry in plan[3]] for plan in plans])
+    return dict(
+        observed, table=table, plans=[[*p[:3], *c] for p, c in zip(plans, coded)]
+    )
+
+
+def _step_zero_user_taken_out(
+    recorded: Dict[str, Any], observed: Dict[str, Any]
+) -> Dict[str, Any]:
+    """observed with the user turn each turn's first planner input gained taken out."""
+    before, after = _plans(recorded), _plans(observed)
+    for i in _first_plans(after):
+        assert after[i][:3] == before[i][:3]
+        entries = after[i][3]
+        if entries[-1:] != before[i][3][-1:]:
+            assert entries[-1].endswith("u")
+            after[i] = [*after[i][:3], entries[:-1]]
+    return _with_plans(observed, after)
+
+
+def _step_zero_user_added(
+    recorded: Dict[str, Any], observed: Dict[str, Any]
+) -> Tuple[Dict[str, Any], int]:
+    """recorded with the user turn each turn's first planner input gained added.
+
+    A first input gains the user turn the run's own first input ends with when
+    the recording does not hold it there. Turns are added while the two runs
+    line up, and the count of inputs that gained one comes back with it.
+    """
+    before, after = _plans(recorded), _plans(observed)
+    added = 0
+    for i in _first_plans(before):
+        if i >= len(after) or after[i][:3] != before[i][:3]:
+            break
+        last = after[i][3][-1:]
+        if last and last[0].endswith("u") and last[0] not in before[i][3]:
+            before[i] = [*before[i][:3], [*before[i][3], last[0]]]
+            added += 1
+    return _with_plans(recorded, before), added
+
+
+def check_user_turn_at_step_zero(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+):
+    """A turn's first planner input ends with its user turn, and nothing else differs."""
+    assert recorded["calls"] == observed["calls"]
+    assert recorded["answers"] == observed["answers"]
+    assert recorded["events"] == observed["events"]
+    found = differences(recorded, observed)
+    assert set(found["plans"]) <= set(_first_plans(_plans(observed)))
+    assert len(found["plans"]) == count
+    assert _plans(_step_zero_user_taken_out(recorded, observed)) == _plans(recorded)
+
+
+def check_always_approve_path(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+):
+    """The plain path runs exactly as the cell's always-approve validator path.
+
+    The always-approve cell is held to its recording by its own kind. The plain
+    path is also held to its own recording: up to a turn the recorded role gate
+    refused, each turn's first planner input gains its user turn and the
+    unanswered request kind holds, so a defect both paths share still fails.
+    """
+    assert observed == observe(cell[0], cell[1], cell[2], "validator_approve")
+    assert len(differences(recorded, observed)["plans"]) == count
+    refused = [i for i, a in enumerate(recorded["answers"]) if a == REFUSED]
+    until = refused[0] if refused else len(_turns(_plans(recorded)))
+    added, _ = _step_zero_user_added(recorded, observed)
+    _unanswered_inputs(cell, added, observed, until)
+
+
+def _pinned_calls(
+    recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+) -> List[int]:
+    """The model requests that differ in their text, as many as the pinned turns."""
+    found = differences(recorded, observed)
+    assert found["call_counts"][0] == found["call_counts"][1]
+    moved = [
+        i
+        for i in found["calls"]
+        if recorded["calls"][i][::2] != observed["calls"][i][::2]
+    ]
+    assert len(moved) == count
+    assert all(observed["calls"][i][0] == "model" for i in moved)
+    return moved
+
+
+def check_pinned_once(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+):
+    """Only the request at the step 0 of each pinned turn differs: it holds the turn once."""
+    assert recorded["plans"] == observed["plans"]
+    assert recorded["answers"] == observed["answers"]
+    assert recorded["events"] == observed["events"]
+    found = differences(recorded, observed)
+    assert found["calls"] == _pinned_calls(recorded, observed, count)
+
+
+def check_orphan_rule_and_pinned_once(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: Any
+):
+    """The orphan rule kind, once the pinned turns' requests are set aside."""
+    orphaned, pinned = count
+    calls = list(recorded["calls"])
+    for i in _pinned_calls(recorded, observed, pinned):
+        calls[i] = observed["calls"][i]
+    check_orphan_rule(cell, dict(recorded, calls=calls), observed, orphaned)
+
+
+def _after(entries: List[str], entry: Optional[str]) -> List[str]:
+    """The entries after the last place entry holds, or all of them."""
+    if entry not in entries:
+        return list(entries)
+    return entries[len(entries) - entries[::-1].index(entry) :]
+
+
+def _stitched(views: List[List[str]]) -> List[List[str]]:
+    """Each input's whole history, joining inputs that a window cut from the front."""
+    history: List[str] = []
+    out: List[List[str]] = []
+    for view in views:
+        overlap = next(
+            k
+            for k in range(min(len(history), len(view)), -1, -1)
+            if history[len(history) - k :] == view[:k]
+        )
+        history = history + view[overlap:]
+        out.append(history)
+    return out
+
+
+def _unanswered_view(
+    entries: List[str], users: Set[str], dropped: Set[str], noted: Set[str]
+) -> List[str]:
+    """A recorded input with the dropped turns gone and each note in its place.
+
+    A dropped turn goes with the corrections after it, up to the next turn.
+    """
+    out: List[str] = []
+    skipping = False
+    for entry in entries:
+        if entry in users:
+            skipping = entry in dropped
+            if not skipping and entry in noted:
+                out.append(UNANSWERED_NOTE)
+        elif not (skipping and entry.endswith("u")):
+            skipping = False
+        if not skipping:
+            out.append(entry)
+    return out
+
+
+def _unanswered_inputs(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], until: int
+) -> int:
+    """Hold the planner inputs of the first until turns; return how many differ.
+
+    A turn that failed with no settled step, its user turn followed by nothing
+    or by corrections only, is bare: the agent's next turn drops it. A turn
+    that failed after a settled step left its request unanswered: the next turn
+    on the agent, past any it dropped, opens with the note. A restore replaces
+    the history, and the turn after it reads neither rule. An input that holds
+    the whole history is the recorded one with those edits, and one a window
+    cut is the tail of the recorded history with those edits. Where a compaction
+    cut it, the turn's own part is, and a compaction may take the note into its
+    summary.
+    """
+    before, after = _plans(recorded), _plans(observed)
+    turns = _turns(before)
+    answers = recorded["answers"]
+    # A resumed turn commits no user turn, so its first input ends otherwise.
+    users: List[Optional[str]] = []
+    for first, _ in turns:
+        last = before[first][3][-1:]
+        users.append(last[0] if last and last[0].endswith("u") else None)
+    origin = before[0][3][:1]
+    whole = cell[1] == "working" and all(plan[3][:1] == origin for plan in before)
+    histories = _stitched([plan[3] for plan in before])
+    bare = []
+    for t, (first, end) in enumerate(turns):
+        own = _after(before[end - 1][3], users[t])
+        settled = any(entry.endswith("o") for entry in own)
+        bare.append(
+            users[t] is not None and answers[t].startswith("EXC ") and not settled
+        )
+    user_set = {user for user in users if user is not None}
+    dropped: Set[str] = set()
+    noted: Set[str] = set()
+    changed = 0
+    compacted = False
+    for t, (first, end) in enumerate(turns[:until]):
+        agent = before[first][1]
+        previous = turns[t - 1][1] - 1 if t else 0
+        runs_on = (
+            t > 0
+            and users[t] is not None
+            and before[previous][1] == agent
+            and set(before[previous][3][-1:]) <= set(before[first][3])
+        )
+        if runs_on:
+            q = t - 1
+            while q >= 0 and bare[q] and before[turns[q][0]][1] == agent:
+                dropped.add(cast(str, users[q]))
+                q -= 1
+            if q >= 0 and before[turns[q][0]][1] == agent:
+                if answers[q].startswith("EXC "):
+                    noted.add(cast(str, users[t]))
+        for i in range(first, end):
+            assert before[i][:3] == after[i][:3]
+            expected = _unanswered_view(before[i][3], user_set, dropped, noted)
+            got = after[i][3]
+            changed += before[i] != after[i]
+            if whole:
+                assert got == expected
+                continue
+            if cell[1] == "working":
+                full = _unanswered_view(histories[i], user_set, dropped, noted)
+                assert full[len(full) - len(got) :] == got
+                continue
+            # SummarizingMemory compacts once its history runs past its limit.
+            compacted = compacted or len(expected) > SUMMARIZED_PAST
+            if before[i][3] == histories[i] and not compacted:
+                assert got == expected
+                continue
+            tail = expected[expected.index(users[t]) :] if users[t] else []
+            head = got[: len(got) - len(tail)]
+            assert got[len(head) :] == tail
+            if users[t] not in noted:
+                assert head[-1:] != [UNANSWERED_NOTE]
+    return changed
+
+
+def check_unanswered_request(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+):
+    """A bare user turn is dropped and an unanswered request is noted; answers stand."""
+    assert recorded["answers"] == observed["answers"]
+    assert len(_plans(recorded)) == len(_plans(observed))
+    models = [[c for c in o["calls"] if c[0] == "model"] for o in (recorded, observed)]
+    assert len(models[0]) == len(models[1])
+    if cell[1] == "working":
+        assert recorded["events"] == observed["events"]
+        assert len(recorded["calls"]) == len(observed["calls"])
+    turns = len(_turns(_plans(recorded)))
+    assert _unanswered_inputs(cell, recorded, observed, turns) == count
+
+
+def check_role_gate_and_unanswered_request(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+):
+    """The role gate kind's answers, and the unanswered request kind up to the gate."""
+    refused = _refused_answers(recorded, observed, count)
+    assert _unanswered_inputs(cell, recorded, observed, refused[0]) > 0
+
+
+def check_user_turn_at_step_zero_and_unanswered_request(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: Any
+):
+    """The unanswered request kind, once each first planner input has its user turn."""
+    gained, changed = count
+    assert recorded["events"] == observed["events"]
+    added, found = _step_zero_user_added(recorded, observed)
+    assert found == gained
+    check_unanswered_request(cell, added, observed, changed)
+
+
+CHECKS: Dict[str, Callable[[Cell, Dict[str, Any], Dict[str, Any], Any], None]] = {
+    "user turn at step zero": check_user_turn_at_step_zero,
+    "user turn at step zero and unanswered request": (
+        check_user_turn_at_step_zero_and_unanswered_request
+    ),
+    "always-approve path": check_always_approve_path,
     "aliasing": check_aliasing,
+    "pinned once": check_pinned_once,
+    "orphan rule and pinned once": check_orphan_rule_and_pinned_once,
+    "role gate": check_role_gate,
+    "unanswered request": check_unanswered_request,
+    "role gate and unanswered request": check_role_gate_and_unanswered_request,
 }
 
 
@@ -793,7 +1354,7 @@ def test_a_cell_matches_its_recording_but_for_its_named_difference(cell: Cell):
         assert observed == recorded
         return
     kind, count = EXPECTED[cell]
-    CHECKS[kind](recorded, observed, count)
+    CHECKS[kind](cell, recorded, observed, count)
 
 
 @pytest.mark.parametrize("scenario", NINE)

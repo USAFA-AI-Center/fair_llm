@@ -805,7 +805,7 @@ async def test_accepts_message_input_with_pinned_importance(
     mock_components, build_agent
 ):
     """The validator path accepts Union[str, Message] just like the
-    no-validator path. A pinned user message survives memory verbatim."""
+    no-validator path. Memory keeps an equal copy of a pinned user message."""
     agent = build_agent(mock_components)
     _planner_returns_final_answer(mock_components, "ok")
 
@@ -823,7 +823,8 @@ async def test_accepts_message_input_with_pinned_importance(
     history = mock_components["memory"].history
     user_msgs = [m for m in history if m.role == "user"]
     assert len(user_msgs) == 1
-    assert user_msgs[0] is pinned_user
+    assert user_msgs[0] == pinned_user
+    assert user_msgs[0] is not pinned_user
     assert user_msgs[0].importance == "pinned"
 
 
