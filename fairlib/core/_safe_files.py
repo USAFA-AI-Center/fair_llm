@@ -8,6 +8,7 @@ file through open_under, which never follows a link and never leaves the root.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
@@ -17,6 +18,27 @@ _OPEN_TAKES_DIR_FD = os.open in os.supports_dir_fd
 """Whether this platform opens a path relative to a directory descriptor."""
 
 _MAX_CHECKED_FILE_BYTES = 1 << 20
+
+
+def resolved_unless_looped(path: Path) -> Optional[Path]:
+    """path with its links resolved, or None when it leads into a link loop.
+
+    Path.resolve answers a link loop by Python version: below 3.13 it raises
+    RuntimeError, and from 3.13 it returns a path with no word said. With a
+    '..' past the loop it returns, on every version, a path holding no trace
+    of the loop. So the path as given is looked at first, without opening it,
+    and a loop formed after that look is None as well. A path that is only
+    missing resolves as Path.resolve resolves it.
+    """
+    try:
+        os.stat(path)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None
+    try:
+        return path.resolve()
+    except RuntimeError:
+        return None
 
 
 def open_under(root: Path, relative: str) -> Optional[int]:

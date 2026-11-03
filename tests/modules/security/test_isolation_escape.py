@@ -80,7 +80,7 @@ from tests.modules.conftest import (
     linux_only,
     refused_loader_shim_source,
     supported_host_only,
-    without_the_interpreter_file,
+    without_the_libffi_file,
 )
 from tests.tool_context import call_context
 
@@ -452,7 +452,7 @@ class TestWhatTheChildHolds:
         assert targets[0] == "/dev/null"
         private = {fd: t for fd, t in targets.items() if fd > 2}
         assert all(seen["cloexec_fds"][str(fd)] for fd in private)
-        assert len(without_the_interpreter_file(private)) == 1, targets
+        assert len(without_the_libffi_file(seen)) == 1, targets
         assert targets[1] == targets[2]
         assert seen["proc_readable"] is False
 

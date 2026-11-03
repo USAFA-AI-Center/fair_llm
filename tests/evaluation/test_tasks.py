@@ -23,6 +23,7 @@ from fairlib.evaluation.tasks import (
     select_tasks,
     task_by_id,
 )
+from tests.review_marker import without_review_marker
 
 
 def _passed(task: TaskSpec, answer: str, root: Path) -> bool:
@@ -148,17 +149,17 @@ def test_every_checker_refuses_the_prompt_echoed_back(task, tmp_path: Path) -> N
 def test_the_fixtures_hold_what_the_references_claim() -> None:
     data = FIXTURES_DIR / "data"
     lines = {
-        name: len((data / name).read_text().splitlines())
+        name: len(without_review_marker((data / name).read_text()).splitlines())
         for name in ("x.csv", "y.csv", "z.csv")
     }
     assert lines == {"x.csv": 4, "y.csv": 6, "z.csv": 3}
-    prices = (data / "prices.csv").read_text().splitlines()[1:]
+    prices = without_review_marker((data / "prices.csv").read_text()).splitlines()[1:]
     assert sum(float(row.split(",")[1]) for row in prices) == 48.5
-    assert len((data / "words.txt").read_text().split()) == 12
+    assert len(without_review_marker((data / "words.txt").read_text()).split()) == 12
     errors = sum(
         line.startswith("ERROR")
         for path in (FIXTURES_DIR / "logs").glob("*.log")
-        for line in path.read_text().splitlines()
+        for line in without_review_marker(path.read_text()).splitlines()
     )
     assert errors == 3
     assert sorted(p.name for p in data.iterdir())[0] == "present.txt"

@@ -330,10 +330,13 @@ def exact_isinstance(value: object, types: "type | tuple[type, ...]") -> bool:
     property that raises or returns something else; except clauses match
     on type(value), and so does this. Use it to classify a caught exception
     that a plugin, a provider, or a tool raised. Anything that still raises
-    reads as not an instance.
+    reads as not an instance, except RecursionError: an exhausted stack says
+    nothing of the type, and a walker over nested data has to see it.
     """
     try:
         return issubclass(type(value), types)
+    except RecursionError:
+        raise
     except Exception:
         return False
 

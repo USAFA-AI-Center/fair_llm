@@ -117,6 +117,8 @@ build-constraints:
 
 # The drift rows compare the generated files (requirements.txt and
 # build-constraints.txt) with uv.lock; set -e makes either row's diff fail it.
+# The build-constraints row ignores exactly a review marker line, which the
+# generator does not write, and no other comment.
 qa-integrity:
 	$(UV) lock --check
 	@set -e; \
@@ -127,7 +129,7 @@ qa-integrity:
 	diff -u -I '^#' requirements.txt "$$tmpdir/requirements.txt"; \
 	$(PYTHON) scripts/release_checks.py build-constraints \
 		-o "$$tmpdir/build-constraints.txt"; \
-	diff -u build-constraints.txt "$$tmpdir/build-constraints.txt"
+	diff -u -I '^# <\(NOT_REVIEWED\|REVIEWED_APPROVED\|NEEDS_WORK\|DELETE\)>$$' build-constraints.txt "$$tmpdir/build-constraints.txt"
 
 # The interpreter is resolved to an absolute path before any cd, so both the
 # relative .venv/bin/python and a bare PYTHON=python (CI) keep working.
@@ -138,7 +140,9 @@ qa-integrity:
 # pyright --verifytypes exits 1 below 100% completeness with or without the
 # marker, so its exit is ignored and its JSON report is checked instead.
 # The isolation escape suite then runs against the installed wheel, from a
-# directory outside the repository, with its fixtures as a flat conftest.
+# directory outside the repository holding the suite and the test modules it
+# imports at their own relative paths, so no import is rewritten;
+# tests/test_ci_policy.py holds the list to what the suite imports.
 package-smoke:
 	@set -e; \
 	py=$$($(PYTHON) -c 'import sys; print(sys.executable)'); \
@@ -176,13 +180,15 @@ package-smoke:
 	"$$tmpdir/venv/bin/pip" install -q \
 		"pytest==$$("$$py" -c 'import pytest; print(pytest.__version__)')"; \
 	escape="$$tmpdir/escape"; \
-	mkdir "$$escape"; \
-	cp "$$root/tests/modules/conftest.py" "$$escape/conftest.py"; \
-	sed 's/^from tests\.modules\.conftest import (/from conftest import (/' \
-		"$$root/tests/modules/security/test_isolation_escape.py" \
-		> "$$escape/test_isolation_escape.py"; \
+	for copied in tests/__init__.py tests/dispatching.py tests/tool_context.py \
+		tests/modules/__init__.py tests/modules/conftest.py \
+		tests/modules/security/test_isolation_escape.py; do \
+		mkdir -p "$$escape/$$(dirname "$$copied")"; \
+		cp "$$root/$$copied" "$$escape/$$copied"; \
+	done; \
 	( cd "$$escape" && "$$tmpdir/venv/bin/python" -c "import sys, fairlib; from pathlib import Path; where = Path(fairlib.__file__).resolve(); sys.exit(0 if where.is_relative_to(Path(sys.prefix).resolve()) else f'fairlib imported from {where}, not from the wheel in {sys.prefix}')" ); \
-	( cd "$$escape" && "$$tmpdir/venv/bin/python" -m pytest "$$escape" \
+	( cd "$$escape" && "$$tmpdir/venv/bin/python" -m pytest \
+		"$$escape/tests/modules/security/test_isolation_escape.py" \
 		--rootdir "$$escape" -p no:cacheprovider -q -rs )
 
 # The security tests under a uv-managed CPython (python-build-standalone, never

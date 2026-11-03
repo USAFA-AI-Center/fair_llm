@@ -1646,9 +1646,39 @@ def test_an_output_directory_that_is_a_link_loop_is_refused_typed(
     loop = tmp_path / "loop"
     loop.symlink_to(loop)
     builder = _RecordingBuilder()
-    with pytest.raises(ConfigurationError, match="does not resolve"):
+    with pytest.raises(ConfigurationError, match="leads into a link loop"):
         _run_with(builder, [_calc_task()], loop)
     assert builder.seen == []
+
+
+def test_a_link_loop_of_two_links_is_refused_for_that_reason(tmp_path: Path) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    builder = _RecordingBuilder()
+    with pytest.raises(ConfigurationError, match="leads into a link loop"):
+        _run_with(builder, [_calc_task()], first)
+    assert builder.seen == []
+
+
+def test_a_directory_beneath_a_link_loop_is_refused_for_that_reason(
+    tmp_path: Path,
+) -> None:
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    builder = _RecordingBuilder()
+    with pytest.raises(ConfigurationError, match="leads into a link loop"):
+        _run_with(builder, [_calc_task()], loop / "deeper" / "out")
+    assert builder.seen == []
+
+
+def test_an_output_directory_that_does_not_exist_yet_is_written(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "not" / "yet" / "there"
+    _run_with(_RecordingBuilder(), [_calc_task()], out)
+    assert (out / "scripted" / "rep1" / "cell.json").is_file()
 
 
 def test_an_out_dir_that_is_not_a_path_is_refused_typed(tmp_path: Path) -> None:

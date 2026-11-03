@@ -670,6 +670,39 @@ class TestReadOnlyContainers:
             read_only_containers(deep, what="PendingCall.state")
         assert str(refused.value) == "PendingCall.state nests too deep to copy."
 
+    @pytest.mark.parametrize("frames", range(8))
+    def test_a_self_holding_list_is_refused_at_any_stack_depth(
+        self, frames: int
+    ) -> None:
+        # Where the stack runs out decides which call raises, so the refusal is
+        # tried from several depths.
+        held: list[Any] = []
+        held.append(held)
+
+        def at_depth(left: int) -> Any:
+            if left:
+                return at_depth(left - 1)
+            return plain_containers(held, what="RunState.retries")
+
+        with pytest.raises(ConfigurationError) as refused:
+            at_depth(frames)
+        assert str(refused.value) == "RunState.retries holds itself or nests too deep."
+
+    @pytest.mark.parametrize("frames", range(8))
+    def test_nesting_too_deep_is_refused_at_any_stack_depth(self, frames: int) -> None:
+        deep: Any = "leaf"
+        for _ in range(100_000):
+            deep = [deep]
+
+        def at_depth(left: int) -> Any:
+            if left:
+                return at_depth(left - 1)
+            return read_only_containers(deep, what="PendingCall.state")
+
+        with pytest.raises(ConfigurationError) as refused:
+            at_depth(frames)
+        assert str(refused.value) == "PendingCall.state nests too deep to copy."
+
     def test_a_copy_written_back_is_plain_containers(self) -> None:
         held = read_only_containers({"a": [1, {"b": 2}]}, what="A value")
         assert plain_containers(held, what="A value") == {"a": [1, {"b": 2}]}

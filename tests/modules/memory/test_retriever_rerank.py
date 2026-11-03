@@ -225,7 +225,15 @@ def test_a_str_bool_or_nan_score_is_refused_naming_its_index(monkeypatch):
 def test_sentence_transformers_cross_encoder_satisfies_the_protocol_under_pyright():
     snippet = Path(__file__).with_name("cross_encoder_scorer_snippet.py")
     completed = subprocess.run(
-        [sys.executable, "-m", "pyright", "--outputjson", str(snippet)],
+        [
+            sys.executable,
+            "-m",
+            "pyright",
+            "--outputjson",
+            "--pythonpath",
+            sys.executable,
+            str(snippet),
+        ],
         capture_output=True,
         text=True,
         cwd=Path(__file__).resolve().parents[3],

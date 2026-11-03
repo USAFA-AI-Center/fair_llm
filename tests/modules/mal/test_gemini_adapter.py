@@ -894,6 +894,21 @@ async def _wire_call(llm: ChatModel, entry: str, messages, **options) -> str:
     return "".join([chunk.text async for chunk in llm.astream(messages, **options)])
 
 
+def _in_one_spelling(body):
+    """body with each mime_type key as mimeType, one field of the API in either spelling.
+
+    The SDK's releases differ on which spelling a media block goes out in.
+    """
+    if isinstance(body, list):
+        return [_in_one_spelling(item) for item in body]
+    if isinstance(body, dict):
+        return {
+            "mimeType" if key == "mime_type" else key: _in_one_spelling(value)
+            for key, value in body.items()
+        }
+    return body
+
+
 @pytest.mark.parametrize("entry", ["ainvoke", "astream"])
 def test_the_real_sdk_sends_the_prepared_contents_and_options(real_sdk, entry):
     adapter, stub = real_sdk
@@ -925,7 +940,7 @@ def test_the_real_sdk_sends_the_prepared_contents_and_options(real_sdk, entry):
         )
     )
     assert text == REPLY_TEXT
-    assert stub.bodies() == [
+    assert _in_one_spelling(stub.bodies()) == [
         {
             "contents": [
                 {"role": "user", "parts": [{"text": "hello"}]},

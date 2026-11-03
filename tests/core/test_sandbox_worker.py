@@ -37,7 +37,7 @@ from tests.modules.conftest import (
     _pid_alive,
     expected_core_limit,
     linux_only,
-    without_the_interpreter_file,
+    without_the_libffi_file,
 )
 from tests.modules.security.sandbox_helpers import worker_request
 
@@ -876,7 +876,7 @@ class TestWhatTheTargetSees:
         assert targets[1] == targets[2]
         private = {fd: t for fd, t in targets.items() if fd > 2}
         assert all(seen["cloexec_fds"][str(fd)] is True for fd in private)
-        channels = without_the_interpreter_file(private)
+        channels = without_the_libffi_file(seen)
         assert len(channels) == 1, targets
         assert all(t.startswith("pipe:") for t in channels.values())
 
@@ -1356,7 +1356,7 @@ class TestTheDescriptorScan:
     def test_a_pipe_is_named_the_way_proc_names_it(self):
         read_fd, write_fd = os.pipe()
         try:
-            targets, close_on_exec = sandbox_selftest._open_descriptors()
+            targets, close_on_exec, _ = sandbox_selftest._open_descriptors()
             assert targets[str(read_fd)] == os.readlink(f"/proc/self/fd/{read_fd}")
             assert targets[str(write_fd)] == os.readlink(f"/proc/self/fd/{write_fd}")
             assert close_on_exec[str(read_fd)] is True
@@ -1367,7 +1367,7 @@ class TestTheDescriptorScan:
     def test_the_null_device_is_named_by_its_path(self):
         fd = os.open(os.devnull, os.O_RDONLY)
         try:
-            targets, _ = sandbox_selftest._open_descriptors()
+            targets, _, _ = sandbox_selftest._open_descriptors()
             assert targets[str(fd)] == "/dev/null"
         finally:
             os.close(fd)
@@ -1376,8 +1376,29 @@ class TestTheDescriptorScan:
         read_fd, write_fd = os.pipe()
         os.close(read_fd)
         os.close(write_fd)
-        targets, _ = sandbox_selftest._open_descriptors()
+        targets, _, _ = sandbox_selftest._open_descriptors()
         assert str(read_fd) not in targets and str(write_fd) not in targets
+
+    def test_a_regular_file_is_listed_with_its_access_names_and_mode(self, tmp_path):
+        path = tmp_path / "held.bin"
+        path.write_bytes(b"")
+        path.chmod(0o640)
+        fd = os.open(path, os.O_RDWR)
+        try:
+            _, _, regular = sandbox_selftest._open_descriptors()
+            assert regular[str(fd)] == {"access": os.O_RDWR, "links": 1, "mode": 0o640}
+            assert "0" not in regular and "1" not in regular and "2" not in regular
+        finally:
+            os.close(fd)
+
+    def test_a_pipe_is_not_a_regular_file(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            _, _, regular = sandbox_selftest._open_descriptors()
+            assert str(read_fd) not in regular and str(write_fd) not in regular
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
 
     def test_the_selftest_source_reads_no_proc_descriptor_table(self):
         source = Path(sandbox_selftest.__file__).read_text(encoding="utf-8")
@@ -1911,6 +1932,47 @@ class TestTheAddressSpaceRecord:
         assert record.reached() is True
 
     @linux_only
+    @pytest.mark.parametrize(
+        ("room_bytes", "expected"), [(1 << 16, "True"), (1 << 30, "False")]
+    )
+    def test_a_record_that_may_read_no_proc_asks_for_room(self, room_bytes, expected):
+        # An isolated child reads no /proc, so the record asks the allocator,
+        # under the real limit, in a process of its own.
+        script = (
+            "import resource, sys\n"
+            "from fairlib.core import sandbox_worker as protocol\n"
+            "size = next(int(line.split()[1]) * 1024\n"
+            "            for line in open('/proc/self/status')\n"
+            "            if line.startswith('VmSize:'))\n"
+            f"limit = size + {room_bytes}\n"
+            "resource.setrlimit(resource.RLIMIT_AS, (limit, limit))\n"
+            "record = protocol._AddressSpaceRecord()\n"
+            "record.ask_for_room()\n"
+            "print(record.reached())\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == expected
+
+    def test_a_silent_failure_with_no_room_left_is_the_bound(self, monkeypatch):
+        def no_room(size: int) -> bytes:
+            raise MemoryError
+
+        record = protocol._AddressSpaceRecord()
+        record.ask_for_room()
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record)
+        monkeypatch.setattr(protocol, "bytearray", no_room, raising=False)
+        assert protocol._exhausted_without_saying_so(SystemError("x"), True) is True
+
+    def test_a_silent_failure_with_room_left_is_the_raise_it_is(self, monkeypatch):
+        record = protocol._AddressSpaceRecord()
+        record.ask_for_room()
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record)
+        assert protocol._exhausted_without_saying_so(SystemError("x"), True) is False
+
+    @linux_only
     def test_it_reads_this_process_s_own_peak(self):
         far = protocol._AddressSpaceRecord()
         near = protocol._AddressSpaceRecord()
@@ -2268,9 +2330,7 @@ class TestTheChildThatHoldsTheRecord:
         assert code == 0, child.stderr
         seen = child.frames[1]["value"]
         targets = {int(fd): target for fd, target in seen["open_fds"].items()}
-        private = without_the_interpreter_file(
-            {fd: t for fd, t in targets.items() if fd > 2}
-        )
+        private = without_the_libffi_file(seen)
         assert len(private) == 2, targets
         assert sorted(t.split(":")[0] for t in private.values()) == [
             "file",

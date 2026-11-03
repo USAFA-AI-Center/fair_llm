@@ -165,7 +165,7 @@ FLOORS = {
     "typing-extensions": "4.16",
     "openai": "1.60",
     "anthropic": "1.0",
-    "google-genai": "1.30",
+    "google-genai": "1.50.1",
     "sympy": "1.13.1",
     "numpy": "1.26",
     "pandas": "2.2",

@@ -4373,6 +4373,14 @@ project follows Semantic Versioning 2.0.0 as
 - Worker security-manager clones publish `BoundedRunEvent` and `BudgetExceededEvent` on the manager's bus.
 - A model-capability denial publishes one `CapabilityDeniedEvent` on every bus bound to the model, inside or outside
   an agent run; a registry lookup that raises `CapabilityDeniedError` publishes one too.
+- `uv.lock` and `requirements.txt` pin `pypika` at 0.51.1, which ships a wheel and installs on Python 3.14.
+- `make package-smoke` runs the isolation escape suite from a scratch directory holding it and the test modules it imports at their relative paths, with no import rewritten, and a row in `tests/test_ci_policy.py` fails when the suite imports a module under `tests` the recipe does not copy.
+- `arun_cell` refuses an output directory that is a link loop, or lies beneath one, with a `ConfigurationError` saying the cell directory does not resolve, on every Python.
+- The `gemini` extra requires `google-genai>=1.50.1`, the first release that takes the httpx client `GeminiAdapter` builds, sends one request per call through it and keeps no spent connection per event loop. Migration: an environment below it upgrades.
+- `exact_isinstance` lets a `RecursionError` through, so `read_only_containers` and `plain_containers` refuse a value that holds itself or nests too deep at every stack depth on every Python.
+- A silent `SystemError` in an isolated child reads as the memory status when the child still has no room left under its memory bound as the failure is read, on every Python.
+- A tool input schema reads alike across the declared pydantic range: from pydantic 2.14 a `Deque` field is accepted and a `NamedTuple`, `OrderedDict` or `Counter` field is refused, as they are below it.
+- Importing `fairlib.modules.security.sandbox_selftest` imports neither ctypes nor the confinement module, so it opens no libffi descriptor, and its `report_environment` states the access mode, name count and permission bits of each regular file the child holds.
 
 ### Removed
 - **Breaking:** `ModelCapabilities.vision` is removed. `input_media` is a `frozenset[str]`, default empty and never None: a record that names no media declares none. The media gate reads `input_media` alone, and its refusal names `input_media` and the media type refused. Migration: `vision=True` on a record is `input_media=frozenset({"image/png", ...})`, and `capabilities.vision` is `"image/png" in capabilities.input_media`. `OllamaAdapter(vision=...)` stays that adapter's keyword and sets its `input_media`; the adapter has no `vision` attribute.

@@ -905,7 +905,9 @@ class HuggingFaceAdapter(AbstractModelAdapter):
                 cause=e,
             )
 
-    def _load_model(self, model_kwargs: dict):
+    # Any, because transformers' model type does not satisfy the protocol its own
+    # generate annotates self with.
+    def _load_model(self, model_kwargs: dict) -> Any:
         """Load model with student-friendly error messages."""
         try:
             return AutoModelForCausalLM.from_pretrained(self.model_name, **model_kwargs)

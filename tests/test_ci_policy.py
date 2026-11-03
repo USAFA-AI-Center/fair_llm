@@ -5,6 +5,7 @@ reviewed in."""
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shutil
@@ -83,7 +84,10 @@ def test_ci_installs_from_the_lock_not_requirements_txt() -> None:
     assert "if [" not in integrity
     assert "set -e;" in integrity
     assert "diff -u -I '^#' requirements.txt" in integrity
-    assert "diff -u build-constraints.txt" in integrity
+    assert (
+        r"diff -u -I '^# <\(NOT_REVIEWED\|REVIEWED_APPROVED\|NEEDS_WORK\|DELETE\)>$$' "
+        "build-constraints.txt"
+    ) in integrity
 
 
 _DRIFT_STUB = """\
@@ -337,6 +341,56 @@ def test_package_smoke_checks_the_evaluation_data_ships() -> None:
     assert "fairlib/evaluation/routes.yml" in block
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert '"fairlib.evaluation" = ["fixtures/**/*"]' in pyproject
+
+
+def _escape_suite_imports() -> set[str]:
+    """Each file under tests/ that importing the escape suite runs, read with ast."""
+    closure: set[str] = set()
+    waiting = ["tests/modules/security/test_isolation_escape.py"]
+    while waiting:
+        relative = waiting.pop()
+        if relative in closure:
+            continue
+        closure.add(relative)
+        package = relative.split("/")[:-1]
+        tree = ast.parse((ROOT / relative).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                named = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                anchor = package[: len(package) - node.level + 1] if node.level else []
+                base = ".".join(anchor + ([node.module] if node.module else []))
+                named = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+            else:
+                continue
+            for name in named:
+                parts = name.split(".")
+                if parts[0] != "tests":
+                    continue
+                for depth in range(1, len(parts) + 1):
+                    stem = "/".join(parts[:depth])
+                    for candidate in (f"{stem}/__init__.py", f"{stem}.py"):
+                        if (ROOT / candidate).is_file():
+                            waiting.append(candidate)
+    return closure
+
+
+def _escape_suite_copies(makefile: str) -> set[str]:
+    """The files the package-smoke recipe copies beside the installed wheel."""
+    block = _makefile_recipe(makefile, "package-smoke")
+    loop = re.search(r"for copied in (.*?); do", block, flags=re.DOTALL)
+    assert loop is not None, "package-smoke names no list of files to copy"
+    return set(re.findall(r"tests/[\w/]+\.py", loop.group(1)))
+
+
+def test_package_smoke_copies_what_the_escape_suite_imports() -> None:
+    """A helper the recipe leaves behind fails collection on a runner alone, so the
+    suite's import closure is held against the copied list here."""
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert _escape_suite_copies(makefile) == _escape_suite_imports()
+    block = _makefile_recipe(makefile, "package-smoke")
+    assert "not from the wheel" in block
+    assert "sed " not in block
 
 
 def test_pip_audit_ignore_expiry_must_be_one_well_formed_date() -> None:

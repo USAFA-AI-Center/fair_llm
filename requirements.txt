@@ -149,7 +149,7 @@ pygments==2.21.0
 pyjwt==2.15.1
 pyparsing==3.3.3
 pypdfium2==5.13.0
-pypika==0.48.9
+pypika==0.51.1
 pyproject-hooks==1.2.0
 pyright==1.1.411
 pytesseract==0.3.13

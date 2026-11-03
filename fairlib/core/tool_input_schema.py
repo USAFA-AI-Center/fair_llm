@@ -147,8 +147,10 @@ _KEY_BEARING_KINDS = frozenset(
         "any",
         "arguments",
         "call",
+        "counter",
         "dataclass",
         "dataclass-args",
+        "deque",
         "dict",
         "frozenset",
         "generator",
@@ -156,6 +158,8 @@ _KEY_BEARING_KINDS = frozenset(
         "list",
         "model",
         "model-fields",
+        "named-tuple",
+        "ordered-dict",
         "set",
         "tuple",
         "typed-dict",
@@ -224,6 +228,10 @@ _REFUSED_KINDS = {
         "is an abstract or custom collection (Sequence, OrderedDict, "
         "DefaultDict, Counter); declare a List or a Dict"
     ),
+    "counter": (
+        "is an abstract or custom collection (Sequence, OrderedDict, "
+        "DefaultDict, Counter); declare a List or a Dict"
+    ),
     "custom-error": "wraps a container in a custom error; declare the container plainly",
     "function-before": (
         "has a validator that runs before validation of a value with keys or "
@@ -242,6 +250,11 @@ _REFUSED_KINDS = {
         "DefaultDict, Counter); declare a List or a Dict"
     ),
     "lax-or-strict": (
+        "is an abstract or custom collection (Sequence, OrderedDict, "
+        "DefaultDict, Counter); declare a List or a Dict"
+    ),
+    "named-tuple": "is a NamedTuple or a validated call; declare a model or a Tuple",
+    "ordered-dict": (
         "is an abstract or custom collection (Sequence, OrderedDict, "
         "DefaultDict, Counter); declare a List or a Dict"
     ),
@@ -1021,7 +1034,7 @@ class _GrammarCheck:
             then(node.get("schema"))
         elif kind == "any":
             self.kinds.add(kind)
-        elif kind in ("list", "set", "frozenset"):
+        elif kind in ("deque", "list", "set", "frozenset"):
             self.kinds.add(kind)
             then(node.get("items_schema"))
         elif kind == "tuple":
@@ -1280,7 +1293,7 @@ class _GrammarCheck:
         )
 
     def _deque_items(self, node: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-        """The items schema of pydantic's deque (a lax list wrapped by pydantic's deque validator), else None."""
+        """The items schema of a deque below pydantic 2.14 (a lax list wrapped by its deque validator), else None."""
         lax = node.get("lax_schema")
         if _core_kind(lax) != "function-wrap":
             return None
@@ -1833,7 +1846,7 @@ class _WireDump:
         positional: Sequence[object] = ()
         variadic: Optional[int] = None
         every: object = None
-        if kind in ("list", "set", "frozenset"):
+        if kind in ("deque", "list", "set", "frozenset"):
             every = node.get("items_schema")
         elif kind == "tuple":
             items = node.get("items_schema")

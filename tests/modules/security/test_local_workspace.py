@@ -2674,8 +2674,10 @@ class TestTheLauncherChecksItsConfinement:
         def refuses(*_args: Any) -> int:
             raise error
 
-        monkeypatch.setattr(launcher.os, "open", refuses)
-        assert launcher._landlock_denies() is denied
+        # launcher.os is the os module itself, so the patch ends with the call under test.
+        with monkeypatch.context() as patched:
+            patched.setattr(launcher.os, "open", refuses)
+            assert launcher._landlock_denies() is denied
 
     def test_the_probe_is_a_path_no_rule_may_grant(self):
         refusal = protocol.rule_refusal(

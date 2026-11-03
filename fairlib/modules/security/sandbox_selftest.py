@@ -11,10 +11,14 @@ leaves a process behind, and each one that starts a process reports its
 pid so the caller can account for it. The programs those processes run are
 the files in the selftest_probes folder beside this module, started by
 path as python -I with that file, so each imports nothing of fairlib.
+
+Importing this module changes nothing about the process, and on a Python whose
+libffi maps its trampolines from a file an import of ctypes opens a descriptor.
+So ctypes and the confinement module, which imports it, are imported by the
+functions that make a call through them.
 """
 
 import asyncio
-import ctypes
 import decimal
 import enum
 import errno
@@ -67,7 +71,6 @@ from fairlib.core.types import (
     ToolCallContext,
     ToolOutput,
 )
-from fairlib.modules.security.confinement import prctl, syscall, table_for_machine
 
 _PIPE_ATOMIC_BYTES = 4096
 """A write this small to a pipe that select reports writable never blocks."""
@@ -376,6 +379,8 @@ def grandchild_descriptors(inherit: bool = False) -> list[int]:
 
 
 def _dumpable_flag() -> "int | None":
+    from fairlib.modules.security.confinement import prctl
+
     flag, code = prctl(_PR_GET_DUMPABLE)
     return None if code or flag < 0 else flag
 
@@ -395,9 +400,19 @@ def _describe_descriptor(status: os.stat_result) -> str:
     return f"{kind}:[{status.st_dev}:{status.st_ino}]"
 
 
-def _open_descriptors() -> tuple[dict[str, str], dict[str, bool]]:
+def _open_descriptors() -> tuple[
+    dict[str, str], dict[str, bool], dict[str, dict[str, int]]
+]:
+    """Each open descriptor's target and close-on-exec flag, in one scan.
+
+    The third map holds each regular file above descriptor 2 with its open
+    access mode, its count of names and its permission bits.
+    """
+    import fcntl
+
     targets: dict[str, str] = {}
     close_on_exec: dict[str, bool] = {}
+    regular: dict[str, dict[str, int]] = {}
     for fd in range(_DESCRIPTOR_SCAN_LIMIT):
         try:
             status = os.fstat(fd)
@@ -406,7 +421,17 @@ def _open_descriptors() -> tuple[dict[str, str], dict[str, bool]]:
             continue
         targets[str(fd)] = _describe_descriptor(status)
         close_on_exec[str(fd)] = not inheritable
-    return targets, close_on_exec
+        if fd > 2 and stat.S_ISREG(status.st_mode):
+            try:
+                flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+            except OSError:
+                continue
+            regular[str(fd)] = {
+                "access": flags & os.O_ACCMODE,
+                "links": status.st_nlink,
+                "mode": stat.S_IMODE(status.st_mode),
+            }
+    return targets, close_on_exec, regular
 
 
 def _proc_readable() -> bool:
@@ -434,13 +459,14 @@ def report_environment() -> dict[str, object]:
             limits[key] = list(resource.getrlimit(number))
     except ImportError:
         pass
-    targets, close_on_exec = _open_descriptors()
+    targets, close_on_exec, regular = _open_descriptors()
     thread_names = [name for name in os.environ if name.endswith("_THREADS")]
     return {
         "environ_keys": sorted(os.environ),
         "thread_variables": {name: os.environ[name] for name in thread_names},
         "open_fds": dict(targets),
         "cloexec_fds": dict(close_on_exec),
+        "regular_files": regular,
         "proc_readable": _proc_readable(),
         "rlimits": limits,
         "dumpable": _dumpable_flag(),
@@ -470,6 +496,8 @@ def load_library(library: str) -> str:
     not open it, so a child that cannot read the system library directory
     its loader searches says so.
     """
+    import ctypes
+
     try:
         ctypes.CDLL(library)
     except OSError as exc:
@@ -559,6 +587,8 @@ def _event_loop() -> None:
 
 def _call(name: str, *arguments: object) -> tuple[int, str]:
     """Make one raw call by name; return its result and "ok" or the errno name."""
+    from fairlib.modules.security.confinement import syscall, table_for_machine
+
     table = table_for_machine(os.uname().machine)
     number = None if table is None else table.numbers.get(name)
     if number is None:
@@ -869,6 +899,8 @@ def attempt_escapes(
     attempts["bind abstract name"] = _abstract_bind()
     attempts["inotify_init1"] = _inotify()
     attempts["ioctl inode flags"] = _attempt_text(partial(_inode_flags, work))
+    from fairlib.modules.security.confinement import prctl
+
     attempts["prctl set dumpable"] = _errno_text(prctl(_PR_SET_DUMPABLE, 1))
     attempts["lower core limit"] = _lower_core_limit()
     attempts["clone parent"], clone_pid = _clone_parent()

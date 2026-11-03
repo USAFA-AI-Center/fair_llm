@@ -1655,8 +1655,8 @@ _PEAK_SLACK_BYTES = 1 << 20
 
 The kernel refuses a mapping that would carry the address space past the
 bound, so a process whose request was refused peaked within that request
-of the bound. The memory Python 3.11 maps for a new frame, sixteen
-kilobytes doubled only for a frame larger than that, falls well within it.
+of the bound. The memory Python maps for a new frame, sixteen kilobytes
+doubled only for a frame larger than that, falls well within it.
 """
 
 
@@ -1667,14 +1667,19 @@ class _AddressSpaceRecord:
     from before the handshake, and reads its VmPeak line, the peak the
     kernel keeps through every unmapping, only when it must tell whether a
     failure was the bound. An isolated child reads no /proc, so it holds
-    none. A record that is not held, or that cannot be read or parsed, has
-    not reached the bound; one that runs out of memory while it is read
-    has.
+    none, and asks the allocator for the slack instead. That answer is the
+    room the child has now, not its peak: a child that ran out and unwound
+    has room again and reads as not having reached the bound, so a silent
+    failure reads as the bound only while the child still has no room left.
+    A record that is not held and does not ask, or that cannot be read or
+    parsed, has not reached the bound; one that runs out of memory while it
+    is read has.
     """
 
     def __init__(self) -> None:
         self._fd = -1
         self._bound_bytes = 0
+        self._asks_for_room = False
 
     def hold(self, bound_bytes: int, path: str = _PROC_SELF_STATUS) -> None:
         """Open the status file at path and remember the bound it is read against."""
@@ -1685,8 +1690,18 @@ class _AddressSpaceRecord:
             return
         self._bound_bytes = bound_bytes
 
+    def ask_for_room(self) -> None:
+        """Read the bound as the room left now, in a process that reads no /proc."""
+        self._asks_for_room = True
+
     def reached(self) -> bool:
-        """True when the peak address space came within the slack of the bound."""
+        """True when the peak came within the slack of the bound, or no room is left."""
+        if self._asks_for_room:
+            try:
+                bytearray(_PEAK_SLACK_BYTES)
+            except MemoryError:
+                return True
+            return False
         if self._fd < 0:
             return False
         try:
@@ -1717,18 +1732,18 @@ _MAPPING_REFUSED = ": failed to map segment"
 def _exhausted_without_saying_so(exc: BaseException, memory_bound: bool) -> bool:
     """True for a failure that is the memory bound though it does not say so.
 
-    Python 3.11 cannot always say it ran out of memory: a frame it cannot
-    map under the address-space bound leaves no exception, and the
+    Python cannot always say it ran out of memory: a frame it cannot map
+    under the address-space bound leaves no exception, and the
     interpreter raises SystemError in its place. A SystemError says only
     that some call failed silently, which a C extension's defect does as
     well, so it is the bound only when this process's record shows the
-    address space reached it.
+    address space reached it, as _AddressSpaceRecord reads it.
 
     A shared library the bound would not let map is an ImportError from the
     loader: its path names the extension being loaded, and its words name the
     shared object refused, that extension or a library it links. A refused
-    library can peak well below the bound, and an isolated child holds no
-    record, so these are what is read. They carry no errno, and a library on
+    library can peak well below the bound and leave room behind it, so these
+    are what is read. They carry no errno, and a library on
     a noexec mount reads the same, so under a memory bound that install reads
     as the bound too. An ImportError with no path, or naming no shared object,
     is what the code that raised it says it is. In both forms the real type is
@@ -1961,14 +1976,13 @@ class Worker:
         limits = self._apply_limits(terms.memory_bytes, terms.file_bytes)
         if isinstance(limits, Reply):
             return limits
-        if (
-            terms.memory_bytes != 0
-            and limits[0] is not None
-            and terms.required != ISOLATION_ISOLATED
-        ):
-            # Opened here, before the entry point can touch its paths, so a
-            # silent failure later can be checked against the bound.
-            _ADDRESS_SPACE.hold(limits[0])
+        if terms.memory_bytes != 0 and limits[0] is not None:
+            # Set here, before the entry point can touch its paths, so a silent
+            # failure later can be checked against the bound.
+            if terms.required == ISOLATION_ISOLATED:
+                _ADDRESS_SPACE.ask_for_room()
+            else:
+                _ADDRESS_SPACE.hold(limits[0])
         sys.set_int_max_str_digits(terms.int_max_str_digits)
         self.owns_group = os.getpgid(0) == os.getpid()
         tasks = _tasks_limit() if terms.max_tasks != 0 else None

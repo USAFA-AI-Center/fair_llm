@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.review_marker import without_review_marker
+
 ROOT = Path(__file__).resolve().parents[1]
 
 CONTACT = "austin.w@ardentinc.com"
@@ -147,7 +149,7 @@ def test_contributing_carries_the_design_checklist_and_the_conformance_rules() -
 
 
 def test_the_code_of_conduct_is_the_contributor_covenant_2_1() -> None:
-    text = _text("CODE_OF_CONDUCT.md")
+    text = without_review_marker(_text("CODE_OF_CONDUCT.md"))
     assert text.startswith("# Contributor Covenant Code of Conduct\n")
     assert "[INSERT CONTACT METHOD]" not in text
     assert "version 2.1" in text

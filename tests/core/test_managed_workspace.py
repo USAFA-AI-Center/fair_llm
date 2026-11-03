@@ -15,9 +15,10 @@ import inspect
 import logging
 import os
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Coroutine, Mapping, Optional, Sequence
+from typing import Any, Callable, Coroutine, Iterator, Mapping, Optional, Sequence
 
 import pytest
 from pydantic import BaseModel
@@ -109,6 +110,24 @@ def _result(**fields: Any) -> ExecResult:
     }
     values.update(fields)
     return ExecResult(**values)
+
+
+class _HeldPayload(Mapping[str, Any]):
+    """A payload whose reading, which runs on the worker thread, waits for a release."""
+
+    def __init__(self, values: dict[str, Any], release: threading.Event) -> None:
+        self._values = values
+        self._release = release
+
+    def __getitem__(self, key: str) -> Any:
+        return self._values[key]
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __iter__(self) -> Iterator[str]:
+        assert self._release.wait(_PATIENCE)
+        return iter(self._values)
 
 
 class _Backend(AbstractWorkspace):
@@ -1244,8 +1263,29 @@ class TestACancel:
         assert "outcome=failed" in lines[0]
 
     def test_a_cancel_during_the_walk_starts_nothing_and_is_one_failed(
-        self, base: Path, audit: pytest.LogCaptureFixture
+        self,
+        base: Path,
+        audit: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """The walk's thread is held, so the cancel lands while the walk runs.
+
+        A thread left to itself may finish inside its own submit, and on Python
+        3.14 the call then reaches the backend without suspending once.
+        """
+        entered = threading.Event()
+        release = threading.Event()
+        walked = ManagedWorkspace._walked
+
+        def held_walk(
+            self: ManagedWorkspace, label: str, cwd: Optional[str]
+        ) -> tuple[PathGrants, Optional[str]]:
+            entered.set()
+            assert release.wait(_PATIENCE)
+            return walked(self, label, cwd)
+
+        monkeypatch.setattr(ManagedWorkspace, "_walked", held_walk)
+
         async def scenario() -> tuple[list[BoundedRunEvent], _Backend]:
             backend = _Backend()
             bus, seen = _events()
@@ -1253,13 +1293,17 @@ class TestACancel:
             call = asyncio.ensure_future(
                 ManagedWorkspace(backend, tool, events=bus).exec(["a"])
             )
-            await asyncio.sleep(0)
+            assert await asyncio.to_thread(entered.wait, 5)
             call.cancel()
+            release.set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(call, 5)
             return seen, backend
 
-        seen, backend = _run(scenario())
+        try:
+            seen, backend = _run(scenario())
+        finally:
+            release.set()
         assert backend.calls == []
         assert [event.outcome for event in seen] == [Outcome.FAILED]
         assert len(_audit_lines(audit)) == 1
@@ -2584,19 +2628,31 @@ class TestACancelOfANamedRun:
     def test_before_the_backend_is_reached_it_is_one_event_and_nothing_runs(
         self,
     ) -> None:
+        """The payload holds the worker thread, so the cancel lands before the backend.
+
+        A thread left to itself may finish inside its own submit, and on Python
+        3.14 the task then reaches the backend without suspending once.
+        """
         bus, seen = _events()
         backend = _Backend()
+        release = threading.Event()
 
         async def main() -> None:
             task = asyncio.create_task(
-                _no_tool(backend, events=bus).run_entry_point(_ECHO, {"value": 3})
+                _no_tool(backend, events=bus).run_entry_point(
+                    _ECHO, _HeldPayload({"value": 3}, release)
+                )
             )
             await asyncio.sleep(0)
             task.cancel()
+            release.set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, _PATIENCE)
 
-        asyncio.run(main())
+        try:
+            asyncio.run(main())
+        finally:
+            release.set()
         assert backend.calls == []
         assert [event.outcome for event in seen] == [Outcome.FAILED]
 

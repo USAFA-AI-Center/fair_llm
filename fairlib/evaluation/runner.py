@@ -72,6 +72,7 @@ from typing import (
     cast,
 )
 
+from fairlib.core._safe_files import resolved_unless_looped
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -987,14 +988,17 @@ def _check_fixtures(tasks: Sequence[TaskSpec], directory: Path) -> None:
             _check_fixture_tree), or a tree holds the evidence directory.
     """
     try:
-        evidence = directory.resolve()
-    except (OSError, RuntimeError) as exc:
-        # A link loop raises RuntimeError on some Python versions, OSError on
-        # others.
+        evidence = resolved_unless_looped(directory)
+    except OSError as exc:
         raise ConfigurationError(
             f"The cell directory {str(directory)!r} does not resolve: "
             f"{exception_type_name(exc)}: {exception_text(exc)}"
         ) from exc
+    if evidence is None:
+        raise ConfigurationError(
+            f"The cell directory {str(directory)!r} does not resolve: it leads into "
+            "a link loop."
+        )
     roots: Set[Path] = set()
     for task in tasks:
         root = _fixture_root(task)

@@ -335,21 +335,40 @@ def expected_core_limit() -> int:
     return 0 if resource.getrlimit(resource.RLIMIT_CORE)[1] == 0 else 1
 
 
-def without_the_interpreter_file(targets: dict[int, str]) -> dict[int, str]:
-    """A child's descriptors less the one a C library holds on the interpreter file.
+def without_the_libffi_file(seen: dict[str, Any]) -> dict[int, str]:
+    """A child's descriptors above 2, less the one file libffi holds, from its report.
 
-    libffi before 3.5.2, which Python 3.14 initializes when ctypes is
-    imported, keeps the interpreter's executable open for the life of the
-    process. The worker marks it close-on-exec like every descriptor above
-    2, so a count of the child's own channels is read without it. At most
-    one such descriptor is accepted; the file is named by its device and
-    inode, the way the child names a regular file.
+    The worker needs ctypes for prctl and close_range, and a libffi that maps
+    its trampolines from a file keeps that file open for the life of the
+    process, since it maps the file again as closures are made: closing it
+    fails the next table of closures, and a reused number maps another file
+    as code. It is one of two files. It is the interpreter's executable, named
+    by device and inode and open read-only, or, in an isolated child, which
+    cannot read its own maps to find that, an unnamed owner-only file libffi
+    made and writes. Each is close-on-exec. At most one is accepted, and any
+    other file stays in the answer for the row's count to catch.
     """
     status = os.stat(os.path.realpath(sys.executable))
-    name = f"file:[{status.st_dev}:{status.st_ino}]"
-    held = [fd for fd, target in targets.items() if target == name]
-    assert len(held) <= 1, targets
-    return {fd: target for fd, target in targets.items() if target != name}
+    interpreter = f"file:[{status.st_dev}:{status.st_ino}]"
+    files = seen["regular_files"]
+    private = {int(fd): t for fd, t in seen["open_fds"].items() if int(fd) > 2}
+
+    def libffi_holds(fd: int, target: str) -> bool:
+        details = files.get(str(fd))
+        if details is None:
+            return False
+        if target == interpreter:
+            return details["access"] == os.O_RDONLY
+        return (
+            details["access"] == os.O_RDWR
+            and details["links"] == 0
+            and details["mode"] == 0o700
+        )
+
+    held = [fd for fd, target in private.items() if libffi_holds(fd, target)]
+    assert len(held) <= 1, seen
+    assert all(seen["cloexec_fds"][str(fd)] is True for fd in held), seen
+    return {fd: target for fd, target in private.items() if fd not in held}
 
 
 def host_loader() -> str:

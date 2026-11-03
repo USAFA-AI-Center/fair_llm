@@ -131,7 +131,7 @@ def _peer_type(argument: ast.expr, scope: Mapping[str, object]) -> bool:
     if not isinstance(argument, ast.Name):
         return True
     named = scope.get(argument.id, getattr(builtins, argument.id, None))
-    return not inspect.isclass(named) or issubclass(named, abc.ABC)
+    return not inspect.isclass(named) or abc.ABC in named.__mro__
 
 
 def _call_violations(tree: ast.AST, scope: Mapping[str, object]) -> Iterator[str]:
@@ -355,6 +355,22 @@ def test_a_partner_added_to_the_module_is_held_to_the_rules() -> None:
 def test_the_sweep_catches_each_planted_breach(snippet: str, needle: str) -> None:
     found = partner_violations(_HEADER + snippet)
     assert any(needle in violation for violation in found), found
+
+
+def test_a_subclass_hook_does_not_make_a_value_a_peer() -> None:
+    """What the worker imported first cannot change the answer: an abc.ABC subclass
+    with a subclass hook makes issubclass say yes for a type that is not an ABC."""
+
+    class Value:
+        pass
+
+    class Hooked(abc.ABC):
+        @classmethod
+        def __subclasshook__(cls, candidate: type) -> bool:
+            return True if candidate is Value else NotImplemented
+
+    assert issubclass(Value, abc.ABC) and issubclass(Value, Hooked)
+    assert not _peer_type(ast.Name("Value"), {"Value": Value})
 
 
 def test_asking_a_value_what_it_is_stays_legal() -> None:

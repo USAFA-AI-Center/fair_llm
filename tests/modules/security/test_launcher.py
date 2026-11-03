@@ -42,7 +42,7 @@ from tests.modules.conftest import (
     RunnerWorkspace,
     linux_only,
     refused_loader_shim_source,
-    without_the_interpreter_file,
+    without_the_libffi_file,
 )
 from tests.modules.security.sandbox_helpers import (
     SELFTEST_MODULE,
@@ -274,7 +274,7 @@ class TestTheIsolatedChild:
         assert targets[1].startswith("pipe:") and targets[2].startswith("pipe:")
         private = {fd: t for fd, t in targets.items() if fd > 2}
         assert all(seen["cloexec_fds"][str(fd)] is True for fd in private)
-        assert len(without_the_interpreter_file(private)) == 1, targets
+        assert len(without_the_libffi_file(seen)) == 1, targets
         # The isolated child cannot read its own /proc entry.
         assert seen["proc_readable"] is False
 
@@ -312,9 +312,65 @@ class TestTheIsolatedChild:
         assert result.exit_code == 0, result.stderr
         seen = result_of(frames)["value"]
         targets = {int(fd): target for fd, target in seen["open_fds"].items()}
-        private = {fd: t for fd, t in targets.items() if fd > 2}
-        assert len(without_the_interpreter_file(private)) == 1, targets
+        assert len(without_the_libffi_file(seen)) == 1, targets
         assert seen["proc_readable"] is False
+
+
+def _held(target: str, access: int, links: int, mode: int, close_on_exec=True) -> dict:
+    """A child's report that holds the reply pipe and one regular file at descriptor 4."""
+    return {
+        "open_fds": {"0": "/dev/null", "3": "pipe:[1]", "4": target},
+        "cloexec_fds": {"0": False, "3": True, "4": close_on_exec},
+        "regular_files": {"4": {"access": access, "links": links, "mode": mode}},
+    }
+
+
+def _interpreter_name() -> str:
+    status = os.stat(os.path.realpath(sys.executable))
+    return f"file:[{status.st_dev}:{status.st_ino}]"
+
+
+class TestTheFileARowTakesForLibffis:
+    """Only the two files libffi holds leave a row's count of a child's descriptors."""
+
+    def test_the_interpreter_read_only_leaves_the_count(self):
+        seen = _held(_interpreter_name(), os.O_RDONLY, 1, 0o755)
+        assert without_the_libffi_file(seen) == {3: "pipe:[1]"}
+
+    def test_an_unnamed_owner_only_file_read_write_leaves_the_count(self):
+        seen = _held("file:[1:2]", os.O_RDWR, 0, 0o700)
+        assert without_the_libffi_file(seen) == {3: "pipe:[1]"}
+
+    @pytest.mark.parametrize(
+        ("access", "links", "mode"),
+        [
+            (os.O_RDWR, 1, 0o700),
+            (os.O_RDWR, 0, 0o600),
+            (os.O_RDONLY, 0, 0o700),
+            (os.O_WRONLY, 0, 0o700),
+        ],
+    )
+    def test_any_other_file_stays_in_the_count(self, access, links, mode):
+        seen = _held("file:[1:2]", access, links, mode)
+        assert 4 in without_the_libffi_file(seen)
+
+    @pytest.mark.parametrize("access", [os.O_RDWR, os.O_WRONLY])
+    def test_the_interpreter_open_for_writing_stays_in_the_count(self, access):
+        seen = _held(_interpreter_name(), access, 1, 0o755)
+        assert 4 in without_the_libffi_file(seen)
+
+    def test_a_second_such_file_fails_the_row(self):
+        seen = _held("file:[1:2]", os.O_RDWR, 0, 0o700)
+        seen["open_fds"]["5"] = _interpreter_name()
+        seen["cloexec_fds"]["5"] = True
+        seen["regular_files"]["5"] = {"access": os.O_RDONLY, "links": 1, "mode": 0o755}
+        with pytest.raises(AssertionError):
+            without_the_libffi_file(seen)
+
+    def test_such_a_file_a_program_could_inherit_fails_the_row(self):
+        seen = _held("file:[1:2]", os.O_RDWR, 0, 0o700, close_on_exec=False)
+        with pytest.raises(AssertionError):
+            without_the_libffi_file(seen)
 
 
 class TestABoundedCommand:

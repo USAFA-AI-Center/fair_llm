@@ -19,6 +19,7 @@ from scripts.release_checks import (
     ci_green_refusal,
     tag_refusal,
 )
+from tests.review_marker import without_review_marker
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = "d" * 40
@@ -183,7 +184,9 @@ def test_the_committed_constraints_are_the_ones_the_lock_gives() -> None:
         lock = tomllib.load(handle)
     with (ROOT / "pyproject.toml").open("rb") as handle:
         requires = tomllib.load(handle)["build-system"]["requires"]
-    committed = (ROOT / "build-constraints.txt").read_text(encoding="utf-8")
+    committed = without_review_marker(
+        (ROOT / "build-constraints.txt").read_text(encoding="utf-8")
+    )
     assert committed == build_constraints(lock, requires)
 
 

@@ -513,10 +513,13 @@ What stays open:
   opened after the seal - the entry point's own, including one its module's
   import opens - is not covered. The entry point itself can still read the
   sealed descriptors in process; the one libffi holds names the interpreter
-  file, which the child already reads. The agent process holds the same
-  inheritable descriptor after it imports ctypes on such a Python; fairlib's
-  own spawns all close descriptors, but a program an adopter starts from the
-  agent process with `close_fds=False` inherits it.
+  file, which the child already reads, or, in an isolated child, which cannot
+  read `/proc` to find that file, an unnamed owner-only file libffi makes in the
+  scratch directory and holds read-write and close-on-exec, which gives the
+  child nothing a temporary file of its own would not. The agent process holds
+  the same inheritable descriptor after it imports ctypes on such a Python;
+  fairlib's own spawns all close descriptors, but a program an adopter starts
+  from the agent process with `close_fds=False` inherits it.
 - If the agent process dies, the forked watcher holding the request pipe and the
   child's own interval timer are what end an isolated child, and model code
   in that group can reset the timer and, where the filter does not limit which pid

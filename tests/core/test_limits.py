@@ -226,6 +226,20 @@ class _LyingClass:
         return int
 
 
+def test_exact_isinstance_does_not_answer_for_an_exhausted_stack():
+    from fairlib.core.limits import exact_isinstance
+
+    class _Exhausted(type):
+        def __subclasscheck__(cls, subclass: type) -> bool:
+            raise RecursionError("maximum recursion depth exceeded")
+
+    class _Checked(metaclass=_Exhausted):
+        pass
+
+    with pytest.raises(RecursionError):
+        exact_isinstance(object(), _Checked)
+
+
 def test_exact_isinstance_uses_the_real_type():
     from fairlib.core.limits import exact_isinstance
 
