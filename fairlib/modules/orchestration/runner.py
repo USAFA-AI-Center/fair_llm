@@ -84,12 +84,22 @@ class CheckpointWorkRunner:
         the record's result; an arun that returns None completes it with no
         result, and one that returns anything other than text or None,
         NeedsInput included, completes it failed with a ConfigurationError
-        naming the type. A
-        typed FairlibError completes it failed, an
+        naming the type. A typed FairlibError completes it failed, an
         unexpected exception releases it for another attempt, and a lost
         lease returns the record as the queue holds it.
+
+        An agent whose session_log is None is refused with
+        ConfigurationError before any job is claimed, since its run could
+        not be saved and resumed. A retried job waits its restart backoff
+        before the agent runs; a job claimed straight after resume does not.
         """
-        job = await asyncio.to_thread(self._queue.claim, worker_id=self._worker_id)
+        if agent.session_log is None:
+            raise ConfigurationError(
+                f"{type_name(agent)}.session_log is None, so a job's run cannot "
+                "be saved and resumed; give the agent a SessionLog before "
+                "run_one claims a job for it."
+            )
+        job = await self._queue.claim(worker_id=self._worker_id)
         if job is None:
             return None
         token = exact_str(job.lease_token or "")
@@ -98,8 +108,7 @@ class CheckpointWorkRunner:
                 f"claimed job '{job.job_id}' is missing a lease_token."
             )
         try:
-            await asyncio.to_thread(
-                self._queue.confirm_claim,
+            await self._queue.confirm_claim(
                 job.job_id,
                 worker_id=self._worker_id,
                 lease_token=token,
@@ -109,8 +118,7 @@ class CheckpointWorkRunner:
 
         goal = job.payload.get(goal_key)
         if goal is None:
-            finished = await asyncio.to_thread(
-                self._queue.complete,
+            finished = await self._queue.complete(
                 job.job_id,
                 succeeded=False,
                 error=f"payload missing {goal_key!r}",
@@ -141,13 +149,13 @@ class CheckpointWorkRunner:
             answer = _answer_text(await work)
             if lease_lost.is_set():
                 settled_on_lease_loss = True
-                return await asyncio.to_thread(self._queue.get, job.job_id)
+                return await self._queue.get(job.job_id)
             succeeded = True
         except asyncio.CancelledError:
             # Renew loop cancels work on LeaseLostError; do not complete.
             if lease_lost.is_set():
                 settled_on_lease_loss = True
-                return await asyncio.to_thread(self._queue.get, job.job_id)
+                return await self._queue.get(job.job_id)
             raise
         except LeaseLostError:
             raise
@@ -165,8 +173,7 @@ class CheckpointWorkRunner:
                 status=SessionStatus.FAILED,
             )
             try:
-                return await asyncio.to_thread(
-                    self._queue.complete,
+                return await self._queue.complete(
                     job.job_id,
                     succeeded=False,
                     error=error,
@@ -174,7 +181,7 @@ class CheckpointWorkRunner:
                     lease_token=token,
                 )
             except LeaseLostError:
-                return await asyncio.to_thread(self._queue.get, job.job_id)
+                return await self._queue.get(job.job_id)
         except Exception as exc:
             error = exception_text(exc)
             await self._save_session_best_effort(
@@ -189,15 +196,14 @@ class CheckpointWorkRunner:
             )
             # Unexpected crash: release back to pending for another attempt.
             try:
-                return await asyncio.to_thread(
-                    self._queue.release,
+                return await self._queue.release(
                     job.job_id,
                     worker_id=self._worker_id,
                     lease_token=token,
                     error=error,
                 )
             except LeaseLostError:
-                return await asyncio.to_thread(self._queue.get, job.job_id)
+                return await self._queue.get(job.job_id)
         finally:
             if work is not None and not settled_on_lease_loss and not work.done():
                 work.cancel()
@@ -226,8 +232,7 @@ class CheckpointWorkRunner:
                 status=SessionStatus.COMPLETED,
             )
         try:
-            return await asyncio.to_thread(
-                self._queue.complete,
+            return await self._queue.complete(
                 job.job_id,
                 succeeded=succeeded,
                 error=error,
@@ -236,12 +241,14 @@ class CheckpointWorkRunner:
                 result=answer if succeeded else None,
             )
         except LeaseLostError:
-            return await asyncio.to_thread(self._queue.get, job.job_id)
+            return await self._queue.get(job.job_id)
 
     async def _run_agent(
         self, job: JobRecord, goal_text: str, agent: AbstractAgent
     ) -> str:
-        if job.attempt > 1:
+        # A retried job waits out its restart backoff first; the claim that
+        # follows a resume is no retry, so it runs at once.
+        if job.attempt > 1 and not job.resumed:
             backoff = (
                 float(job.restart_backoff_seconds)
                 if job.restart_backoff_seconds is not None
@@ -316,8 +323,7 @@ class CheckpointWorkRunner:
         while True:
             await asyncio.sleep(self._renew_interval)
             try:
-                await asyncio.to_thread(
-                    self._queue.renew,
+                await self._queue.renew(
                     job_id,
                     worker_id=self._worker_id,
                     lease_token=token,

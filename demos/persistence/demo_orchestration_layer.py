@@ -149,11 +149,11 @@ async def main() -> None:
         root = Path(tmp)
         queue = FileWorkQueue(root / "queue", events=bus)
         sessions = JsonSessionStore(root / "sessions")
-        queue.enqueue(
+        await queue.enqueue(
             {"goal": "Calculate 6 * 7, then add 8 to the result."},
             job_id="job-calc",
         )
-        queue.enqueue({"goal": "Calculate 3 * 4."}, job_id="job-extra")
+        await queue.enqueue({"goal": "Calculate 3 * 4."}, job_id="job-extra")
 
         # worker-a claims job-calc and dies mid-job.
         print(f"Loading {MODEL_NAME} for worker-a...")
@@ -174,7 +174,7 @@ async def main() -> None:
         except asyncio.CancelledError:
             print("worker-a died mid-job.")
 
-        held = queue.get("job-calc")
+        held = await queue.get("job-calc")
         if held is not None:
             print(
                 f"job-calc in the queue: status={held.status.value} "
@@ -209,13 +209,13 @@ async def main() -> None:
         print("\njob-extra: each worker claims it and dies before running it.")
         for worker_id in ("worker-c", "worker-d", "worker-e"):
             print(f"{worker_id} claims:")
-            claimed = queue.claim(worker_id=worker_id)
+            claimed = await queue.claim(worker_id=worker_id)
             if claimed is None:
                 print("  nothing left to claim")
                 break
             await asyncio.sleep(LEASE_SECONDS + 0.1)
 
-        dead = queue.get("job-extra")
+        dead = await queue.get("job-extra")
         if dead is not None:
             print(
                 f"job-extra in the queue: status={dead.status.value} "

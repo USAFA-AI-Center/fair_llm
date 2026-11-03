@@ -45,6 +45,7 @@ from fairlib.core.security_context import is_security_refusal
 if TYPE_CHECKING:
     from fairlib.core.interfaces.evaluation import Checker
     from fairlib.core.managed_workspace import ManagedWorkspace
+    from fairlib.core.session_records import InputRequest, InputResponse
     from fairlib.core.trace import AgentRunTrace
 
 
@@ -755,10 +756,15 @@ class TaskSpec:
 
 
 class JobStatus(Enum):
-    """Lifecycle of one queued job."""
+    """Lifecycle of one queued job.
+
+    WAITING is a job a worker parked while its run waits on a person's
+    answers; it holds no lease, and resume returns it to PENDING.
+    """
 
     PENDING = "pending"
     CLAIMED = "claimed"
+    WAITING = "waiting"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
 
@@ -771,6 +777,11 @@ class JobRecord:
     while the job is pending or claimed and on every failed record, so a
     caller reads what a finished job produced from the queue, not from the
     agent that ran it.
+
+    requests are the questions the run was parked on, responses the answers
+    resume took for them, and resumed marks the record resume returns and
+    the first claim after it. AbstractWorkQueue.claim states how long each
+    holds.
     """
 
     job_id: str
@@ -787,6 +798,9 @@ class JobRecord:
     restart_reason: Optional[str] = None
     restart_backoff_seconds: Optional[float] = None
     result: Optional[str] = None
+    requests: "tuple[InputRequest, ...]" = ()
+    responses: "tuple[InputResponse, ...]" = ()
+    resumed: bool = False
 
 
 class SessionStatus(Enum):

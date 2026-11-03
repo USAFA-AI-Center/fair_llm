@@ -48,6 +48,8 @@ from fairlib.conformance.tools import SUITE as _TOOLS
 from fairlib.conformance.tools import ToolCase
 from fairlib.conformance.vector_stores import SUITE as _VECTOR_STORES
 from fairlib.conformance.vector_stores import VectorStoreCase
+from fairlib.conformance.work_queues import SUITE as _WORK_QUEUES
+from fairlib.conformance.work_queues import WorkQueueCase
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import type_name
 
@@ -71,6 +73,7 @@ _SUITES: Dict[type, Suite] = {
     ToolSourceCase: _TOOL_SOURCES,
     ValidatorCase: _VALIDATORS,
     VectorStoreCase: _VECTOR_STORES,
+    WorkQueueCase: _WORK_QUEUES,
 }
 
 

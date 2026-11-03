@@ -54,6 +54,7 @@ PROMOTED_NAMES = [
     "GroundedContextBuilderCase",
     "CommunicatorCase",
     "CostLedgerCase",
+    "WorkQueueCase",
     "PricingCase",
     "arun_cell",
     "CellResult",

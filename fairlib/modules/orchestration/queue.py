@@ -4,20 +4,23 @@
 Workers claim under a shared fcntl lock on root/.queue.lock (the same POSIX
 flock helper CostBudget uses for its day ledger). Writes go to a temp file,
 fsync, then os.link/rename into place so a crash never leaves an empty
-pending JSON that poisons claim(). Corrupt files are moved to corrupt/ and
-skipped. Not a networked store: replace this backend for distributed use.
+pending JSON that poisons claim(). A parked job waits in waiting/ with no
+claim marker. Corrupt files are moved to corrupt/ and skipped. Not a networked
+store: replace this backend for distributed use.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
 import uuid
 from collections.abc import Mapping
+from collections.abc import Sequence as SequenceABC
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterator, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Iterator, Optional, Sequence, TypeVar
 
 from fairlib.core.errors import (
     ConfigurationError,
@@ -29,10 +32,12 @@ from fairlib.core.events import (
     JobClaimedEvent,
     JobCompletedEvent,
     JobDeadLetterEvent,
+    JobParkedEvent,
     JobQuarantinedEvent,
     JobReclaimedEvent,
     JobReleasedEvent,
     JobRestartEvent,
+    JobResumedEvent,
 )
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
 from fairlib.core.json_utils import plain_data
@@ -56,6 +61,7 @@ from fairlib.core.persistence import (
     write_text_atomic,
 )
 from fairlib.core.posix_file_lock import PosixFileLock
+from fairlib.core.session_records import InputRequest, InputResponse
 from fairlib.core.types import JobRecord, JobStatus
 from fairlib.modules.orchestration.limits import (
     backoff_for_attempt,
@@ -80,6 +86,8 @@ _DIR_MODE = 0o700
 
 _OUTSIDE_ALPHABET = "job id outside the id alphabet"
 
+_Item = TypeVar("_Item", InputRequest, InputResponse)
+
 
 def _safe_job_id(job_id: str) -> str:
     """Return job_id when it is inside the id alphabet a session id uses."""
@@ -100,13 +108,44 @@ def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
+def _checked_items(items: object, kind: type[_Item], what: str) -> tuple[_Item, ...]:
+    """Return items as a tuple when it is a non-empty sequence of kind alone."""
+    if exact_isinstance(items, (str, bytes)) or not exact_isinstance(
+        items, SequenceABC
+    ):
+        raise ConfigurationError(
+            f"{what} must be a sequence of {kind.__name__}; got {type_name(items)}."
+        )
+    held = tuple(items)
+    if not held:
+        raise ConfigurationError(f"{what} is empty; pass at least one {kind.__name__}.")
+    for index, item in enumerate(held):
+        if not exact_isinstance(item, kind):
+            raise ConfigurationError(
+                f"{what} item {index} is a {type_name(item)}, not a {kind.__name__}."
+            )
+    return held
+
+
+def _read_items(
+    data: Mapping[str, Any], key: str, kind: type[_Item], path: Path
+) -> tuple[_Item, ...]:
+    """Read a job file's list of requests or responses; anything else is corrupt."""
+    raw = data.get(key)
+    if raw is None:
+        return ()
+    if not exact_isinstance(raw, list):
+        raise ConfigurationError(f"corrupt job file {path}: {key} is not a list")
+    return tuple(kind.from_dict(item) for item in raw)
+
+
 def _mkdir_private(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     os.chmod(path, _DIR_MODE)
 
 
 class FileWorkQueue(AbstractWorkQueue):
-    """JSON files under root/{pending,claimed,done,corrupt}/ with leased claims."""
+    """JSON files under root/{pending,claimed,waiting,done,corrupt}/ with leased claims."""
 
     def __init__(
         self,
@@ -119,10 +158,17 @@ class FileWorkQueue(AbstractWorkQueue):
         self._root = Path(root)
         self._pending = self._root / "pending"
         self._claimed = self._root / "claimed"
+        self._waiting = self._root / "waiting"
         self._done = self._root / "done"
         self._corrupt = self._root / "corrupt"
         _mkdir_private(self._root)
-        for path in (self._pending, self._claimed, self._done, self._corrupt):
+        for path in (
+            self._pending,
+            self._claimed,
+            self._waiting,
+            self._done,
+            self._corrupt,
+        ):
             _mkdir_private(path)
         self._claim_lease_seconds = float(resolved.claim_lease_seconds)
         self._max_attempts = int(resolved.max_attempts)
@@ -183,10 +229,119 @@ class FileWorkQueue(AbstractWorkQueue):
                 )
 
     def _emit(self, event: Any) -> None:
-        if self._events is not None:
-            self._events.emit(event)
+        events = self._events
+        if events is not None:
+            events.emit(event)
 
-    def enqueue(
+    def bind_event_bus(self, events: Optional["AgentEventBus"]) -> None:
+        """Attach the bus this queue emits on, replacing any bus bound before; None detaches it."""
+        self._events = events
+
+    # Each member runs its locked body in a worker thread, so the flock wait
+    # and the file writes never block the event loop. A caller cancelled
+    # while the body runs stops waiting for it; the body still finishes and
+    # releases the lock, so no job is left half written. A claim whose
+    # caller was cancelled stays claimed until its lease runs out.
+
+    async def enqueue(
+        self, payload: Mapping[str, Any], *, job_id: Optional[str] = None
+    ) -> JobRecord:
+        """Persist a pending job and return its record."""
+        return await asyncio.to_thread(self._enqueue_now, payload, job_id=job_id)
+
+    async def claim(self, *, worker_id: str) -> Optional[JobRecord]:
+        """Claim the first pending job in id order, or return None."""
+        return await asyncio.to_thread(self._claim_now, worker_id=worker_id)
+
+    async def confirm_claim(
+        self, job_id: str, *, worker_id: str, lease_token: str
+    ) -> None:
+        """Raise LeaseLostError when this worker no longer holds the live claim."""
+        await asyncio.to_thread(
+            self._confirm_claim_now,
+            job_id,
+            worker_id=worker_id,
+            lease_token=lease_token,
+        )
+
+    async def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
+        """Rewrite the live claim's marker so its lease starts again."""
+        await asyncio.to_thread(
+            self._renew_now, job_id, worker_id=worker_id, lease_token=lease_token
+        )
+
+    async def complete(
+        self,
+        job_id: str,
+        *,
+        succeeded: bool,
+        error: Optional[str] = None,
+        worker_id: str,
+        lease_token: str,
+        result: Optional[str] = None,
+    ) -> JobRecord:
+        """Move the live claim into done/ as succeeded or failed."""
+        return await asyncio.to_thread(
+            self._complete_now,
+            job_id,
+            succeeded=succeeded,
+            error=error,
+            worker_id=worker_id,
+            lease_token=lease_token,
+            result=result,
+        )
+
+    async def release(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        lease_token: str,
+        error: Optional[str] = None,
+    ) -> JobRecord:
+        """Return the live claim to pending, or dead-letter it on max_attempts."""
+        return await asyncio.to_thread(
+            self._release_now,
+            job_id,
+            worker_id=worker_id,
+            lease_token=lease_token,
+            error=error,
+        )
+
+    async def park(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        lease_token: str,
+        requests: Sequence[InputRequest],
+    ) -> JobRecord:
+        """Move the live claim into waiting/ with its requests and drop its marker."""
+        return await asyncio.to_thread(
+            self._park_now,
+            job_id,
+            worker_id=worker_id,
+            lease_token=lease_token,
+            requests=requests,
+        )
+
+    async def resume(
+        self, job_id: str, responses: Sequence[InputResponse]
+    ) -> JobRecord:
+        """Move a waiting job back into pending/ with its answers."""
+        return await asyncio.to_thread(self._resume_now, job_id, responses)
+
+    async def get(self, job_id: str) -> Optional[JobRecord]:
+        """Return a job by id, or None."""
+        return await asyncio.to_thread(self._get_now, job_id)
+
+    async def list_jobs(
+        self, *, status: Optional[JobStatus] = None
+    ) -> Sequence[JobRecord]:
+        """Return the jobs, only those of status when it is given."""
+        return await asyncio.to_thread(self._list_jobs_now, status=status)
+
+    def _enqueue_now(
         self, payload: Mapping[str, Any], *, job_id: Optional[str] = None
     ) -> JobRecord:
         body = _normalize_payload(payload)
@@ -208,14 +363,14 @@ class FileWorkQueue(AbstractWorkQueue):
         return record
 
     def _job_exists_unlocked(self, job_id: str) -> bool:
-        for folder in (self._pending, self._claimed, self._done):
+        for folder in (self._pending, self._claimed, self._waiting, self._done):
             if (folder / f"{job_id}.json").is_file():
                 return True
             if folder is self._claimed and (folder / f"{job_id}.claim").is_file():
                 return True
         return False
 
-    def claim(self, *, worker_id: str) -> Optional[JobRecord]:
+    def _claim_now(self, *, worker_id: str) -> Optional[JobRecord]:
         worker = exact_str(worker_id)
         if not worker:
             raise ConfigurationError("worker_id must be a non-empty string.")
@@ -245,21 +400,27 @@ class FileWorkQueue(AbstractWorkQueue):
                     self._write_claim_marker(
                         claim_marker, worker=worker, token=lease_token
                     )
+                    # The first claim after a resume charges no attempt.
                     claimed = JobRecord(
                         job_id=record.job_id,
                         payload=dict(record.payload),
                         status=JobStatus.CLAIMED,
-                        attempt=record.attempt + 1,
+                        attempt=record.attempt + (0 if record.resumed else 1),
                         worker_id=worker,
                         last_error=record.last_error,
                         lineage=record.lineage + (worker,),
                         lease_token=lease_token,
                         restart_reason=record.restart_reason,
                         restart_backoff_seconds=record.restart_backoff_seconds,
+                        requests=record.requests,
+                        responses=record.responses,
+                        resumed=record.resumed,
                     )
                     claimed_path = self._claimed / f"{record.job_id}.json"
                     self._write(claimed_path, claimed)
                     path.unlink(missing_ok=True)
+                    # A waiting twin is what a resume cut short left behind.
+                    (self._waiting / f"{record.job_id}.json").unlink(missing_ok=True)
                     self._emit(
                         JobClaimedEvent(
                             job_id=claimed.job_id,
@@ -274,7 +435,9 @@ class FileWorkQueue(AbstractWorkQueue):
                     raise
             return None
 
-    def confirm_claim(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
+    def _confirm_claim_now(
+        self, job_id: str, *, worker_id: str, lease_token: str
+    ) -> None:
         """Raise LeaseLostError when this worker no longer holds the live claim."""
         jid = _safe_job_id(job_id)
         worker = exact_str(worker_id)
@@ -286,7 +449,7 @@ class FileWorkQueue(AbstractWorkQueue):
         with self._queue_lock():
             self._require_live_claim_unlocked(jid, worker=worker, token=token)
 
-    def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
+    def _renew_now(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
         """Refresh the claim lease so a live worker is not reclaimed mid-work."""
         jid = _safe_job_id(job_id)
         worker = exact_str(worker_id)
@@ -301,7 +464,7 @@ class FileWorkQueue(AbstractWorkQueue):
             )
             self._write_claim_marker(claim_marker, worker=worker, token=token)
 
-    def release(
+    def _release_now(
         self,
         job_id: str,
         *,
@@ -351,6 +514,8 @@ class FileWorkQueue(AbstractWorkQueue):
                 lease_token=None,
                 restart_reason=reason,
                 restart_backoff_seconds=backoff,
+                requests=record.requests,
+                responses=record.responses,
             )
             self._write(self._pending / f"{jid}.json", pending)
             claimed_path.unlink(missing_ok=True)
@@ -361,6 +526,116 @@ class FileWorkQueue(AbstractWorkQueue):
                     attempt=pending.attempt,
                     reason=reason,
                     backoff_seconds=backoff,
+                )
+            )
+            return pending
+
+    def _park_now(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        lease_token: str,
+        requests: Sequence[InputRequest],
+    ) -> JobRecord:
+        """Move the live claim into waiting/ holding requests; its lease ends."""
+        jid = _safe_job_id(job_id)
+        worker = exact_str(worker_id)
+        token = exact_str(lease_token)
+        if not worker:
+            raise ConfigurationError("worker_id must be a non-empty string.")
+        if not token:
+            raise ConfigurationError("lease_token must be a non-empty string.")
+        asked = _checked_items(requests, InputRequest, "park requests")
+        # One answer names one request, so two requests may not share an id.
+        if len({request.request_id for request in asked}) != len(asked):
+            raise ConfigurationError(
+                "park requests share a request_id; each request needs its own, "
+                "since an answer names the request it answers."
+            )
+        with self._queue_lock():
+            claim_marker = self._require_live_claim_unlocked(
+                jid, worker=worker, token=token
+            )
+            claimed_path = self._claimed / f"{jid}.json"
+            record = self._read(claimed_path)
+            waiting = JobRecord(
+                job_id=record.job_id,
+                payload=dict(record.payload),
+                status=JobStatus.WAITING,
+                attempt=record.attempt,
+                worker_id=None,
+                last_error=record.last_error,
+                lineage=record.lineage,
+                requests=asked,
+            )
+            # The waiting record is written first, so a park cut short
+            # leaves it beside the claim, and the waiting record wins.
+            self._write(self._waiting / f"{jid}.json", waiting)
+            claimed_path.unlink(missing_ok=True)
+            claim_marker.unlink(missing_ok=True)
+            (self._pending / f"{jid}.json").unlink(missing_ok=True)
+            self._emit(
+                JobParkedEvent(
+                    job_id=waiting.job_id,
+                    worker_id=worker,
+                    attempt=waiting.attempt,
+                    request_count=len(asked),
+                )
+            )
+            return waiting
+
+    def _resume_now(self, job_id: str, responses: Sequence[InputResponse]) -> JobRecord:
+        """Move a waiting job into pending/ holding responses; its next claim is free."""
+        jid = _safe_job_id(job_id)
+        answers = _checked_items(responses, InputResponse, "resume responses")
+        with self._queue_lock():
+            waiting_path = self._waiting / f"{jid}.json"
+            record: Optional[JobRecord] = None
+            # A pending twin means a resume ran already and was cut short.
+            if (
+                waiting_path.is_file()
+                and not (self._pending / f"{jid}.json").is_file()
+                and not (self._done / f"{jid}.json").is_file()
+            ):
+                record = self._read_or_quarantine(waiting_path)
+            if record is None or record.status is not JobStatus.WAITING:
+                if self._job_exists_unlocked(jid):
+                    raise ConfigurationError(
+                        f"job_id '{jid}' is not waiting; resume takes only a "
+                        "job a worker parked."
+                    )
+                raise ConfigurationError(f"job_id '{jid}' is not in the queue.")
+            asked = {request.request_id for request in record.requests}
+            for answer in answers:
+                if answer.request_id not in asked:
+                    raise ConfigurationError(
+                        f"job_id '{jid}' was not parked on request_id "
+                        f"{answer.request_id!r}; answer only the requests on its "
+                        "record."
+                    )
+            pending = JobRecord(
+                job_id=record.job_id,
+                payload=dict(record.payload),
+                status=JobStatus.PENDING,
+                attempt=record.attempt,
+                worker_id=None,
+                last_error=record.last_error,
+                lineage=record.lineage,
+                requests=record.requests,
+                responses=answers,
+                resumed=True,
+            )
+            self._write(self._pending / f"{jid}.json", pending)
+            waiting_path.unlink(missing_ok=True)
+            # A claim a park cut short left beside the waiting record.
+            (self._claimed / f"{jid}.json").unlink(missing_ok=True)
+            (self._claimed / f"{jid}.claim").unlink(missing_ok=True)
+            self._emit(
+                JobResumedEvent(
+                    job_id=pending.job_id,
+                    attempt=pending.attempt,
+                    response_count=len(answers),
                 )
             )
             return pending
@@ -426,7 +701,7 @@ class FileWorkQueue(AbstractWorkQueue):
                 self._quarantine(claimed_path, _OUTSIDE_ALPHABET)
             marker.unlink(missing_ok=True)
 
-    def complete(
+    def _complete_now(
         self,
         job_id: str,
         *,
@@ -541,21 +816,44 @@ class FileWorkQueue(AbstractWorkQueue):
                 )
         return data
 
-    def get(self, job_id: str) -> Optional[JobRecord]:
+    def _current_folder(self, present: set[Path]) -> Path:
+        """The folder whose copy of a job is current, of those that hold one.
+
+        done/ always wins. Each other pair is what one move cut short leaves:
+        a claim leaves pending/ beside claimed/, a park leaves claimed/ beside
+        waiting/, and a resume leaves waiting/ beside pending/; the folder
+        the move went to wins.
+        """
+        if self._done in present:
+            return self._done
+        if self._waiting in present and self._pending not in present:
+            return self._waiting
+        if self._claimed in present:
+            return self._claimed
+        return self._pending
+
+    def _get_now(self, job_id: str) -> Optional[JobRecord]:
         jid = _safe_job_id(job_id)
         with self._queue_lock():
-            for folder in (self._done, self._claimed, self._pending):
-                path = folder / f"{jid}.json"
-                if path.is_file():
-                    return self._read_or_quarantine(path)
-            return None
+            present = {
+                folder
+                for folder in (self._pending, self._claimed, self._waiting, self._done)
+                if (folder / f"{jid}.json").is_file()
+            }
+            if not present:
+                return None
+            return self._read_or_quarantine(
+                self._current_folder(present) / f"{jid}.json"
+            )
 
-    def list_jobs(self, *, status: Optional[JobStatus] = None) -> Sequence[JobRecord]:
+    def _list_jobs_now(
+        self, *, status: Optional[JobStatus] = None
+    ) -> Sequence[JobRecord]:
         """Return every job; a file whose id is outside the alphabet is skipped with a warning."""
         with self._queue_lock():
-            by_id: dict[str, JobRecord] = {}
+            found: dict[str, dict[Path, JobRecord]] = {}
             skipped: list[str] = []
-            for folder in (self._pending, self._claimed, self._done):
+            for folder in (self._pending, self._claimed, self._waiting, self._done):
                 listed = sorted(folder.glob("*.json"))
                 self._forget_unlisted_unmovable(folder, listed)
                 for path in listed:
@@ -565,9 +863,11 @@ class FileWorkQueue(AbstractWorkQueue):
                     record = self._read_or_quarantine(path)
                     if record is None:
                         continue
-                    prior = by_id.get(record.job_id)
-                    if prior is None or folder is self._claimed or folder is self._done:
-                        by_id[record.job_id] = record
+                    found.setdefault(record.job_id, {})[folder] = record
+            by_id = {
+                jid: copies[self._current_folder(set(copies))]
+                for jid, copies in found.items()
+            }
             if skipped:
                 logger.warning(
                     "Work queue %s skips %d job file(s) whose id is outside the id "
@@ -626,7 +926,8 @@ class FileWorkQueue(AbstractWorkQueue):
         claimed_path = self._claimed / f"{jid}.json"
         claim_marker = self._claimed / f"{jid}.claim"
         done_path = self._done / f"{jid}.json"
-        if done_path.is_file():
+        # A waiting twin is what a park cut short left: the job waits.
+        if done_path.is_file() or (self._waiting / f"{jid}.json").is_file():
             claimed_path.unlink(missing_ok=True)
             claim_marker.unlink(missing_ok=True)
             return
@@ -659,6 +960,8 @@ class FileWorkQueue(AbstractWorkQueue):
                 lineage=record.lineage,
                 restart_reason=reason,
                 restart_backoff_seconds=backoff,
+                requests=record.requests,
+                responses=record.responses,
             )
             self._write(pending_path, pending)
             claimed_path.unlink(missing_ok=True)
@@ -729,6 +1032,9 @@ class FileWorkQueue(AbstractWorkQueue):
             "restart_reason": record.restart_reason,
             "restart_backoff_seconds": record.restart_backoff_seconds,
             "result": record.result,
+            "requests": [request.to_dict() for request in record.requests],
+            "responses": [response.to_dict() for response in record.responses],
+            "resumed": record.resumed,
         }
 
     def _read_or_quarantine(self, path: Path) -> Optional[JobRecord]:
@@ -851,6 +1157,11 @@ class FileWorkQueue(AbstractWorkQueue):
                     f"corrupt job file {path}: restart_backoff_seconds is not a "
                     "finite number"
                 )
+        resumed = data.get("resumed")
+        if resumed is None:
+            resumed = False
+        if type(resumed) is not bool:
+            raise ConfigurationError(f"corrupt job file {path}: resumed is not a bool")
         return JobRecord(
             job_id=exact_str(data.get("job_id") or path.stem),
             payload=payload,
@@ -879,4 +1190,7 @@ class FileWorkQueue(AbstractWorkQueue):
                 if data.get("result") is not None
                 else None
             ),
+            requests=_read_items(data, "requests", InputRequest, path),
+            responses=_read_items(data, "responses", InputResponse, path),
+            resumed=resumed,
         )

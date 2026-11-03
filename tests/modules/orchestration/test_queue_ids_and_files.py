@@ -54,23 +54,25 @@ def _reason_notes(tmp_path: Path) -> list[str]:
     ]
 
 
-def test_job_ids_share_the_session_id_alphabet(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_job_ids_share_the_session_id_alphabet(tmp_path: Path) -> None:
     queue, _ = _queue(tmp_path)
-    assert queue.enqueue({}, job_id="job.v1").job_id == "job.v1"
+    assert (await queue.enqueue({}, job_id="job.v1")).job_id == "job.v1"
     for refused in ("x" * 129, ".x", "a/b"):
         with pytest.raises(ConfigurationError):
-            queue.enqueue({}, job_id=refused)
+            await queue.enqueue({}, job_id=refused)
 
 
-def test_a_129_character_pending_job_is_quarantined_and_the_next_claimed(
+@pytest.mark.asyncio
+async def test_a_129_character_pending_job_is_quarantined_and_the_next_claimed(
     tmp_path: Path,
 ) -> None:
     queue, quarantined = _queue(tmp_path)
     long_id = "j" * 129
     _place(tmp_path, "pending", long_id, _job(long_id))
-    queue.enqueue({"goal": "x"}, job_id="next-job")
+    await queue.enqueue({"goal": "x"}, job_id="next-job")
 
-    claimed = queue.claim(worker_id="w")
+    claimed = await queue.claim(worker_id="w")
 
     assert claimed is not None and claimed.job_id == "next-job"
     assert [event.job_id for event in quarantined] == [long_id]
@@ -79,18 +81,22 @@ def test_a_129_character_pending_job_is_quarantined_and_the_next_claimed(
     assert any(f"{long_id}.json" in note for note in _reason_notes(tmp_path))
 
 
-def test_quarantining_a_250_character_stem_keeps_the_file(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_quarantining_a_250_character_stem_keeps_the_file(tmp_path: Path) -> None:
     queue, quarantined = _queue(tmp_path)
     long_id = "k" * 250
     _place(tmp_path, "pending", long_id, _job(long_id))
 
-    assert queue.claim(worker_id="w") is None
+    assert await queue.claim(worker_id="w") is None
 
     assert len(quarantined) == 1
     assert len(list((tmp_path / "q" / "corrupt").glob("*.json"))) == 1
 
 
-def test_an_expired_claimed_150_character_job_is_quarantined(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_an_expired_claimed_150_character_job_is_quarantined(
+    tmp_path: Path,
+) -> None:
     queue, quarantined = _queue(tmp_path)
     long_id = "c" * 150
     _place(tmp_path, "claimed", long_id, _job(long_id, status="claimed", attempt=1))
@@ -98,16 +104,17 @@ def test_an_expired_claimed_150_character_job_is_quarantined(tmp_path: Path) -> 
     marker.write_text(json.dumps({"worker_id": "gone"}), encoding="utf-8")
     old = time.time() - 3600
     os.utime(marker, (old, old))
-    queue.enqueue({"goal": "x"}, job_id="next-job")
+    await queue.enqueue({"goal": "x"}, job_id="next-job")
 
-    claimed = queue.claim(worker_id="w")
+    claimed = await queue.claim(worker_id="w")
 
     assert claimed is not None and claimed.job_id == "next-job"
     assert not marker.exists()
     assert [event.job_id for event in quarantined] == [long_id]
 
 
-def test_a_150_character_succeeded_job_in_done_is_omitted_by_list_jobs(
+@pytest.mark.asyncio
+async def test_a_150_character_succeeded_job_in_done_is_omitted_by_list_jobs(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     queue, quarantined = _queue(tmp_path)
@@ -115,10 +122,10 @@ def test_a_150_character_succeeded_job_in_done_is_omitted_by_list_jobs(
     finished = _place(
         tmp_path, "done", long_id, _job(long_id, status="succeeded", attempt=1)
     )
-    queue.enqueue({"goal": "x"}, job_id="other")
+    await queue.enqueue({"goal": "x"}, job_id="other")
     caplog.set_level(logging.WARNING)
 
-    assert [job.job_id for job in queue.list_jobs()] == ["other"]
+    assert [job.job_id for job in await queue.list_jobs()] == ["other"]
 
     assert finished.exists()
     assert quarantined == []
@@ -129,26 +136,30 @@ def test_a_150_character_succeeded_job_in_done_is_omitted_by_list_jobs(
     )
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "document",
     [b'{"job_id": "bad\xff"}', _job("bad", lineage=5)],
     ids=["not-utf8", "lineage-not-a-list"],
 )
-def test_a_job_file_the_record_cannot_be_built_from_is_quarantined(
+async def test_a_job_file_the_record_cannot_be_built_from_is_quarantined(
     tmp_path: Path, document: Any
 ) -> None:
     queue, quarantined = _queue(tmp_path)
     _place(tmp_path, "pending", "bad", document)
-    queue.enqueue({"goal": "x"}, job_id="next-job")
+    await queue.enqueue({"goal": "x"}, job_id="next-job")
 
-    claimed = queue.claim(worker_id="w")
+    claimed = await queue.claim(worker_id="w")
 
     assert claimed is not None and claimed.job_id == "next-job"
     assert [event.job_id for event in quarantined] == ["bad"]
-    assert [job.job_id for job in queue.list_jobs()] == ["next-job"]
+    assert [job.job_id for job in await queue.list_jobs()] == ["next-job"]
 
 
-def test_an_overflowing_attempt_or_back_off_is_quarantined(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_an_overflowing_attempt_or_back_off_is_quarantined(
+    tmp_path: Path,
+) -> None:
     queue, quarantined = _queue(tmp_path)
     # 1e400 decodes to an infinite float, which no int or finite back-off is.
     for stem, field in (
@@ -160,16 +171,17 @@ def test_an_overflowing_attempt_or_back_off_is_quarantined(tmp_path: Path) -> No
             text = text.replace('"attempt": 0, ', "")
         path = tmp_path / "q" / "pending" / f"{stem}.json"
         path.write_text(text, encoding="utf-8")
-    queue.enqueue({"goal": "x"}, job_id="next-job")
+    await queue.enqueue({"goal": "x"}, job_id="next-job")
 
-    claimed = queue.claim(worker_id="w")
+    claimed = await queue.claim(worker_id="w")
 
     assert claimed is not None and claimed.job_id == "next-job"
     assert sorted(event.job_id for event in quarantined) == ["a-attempt", "b-backoff"]
-    assert [job.job_id for job in queue.list_jobs()] == ["next-job"]
+    assert [job.job_id for job in await queue.list_jobs()] == ["next-job"]
 
 
-def test_a_back_off_too_large_for_a_float_is_quarantined(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_a_back_off_too_large_for_a_float_is_quarantined(tmp_path: Path) -> None:
     queue, quarantined = _queue(tmp_path)
     text = (
         json.dumps(_job("huge"))[:-1]
@@ -178,17 +190,18 @@ def test_a_back_off_too_large_for_a_float_is_quarantined(tmp_path: Path) -> None
         + "}"
     )
     (tmp_path / "q" / "pending" / "huge.json").write_text(text, encoding="utf-8")
-    queue.enqueue({"goal": "x"}, job_id="next-job")
+    await queue.enqueue({"goal": "x"}, job_id="next-job")
 
-    claimed = queue.claim(worker_id="w")
+    claimed = await queue.claim(worker_id="w")
 
     assert claimed is not None and claimed.job_id == "next-job"
     assert [event.job_id for event in quarantined] == ["huge"]
-    assert [job.job_id for job in queue.list_jobs()] == ["next-job"]
-    assert queue.get("huge") is None
+    assert [job.job_id for job in await queue.list_jobs()] == ["next-job"]
+    assert await queue.get("huge") is None
 
 
-def test_a_quarantine_whose_move_fails_leaves_the_job_file_in_place(
+@pytest.mark.asyncio
+async def test_a_quarantine_whose_move_fails_leaves_the_job_file_in_place(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     queue, quarantined = _queue(tmp_path)
@@ -203,7 +216,7 @@ def test_a_quarantine_whose_move_fails_leaves_the_job_file_in_place(
     monkeypatch.setattr(Path, "replace", refusing_replace)
     caplog.set_level(logging.WARNING)
 
-    assert queue.claim(worker_id="w") is None
+    assert await queue.claim(worker_id="w") is None
 
     assert bad.exists()
     assert quarantined == []
@@ -212,7 +225,8 @@ def test_a_quarantine_whose_move_fails_leaves_the_job_file_in_place(
     assert any("bad.json" in text and "left in place" in text for text in warnings)
 
 
-def test_a_file_name_holding_a_newline_never_starts_a_second_log_line(
+@pytest.mark.asyncio
+async def test_a_file_name_holding_a_newline_never_starts_a_second_log_line(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     queue, quarantined = _queue(tmp_path)
@@ -221,8 +235,8 @@ def test_a_file_name_holding_a_newline_never_starts_a_second_log_line(
     _place(tmp_path, "pending", stem, _job("x"))
     caplog.set_level(logging.WARNING)
 
-    queue.list_jobs()
-    queue.claim(worker_id="w")
+    await queue.list_jobs()
+    await queue.claim(worker_id="w")
 
     assert len(quarantined) == 1 and "\n" not in quarantined[0].job_id
     assert all("\n" not in note for note in _reason_notes(tmp_path))
@@ -230,7 +244,8 @@ def test_a_file_name_holding_a_newline_never_starts_a_second_log_line(
     assert warnings and all("\n" not in text for text in warnings)
 
 
-def test_the_skipped_file_warning_names_the_first_twenty_and_counts_the_rest(
+@pytest.mark.asyncio
+async def test_the_skipped_file_warning_names_the_first_twenty_and_counts_the_rest(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     queue, _ = _queue(tmp_path)
@@ -239,7 +254,7 @@ def test_the_skipped_file_warning_names_the_first_twenty_and_counts_the_rest(
         _place(tmp_path, "done", stem, _job(stem, status="succeeded"))
     caplog.set_level(logging.WARNING)
 
-    queue.list_jobs()
+    await queue.list_jobs()
 
     (text,) = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert ".hidden19.json" in text
@@ -247,15 +262,16 @@ def test_the_skipped_file_warning_names_the_first_twenty_and_counts_the_rest(
     assert "and 10 more" in text
 
 
-def test_job_files_and_claim_markers_are_private_under_any_umask(
+@pytest.mark.asyncio
+async def test_job_files_and_claim_markers_are_private_under_any_umask(
     tmp_path: Path,
 ) -> None:
     previous = os.umask(0o022)
     try:
         queue, _ = _queue(tmp_path)
-        queue.enqueue({"goal": "x"}, job_id="j1")
+        await queue.enqueue({"goal": "x"}, job_id="j1")
         pending_mode = (tmp_path / "q" / "pending" / "j1.json").stat().st_mode
-        claimed = queue.claim(worker_id="w")
+        claimed = await queue.claim(worker_id="w")
         assert claimed is not None
         claimed_mode = (tmp_path / "q" / "claimed" / "j1.json").stat().st_mode
         marker_mode = (tmp_path / "q" / "claimed" / "j1.claim").stat().st_mode
@@ -269,7 +285,8 @@ def test_job_files_and_claim_markers_are_private_under_any_umask(
     ]
 
 
-def test_a_quarantine_that_keeps_failing_warns_once_per_file_per_queue(
+@pytest.mark.asyncio
+async def test_a_quarantine_that_keeps_failing_warns_once_per_file_per_queue(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     queue, _quarantined = _queue(tmp_path)
@@ -292,16 +309,17 @@ def test_a_quarantine_that_keeps_failing_warns_once_per_file_per_queue(
         )
 
     for _ in range(3):
-        assert queue.claim(worker_id="w") is None
-        queue.list_jobs()
+        assert await queue.claim(worker_id="w") is None
+        await queue.list_jobs()
     assert _left_in_place() == 1
 
     second, _ = _queue(tmp_path)
-    assert second.claim(worker_id="w") is None
+    assert await second.claim(worker_id="w") is None
     assert _left_in_place() == 2
 
 
-def test_the_unmovable_files_a_queue_remembers_are_bounded(
+@pytest.mark.asyncio
+async def test_the_unmovable_files_a_queue_remembers_are_bounded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(queue_module, "_UNMOVABLE_WARNED_MAX", 2)
@@ -319,18 +337,19 @@ def test_the_unmovable_files_a_queue_remembers_are_bounded(
 
     monkeypatch.setattr(Path, "replace", refusing_replace)
     for _ in range(3):
-        assert queue.claim(worker_id="w") is None
+        assert await queue.claim(worker_id="w") is None
         assert len(queue._unmovable_warned) <= 2
 
     # Files that are gone are forgotten before a new one is remembered.
     for path in placed:
         path.unlink()
     _place(tmp_path, "pending", "bad4", _job("bad4", lineage=5))
-    assert queue.claim(worker_id="w") is None
+    assert await queue.claim(worker_id="w") is None
     assert [Path(p).name for p in queue._unmovable_warned] == ["bad4.json"]
 
 
-def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_renamed(
+@pytest.mark.asyncio
+async def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_renamed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Past the bound, the count is warned once while it holds; no file is named twice."""
@@ -365,7 +384,7 @@ def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_ren
     for _ in range(3):
         caplog.clear()
         replaced.clear()
-        queue.list_jobs()
+        await queue.list_jobs()
         attempts.append(len(replaced))
         remembered.append(len(queue._unmovable_warned))
         messages = [
@@ -390,7 +409,8 @@ def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_ren
     assert remembered == [queue_module._UNMOVABLE_WARNED_MAX] * 3
 
 
-def test_a_remembered_unmovable_file_that_leaves_its_folder_is_forgotten_at_the_next_scan(
+@pytest.mark.asyncio
+async def test_a_remembered_unmovable_file_that_leaves_its_folder_is_forgotten_at_the_next_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     queue, _quarantined = _queue(tmp_path)
@@ -405,7 +425,7 @@ def test_a_remembered_unmovable_file_that_leaves_its_folder_is_forgotten_at_the_
 
     monkeypatch.setattr(Path, "replace", refusing_replace)
     caplog.set_level(logging.WARNING)
-    queue.list_jobs()
+    await queue.list_jobs()
     assert sorted(Path(p).name for p in queue._unmovable_warned) == [
         "kept.json",
         "removed.json",
@@ -413,14 +433,14 @@ def test_a_remembered_unmovable_file_that_leaves_its_folder_is_forgotten_at_the_
 
     removed.unlink()
     caplog.clear()
-    queue.list_jobs()
+    await queue.list_jobs()
     assert [Path(p).name for p in queue._unmovable_warned] == ["kept.json"]
     assert not [r for r in caplog.records if "is left in place" in r.getMessage()]
 
     # Back in the folder, it is a new file to the queue and is named again.
     _place(tmp_path, "pending", "removed", _job("removed", lineage=5))
     caplog.clear()
-    queue.list_jobs()
+    await queue.list_jobs()
     renamed = [
         r.getMessage() for r in caplog.records if "is left in place" in r.getMessage()
     ]
@@ -428,7 +448,8 @@ def test_a_remembered_unmovable_file_that_leaves_its_folder_is_forgotten_at_the_
     assert kept.exists()
 
 
-def test_a_steady_flood_of_unmovable_files_past_the_bound_is_counted_in_one_warning(
+@pytest.mark.asyncio
+async def test_a_steady_flood_of_unmovable_files_past_the_bound_is_counted_in_one_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The count past the bound is warned again only when it changes."""
@@ -452,8 +473,8 @@ def test_a_steady_flood_of_unmovable_files_past_the_bound_is_counted_in_one_warn
         ]
 
     for _ in range(5):
-        queue.list_jobs()
-        assert queue.claim(worker_id="w") is None
+        await queue.list_jobs()
+        assert await queue.claim(worker_id="w") is None
     assert len(summaries()) == 1
     assert " 3 more job file" in summaries()[0]
     assert "; 4 such files are named already" in summaries()[0]
@@ -462,16 +483,18 @@ def test_a_steady_flood_of_unmovable_files_past_the_bound_is_counted_in_one_warn
     _place(tmp_path, "pending", "bad7", _job("x", lineage=5))
     caplog.clear()
     for _ in range(5):
-        queue.list_jobs()
-        assert queue.claim(worker_id="w") is None
+        await queue.list_jobs()
+        assert await queue.claim(worker_id="w") is None
     assert len(summaries()) == 1
     assert " 4 more job file" in summaries()[0]
     assert "; 4 such files are named already" in summaries()[0]
 
 
-def _claimed_job(queue: FileWorkQueue, job_id: str, worker: str) -> tuple[Path, str]:
-    queue.enqueue({"goal": job_id}, job_id=job_id)
-    record = queue.claim(worker_id=worker)
+async def _claimed_job(
+    queue: FileWorkQueue, job_id: str, worker: str
+) -> tuple[Path, str]:
+    await queue.enqueue({"goal": job_id}, job_id=job_id)
+    record = await queue.claim(worker_id=worker)
     assert record is not None and record.job_id == job_id
     assert record.lease_token is not None
     return queue._claimed / f"{job_id}.claim", record.lease_token
@@ -482,11 +505,12 @@ def _claimed_job(queue: FileWorkQueue, job_id: str, worker: str) -> tuple[Path, 
     [b'{"worker_id": "w\xff"}', b"[" * 100_000, b"9" * 5000],
     ids=["bad_utf8", "deep_nesting", "long_number"],
 )
-def test_a_malformed_claim_marker_refuses_that_jobs_calls_typed(
+@pytest.mark.asyncio
+async def test_a_malformed_claim_marker_refuses_that_jobs_calls_typed(
     tmp_path: Path, marker: bytes
 ) -> None:
     queue, _ = _queue(tmp_path)
-    path, token = _claimed_job(queue, "j1", "w")
+    path, token = await _claimed_job(queue, "j1", "w")
     path.write_bytes(marker)
     for call in (
         lambda: queue.renew("j1", worker_id="w", lease_token=token),
@@ -494,45 +518,54 @@ def test_a_malformed_claim_marker_refuses_that_jobs_calls_typed(
         lambda: queue.complete("j1", succeeded=True, worker_id="w", lease_token=token),
     ):
         with pytest.raises(ConfigurationError, match="corrupt claim marker"):
-            call()
+            await call()
 
 
-def test_a_malformed_claim_marker_leaves_every_other_job_working(
+@pytest.mark.asyncio
+async def test_a_malformed_claim_marker_leaves_every_other_job_working(
     tmp_path: Path,
 ) -> None:
     queue, _ = _queue(tmp_path)
-    bad, _ = _claimed_job(queue, "j1", "w1")
-    _, token = _claimed_job(queue, "j2", "w2")
+    bad, _ = await _claimed_job(queue, "j1", "w1")
+    _, token = await _claimed_job(queue, "j2", "w2")
     bad.write_bytes(b"not json at all")
-    queue.renew("j2", worker_id="w2", lease_token=token)
-    finished = queue.complete("j2", succeeded=True, worker_id="w2", lease_token=token)
+    await queue.renew("j2", worker_id="w2", lease_token=token)
+    finished = await queue.complete(
+        "j2", succeeded=True, worker_id="w2", lease_token=token
+    )
     assert finished.status.value == "succeeded"
-    assert {record.job_id for record in queue.list_jobs()} == {"j1", "j2"}
+    assert {record.job_id for record in await queue.list_jobs()} == {"j1", "j2"}
 
 
-def test_an_expired_malformed_claim_marker_is_reclaimed_and_rewritten(
+@pytest.mark.asyncio
+async def test_an_expired_malformed_claim_marker_is_reclaimed_and_rewritten(
     tmp_path: Path,
 ) -> None:
     queue, _ = _queue(tmp_path)
-    marker, _ = _claimed_job(queue, "j1", "w1")
+    marker, _ = await _claimed_job(queue, "j1", "w1")
     marker.write_bytes(b"[" * 100_000)
     past = time.time() - 10_000
     os.utime(marker, (past, past))
-    again = queue.claim(worker_id="w2")
+    again = await queue.claim(worker_id="w2")
     assert again is not None and again.job_id == "j1"
     written = json.loads(marker.read_text(encoding="utf-8"))
     assert written["worker_id"] == "w2"
     assert written["lease_token"] == again.lease_token
     assert again.lease_token is not None
-    queue.complete("j1", succeeded=True, worker_id="w2", lease_token=again.lease_token)
+    await queue.complete(
+        "j1", succeeded=True, worker_id="w2", lease_token=again.lease_token
+    )
 
 
-def test_a_claim_marker_that_is_a_symbolic_link_is_refused(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_a_claim_marker_that_is_a_symbolic_link_is_refused(
+    tmp_path: Path,
+) -> None:
     queue, _ = _queue(tmp_path)
-    marker, token = _claimed_job(queue, "j1", "w")
+    marker, token = await _claimed_job(queue, "j1", "w")
     planted = tmp_path / "planted.claim"
     planted.write_text(marker.read_text(encoding="utf-8"), encoding="utf-8")
     marker.unlink()
     marker.symlink_to(planted)
     with pytest.raises(ConfigurationError, match="corrupt claim marker"):
-        queue.renew("j1", worker_id="w", lease_token=token)
+        await queue.renew("j1", worker_id="w", lease_token=token)

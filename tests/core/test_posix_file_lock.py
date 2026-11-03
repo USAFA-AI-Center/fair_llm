@@ -30,7 +30,7 @@ def _ledger_user(root: Path) -> tuple[Path, object]:
 
 def _queue_user(root: Path) -> tuple[Path, object]:
     queue = FileWorkQueue(root / "q")
-    return root / "q" / ".queue.lock", lambda: queue.enqueue({"goal": "x"})
+    return root / "q" / ".queue.lock", lambda: asyncio.run(queue.enqueue({"goal": "x"}))
 
 
 @pytest.mark.parametrize("user", [_ledger_user, _queue_user], ids=["ledger", "queue"])

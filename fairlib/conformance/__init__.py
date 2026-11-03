@@ -40,6 +40,7 @@ from fairlib.conformance.security_managers import SecurityManagerCase
 from fairlib.conformance.tool_sources import ToolSourceCase
 from fairlib.conformance.tools import ToolCase
 from fairlib.conformance.vector_stores import VectorStoreCase
+from fairlib.conformance.work_queues import WorkQueueCase
 
 __all__ = [
     "ActionVerifierCase",
@@ -67,6 +68,7 @@ __all__ = [
     "ToolSourceCase",
     "ValidatorCase",
     "VectorStoreCase",
+    "WorkQueueCase",
     "check_conformance",
     "probe_live_adapter",
 ]

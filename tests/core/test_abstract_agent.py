@@ -71,6 +71,7 @@ class _Pauses(AbstractAgent):
 
     def __init__(self, events: Optional[AgentEventBus] = None) -> None:
         self.events = events
+        self.session_log = SessionLog()
 
     async def arun(self, user_input, *, resume=False):
         if isinstance(user_input, ResumeInput):
@@ -815,7 +816,7 @@ class TestACallerRefusesAPause:
         runner = CheckpointWorkRunner(
             queue, worker_id="w", sessions=JsonSessionStore(tmp_path / "sessions")
         )
-        queue.enqueue({"goal": "Deploy the build"}, job_id="job")
+        await queue.enqueue({"goal": "Deploy the build"}, job_id="job")
         finished = await runner.run_one(_Pauses())
         assert finished is not None
         assert finished.status is JobStatus.FAILED

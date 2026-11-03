@@ -346,11 +346,10 @@ def test_a_session_record_holding_a_non_message_is_refused_naming_the_index() ->
         AbstractSessionRecord.checked_read_members(record)
 
 
-def test_a_session_record_missing_a_member_is_refused_where_the_runner_resumes(
+@pytest.mark.asyncio
+async def test_a_session_record_missing_a_member_is_refused_where_the_runner_resumes(
     tmp_path: Path,
 ) -> None:
-    import asyncio
-
     from fairlib.core.types import JobStatus
     from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
@@ -372,16 +371,17 @@ def test_a_session_record_missing_a_member_is_refused_where_the_runner_resumes(
     class _Agent(AbstractAgent):
         def __init__(self) -> None:
             self.memory = WorkingMemory()
+            self.session_log = self.memory.session_log
 
         async def arun(self, user_input: Any, **kwargs: Any) -> str:
             return "ok"
 
     queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"goal": "go"}, job_id="job-1")
+    await queue.enqueue({"goal": "go"}, job_id="job-1")
     runner = CheckpointWorkRunner(
         queue, worker_id="w", sessions=_ForeignRecordStore(tmp_path / "s")
     )
-    finished = asyncio.run(runner.run_one(_Agent()))
+    finished = await runner.run_one(_Agent())
     assert finished is not None and finished.status is JobStatus.FAILED
     assert "session_id" in (finished.last_error or "")
 

@@ -224,13 +224,14 @@ def test_a_checkpoint_save_refuses_nan_metadata(tmp_path: Path) -> None:
     assert not target.exists()
 
 
-def test_the_queue_refuses_a_tuple_payload_naming_the_key(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_the_queue_refuses_a_tuple_payload_naming_the_key(tmp_path: Path) -> None:
     from fairlib.modules.orchestration.queue import FileWorkQueue
 
     queue = FileWorkQueue(tmp_path / "q")
     with pytest.raises(ConfigurationError, match=r"\$\.pair"):
-        queue.enqueue({"pair": (1, 2)}, job_id="j1")
-    assert queue.list_jobs() == []
+        await queue.enqueue({"pair": (1, 2)}, job_id="j1")
+    assert await queue.list_jobs() == []
 
 
 @pytest.mark.parametrize(
@@ -442,19 +443,20 @@ def test_is_storage_id_answers_what_checked_storage_id_accepts(
             checked_storage_id(value, what="id")
 
 
-def test_a_queue_job_write_that_fails_mid_write_leaves_the_previous_file(
+@pytest.mark.asyncio
+async def test_a_queue_job_write_that_fails_mid_write_leaves_the_previous_file(
     tmp_path: Path,
 ) -> None:
     queue = FileWorkQueue(tmp_path / "queue")
-    queue.enqueue({"n": 1}, job_id="j1")
-    claimed = queue.claim(worker_id="w")
+    await queue.enqueue({"n": 1}, job_id="j1")
+    claimed = await queue.claim(worker_id="w")
     assert claimed is not None and claimed.lease_token is not None
     path = tmp_path / "queue" / "claimed" / "j1.json"
     pending = tmp_path / "queue" / "pending" / "j1.json"
     before = path.read_bytes()
 
     with torn_writes(), pytest.raises(OSError):
-        queue.release(
+        await queue.release(
             "j1", worker_id="w", lease_token=claimed.lease_token, error="x" * 400
         )
 

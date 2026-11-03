@@ -71,6 +71,8 @@ __all__ = [
     "JobQuarantinedEvent",
     "JobReleasedEvent",
     "JobCompletedEvent",
+    "JobParkedEvent",
+    "JobResumedEvent",
     "CapabilityDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
@@ -858,6 +860,33 @@ class JobCompletedEvent(FairlibEvent):
     succeeded: bool
     error: Optional[str] = None
     result: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class JobParkedEvent(FairlibEvent):
+    """Fired when a worker parks its live claim to wait on a person's answers.
+
+    request_count is how many questions the job waits on; the questions
+    themselves are on the WAITING record, not on the event.
+    """
+
+    job_id: str
+    worker_id: str
+    attempt: int
+    request_count: int
+
+
+@dataclass(frozen=True)
+class JobResumedEvent(FairlibEvent):
+    """Fired when resume returns a waiting job to pending with its answers.
+
+    response_count is how many answers resume took; the answers themselves
+    are on the pending record, not on the event.
+    """
+
+    job_id: str
+    attempt: int
+    response_count: int
 
 
 @dataclass(frozen=True)

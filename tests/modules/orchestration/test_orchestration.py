@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import multiprocessing
 import threading
@@ -33,6 +34,7 @@ from fairlib.core.events import (
     JobRestartEvent,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.interfaces.orchestration import AbstractWorkQueue
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore
 from fairlib.core.types import JobStatus, SessionStatus
@@ -58,6 +60,7 @@ class _FakeAgent(AbstractAgent):
         release_event: Optional[asyncio.Event] = None,
     ) -> None:
         self.memory = WorkingMemory(max_size=1000)
+        self.session_log = self.memory.session_log
         self.hold_seconds = hold_seconds
         self.crash_after_turns = crash_after_turns
         self.fail_with = fail_with
@@ -105,15 +108,15 @@ class _RenewSignalQueue(FileWorkQueue):
         self.raise_after = raise_after
         self.renewed = threading.Event()
 
-    def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
+    async def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
         self.renewed.set()
         if self.renew_error is not None:
             # The session save before arun fsyncs, which can outlast a short
             # lease; the error waits for the agent's turn to have begun.
             if self.raise_after is not None:
-                self.raise_after.wait(_PATIENCE_SECONDS)
+                await asyncio.to_thread(self.raise_after.wait, _PATIENCE_SECONDS)
             raise self.renew_error
-        super().renew(job_id, worker_id=worker_id, lease_token=lease_token)
+        await super().renew(job_id, worker_id=worker_id, lease_token=lease_token)
 
 
 class _RecordingSessionStore(JsonSessionStore):
@@ -149,17 +152,18 @@ def _runner(queue, tmp_path, **kwargs):
     )
 
 
-def test_file_queue_atomic_claim_across_instances(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_atomic_claim_across_instances(tmp_path: Path):
     """Two FileWorkQueue instances (two processes' stand-in) share one root."""
     root = tmp_path / "q"
     q1 = FileWorkQueue(root)
-    q1.enqueue({"task": "a"}, job_id="a")
-    q1.enqueue({"task": "b"}, job_id="b")
+    await q1.enqueue({"task": "a"}, job_id="a")
+    await q1.enqueue({"task": "b"}, job_id="b")
     claimed: list[str] = []
 
     def worker(name: str) -> None:
         queue = FileWorkQueue(root)
-        job = queue.claim(worker_id=name)
+        job = asyncio.run(queue.claim(worker_id=name))
         if job is not None:
             claimed.append(job.job_id)
 
@@ -171,42 +175,45 @@ def test_file_queue_atomic_claim_across_instances(tmp_path: Path):
     for thread in threads:
         thread.join()
     assert sorted(claimed) == ["a", "b"]
-    assert FileWorkQueue(root).claim(worker_id="late") is None
+    assert await FileWorkQueue(root).claim(worker_id="late") is None
 
 
-def test_file_queue_rejects_unsafe_job_id(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_rejects_unsafe_job_id(tmp_path: Path):
     queue = FileWorkQueue(tmp_path / "q")
     with pytest.raises(ConfigurationError):
-        queue.enqueue({"n": 1}, job_id="../escape")
+        await queue.enqueue({"n": 1}, job_id="../escape")
     with pytest.raises(ConfigurationError):
-        queue.enqueue({"n": 1}, job_id="has spaces")
+        await queue.enqueue({"n": 1}, job_id="has spaces")
 
 
-def test_file_queue_complete_and_list(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_complete_and_list(tmp_path: Path):
     queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"n": 1}, job_id="one")
-    job = queue.claim(worker_id="w1")
+    await queue.enqueue({"n": 1}, job_id="one")
+    job = await queue.claim(worker_id="w1")
     assert job is not None
     assert job.status is JobStatus.CLAIMED
     assert job.lease_token
-    done = queue.complete(
+    done = await queue.complete(
         job.job_id,
         succeeded=True,
         worker_id="w1",
         lease_token=job.lease_token,
     )
     assert done.status is JobStatus.SUCCEEDED
-    assert queue.get("one").status is JobStatus.SUCCEEDED
-    assert len(queue.list_jobs(status=JobStatus.SUCCEEDED)) == 1
+    assert (await queue.get("one")).status is JobStatus.SUCCEEDED
+    assert len(await queue.list_jobs(status=JobStatus.SUCCEEDED)) == 1
 
 
-def test_file_queue_orphan_pending_prefers_done(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_orphan_pending_prefers_done(tmp_path: Path):
     """get/list prefer done over orphan pending; complete clears pending."""
     import json
 
     queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"x": 1}, job_id="job1")
-    claimed = queue.claim(worker_id="w1")
+    await queue.enqueue({"x": 1}, job_id="job1")
+    claimed = await queue.claim(worker_id="w1")
     assert claimed is not None
     pending = tmp_path / "q" / "pending" / "job1.json"
     claimed_json = tmp_path / "q" / "claimed" / "job1.json"
@@ -215,19 +222,20 @@ def test_file_queue_orphan_pending_prefers_done(tmp_path: Path):
     data["status"] = "pending"
     data["attempt"] = 0
     pending.write_text(json.dumps(data), encoding="utf-8")
-    assert queue.get("job1").status is JobStatus.CLAIMED
-    queue.complete(
+    assert (await queue.get("job1")).status is JobStatus.CLAIMED
+    await queue.complete(
         "job1",
         succeeded=True,
         worker_id="w1",
         lease_token=claimed.lease_token,
     )
     assert not pending.is_file()
-    assert queue.get("job1").status is JobStatus.SUCCEEDED
-    assert queue.claim(worker_id="w2") is None
+    assert (await queue.get("job1")).status is JobStatus.SUCCEEDED
+    assert await queue.claim(worker_id="w2") is None
 
 
-def test_file_queue_renew_prevents_lease_reclaim(
+@pytest.mark.asyncio
+async def test_file_queue_renew_prevents_lease_reclaim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """renew extends lease so a live worker is not reclaimed."""
@@ -235,14 +243,14 @@ def test_file_queue_renew_prevents_lease_reclaim(
     monkeypatch.setattr(queue_module.time, "time", lambda: now)
     with _caps(claim_lease_seconds=0.2):
         queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"y": 2}, job_id="job2")
-    claimed = queue.claim(worker_id="a")
+    await queue.enqueue({"y": 2}, job_id="job2")
+    claimed = await queue.claim(worker_id="a")
     assert claimed is not None
     now = 100.15
-    queue.renew("job2", worker_id="a", lease_token=claimed.lease_token)
+    await queue.renew("job2", worker_id="a", lease_token=claimed.lease_token)
     now = 100.25
-    assert queue.claim(worker_id="b") is None
-    done = queue.complete(
+    assert await queue.claim(worker_id="b") is None
+    done = await queue.complete(
         "job2",
         succeeded=True,
         worker_id="a",
@@ -251,39 +259,43 @@ def test_file_queue_renew_prevents_lease_reclaim(
     assert done.status is JobStatus.SUCCEEDED
 
 
-def test_file_queue_rejects_non_json_payload(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_rejects_non_json_payload(tmp_path: Path):
     """A payload value JSON does not have is refused naming its key path."""
     queue = FileWorkQueue(tmp_path / "q")
     with pytest.raises(ConfigurationError, match=r"at \$\.x, which is not JSON data"):
-        queue.enqueue({"x": object()}, job_id="bad")
+        await queue.enqueue({"x": object()}, job_id="bad")
 
 
-def test_file_queue_rejects_non_str_payload_keys(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_rejects_non_str_payload_keys(tmp_path: Path):
     queue = FileWorkQueue(tmp_path / "q")
     with pytest.raises(ConfigurationError, match="keys must be strings"):
-        queue.enqueue({1: "a"}, job_id="k1")  # type: ignore[dict-item]
+        await queue.enqueue({1: "a"}, job_id="k1")  # type: ignore[dict-item]
 
 
-def test_file_queue_max_attempts_dead_letters(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_max_attempts_dead_letters(tmp_path: Path):
     """expired claims beyond max_attempts land in done as FAILED."""
     bus = AgentEventBus()
     dead = []
     bus.subscribe(JobDeadLetterEvent, dead.append)
     with _caps(claim_lease_seconds=0.05, max_attempts=1):
         queue = FileWorkQueue(tmp_path / "q", events=bus)
-    queue.enqueue({"z": 3}, job_id="job3")
-    first = queue.claim(worker_id="a")
+    await queue.enqueue({"z": 3}, job_id="job3")
+    first = await queue.claim(worker_id="a")
     assert first is not None
     assert first.attempt == 1
-    time.sleep(0.08)
-    assert queue.claim(worker_id="b") is None
-    got = queue.get("job3")
+    await asyncio.sleep(0.08)
+    assert await queue.claim(worker_id="b") is None
+    got = await queue.get("job3")
     assert got is not None
     assert got.status is JobStatus.FAILED
     assert len(dead) == 1
 
 
-def test_file_queue_release_respects_max_attempts(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_release_respects_max_attempts(tmp_path: Path):
     """release dead-letters when max_attempts is spent."""
     bus = AgentEventBus()
     dead = []
@@ -295,11 +307,11 @@ def test_file_queue_release_respects_max_attempts(tmp_path: Path):
     bus.subscribe(JobRestartEvent, restarts.append)
     with _caps(claim_lease_seconds=30.0, max_attempts=2, base_backoff_seconds=0.0):
         queue = FileWorkQueue(tmp_path / "q", events=bus)
-    queue.enqueue({"goal": "x"}, job_id="loop")
+    await queue.enqueue({"goal": "x"}, job_id="loop")
     for _ in range(2):
-        job = queue.claim(worker_id="w")
+        job = await queue.claim(worker_id="w")
         assert job is not None
-        released = queue.release(
+        released = await queue.release(
             job.job_id,
             worker_id="w",
             lease_token=job.lease_token or "",
@@ -308,58 +320,65 @@ def test_file_queue_release_respects_max_attempts(tmp_path: Path):
     assert released.status is JobStatus.FAILED
     assert len(dead) == 1
     assert event_order[-2:] == ["released", "dead-letter"]
-    assert queue.claim(worker_id="late") is None
+    assert await queue.claim(worker_id="late") is None
 
 
-def test_file_queue_confirm_and_complete_reject_stale_token(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_confirm_and_complete_reject_stale_token(tmp_path: Path):
     with _caps(claim_lease_seconds=0.05, max_attempts=0):
         queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"g": 1}, job_id="job")
-    first = queue.claim(worker_id="old")
+    await queue.enqueue({"g": 1}, job_id="job")
+    first = await queue.claim(worker_id="old")
     assert first is not None
-    time.sleep(0.08)
-    second = queue.claim(worker_id="new")
+    await asyncio.sleep(0.08)
+    second = await queue.claim(worker_id="new")
     assert second is not None
     assert second.lease_token != first.lease_token
     with pytest.raises(LeaseLostError):
-        queue.confirm_claim("job", worker_id="old", lease_token=first.lease_token or "")
+        await queue.confirm_claim(
+            "job", worker_id="old", lease_token=first.lease_token or ""
+        )
     with pytest.raises(LeaseLostError):
-        queue.complete(
+        await queue.complete(
             "job",
             succeeded=True,
             worker_id="old",
             lease_token=first.lease_token or "",
         )
     with pytest.raises(LeaseLostError):
-        queue.renew("job", worker_id="old", lease_token=first.lease_token or "")
-    queue.confirm_claim("job", worker_id="new", lease_token=second.lease_token or "")
+        await queue.renew("job", worker_id="old", lease_token=first.lease_token or "")
+    await queue.confirm_claim(
+        "job", worker_id="new", lease_token=second.lease_token or ""
+    )
 
 
-def test_file_queue_rejects_reenqueue_of_done_id(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_rejects_reenqueue_of_done_id(tmp_path: Path):
     queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"version": 1}, job_id="same")
-    first = queue.claim(worker_id="w")
+    await queue.enqueue({"version": 1}, job_id="same")
+    first = await queue.claim(worker_id="w")
     assert first is not None
-    queue.complete(
+    await queue.complete(
         "same",
         succeeded=True,
         worker_id="w",
         lease_token=first.lease_token or "",
     )
     with pytest.raises(DuplicateJobError, match="already exists"):
-        queue.enqueue({"version": 2}, job_id="same")
-    assert queue.get("same").payload["version"] == 1
+        await queue.enqueue({"version": 2}, job_id="same")
+    assert (await queue.get("same")).payload["version"] == 1
 
 
-def test_file_queue_corrupt_pending_quarantined(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_corrupt_pending_quarantined(tmp_path: Path):
     bus = AgentEventBus()
     quarantined = []
     bus.subscribe(JobQuarantinedEvent, quarantined.append)
     queue = FileWorkQueue(tmp_path / "q", events=bus)
-    queue.enqueue({"ok": True}, job_id="good")
+    await queue.enqueue({"ok": True}, job_id="good")
     bad = tmp_path / "q" / "pending" / "aaa.json"
     bad.write_text("", encoding="utf-8")
-    claimed = queue.claim(worker_id="w")
+    claimed = await queue.claim(worker_id="w")
     assert claimed is not None
     assert claimed.job_id == "good"
     corrupt_files = list((tmp_path / "q" / "corrupt").glob("*.json"))
@@ -369,7 +388,8 @@ def test_file_queue_corrupt_pending_quarantined(tmp_path: Path):
     assert len(quarantined) == 1
 
 
-def test_file_queue_emits_claim_and_reclaim_events(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_emits_claim_and_reclaim_events(tmp_path: Path):
     bus = AgentEventBus()
     claimed_events = []
     reclaimed_events = []
@@ -377,13 +397,13 @@ def test_file_queue_emits_claim_and_reclaim_events(tmp_path: Path):
     bus.subscribe(JobReclaimedEvent, reclaimed_events.append)
     with _caps(claim_lease_seconds=0.05, max_attempts=0):
         queue = FileWorkQueue(tmp_path / "q", events=bus)
-    queue.enqueue({"t": 1}, job_id="e1")
-    job = queue.claim(worker_id="a")
+    await queue.enqueue({"t": 1}, job_id="e1")
+    job = await queue.claim(worker_id="a")
     assert job is not None
     assert len(claimed_events) == 1
     assert "lease_token" not in JobClaimedEvent.__dataclass_fields__
-    time.sleep(0.08)
-    again = queue.claim(worker_id="b")
+    await asyncio.sleep(0.08)
+    again = await queue.claim(worker_id="b")
     assert again is not None
     assert len(reclaimed_events) == 1
 
@@ -410,39 +430,42 @@ def test_file_queue_fails_when_private_permissions_cannot_be_enforced(
 def _mp_renewing_worker(root: str, job_id: str, worker_id: str, hold_s: float) -> None:
     with _caps(claim_lease_seconds=2.0, max_attempts=0):
         queue = FileWorkQueue(root)
-    job = queue.claim(worker_id=worker_id)
+    asyncio.run(_hold_and_complete(queue, job_id, worker_id, hold_s))
+
+
+async def _hold_and_complete(
+    queue: FileWorkQueue, job_id: str, worker_id: str, hold_s: float
+) -> None:
+    job = await queue.claim(worker_id=worker_id)
     if job is None or job.job_id != job_id:
         return
+    token = job.lease_token or ""
     deadline = time.time() + hold_s
     while time.time() < deadline:
-        queue.renew(job_id, worker_id=worker_id, lease_token=job.lease_token or "")
-        time.sleep(0.05)
-    queue.complete(
-        job_id,
-        succeeded=True,
-        worker_id=worker_id,
-        lease_token=job.lease_token or "",
-    )
+        await queue.renew(job_id, worker_id=worker_id, lease_token=token)
+        await asyncio.sleep(0.05)
+    await queue.complete(job_id, succeeded=True, worker_id=worker_id, lease_token=token)
 
 
-def test_file_queue_multiprocess_renew_excludes_second_worker(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_multiprocess_renew_excludes_second_worker(tmp_path: Path):
     root = str(tmp_path / "q")
     with _caps(claim_lease_seconds=2.0, max_attempts=0):
         queue = FileWorkQueue(root)
-    queue.enqueue({"work": True}, job_id="solo")
+    await queue.enqueue({"work": True}, job_id="solo")
     ctx = multiprocessing.get_context("spawn")
     p = ctx.Process(target=_mp_renewing_worker, args=(root, "solo", "keeper", 1.0))
     p.start()
     deadline = time.time() + 5.0
     while time.time() < deadline:
-        got = queue.get("solo")
+        got = await queue.get("solo")
         if (
             got is not None
             and got.status is JobStatus.CLAIMED
             and got.worker_id == "keeper"
         ):
             break
-        time.sleep(0.05)
+        await asyncio.sleep(0.05)
     else:
         p.join(timeout=1)
         pytest.fail("keeper never claimed the job")
@@ -450,11 +473,11 @@ def test_file_queue_multiprocess_renew_excludes_second_worker(tmp_path: Path):
         intruder = FileWorkQueue(root)
     probe_deadline = time.time() + 0.8
     while time.time() < probe_deadline:
-        assert intruder.claim(worker_id="intruder") is None
-        time.sleep(0.05)
+        assert await intruder.claim(worker_id="intruder") is None
+        await asyncio.sleep(0.05)
     p.join(timeout=10)
     assert p.exitcode == 0
-    done = queue.get("solo")
+    done = await queue.get("solo")
     assert done is not None
     assert done.status is JobStatus.SUCCEEDED
     assert done.worker_id == "keeper"
@@ -471,7 +494,7 @@ async def test_run_one_typed_fairlib_error_completes_failed(tmp_path: Path):
     with _caps(claim_lease_seconds=30.0, max_attempts=0, base_backoff_seconds=0.0):
         queue = FileWorkQueue(tmp_path / "q", events=bus)
         runner = _runner(queue, tmp_path)
-    queue.enqueue({"goal": "bad"}, job_id="typed")
+    await queue.enqueue({"goal": "bad"}, job_id="typed")
     agent = _FakeAgent(
         fail_with=InvalidAgentInputError("goal rejected by input validation")
     )
@@ -481,7 +504,7 @@ async def test_run_one_typed_fairlib_error_completes_failed(tmp_path: Path):
     assert "InvalidAgentInputError" in (finished.last_error or "")
     assert len(completed) == 1
     assert len(released) == 0
-    assert queue.claim(worker_id="late") is None
+    assert await queue.claim(worker_id="late") is None
 
 
 @pytest.mark.asyncio
@@ -495,7 +518,7 @@ async def test_run_one_crash_resume_via_session_store(tmp_path: Path):
         queue = FileWorkQueue(tmp_path / "q", events=bus)
         runner1 = CheckpointWorkRunner(queue, worker_id="w1", sessions=sessions)
         runner2 = CheckpointWorkRunner(queue, worker_id="w2", sessions=sessions)
-    queue.enqueue({"goal": "do work"}, job_id="resume")
+    await queue.enqueue({"goal": "do work"}, job_id="resume")
     agent1 = _FakeAgent(crash_after_turns=0)
     # First call: user message appended, then crash (0 assistant turns yet).
     # crash_after_turns=0 means crash immediately after checking turns_done>=0.
@@ -520,6 +543,7 @@ async def test_run_one_resume_uses_the_agent_contract(tmp_path: Path):
     class ResumeIgnoringAgent(AbstractAgent):
         def __init__(self):
             self.memory = WorkingMemory(max_size=1000)
+            self.session_log = self.memory.session_log
             self.resume_seen = False
 
         async def arun(self, user_input, *, resume: bool = False):
@@ -537,7 +561,7 @@ async def test_run_one_resume_uses_the_agent_contract(tmp_path: Path):
         status=SessionStatus.INTERRUPTED,
     )
     queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"goal": "continue"}, job_id="resume-contract")
+    await queue.enqueue({"goal": "continue"}, job_id="resume-contract")
     agent = ResumeIgnoringAgent()
 
     finished = await _runner(queue, tmp_path, sessions=sessions).run_one(agent)
@@ -553,7 +577,7 @@ async def test_periodic_session_save_preserves_attempt_metadata(tmp_path: Path):
     with _caps(claim_lease_seconds=0.1):
         queue = _RenewSignalQueue(tmp_path / "q")
         runner = _runner(queue, tmp_path, sessions=sessions)
-    queue.enqueue({"goal": "wait"}, job_id="metadata")
+    await queue.enqueue({"goal": "wait"}, job_id="metadata")
     release_agent = asyncio.Event()
     run_task = asyncio.create_task(
         runner.run_one(_FakeAgent(release_event=release_agent))
@@ -579,13 +603,13 @@ async def test_run_one_cancels_arun_on_mid_work_lease_loss(tmp_path: Path):
             raise_after=agent.started,
         )
         runner = _runner(queue, tmp_path, worker_id="keeper")
-    queue.enqueue({"goal": "long"}, job_id="lease")
+    await queue.enqueue({"goal": "long"}, job_id="lease")
     result = await asyncio.wait_for(runner.run_one(agent), timeout=_PATIENCE_SECONDS)
 
     assert queue.renewed.is_set()
     assert agent.cancelled is True
     assert result is None or result.status is not JobStatus.SUCCEEDED
-    final = queue.get("lease")
+    final = await queue.get("lease")
     assert final is not None
     assert final.status is JobStatus.CLAIMED
 
@@ -600,7 +624,7 @@ async def test_run_one_cancels_arun_when_renew_cannot_reach_queue(tmp_path: Path
             raise_after=agent.started,
         )
         runner = _runner(queue, tmp_path)
-    queue.enqueue({"goal": "long"}, job_id="busy")
+    await queue.enqueue({"goal": "long"}, job_id="busy")
 
     result = await asyncio.wait_for(runner.run_one(agent), timeout=_PATIENCE_SECONDS)
 
@@ -619,10 +643,10 @@ async def test_run_one_renews_during_restart_backoff(tmp_path: Path):
     ):
         queue = _RenewSignalQueue(tmp_path / "q")
         runner = _runner(queue, tmp_path, worker_id="second")
-    queue.enqueue({"goal": "retry"}, job_id="backoff")
-    first = queue.claim(worker_id="first")
+    await queue.enqueue({"goal": "retry"}, job_id="backoff")
+    first = await queue.claim(worker_id="first")
     assert first is not None
-    queue.release(
+    await queue.release(
         first.job_id,
         worker_id="first",
         lease_token=first.lease_token or "",
@@ -641,15 +665,16 @@ async def test_run_one_renews_during_restart_backoff(tmp_path: Path):
     assert finished.status is JobStatus.SUCCEEDED
 
 
-def test_file_queue_complete_records_the_result_and_round_trips(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_complete_records_the_result_and_round_trips(tmp_path: Path):
     bus = AgentEventBus()
     completed = []
     bus.subscribe(JobCompletedEvent, completed.append)
     queue = FileWorkQueue(tmp_path / "q", events=bus)
-    queue.enqueue({"goal": "sum"}, job_id="sum")
-    job = queue.claim(worker_id="w1")
+    await queue.enqueue({"goal": "sum"}, job_id="sum")
+    job = await queue.claim(worker_id="w1")
     assert job is not None and job.result is None
-    done = queue.complete(
+    done = await queue.complete(
         job.job_id,
         succeeded=True,
         result="The sum is 15.",
@@ -659,15 +684,16 @@ def test_file_queue_complete_records_the_result_and_round_trips(tmp_path: Path):
     assert done.result == "The sum is 15."
     assert completed[0].result == "The sum is 15."
     # A second instance reads the record back from disk.
-    assert FileWorkQueue(tmp_path / "q").get("sum").result == "The sum is 15."
+    assert (await FileWorkQueue(tmp_path / "q").get("sum")).result == "The sum is 15."
 
 
-def test_file_queue_failed_completion_refuses_a_result(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_failed_completion_refuses_a_result(tmp_path: Path):
     queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"goal": "x"}, job_id="x")
-    job = queue.claim(worker_id="w1")
+    await queue.enqueue({"goal": "x"}, job_id="x")
+    job = await queue.claim(worker_id="w1")
     with pytest.raises(ConfigurationError, match="result"):
-        queue.complete(
+        await queue.complete(
             job.job_id,
             succeeded=False,
             error="boom",
@@ -675,17 +701,18 @@ def test_file_queue_failed_completion_refuses_a_result(tmp_path: Path):
             worker_id="w1",
             lease_token=job.lease_token,
         )
-    assert queue.get("x").status is JobStatus.CLAIMED
+    assert (await queue.get("x")).status is JobStatus.CLAIMED
 
 
-def test_file_queue_reads_a_record_written_without_a_result(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_file_queue_reads_a_record_written_without_a_result(tmp_path: Path):
     queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"goal": "x"}, job_id="old")
+    await queue.enqueue({"goal": "x"}, job_id="old")
     path = tmp_path / "q" / "pending" / "old.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data.pop("result", None)
     path.write_text(json.dumps(data), encoding="utf-8")
-    assert queue.get("old").result is None
+    assert (await queue.get("old")).result is None
 
 
 @pytest.mark.asyncio
@@ -694,12 +721,12 @@ async def test_run_one_records_the_answer_on_the_job(tmp_path: Path):
     completed = []
     bus.subscribe(JobCompletedEvent, completed.append)
     queue = FileWorkQueue(tmp_path / "q", events=bus)
-    queue.enqueue({"goal": "do work"}, job_id="answer")
+    await queue.enqueue({"goal": "do work"}, job_id="answer")
     finished = await _runner(queue, tmp_path).run_one(_FakeAgent())
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
     assert finished.result == "ok"
-    assert queue.get("answer").result == "ok"
+    assert (await queue.get("answer")).result == "ok"
     assert [event.result for event in completed] == ["ok"]
 
 
@@ -709,7 +736,7 @@ async def test_run_one_failure_carries_no_result(tmp_path: Path):
     completed = []
     bus.subscribe(JobCompletedEvent, completed.append)
     queue = FileWorkQueue(tmp_path / "q", events=bus)
-    queue.enqueue({"goal": "bad"}, job_id="failed")
+    await queue.enqueue({"goal": "bad"}, job_id="failed")
     agent = _FakeAgent(fail_with=InvalidAgentInputError("rejected"))
     finished = await _runner(queue, tmp_path).run_one(agent)
     assert finished is not None
@@ -737,12 +764,12 @@ async def test_run_one_carries_a_none_answer_as_no_result(tmp_path: Path):
     completed = []
     bus.subscribe(JobCompletedEvent, completed.append)
     queue = FileWorkQueue(tmp_path / "q", events=bus)
-    queue.enqueue({"goal": "do work"}, job_id="none")
+    await queue.enqueue({"goal": "do work"}, job_id="none")
     finished = await _runner(queue, tmp_path).run_one(_ReturningAgent(None))
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
     assert finished.result is None
-    assert queue.get("none").result is None
+    assert (await queue.get("none")).result is None
     assert [event.result for event in completed] == [None]
 
 
@@ -751,7 +778,7 @@ async def test_run_one_carries_a_none_answer_as_no_result(tmp_path: Path):
 async def test_run_one_fails_an_answer_that_is_not_text(tmp_path: Path, value):
     """A non-text answer completes the job failed naming its type, not as a repr."""
     queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"goal": "do work"}, job_id="odd")
+    await queue.enqueue({"goal": "do work"}, job_id="odd")
     finished = await _runner(queue, tmp_path).run_one(_ReturningAgent(value))
     assert finished is not None
     assert finished.status is JobStatus.FAILED
@@ -760,21 +787,24 @@ async def test_run_one_fails_an_answer_that_is_not_text(tmp_path: Path, value):
     assert type(value).__name__ in (finished.last_error or "")
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("value", [{"answer": 15}, 15, b"ok"])
-def test_file_queue_complete_refuses_a_result_that_is_not_text(tmp_path: Path, value):
+async def test_file_queue_complete_refuses_a_result_that_is_not_text(
+    tmp_path: Path, value
+):
     """complete refuses a non-text result and leaves the claim live."""
     queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"goal": "x"}, job_id="x")
-    job = queue.claim(worker_id="w1")
+    await queue.enqueue({"goal": "x"}, job_id="x")
+    job = await queue.claim(worker_id="w1")
     with pytest.raises(ConfigurationError, match="not text"):
-        queue.complete(
+        await queue.complete(
             job.job_id,
             succeeded=True,
             result=value,
             worker_id="w1",
             lease_token=job.lease_token,
         )
-    assert queue.get("x").status is JobStatus.CLAIMED
+    assert (await queue.get("x")).status is JobStatus.CLAIMED
 
 
 class _FailingCompletedSaveStore(JsonSessionStore):
@@ -795,7 +825,7 @@ class _FailingCompletedSaveStore(JsonSessionStore):
 
 async def _run_with_failing_completed_save(tmp_path: Path, error: BaseException):
     queue = FileWorkQueue(tmp_path / "q")
-    queue.enqueue({"goal": "do work"}, job_id="saved-late")
+    await queue.enqueue({"goal": "do work"}, job_id="saved-late")
     store = _FailingCompletedSaveStore(tmp_path / "sessions", error)
     agent = _FakeAgent()
     finished = await _runner(queue, tmp_path, sessions=store).run_one(agent)
@@ -814,7 +844,7 @@ async def test_a_failed_completed_save_keeps_the_answer_and_completes_succeeded(
     assert finished.result == "ok"
     assert agent.arun_calls == 1
     # The finished job is never claimed again, so the work does not re-run.
-    assert queue.claim(worker_id="w2") is None
+    assert await queue.claim(worker_id="w2") is None
 
 
 @pytest.mark.asyncio
@@ -826,7 +856,7 @@ async def test_a_typed_completed_save_failure_takes_the_same_path(tmp_path: Path
     assert finished.status is JobStatus.SUCCEEDED
     assert finished.result == "ok"
     assert agent.arun_calls == 1
-    assert queue.claim(worker_id="w2") is None
+    assert await queue.claim(worker_id="w2") is None
 
 
 @pytest.mark.asyncio
@@ -842,7 +872,7 @@ async def test_a_failed_completed_save_is_logged_and_recorded_on_the_job(
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
     assert "disk full" in (finished.last_error or "")
-    assert "disk full" in (queue.get("saved-late").last_error or "")
+    assert "disk full" in ((await queue.get("saved-late")).last_error or "")
     assert any("saved-late" in record.getMessage() for record in caplog.records)
 
 
@@ -861,17 +891,18 @@ def test_the_orchestration_interface_module_carries_no_limits_type():
     assert not hasattr(interface, "OrchestrationLimits")
 
 
-def test_the_queue_reads_its_caps_from_settings_at_construction(tmp_path: Path):
+@pytest.mark.asyncio
+async def test_the_queue_reads_its_caps_from_settings_at_construction(tmp_path: Path):
     """A queue built under an overlay keeps those caps after the overlay ends."""
     bus = AgentEventBus()
     dead = []
     bus.subscribe(JobDeadLetterEvent, dead.append)
     with _caps(claim_lease_seconds=30.0, max_attempts=1):
         queue = FileWorkQueue(tmp_path / "q", events=bus)
-    queue.enqueue({"goal": "x"}, job_id="capped")
-    job = queue.claim(worker_id="w")
+    await queue.enqueue({"goal": "x"}, job_id="capped")
+    job = await queue.claim(worker_id="w")
     assert job is not None
-    released = queue.release(
+    released = await queue.release(
         job.job_id, worker_id="w", lease_token=job.lease_token or "", error="crash"
     )
     assert released.status is JobStatus.FAILED
@@ -923,3 +954,143 @@ def test_backoff_is_zero_when_either_backoff_setting_is_zero():
         OrchestrationSettings(max_backoff_seconds=0.0),
     ):
         assert backoff_for_attempt(limits, 3) == 0.0
+
+
+class _QueueWithoutBind(AbstractWorkQueue):
+    """Every queue member but bind_event_bus."""
+
+    async def enqueue(self, payload, *, job_id=None):
+        raise NotImplementedError
+
+    async def claim(self, *, worker_id):
+        return None
+
+    async def confirm_claim(self, job_id, *, worker_id, lease_token):
+        return None
+
+    async def renew(self, job_id, *, worker_id, lease_token):
+        return None
+
+    async def complete(
+        self, job_id, *, succeeded, error=None, worker_id, lease_token, result=None
+    ):
+        raise NotImplementedError
+
+    async def release(self, job_id, *, worker_id, lease_token, error=None):
+        raise NotImplementedError
+
+    async def park(self, job_id, *, worker_id, lease_token, requests):
+        raise NotImplementedError
+
+    async def resume(self, job_id, responses):
+        raise NotImplementedError
+
+    async def get(self, job_id):
+        return None
+
+    async def list_jobs(self, *, status=None):
+        return []
+
+
+def test_a_queue_that_does_not_bind_a_bus_cannot_be_built():
+    with pytest.raises(TypeError, match="bind_event_bus"):
+        _QueueWithoutBind()
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "enqueue",
+        "claim",
+        "confirm_claim",
+        "renew",
+        "complete",
+        "release",
+        "park",
+        "resume",
+        "get",
+        "list_jobs",
+    ],
+)
+def test_every_queue_member_is_a_coroutine(member: str):
+    assert inspect.iscoroutinefunction(getattr(AbstractWorkQueue, member))
+    assert inspect.iscoroutinefunction(getattr(FileWorkQueue, member))
+
+
+@pytest.mark.asyncio
+async def test_bind_event_bus_replaces_the_bus_and_none_detaches_it(tmp_path: Path):
+    first, second = AgentEventBus(), AgentEventBus()
+    on_first: list[JobClaimedEvent] = []
+    on_second: list[JobClaimedEvent] = []
+    first.subscribe(JobClaimedEvent, on_first.append)
+    second.subscribe(JobClaimedEvent, on_second.append)
+    queue = FileWorkQueue(tmp_path / "q", events=first)
+    await queue.enqueue({"n": 1}, job_id="a")
+    await queue.enqueue({"n": 2}, job_id="b")
+
+    queue.bind_event_bus(second)
+    claimed = await queue.claim(worker_id="w")
+    assert claimed is not None
+    assert [event.job_id for event in on_second] == [claimed.job_id]
+    assert on_first == []
+
+    queue.bind_event_bus(None)
+    assert await queue.claim(worker_id="w") is not None
+    assert len(on_second) == 1
+    assert on_first == []
+
+
+class _AgentWithoutLog(AbstractAgent):
+    """An AbstractAgent that keeps no session log."""
+
+    def __init__(self) -> None:
+        self.arun_calls = 0
+
+    async def arun(self, goal: str, *, resume: bool = False) -> str:
+        self.arun_calls += 1
+        return "ok"
+
+
+@pytest.mark.asyncio
+async def test_run_one_refuses_an_agent_without_a_session_log_before_it_claims(
+    tmp_path: Path,
+):
+    queue = FileWorkQueue(tmp_path / "q")
+    await queue.enqueue({"goal": "g"}, job_id="j")
+    agent = _AgentWithoutLog()
+    with pytest.raises(ConfigurationError, match="session_log"):
+        await _runner(queue, tmp_path).run_one(agent)
+    job = await queue.get("j")
+    assert job is not None
+    assert job.status is JobStatus.PENDING
+    assert job.attempt == 0
+    assert agent.arun_calls == 0
+    assert not JsonSessionStore(tmp_path / "sessions").exists("j")
+
+
+@pytest.mark.asyncio
+async def test_a_retried_job_is_not_claimed_for_an_agent_without_a_session_log(
+    tmp_path: Path,
+):
+    """The retry waits for an agent that can keep its run; one that can runs it."""
+    with _caps(base_backoff_seconds=0.0):
+        queue = FileWorkQueue(tmp_path / "q")
+        runner = _runner(queue, tmp_path)
+    await queue.enqueue({"goal": "g"}, job_id="j")
+    crashed = await runner.run_one(_FakeAgent(fail_with=RuntimeError("crash")))
+    assert crashed is not None
+    assert crashed.status is JobStatus.PENDING
+    assert crashed.attempt == 1
+
+    with pytest.raises(ConfigurationError, match="session_log"):
+        await runner.run_one(_AgentWithoutLog())
+    pending = await queue.get("j")
+    assert pending is not None
+    assert pending.status is JobStatus.PENDING
+    assert pending.attempt == 1
+
+    finished = await runner.run_one(_FakeAgent())
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert finished.attempt == 2
+    assert finished.result == "ok"
