@@ -6,7 +6,7 @@ Run-Python tool.
 Runs a Python file of the tool's root as a script in an isolated child, as
 python <file> would from the root. The tool itself runs in the agent's
 process: it reads every file of its root there and runs fairlib's driver,
-code_drivers.run_script, through the security manager's arun_bounded at
+code_drivers.run_script, through the call's workspace, run_entry_point at
 IsolationLevel.ISOLATED. The files reach the driver as its arguments, plain
 data. The driver reads its level, writes the files as copies in a
 run directory of its own, runs the entry file there with runpy, and returns
@@ -146,13 +146,14 @@ class RunPythonTool(RootedCodeTool):
     interpreter's bytecode cache. A link out of the root or to a directory,
     a broken link, a special file, an unreadable file and files past what
     one run may send are refused, typed and naming the path; nothing is
-    skipped silently. The files reach the child through the security
-    manager bound for the dispatch (the executor binds its own): its
-    arun_bounded runs fairlib's driver, code_drivers.run_script, at
-    IsolationLevel.ISOLATED, which runs on Linux x86_64 with Landlock ABI 4
-    or later and seccomp. The driver reads the level it runs at, so the
-    run needs fairlib's isolated worker, as ShellTool does. Where no
-    manager is bound, or it cannot reach that level, the call raises
+    skipped silently. The files reach the child through the call's
+    workspace, which the executor builds from its security manager: the
+    tool declares exec_isolation as IsolationLevel.ISOLATED, and
+    context.workspace.run_entry_point runs fairlib's driver,
+    code_drivers.run_script, at that level on the manager's workspace, held
+    to one BoundedRunEvent. The driver reads the level it runs at and
+    refuses below it. Where no manager is bound, or its workspace cannot
+    reach that level, the workspace refuses the call with
     SandboxUnavailableError.
 
     The child is never granted the root, by design: the driver writes the
@@ -162,9 +163,12 @@ class RunPythonTool(RootedCodeTool):
 
     wall_seconds is required and greater than 0, a deliberate exception to
     fairlib's limits being off by default, for the code-running tools only:
-    a run with no wall bound never returns from code that loops forever. A
-    run the wall bound ended is a result with timed_out true. Every other
-    failure of the run passes through as the manager raised it:
+    a run with no wall bound never returns from code that loops forever.
+    The workspace clamps it to the manager's compute_bounds=, limits.compute
+    and an entry named for the tool under bounded_tools= or
+    limits.compute.tools. A run the wall bound ended is a result with
+    timed_out true. Every other failure of the run passes through as the
+    workspace raised it:
     SandboxWorkerError when the child died outside the file (os._exit in
     the file included), SandboxUnavailableError, and
     ResourceBoundExceededError for any bound but the wall.
@@ -199,20 +203,19 @@ class RunPythonTool(RootedCodeTool):
         """Run the file as a script in an isolated child on copies of the root.
 
         Raises:
-            SandboxUnavailableError: No security manager is bound, or it
-                cannot run a child at the isolated level on this host.
+            SandboxUnavailableError: The call's workspace holds no backend,
+                as with no security manager bound, it cannot run a child at
+                the isolated level, or its result reports a weaker level.
             ToolInvocationError: The file is missing, outside the root or not
                 a regular file, or a file of the root cannot be sent.
             SandboxWorkerError: The child failed outside the file.
             ResourceBoundExceededError: A bound other than the wall stopped
                 the run.
         """
-        # A missing manager is refused before the root is read.
-        self._bound_manager()
         entry, files = await self._case_files(tool_input.file)
         try:
-            result = await self._run_driver(
-                _SCRIPT_DRIVER, {"files": files, "entry": entry}
+            result = await context.workspace.run_entry_point(
+                _SCRIPT_DRIVER, {"files": files, "entry": entry}, limits=self._bounds
             )
         except ResourceBoundExceededError as exc:
             if exc.bound is not Bound.WALL:

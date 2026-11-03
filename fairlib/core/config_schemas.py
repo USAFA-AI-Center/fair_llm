@@ -503,11 +503,11 @@ class FileLimits(BaseModel):
 
 
 class ShellLimits(BaseModel):
-    """Timeouts for the built-in shell tool, which runs in an isolated child.
+    """Timeouts for the built-in shell tool, whose commands run at the isolated level.
 
-    The timeout is enforced inside that child: at the timeout the command
-    and everything it started are ended and the partial output returns
-    marked timed out. 0 = no timeout.
+    The timeout is the command's wall: at the timeout the command and
+    everything it started are ended and the partial output returns marked
+    timed out. 0 = no timeout.
     """
 
     default_timeout_seconds: int = Field(default=0, ge=0, le=_SECONDS_CEILING)
@@ -542,9 +542,11 @@ def _task_bound(value: int) -> int:
 class ComputeToolLimits(BaseModel):
     """The bounds of one tool named under limits.compute.tools.
 
-    Naming a tool here runs it in the bounded child whether or not the tool
-    declares an isolation level. Each field is that tool's own bound, held
-    beneath the global ceiling; 0 inherits the global value.
+    Naming a tool here runs it in the bounded child, unless the tool declares
+    exec_isolation and no isolation: such a tool stays in-process and the
+    entry bounds each run it starts through its workspace. Each field is that
+    tool's own bound, held beneath the global ceiling; 0 inherits the global
+    value.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -643,9 +645,10 @@ class ComputeLimits(BaseModel):
     the 0 = unlimited rule and has no per-call override."""
 
     tools: Dict[str, ComputeToolLimits] = Field(default_factory=dict)
-    """Tools that run bounded by name, each with its own bounds beneath the
-    ceiling above. A tool that declares IsolationLevel.BOUNDED needs no
-    entry; an entry bounds a tool that declares nothing."""
+    """Per-tool bounds by name, each beneath the ceiling above. A tool that
+    declares IsolationLevel.BOUNDED needs no entry; an entry runs a tool that
+    declares nothing in the bounded child, and bounds each run a tool
+    declaring exec_isolation starts through its workspace."""
 
 
 class EventLimits(BaseModel):

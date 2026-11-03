@@ -21,11 +21,11 @@ by the script driver's run_path, which runs the model's file after that same
 check.
 
 Starting a process is held to a fixed set of files: the bounded runner that
-spawns every child, the selftest tool that proves a child's confinement,
-and the shell tool, which starts its command only inside its own isolated
-child. The shipped tools that run model-written text reach it only through
-a child: the run-Python tool and the code execution tool run their drivers
-through the manager's arun_bounded, and neither starts anything itself.
+spawns every child, its launcher, and the selftest tool that proves a
+child's confinement. The shipped tools that run model-written text reach it
+only through their call's workspace: the shell runs its command by exec, the
+run-Python tool and the code execution tool run their drivers by
+run_entry_point, and none starts anything itself.
 """
 
 from __future__ import annotations
@@ -90,7 +90,6 @@ ALLOWED_PROCESS_FILES = frozenset(
         Path("modules/security/bounded_runner.py"),
         Path("modules/security/sandbox_launcher.py"),
         Path("modules/security/sandbox_selftest.py"),
-        Path("modules/action/tools/builtin_tools/shell_tool.py"),
     }
 )
 

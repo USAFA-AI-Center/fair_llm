@@ -1107,7 +1107,14 @@ project follows Semantic Versioning 2.0.0 as
 - `SecurityManager.workspace` is a read-only property holding the workspace the manager was given, and the wiring refusal belongs to `ManagedWorkspace.check_wiring`, so `SecurityManager` holds no method for it. `SecurityManager.workspace_for(tool, *, tool_name=None, events=None)` is the driver one dispatch holds, which the executor calls. `events` is the bus a call publishes on when the manager holds none, and the executor passes its own, so under `ToolExecutor(registry, manager, events=bus)` a call's `BoundedRunEvent` reaches `bus`. A bus on the manager comes first. `arun_bounded` publishes on the manager's bus alone.
 - `Isolation` holds `unavailable_reason: str = ""`, why a level is missing, for a refusal to quote. `LocalWorkspace` fills it from its probe. `ManagedWorkspace` names it in the refusal of a level the backend does not declare, as one bounded line whatever the backend wrote, so a host without Landlock says so through the driver. A custom backend may leave it empty.
 - A worker with no manager anywhere gets one over this host when a delegation carries a child bag. A `build_worker_manager(capability_bag=...)` with no `security_manager` runs on this host alone, and inside a team whose manager has its own workspace its executors and workers take that workspace, each keeping the bag it holds. All of these share one `LocalWorkspace` per process, built when first needed. A worker's executor holding a manager an adopter gave it keeps that manager, over their own `LocalWorkspace()` too, and a manager already over the enclosing manager's workspace is left in place with nothing logged.
-- A tool declaring `exec_isolation` and no `isolation` runs its `acall` in-process whatever `limits.compute.tools.<name>` or `bounded_tools=` names for it, and an entry under its name bounds each command it runs through `context.workspace`. `RunPythonTool` and `CodeExecutionTool` run under their own `wall_seconds` and the settings ceiling, and read no such entry.
+- A tool declaring `exec_isolation` and no `isolation` runs its `acall` in-process whatever `limits.compute.tools.<name>` or `bounded_tools=` names for it, and an entry under its name bounds each `exec` and `run_entry_point` it starts through `context.workspace`.
+- **Breaking:** `ShellTool` declares `exec_isolation = IsolationLevel.ISOLATED`, its `executables` and its root as a write `path_grants`, and no `isolation`: it runs in the agent's process and runs each command as `sh -c` by `context.workspace.exec` with its root as the working directory, so the driver reads its level, programs and grants, cuts the root to the capability bag, and refuses a root the bag leaves ungranted before calling the backend; the shell reports that refusal as a `ToolInvocationError` with `retryable=False` naming the `CapabilityBag` grant. A run is held to the manager's `compute_bounds=` and to an entry named `shell` under `bounded_tools=` or `limits.compute.tools`, and emits one `BoundedRunEvent` named `exec:sh`. With no manager bound, or none whose workspace reaches `ISOLATED`, a call is refused with `SandboxUnavailableError`. Migration: none for `ShellTool(root, executables=...)` built with a tuple and dispatched through a `ToolExecutor` whose manager holds a `LocalWorkspace`.
+- **Breaking:** `ShellTool` keeps the first 1 MiB of each of stdout and stderr, clamped by `limits.compute.output_bytes`, and a longer stream ends with `[output truncated: the first N bytes are kept]`; the call succeeds. Any wall, the call's `timeout`, a `limits.compute` wall, the manager's `compute_bounds` or a named entry, returns `ShellResult(timed_out=True, exit_code=-1)` with the output read by then, where a `limits.compute` wall raised `ResourceExhaustedError`. `kill 0` and a firing `timeout` command end the command with exit -15 and keep its output, where they ended the call as a `SandboxWorkerError`. The command's process group ends when its foreground exits, so output a background process writes after that is lost. `kill -STOP $PPID` is refused with EPERM, since the command's parent is outside its group; `kill -STOP 0` still ends the call as a `SandboxWorkerError`. The description the model reads says each of these.
+- **Breaking:** `ShellTool(executables=)` takes a tuple of program names; a list is `ConfigurationError`. Migration: pass `tuple(names)`. `ShellTool.bounded_construction` and `RootedCodeTool.bounded_construction` are gone, since neither tool is rebuilt in a child; `AbstractTool.bounded_construction` and the rooted bases' own stay.
+- **Breaking:** `RunPythonTool` and `CodeExecutionTool` have no `wall_seconds` property; the constructor's `wall_seconds=` reaches each run as its limits. Migration: keep the value you passed to the constructor.
+- The tool conformance check `executables` passes a tool whose class declares `exec_isolation = IsolationLevel.ISOLATED`, as one declaring `isolation` at that level, and fails one whose commands run below it.
+- **Breaking:** `RunPythonTool` and `CodeExecutionTool` run their driver through `context.workspace.run_entry_point` at `IsolationLevel.ISOLATED`, in place of the bound security manager's `arun_bounded`. A run is held to the manager's `compute_bounds=`, its capability bag's cut and its bus, and to an entry named for the tool under `bounded_tools=` or `limits.compute.tools`, the tool's own `wall_seconds` holding where it is tighter, and emits one `BoundedRunEvent`. With no manager bound the workspace refuses the call with `SandboxUnavailableError`, after the root is read, and it refuses a result below the isolated level. Migration: a test that drove a code tool's `acall` through a manager double whose `arun_bounded` answered passes a `ToolCallContext` whose `workspace` answers `run_entry_point` instead.
+- The tool conformance suite's direct call of a tool whose `ToolConformanceCase` names a `security_manager` holds the driver that manager's `workspace_for` builds for the tool, as a dispatch does, so a tool that calls `context.workspace` runs on the case manager's workspace; a case with none holds a driver with no backend.
 - A level refused through `ManagedWorkspace` names the declared levels; `LocalWorkspace`'s probe reason is in the refusal of its own `exec`.
 - `BoundedRunEvent.entry_point` holds `exec:<argv0>` for a `ManagedWorkspace.exec`, and `Outcome` states what each value means for one.
 - `LinkWalk`, `link_walk`, `lookup_entries`, `link_beneath` and `rule_refusal`, the one check of which reached path no rule may be on, live in `fairlib.core.sandbox_worker`. `confinement.build_rule_set` takes `walk=`, the worker's `link_walk`, and `refuse=`, the worker's `rule_refusal`, as required keywords, and `confinement.loader_directories`, `library_paths`, `library_roots` and `interpreter_loader_refusal` take `refuse=` the same way: the child loads that file with no fairlib import, so the launcher hands in its own load. `confinement.reached_grant_refusal`, `directory_grant_refusal` and `file_grant_refusal` are gone. Migration: read the five names from the worker, pass the keywords, and call `rule_refusal` with `directory=`, `writes=`, `base_prefix=` and `package=`, the paths resolved by the caller.
@@ -2072,7 +2079,7 @@ project follows Semantic Versioning 2.0.0 as
   pytest report that names files by their paths in the root, and a `MemoryError` that is the run's memory bound or its
   raise. `CodeExecutionTool` keeps its pinned pytest run, its test counts (`OutcomeCounter`, the counting plugin, is a
   class of that module) and its set-up-failure report; `RunPythonTool` keeps an empty standard input and the exit code
-  of a `SystemExit`. Both tools need fairlib's isolated worker, as `ShellTool` does, since it alone binds the level they
+  of a `SystemExit`. Both tools need fairlib's isolated worker, since it alone binds the level they
   read. The adopter's path is unchanged.
 - `require_reached_level(manager, result, required)` is exported from `fairlib`. It returns the `BoundedResult` of a
   run of `arun_bounded` when the level the result reports satisfies `required`, and raises
@@ -3455,13 +3462,13 @@ project follows Semantic Versioning 2.0.0 as
   `Bound.WALL` trip.
 
 - **Breaking:** `ShellTool(root, *, executables=DEFAULT_SHELL_EXECUTABLES)`
-  declares `IsolationLevel.ISOLATED` and runs every command as `sh -c` in an
-  isolated child (issue 48). The child writes only the paths its capability
-  bag grants, every one of them, and its scratch directory (give the shell a
-  bag that holds only its root); reads only those plus the interpreter, the
-  system libraries, fairlib's code and the declared programs; opens no network
-  or listening socket (only a connected Unix stream pair); and can still read
-  any path's metadata and see which processes exist.
+  declares `exec_isolation` as `IsolationLevel.ISOLATED` and runs every
+  command as `sh -c` by its call's workspace's `exec`, with its root as the
+  working directory (issue 48). The command writes only its root, cut to the
+  capability bag's path prefixes, and its scratch directory; reads only those
+  plus the interpreter, the system libraries, fairlib's code and the declared
+  programs; opens no network or listening socket (only a connected Unix stream
+  pair); and can still read any path's metadata and see which processes exist.
   `DEFAULT_SHELL_EXECUTABLES` (in `shell_tool`) names `sh`, `python3`,
   `python`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `sed`,
   `find`, `mkdir`, `cp`, `mv`, `rm`, `ln`, `echo`, `env`, `date` and `diff`;
@@ -3470,44 +3477,38 @@ project follows Semantic Versioning 2.0.0 as
   entry of the name resolves to the running interpreter, otherwise through a
   script in the child's work directory; `executables=` replaces it, `sh` and `python3` are always added, a name given twice is
   declared once, and a host lacking a declared program refuses every call, naming it. Each declared name
-  is a bare program name, never a path (`"/bin/ls"`, `"."` and `".."` are a
-  `ConfigurationError`, which shows a malformed tuple or list of plain `str`
-  by its repr and any other value by its type name; `bounded_tool_request`
-  and the isolated runner refuse a malformed carried value the same way,
-  typed). The tool's description says the command can run
+  is a bare program name, never a path, in a tuple (`"/bin/ls"`, `"."`, `".."`
+  and a list are a `ConfigurationError`, which shows a malformed tuple of
+  plain `str` by its repr and any other value by its type name). The tool's
+  description says the command can run
   these host programs and that any other host program fails with Permission
-  denied. The module imports on a host without `os.killpg`; a call there is
-  refused like any call outside an isolated child. It needs a `ToolExecutor`
-  whose security manager reaches `IsolationLevel.ISOLATED` and a `CapabilityBag` granting
+  denied. It needs a `ToolExecutor`
+  whose security manager's workspace reaches `IsolationLevel.ISOLATED`, and under a `CapabilityBag` one granting
   `shell.exec` and its root: without the level every call is refused with
-  `SandboxUnavailableError` (a direct `acall` outside an isolated child
-  refuses the same way), without the root grant with a `ToolInvocationError`
-  saying the root is not granted or not readable by this user, and naming the
-  fix. ShellTool has no screen of its own: the executor's manager
+  `SandboxUnavailableError` (a direct `acall` with no backend refuses the
+  same way), and a root the bag leaves ungranted is refused before anything
+  runs with a `ToolInvocationError`, `retryable=False`, naming the fix. ShellTool has no screen of its own: the executor's manager
   screens the command in its JSON form, so a pattern anchored to the start of
   a command or spanning a newline, tab, quote or backslash does not match it
   the way it matches the raw text, and a policy that parses the command must
   read the `command` field. A command holding a NUL byte, which no program
   argument can carry, is refused by `ShellInput`, so the executor refuses it
-  with `ToolInputValidationError` before any child starts. A timeout (the call's `timeout`, at least 1, or
+  with `ToolInputValidationError` before the command runs. A timeout (the call's `timeout`, at least 1, or
   `limits.shell.default_timeout_seconds`, 0 = none; `max_timeout_seconds`,
   0 = no ceiling, refuses a call over it or without one, and is the only
   ceiling; a value no finite float holds, which no wait can be set to, is
-  refused by the schema and by the settings before anything runs) gives the command its full
-  time, then ends its process tree and returns `ShellResult(timed_out=True,
-  exit_code=-1)` with the partial output about a second later, even for a
-  command that ignores SIGTERM; background processes end when a call returns;
-  a `limits.compute` wall not longer than the timeout plus start-up ends it
-  first as `ResourceExhaustedError`. `ShellResult` holds its invariant: a
+  refused by the schema and by the settings before anything runs), and any
+  other wall on the run, ends the command's process group, even a command
+  that ignores SIGTERM, and returns `ShellResult(timed_out=True,
+  exit_code=-1)` with the partial output; the group ends when the command's
+  foreground exits. `ShellResult` holds its invariant: a
   timed-out result has `exit_code` -1. Each of stdout and stderr keeps its
-  first 1 MiB, with a truncation note; stderr carries a note when output
-  collection stopped a second after the command exited because a background
-  process still held its output, when the timeout signal could not be sent,
-  and when reading a stream failed. Commands that change file metadata fail
+  first 1 MiB, clamped by `limits.compute.output_bytes`, with a truncation
+  note. Commands that change file metadata fail
   (touch, chmod, cp -p/-a, tar x, install; sed -i and cp -r warn), and so do
   job control and multiprocessing. The `timeout` command, when it fires, and
-  `kill 0` signal the group the tool's child leads, which ends the call as a
-  `SandboxWorkerError`; the description says so, and says the `timeout`
+  `kill 0` signal the group the command leads, which ends it with exit -15;
+  the description says so, and says the `timeout`
   command is not available unless it is declared. `date` prints UTC and
   `ls -l` numeric owners. A root of `~name` whose home directory cannot be
   determined is a `ConfigurationError` for every rooted file tool.
@@ -3594,10 +3595,10 @@ project follows Semantic Versioning 2.0.0 as
   a field or spanning a newline, tab, quote or backslash meets the field's
   JSON form, and a policy that inspects one field parses the JSON (issue 48).
   The README, `docs/SECURITY.md`, `docs/THREAT_MODEL.md` and the guide
-  chapters describe `ShellTool` and `CodeExecutionTool` in their isolated
-  children: `executables` as a grant rather than an allowlist, a
-  `SideEffect.MUTATING` isolated tool writing every path its bag grants (so
-  the shell's bag holds only its root), granting a scratch copy rather than a
+  chapters describe `ShellTool` and `CodeExecutionTool` at the isolated
+  level: `executables` as a grant rather than an allowlist, a
+  `SideEffect.MUTATING` isolated tool with no `path_grants` writing every path
+  its bag grants, granting a scratch copy rather than a
   live repository, what fails in the confined shell, and that the grade is not
   tamper-proof. The README demo index lists `demo_sandboxed_edit_run.py`, and
   `demo_tool_conformance.py` sets the case's `security_manager` to the
@@ -4338,7 +4339,7 @@ project follows Semantic Versioning 2.0.0 as
   message for the error number, never the host path the exception holds.
 - The tool conformance check `catalog_from_schema` passes tools with formatted or constrained string fields.
 - Glob results with equal modification times come back in path order.
-- The shell tool and the sandbox worker signal their process group by its id.
+- The sandbox worker signals its process group by its id.
 - A bound too large for the kernel call that applies it (`setrlimit` for the CPU, memory and file-size bounds,
   `setitimer` for the wall clock) is reported by the sandbox worker as the `confinement_failed` status naming that
   bound, never as an internal failure.

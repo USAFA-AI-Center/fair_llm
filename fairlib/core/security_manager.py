@@ -212,10 +212,11 @@ class SecurityManager:
                 dispatch this manager decides. None means the settings apply
                 as they stand.
             bounded_tools: The programmatic form of limits.compute.tools:
-                per-tool bounds keyed by tool name. A name here runs bounded
-                whether or not the tool declares an isolation level; its
-                bounds are clamped to the ceiling. None means the settings
-                map alone applies.
+                per-tool bounds keyed by tool name. A name here runs the tool
+                bounded, unless it declares exec_isolation and no isolation,
+                when the bounds hold each run it starts through its
+                workspace; the bounds are clamped to the ceiling. None means
+                the settings map alone applies.
         """
         if not exact_isinstance(workspace, AbstractWorkspace):
             raise ConfigurationError(
@@ -578,9 +579,11 @@ class SecurityManager:
 
         The direct path for compute that is not a tool, and the primitive
         arun_tool_bounded is built on. A tool is run bounded by the executor,
-        from its isolation declaration or its limits.compute.tools entry;
+        from its isolation declaration or, when it does not declare
+        exec_isolation, its limits.compute.tools entry;
         fairlib's own code-running tools run the code they are given through
-        the manager the executor binds. The await ends when the child has
+        the run_entry_point of their call's workspace, which workspace_for
+        builds over this manager's. The await ends when the child has
         ended and returns what its entry point produced: a BoundedResult
         carrying the returned JSON value, or the exception the entry point
         raised inside the child. A refusal and a tripped bound raise instead

@@ -1455,6 +1455,27 @@ def test_executables_fail_on_a_tool_that_is_not_isolated(base):
     assert "isolated" in _detail(report, "executables")
 
 
+class _IsolatedExecEchoTool(EchoTool):
+    exec_isolation = IsolationLevel.ISOLATED
+
+
+class _BoundedExecEchoTool(EchoTool):
+    exec_isolation = IsolationLevel.BOUNDED
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux programs")
+def test_executables_pass_on_a_tool_whose_commands_run_isolated():
+    tool = _declaring(_IsolatedExecEchoTool, "python3")
+    report = check_tool_conformance(_case(tool))
+    assert _status(report, "executables") is CheckStatus.PASSED, report.render()
+
+
+def test_executables_fail_on_a_tool_whose_commands_run_bounded():
+    report = check_tool_conformance(_case(_declaring(_BoundedExecEchoTool, "python3")))
+    assert _status(report, "executables") is CheckStatus.FAILED
+    assert "exec_isolation" in _detail(report, "executables")
+
+
 @pytest.mark.parametrize(
     "declared",
     [

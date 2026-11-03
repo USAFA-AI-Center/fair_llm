@@ -22,7 +22,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) by passing `MCPToolSource([MCPServerConfig(...)])` to `ToolRegistry.add_source`, beside any tools registered locally. fairlib connects at the start of each run and closes at its end. MCP connections are configured in code through `MCPServerConfig`.
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (a key-value filter for the text path of a `reply_format=KEY_VALUE` planner, a JSON filter for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/events/demo_streaming_agent.py`.
-  * **Secure by Design**: The `SecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, in an isolated child. See [Security](#security).
+  * **Secure by Design**: The `SecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, at the isolated level through the call's workspace. See [Security](#security).
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_arun_validator.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
   * **Agent Evaluation**: Measure your own agent on your own tasks. Write an async `AgentBuilder` of `(task, workspace)`, declare each task as a `TaskSpec` with an async `Checker` that reads a `CheckContext` after the run and answers a `CheckResult`, and `arun_cell` runs them as one cell: a new agent for every run, every count read from the typed events on the agent's own bus, and the evidence written per task and per call. `write_report` turns the cells into a `SUMMARY.md` table with one row per label. See [Evaluate Your Agent](#evaluate-your-agent).
   * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
@@ -428,23 +428,32 @@ answer = result.value if result.completed else result.raised.text
   the level its class declares, with `SandboxUnavailableError`; an instance
   may raise its class's level, never lower it.
 - `ShellTool(root, *, executables=DEFAULT_SHELL_EXECUTABLES)` declares
-  `ISOLATED` and runs every command as `sh -c` in its isolated child, and
-  nowhere else. It needs an executor whose manager reaches `ISOLATED` and a
-  bag granting `shell.exec`, the agent's model and its root; give it a bag
-  that holds only its root, because a mutating isolated tool writes every
-  path its bag grants. `DEFAULT_SHELL_EXECUTABLES` (exported from `fairlib`) names
+  `exec_isolation` as `ISOLATED`, its programs and its root, and runs every
+  command as `sh -c` by `context.workspace.exec` with its root as the working
+  directory. It needs an executor whose manager's workspace reaches `ISOLATED`;
+  under a bag, one granting `shell.exec`, the agent's model and its root, and
+  a root the bag leaves ungranted is refused before anything runs. The
+  command writes only its root, cut to the bag's path prefixes. `DEFAULT_SHELL_EXECUTABLES` (exported from `fairlib`) names
   the common coreutils, grep, sed, find and diff programs and the
   interpreter; add one with `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git"))`.
-  A call's timeout ends the command and everything it started and returns
-  the partial output marked timed out; `kill 0`, and the `timeout` command
-  when declared and it fires, end the whole call. Commands that change file
-  metadata (touch, chmod, cp -p) fail in the child.
+  `executables` is a tuple. Each stream keeps its first 1 MiB, clamped by
+  `limits.compute.output_bytes`, and a longer one ends with
+  `[output truncated: the first N bytes are kept]`; the call still succeeds.
+  A wall, the call's timeout or a `limits.compute` one, the manager's
+  `compute_bounds` or an entry named `shell` under `bounded_tools` or
+  `limits.compute.tools`, ends the command and everything it started and
+  returns the partial output marked timed out; `kill 0`, and the `timeout`
+  command when declared and it fires, end the command with exit -15 and keep
+  its output. Output a background process writes after the command's
+  foreground exits is lost. Commands that change file metadata (touch, chmod,
+  cp -p) fail.
 - `CodeExecutionTool(root, wall_seconds=...)` runs a pytest test file of
   `root`, named by the model as a path relative to `root`, as
   `python -m pytest <test_file>` would from `root`, in an isolated child:
-  the tool runs fairlib's pytest driver through the manager's `arun_bounded`
-  at `IsolationLevel.ISOLATED`, and the driver checks its own confinement,
-  so the tool needs fairlib's isolated worker. The test imports the code
+  the tool runs fairlib's pytest driver through
+  `context.workspace.run_entry_point` at `IsolationLevel.ISOLATED`, and the
+  driver checks its own confinement, so the tool needs fairlib's isolated
+  worker. The test imports the code
   under test by its own module name (`from solution import add` for
   `solution.py`). It returns a `CodeTestReport` (`exit_code`, `passed`,
   `stdout`, `stderr`, `timed_out` and the counts `tests_collected`,
@@ -460,7 +469,9 @@ answer = result.value if result.completed else result.raised.text
 - Both code tools read every file of `root` in the agent's process and send
   their contents to the child, which is never granted `root`: the run works on
   copies and cannot change the files there. `wall_seconds` is required and
-  greater than 0, so a run that loops forever always returns. Under a
+  greater than 0, so a run that loops forever always returns; the manager's
+  `compute_bounds=`, `limits.compute` and an entry named for the tool under
+  `bounded_tools=` or `limits.compute.tools` tighten it. Under a
   capability bag, the bag grants `root`'s paths, as it does for the file
   tools.
 - `GradeCodeFromRubricTool(llm, root)` and `GradeEssayFromRubricTool(llm, root)`
@@ -537,7 +548,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### file_tools
 
-  * `demos/file_tools/demo_sandboxed_edit_run.py`: An agent with the rooted read and edit tools and `ShellTool`, with a declared set of host programs (`executables=`), fixes a failing check script under one granted project root: every shell command runs in an isolated child that writes only that root and its scratch directory, under a per-call timeout, reported through `BoundedRunEvent`; with no bag an isolated `read_file` reads its declared root and refuses a path outside it (Qwen2.5-14B-Instruct through the `HuggingFaceAdapter`).
+  * `demos/file_tools/demo_sandboxed_edit_run.py`: An agent with the rooted read and edit tools and `ShellTool`, with a declared set of host programs (`executables=`), fixes a failing check script under one granted project root: every shell command runs at the isolated level through the call's workspace, writing only that root, under a per-call timeout, reported through one `BoundedRunEvent`; with no bag an isolated `read_file` reads its declared root and refuses a path outside it (Qwen2.5-14B-Instruct through the `HuggingFaceAdapter`).
   * `demos/file_tools/demo_write_run_fix.py`: An agent with `EditFileTool` (changes an existing file by an exact, unique substring), `ReplaceFileTool` (gives an existing one a whole new text), `ReadFileTool` and `RunPythonTool` rooted at a case folder starts from the application's buggy implementation of a small parser spec, edits or rewrites it, and runs the application's `check.py` in an isolated child until it exits 0; every run is read off the event bus as a typed `PythonRunResult` and every rewrite as a `ReplaceResult` (`ToolCallPostEvent.output`), and the verdict is the exit code of the last run of `check.py` (`FAIR_LLM_DEMO_MODEL`).
   * `demos/file_tools/demo_agentic_search.py`: An agent answers questions about a file tree by searching it.
 

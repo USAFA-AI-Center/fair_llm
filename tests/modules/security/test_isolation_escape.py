@@ -1088,14 +1088,13 @@ class TestACommandThatStopsItsWorker:
             "sent to group 0 would stop pytest"
         )
 
-    @pytest.mark.parametrize("stop", ["kill -STOP $PPID", "kill -STOP 0"])
-    def test_the_call_ends_as_a_worker_failure_and_leaves_nothing(
-        self, shell_root, stop
+    def test_a_stop_of_its_own_group_ends_as_a_worker_failure_and_leaves_nothing(
+        self, shell_root
     ):
         marker = "fairlib-stop-escape-" + uuid.uuid4().hex
         command = (
             f"python3 -c 'import time; time.sleep(60)' {marker} & "
-            f"{stop}; echo after-the-stop"
+            "kill -STOP 0; echo after-the-stop"
         )
         started = time.monotonic()
         with pytest.raises(ToolInvocationError) as caught:
@@ -1104,6 +1103,20 @@ class TestACommandThatStopsItsWorker:
         assert isinstance(caught.value.__cause__, SandboxWorkerError)
         assert "stopped" in str(caught.value.__cause__)
         assert elapsed < PATIENCE_SECONDS / 4
+        survivors = _wait_gone(_marked_processes(marker))
+        _force_kill(survivors)
+        assert survivors == []
+
+    def test_a_stop_of_its_parent_is_refused_and_leaves_nothing(self, shell_root):
+        """The command's parent is outside its group and its confinement."""
+        marker = "fairlib-stop-escape-" + uuid.uuid4().hex
+        command = (
+            f"python3 -c 'import time; time.sleep(60)' {marker} & "
+            "kill -STOP $PPID; echo after-the-stop"
+        )
+        text = _shell(_shell_executor(shell_root), command, timeout=5)
+        assert "(exit 0)" in text, text
+        assert "after-the-stop" in text
         survivors = _wait_gone(_marked_processes(marker))
         _force_kill(survivors)
         assert survivors == []

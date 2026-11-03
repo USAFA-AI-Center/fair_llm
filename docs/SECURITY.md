@@ -175,11 +175,13 @@ so a child cannot forge an audited denial. Tool grants, the budget, input
 screening, and egress are decided in the parent before dispatch. A tool that
 reaches the network runs in-process: declaring `IsolationLevel.ISOLATED` on
 it is refused with `ConfigurationError`, and so is declaring
-`IsolationLevel.BOUNDED` on it or naming it under `limits.compute.tools`
-while a compute bound is configured. A bounded child does not start another:
+`IsolationLevel.BOUNDED` on it or, unless it declares `exec_isolation`, naming
+it under `limits.compute.tools` while a compute bound is configured. A bounded
+child does not start another:
 a bounded run requested inside one is refused with `SandboxUnavailableError`,
-so a tool that runs its own bounded run, such as `CodeExecutionTool`, is not
-named under `limits.compute.tools`.
+and a tool declaring `exec_isolation`, such as `CodeExecutionTool`, stays in
+the agent's process when named under `limits.compute.tools`: the entry bounds
+each run it starts through `context.workspace`.
 The whole package directory of an ISOLATED tool's module is readable by the
 child. Keep secrets (keys, `.env` files, credentials) out of that package; a
 plain top-level module exposes only its own file.
@@ -190,12 +192,16 @@ connection. fairlib runs model-written code only in a child at
 `IsolationLevel.ISOLATED`: `asandbox_code_execution` runs it there,
 and `CodeExecutionTool` runs a pytest test file against the code beside it
 and `RunPythonTool` a script, each through a driver of fairlib's own that
-the tool runs with the manager's `arun_bounded` at `IsolationLevel.ISOLATED`;
+the tool runs with `context.workspace.run_entry_point` at
+`IsolationLevel.ISOLATED`, on the workspace of the manager the executor holds;
 each works on copies of the files of its root (the child is never granted
 the root). Each driver reads `current_isolation()` and refuses below that level,
 as `asandbox_code_execution`'s entry point does, so both tools need fairlib's
-isolated worker, which alone binds that level, as `ShellTool` does. `ShellTool`
-runs every command there as `sh -c`. See the [threat model](THREAT_MODEL.md) for
+isolated worker, which alone binds that level. `ShellTool` declares
+`exec_isolation` as `IsolationLevel.ISOLATED` and runs every command as
+`sh -c` by `context.workspace.exec`, with its root as the working directory;
+each stream keeps its first 1 MiB, clamped by `limits.compute.output_bytes`,
+and a wall returns the partial output marked timed out. See the [threat model](THREAT_MODEL.md) for
 boundaries and deployment responsibilities.
 
 A bounded run reaches its child through one seam. `SecurityManager(workspace)`
@@ -257,8 +263,9 @@ refuses the child rather than moving the grant. A write grant that is, or
 holds, the temp directory the child's work directory is made in is refused
 before the child starts; grant a directory inside it.
 `current_isolation()` returns the level the running code is confined under
-(the achieved level inside a child, `None` in-process), and `ShellTool`
-refuses to run a command unless it reads `IsolationLevel.ISOLATED`. The
+(the achieved level inside a child, `None` in-process). The driver reads
+`exec_isolation` from the tool's class, never an instance, so `ShellTool`'s
+commands run at `IsolationLevel.ISOLATED` or not at all. The
 executor refuses a tool instance whose `isolation` does not satisfy its
 class declaration with `SandboxUnavailableError`, so a caller cannot lower
 a tool's level on an instance.
@@ -269,10 +276,11 @@ spanning a newline, tab, quote or backslash does not match the way it would
 against the raw field; a policy that parses a field reads it from the JSON.
 For `ShellTool` the confinement, not the screen, is the boundary.
 
-`ShellTool` is `SideEffect.MUTATING`, and an isolated mutating tool writes
-every path its bag grants, so build its manager with a bag that holds only
-its root (and `shell.exec` and the model), and grant a scratch copy of a
-project rather than a live repository: files the shell writes there
+`ShellTool` is `SideEffect.MUTATING`, and its command writes its root, cut
+to the bag's path prefixes; a root the bag leaves ungranted is refused before
+anything runs, as a `ToolInvocationError` naming the `CapabilityBag` grant.
+Build its manager with a bag that holds its root (and `shell.exec` and the
+model), and grant a scratch copy of a project rather than a live repository: files the shell writes there
 (git hooks, Makefiles, `.pth` files, symlinks) may later be read or run
 unconfined on the host.
 

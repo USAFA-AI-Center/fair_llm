@@ -130,7 +130,7 @@ def _fake_llm(reply: str, *, remote: bool = True) -> ChatModel:
 
 
 # The shell's case sets this ceiling and asks for more on its failing input,
-# which the tool refuses in its isolated child.
+# which the tool refuses before its command runs.
 _SHELL_MAX_TIMEOUT = 5
 
 
@@ -436,13 +436,10 @@ def _with_sample_from_schema(
     )
 
 
-# Tools whose every dispatch runs in an isolated child.
-ISOLATED_CASES = {"shell"}
-
-# Tools that run in the parent and hand model text to an isolated child
-# through the manager: on a host that cannot confine a child they refuse,
+# Tools that run in the parent and hand model text to an isolated run
+# through the call's workspace: on a host that cannot confine a child they refuse,
 # typed, and their case has nothing to check.
-ISOLATED_CHILD_CALLERS = {"code_execution", "run_python"}
+ISOLATED_CHILD_CALLERS = {"code_execution", "run_python", "shell"}
 
 
 # What a sample cannot show: its observation can be too short to cut with a
@@ -468,11 +465,8 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
         )
     report = check_tool_conformance(case)
     assert not report.failures, report.render()
-    # A tool that runs in an isolated child is checked only where the host
-    # can confine one; elsewhere its behavioral checks are not observed.
-    if key not in (set() if _HOST_SUPPORT.verified else ISOLATED_CASES):
-        unobserved = {f.check for f in report.not_observed}
-        assert unobserved == CANNOT_SHOW.get(key, set()), report.render()
+    unobserved = {f.check for f in report.not_observed}
+    assert unobserved == CANNOT_SHOW.get(key, set()), report.render()
 
 
 def _shipped_tool_classes():

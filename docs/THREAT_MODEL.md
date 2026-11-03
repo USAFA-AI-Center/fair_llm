@@ -182,7 +182,8 @@ What stays open:
   host; nothing runs model-written code in the agent's process.
   `CodeExecutionTool` runs a pytest test file against the code beside it,
   and `RunPythonTool` a script, each through a driver of fairlib's own that
-  the tool runs with `arun_bounded` at `IsolationLevel.ISOLATED` and that
+  the tool runs with `context.workspace.run_entry_point` at
+  `IsolationLevel.ISOLATED`, one `BoundedRunEvent` per run, and that
   reads `current_isolation()` before it runs anything and refuses below that
   level; both work on copies of the files of the tool's root, which the child is
   never granted. Both tools declare `exec_isolation = ISOLATED` and read nothing
@@ -195,8 +196,9 @@ What stays open:
   declaring `reads_host`, `isolation` or `path_grants` is refused with
   `ConfigurationError` when it first becomes visible in a run, a tool a source adds
   at a later step included. A backend that declares no level satisfying a run's is
-  refused the same run by the driver before its `exec` is called. `ShellTool` declares `ISOLATED` and runs every command in its isolated
-  child, refusing anywhere else. Where a stronger boundary than one kernel's Landlock and seccomp is
+  refused the same run by the driver before its `exec` is called. `ShellTool` declares `exec_isolation` as `ISOLATED` and
+  runs every command by its call's workspace's `exec` at that level, with its root as the working
+  directory; a call with no backend, or none reaching that level, is refused. Where a stronger boundary than one kernel's Landlock and seccomp is
   required, use container or microVM isolation around the agent.
 - A tool's `executables` is a read and execute grant of named host programs,
   not an allowlist of what its isolated child runs. The child can run what it
@@ -276,11 +278,14 @@ What stays open:
   `/usr`, read and execute, when the loader lies in a system library
   directory (`/lib`, `/lib64`, `/usr/lib` and their kin); a loader anywhere
   else, or one under a writable path, refuses the dispatch.
-- An isolated tool that declares `SideEffect.MUTATING` writes every path its
-  manager's bag grants, not only the tool's own root. Give `ShellTool` a bag
-  that holds only its root (with `shell.exec` and the agent's model). Grant a
+- An isolated tool that declares `SideEffect.MUTATING` and no `path_grants`
+  writes every path its manager's bag grants, not only the tool's own root.
+  `ShellTool`'s command writes only its root, cut to the bag's path prefixes,
+  and the driver refuses a root the bag leaves ungranted before anything runs,
+  which the tool reports as a `ToolInvocationError` naming the
+  `CapabilityBag` grant. Grant it a
   scratch copy of a project, never a live repository or a home directory:
-  git hooks, Makefiles, `.pth` files and other files the child writes there
+  git hooks, Makefiles, `.pth` files and other files the command writes there
   may later run unconfined on the host, and a symlink it plants (such as
   `ln -s /etc/passwd x`) may mislead a later unconfined reader of that tree.
 - The executor screens a tool input by passing its JSON text to the security
@@ -309,7 +314,7 @@ What stays open:
   (`check_conformance` with a `SecurityManagerCase`) fails one that does not.
 - A subclass whose `arun_bounded` runs tool children without
   fairlib's bounded worker does not bind the level `current_isolation()`
-  reads in the child: it stays `None` there, so `ShellTool` and the code tools'
+  reads in the child: it stays `None` there, so the code tools'
   drivers refuse under that manager. Such a subclass also resolves and grants an
   isolated request's `executables` itself, or refuses the run with
   `ConfigurationError` before the child starts; `SecurityManager` itself does both.
@@ -358,8 +363,8 @@ What stays open:
   prefixes when a bag is carried (the intersection, never wider than either),
   or, for a tool that declares none, through the bag's path prefixes. With no
   bag the declaration alone applies: an isolated rooted file tool reads its
-  root, and an isolated `ShellTool` or rooted write tool writes its root, and
-  only its root. A declared path is resolved when the declaration is built,
+  root, and `ShellTool`'s command or an isolated rooted write tool writes its
+  root, and only its root. A declared path is resolved when the declaration is built,
   so a dispatch whose declared path has come to pass a link is refused before
   any child starts. The whole package directory of
   an isolated tool's module is readable by the child, so keep secrets out of
@@ -382,16 +387,20 @@ What stays open:
 - Known limits of the isolated child: on kernels before 6.12 (Landlock ABI
   below 6) a seccomp rule scopes its signals to its own process group, so
   `Popen.kill()` of its own child and `subprocess.run(timeout=)` inside it
-  fail with EPERM, and in `ShellTool` so does a `kill` of a process the
-  command started. At every ABI the filter refuses a new process group, so job
-  control fails, and the `timeout` command, unable to lead a group of its own,
-  signals the group the tool's child leads; so does `kill 0`: either ends the
-  call as a `SandboxWorkerError`. The call's own timeout still ends the
-  command, from inside the child. A command that stops the child
-  (`kill -STOP $PPID` or `kill -STOP 0`) stops every thread of it, the
-  timeout's included; the agent's side finds the child stopped, kills its
+  fail with EPERM, and in a `ShellTool` command so does a `kill` of a process
+  the command started. At every ABI the filter refuses a new process group, so
+  job control fails, and the `timeout` command, unable to lead a group of its
+  own, signals the group the command leads; so does `kill 0`: either ends the
+  command with exit -15, and the call returns the output it wrote by then. A
+  wall, the call's own timeout or one from `limits.compute`, the manager's
+  `compute_bounds` or an entry named for the tool, kills the group and the
+  call returns the partial output marked timed out. The group dies when the
+  command's foreground exits, so output a background process writes after
+  that is lost. A command that stops its own group (`kill -STOP 0`) stops
+  every process of it; the agent's side finds the run stopped, kills its
   process group and ends the call as a `SandboxWorkerError`, at every ABI and
-  with no wall clock set. The filter refuses every change of a file's
+  with no wall clock set. The command's parent is outside its group and its
+  confinement, so `kill -STOP $PPID` is refused with EPERM. The filter refuses every change of a file's
   mode, owner or times, so `touch`, `chmod`, `cp -p`, `cp -a`, `tar x` and
   `install` fail, and `sed -i` and `cp -r` warn; `multiprocessing` fails,
   because `/dev/shm` is not granted;

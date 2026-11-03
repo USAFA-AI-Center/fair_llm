@@ -268,19 +268,18 @@ limits:
     reply_bytes: 0               # child reply the parent reads; 0 = up to the protocol ceiling of 64 MiB
     request_bytes: 0             # one request sent to the child
     kill_grace_seconds: 0        # SIGTERM to SIGKILL; 0 = SIGKILL at once, the strictest value, not unlimited
-    # Tools that run in the bounded child by name, each with its own bounds
-    # beneath the ceiling above (0 on a field inherits the ceiling). A tool
-    # that declares isolation = IsolationLevel.BOUNDED needs no entry here;
-    # an entry bounds a tool that declares nothing, such as one you do not
-    # own. The bounded child holds no egress allowlist, so a tool that
+    # Per-tool bounds by name, each beneath the ceiling above (0 on a field
+    # inherits the ceiling). A tool that declares isolation =
+    # IsolationLevel.BOUNDED needs no entry here; an entry runs a tool that
+    # declares nothing, such as one you do not own, in the bounded child
+    # under its bounds. The bounded child holds no egress allowlist, so a tool that
     # reaches the network is refused; a manager's capability bag travels
-    # to the child and is enforced there. Do not name run_code_with_tests
-    # (CodeExecutionTool) or run_python (RunPythonTool) here: each already
-    # runs its work in a child of its own through the dispatch's manager.
-    # Named here, it runs inside a bounded child, and a bounded child does
-    # not start another: its own run is refused there with
-    # SandboxUnavailableError naming this setting, reported as the tool's
-    # failure.
+    # to the child and is enforced there. A tool that declares
+    # exec_isolation, such as shell (ShellTool), run_code_with_tests
+    # (CodeExecutionTool) or run_python (RunPythonTool), stays in the agent's
+    # process when named here: its entry bounds each run it starts through
+    # its workspace, and a tool's own wall_seconds or timeout holds where it
+    # is tighter.
     # Example:
     #   tools:
     #     advanced_calculus_tool: {cpu_seconds: 8, wall_seconds: 10}

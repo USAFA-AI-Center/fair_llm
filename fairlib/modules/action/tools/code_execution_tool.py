@@ -6,7 +6,7 @@ Code execution tool.
 Runs a pytest test module of the tool's root in an isolated child, against
 the code the root holds. The tool itself runs in the agent's process: it
 reads every file of its root there and runs fairlib's driver,
-code_drivers.run_tests, through the security manager's arun_bounded at
+code_drivers.run_tests, through the call's workspace, run_entry_point at
 IsolationLevel.ISOLATED. The files reach the driver as its arguments, plain
 data. The driver reads its level, writes the files as copies in
 a run directory of its own, runs pytest in-process on the test module there
@@ -229,24 +229,27 @@ class CodeExecutionTool(RootedCodeTool):
     of the root or to a directory, a broken link, a special file, an
     unreadable file and files past what one run may send are refused, typed
     and naming the path; nothing is skipped silently. The files reach the
-    child through the security manager bound for the dispatch (the executor
-    binds its own): its arun_bounded runs fairlib's driver,
-    code_drivers.run_tests, at IsolationLevel.ISOLATED, which runs on Linux
-    x86_64 with Landlock ABI 4 or later and seccomp. The driver reads the
-    level it runs at, so the run needs fairlib's isolated worker, as
-    ShellTool does. The driver runs pytest on the test file as python -m
-    pytest <test_file> would from the root, so the test imports the code
-    under test by its own module name. The child is never granted the root,
-    by design: pytest and the code under test work on copies in the child's
-    own run directory, so the code cannot change the test file, the
-    submission or anything else in the root. Where no manager is bound, or
-    it cannot reach that level, the call raises SandboxUnavailableError.
-    pytest must be installed in the agent's environment; the child imports
-    it from there.
+    child through the call's workspace, which the executor builds from its
+    security manager: the tool declares exec_isolation as
+    IsolationLevel.ISOLATED, and context.workspace.run_entry_point runs
+    fairlib's driver, code_drivers.run_tests, at that level on the manager's
+    workspace, held to one BoundedRunEvent. The driver reads the level it
+    runs at and refuses below it. It runs pytest on the test file as
+    python -m pytest <test_file> would from the root, so the test imports
+    the code under test by its own module name. The child is never granted
+    the root, by design: pytest and the code under test work on copies in
+    the child's own run directory, so the code cannot change the test file,
+    the submission or anything else in the root. Where no manager is bound,
+    or its workspace cannot reach that level, the workspace refuses the call
+    with SandboxUnavailableError. pytest must be installed in the agent's
+    environment; the child imports it from there.
 
     wall_seconds is required and greater than 0, a deliberate exception to
     fairlib's limits being off by default, for the code-running tools only:
     a run with no wall bound never returns from code that loops forever.
+    The workspace clamps it to the manager's compute_bounds=, limits.compute
+    and an entry named for the tool under bounded_tools= or
+    limits.compute.tools.
 
     Exactly three outcomes are a grade: the driver's report, a raise in
     the child (not passed) and a run the wall bound ended (timed_out). The
@@ -254,7 +257,7 @@ class CodeExecutionTool(RootedCodeTool):
     and passed: a skip, an expected failure, or a run that collected
     nothing is not a pass. Each test counts once however many subtests it
     runs, and a failing subtest fails its test. Every other failure of the
-    run passes through as the manager raised it and is never a grade:
+    run passes through as the workspace raised it and is never a grade:
     SandboxWorkerError when the child died outside the tests (os._exit in
     the submission included), SandboxUnavailableError,
     ResourceBoundExceededError for any bound but the wall, and
@@ -306,9 +309,9 @@ class CodeExecutionTool(RootedCodeTool):
         """Run the test file in an isolated child on copies of the root.
 
         Raises:
-            SandboxUnavailableError: No security manager is bound, it
-                cannot run a child at the isolated level on this host, or
-                its result reports a weaker level.
+            SandboxUnavailableError: The call's workspace holds no backend,
+                as with no security manager bound, it cannot run a child at
+                the isolated level, or its result reports a weaker level.
             ConfigurationError: pytest is not installed, or the driver
                 reported that it could not set the run up in the child.
             ToolInvocationError: The test file is missing, outside the
@@ -320,8 +323,6 @@ class CodeExecutionTool(RootedCodeTool):
                 raised anywhere in the driver, a test or the collection
                 included.
         """
-        # A missing manager is refused before pytest is looked for.
-        self._bound_manager()
         if importlib.util.find_spec("pytest") is None:
             raise ConfigurationError(
                 f"{self.name} runs the tests with pytest, which is not installed "
@@ -329,8 +330,10 @@ class CodeExecutionTool(RootedCodeTool):
             )
         test_file, files = await self._case_files(tool_input.test_file)
         try:
-            result = await self._run_driver(
-                _TESTS_DRIVER, {"files": files, "test_file": test_file}
+            result = await context.workspace.run_entry_point(
+                _TESTS_DRIVER,
+                {"files": files, "test_file": test_file},
+                limits=self._bounds,
             )
         except ResourceBoundExceededError as exc:
             if exc.bound is not Bound.WALL:

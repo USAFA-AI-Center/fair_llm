@@ -149,9 +149,17 @@ _SNIPPET_CHARS = 80
 _R = TypeVar("_R")
 
 
-def _direct_call_context(tool: AbstractTool) -> ToolCallContext:
-    """What a call of the tool outside any dispatch holds, built as an adopter's test builds it."""
-    return ToolCallContext(uuid.uuid4().hex, None, ManagedWorkspace(None, tool))
+def _direct_call_context(
+    tool: AbstractTool, manager: Optional[SecurityManager] = None
+) -> ToolCallContext:
+    """What a direct call of the tool holds: manager's driver for it, as a dispatch's.
+
+    With no manager the driver holds no backend, as an adopter's test builds it.
+    """
+    workspace = (
+        ManagedWorkspace(None, tool) if manager is None else manager.workspace_for(tool)
+    )
+    return ToolCallContext(uuid.uuid4().hex, None, workspace)
 
 
 @dataclass(frozen=True)
@@ -194,8 +202,9 @@ class ToolConformanceCase:
             runs in a child is dispatched through a ToolExecutor built with
             it, and its behavioral checks are not observed when it is None or
             does not reach the level the dispatch requires on this host. An
-            in-process tool's acall runs with it bound, and the backstop
-            check's executors carry it. None leaves an in-process tool as
+            in-process tool's acall runs with it bound and holds the driver
+            it builds for the tool, and the backstop check's executors carry
+            it. None leaves an in-process tool as
             it is and builds those executors with the manager bound where
             the suite runs.
     """
@@ -251,13 +260,13 @@ class ToolConformanceCase:
         """Run the reset hook, then the tool's acall on tool_input within the timeout.
 
         The case's security manager, when it has one, is bound around the
-        call, as the executor binds its own around a dispatch; the binding
-        is held to the manager already bound where the suite runs, so a
-        case manager wider than it is refused with
-        CapabilityAttenuationError.
+        call and builds the call's workspace, as the executor binds its own
+        around a dispatch and builds the dispatch's; the binding is held to
+        the manager already bound where the suite runs, so a case manager
+        wider than it is refused with CapabilityAttenuationError.
         """
         await self.prepare()
-        context = _direct_call_context(self.tool)
+        context = _direct_call_context(self.tool, self.security_manager)
         if self.security_manager is None:
             return await self.bounded(self.tool.acall(tool_input, context))
         with security_manager_scope(self.security_manager):
@@ -750,9 +759,11 @@ def _check_isolation_declaration(case: ToolConformanceCase) -> ConformanceFindin
 def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
     """The host programs a tool declares resolve here, and only an isolated tool declares any.
 
-    A program this host lacks is not observed, naming it, since another host
-    may have it; one that is found and refused is a failure. The resolution is
-    fairlib's own backend's, on this host.
+    A tool is isolated when it declares isolation, or its class declares
+    exec_isolation, as IsolationLevel.ISOLATED. A program this host lacks is
+    not observed, naming it, since another host may have it; one that is
+    found and refused is a failure. The resolution is fairlib's own
+    backend's, on this host.
     """
     check = "executables"
     declared = getattr(case.tool, "executables", ())
@@ -761,11 +772,15 @@ def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
         return failed(check, f"executables {refusal}")
     if not declared:
         return passed(check, "none declared")
-    if getattr(case.tool, "isolation", None) is not IsolationLevel.ISOLATED:
+    isolated = IsolationLevel.ISOLATED
+    if (
+        getattr(case.tool, "isolation", None) is not isolated
+        and type(case.tool).exec_isolation is not isolated
+    ):
         return failed(
             check,
             "executables are honored at the isolated level only; declare isolation "
-            "= IsolationLevel.ISOLATED or remove them",
+            "or exec_isolation = IsolationLevel.ISOLATED, or remove them",
         )
     if not sys.platform.startswith("linux"):
         return not_observed(check, "declared programs resolve on Linux only")
@@ -1254,7 +1269,9 @@ async def _check_cooperates_with_loop(case: ToolConformanceCase) -> ConformanceF
         else:
             with security_manager_scope(case.security_manager):
                 await case.bounded(
-                    case.tool.acall(sample, _direct_call_context(case.tool))
+                    case.tool.acall(
+                        sample, _direct_call_context(case.tool, case.security_manager)
+                    )
                 )
 
     try:

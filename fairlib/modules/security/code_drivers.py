@@ -2,7 +2,7 @@
 """The drivers fairlib's code tools run inside an isolated child, and their helpers.
 
 RunPythonTool runs run_script, and CodeExecutionTool runs run_tests, through
-its security manager's arun_bounded at IsolationLevel.ISOLATED. A driver is
+the run_entry_point of its call's workspace at IsolationLevel.ISOLATED. A driver is
 fairlib's own code, registered with bounded_entry_point; the files it runs
 are the model's. Before it writes anything it reads, as run_code does, the level
 it runs at (current_isolation), and refuses below IsolationLevel.ISOLATED, so

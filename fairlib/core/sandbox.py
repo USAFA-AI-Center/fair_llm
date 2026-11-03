@@ -436,8 +436,9 @@ class ComputeBounds:
     def named_in_settings(cls, tool_name: str) -> "Optional[ComputeBounds]":
         """Return the entry for tool_name under limits.compute.tools, or None.
 
-        An entry names a tool that runs bounded whether or not it declares
-        an isolation level, and carries that tool's own bounds; a field left
+        An entry carries the named tool's own bounds: a tool declaring
+        exec_isolation and no isolation is held to them in each run it starts,
+        and any other tool runs bounded under them; a field left
         at 0 inherits the global value when the entry is clamped to
         limits.compute by for_tool. The entry is the pydantic model the
         schema declares, or a plain mapping under a test that patched the
@@ -492,7 +493,9 @@ class ComputeBounds:
         runs in a child when it declares an isolation level or when its
         name has an entry under limits.compute.tools (or in named, the
         programmatic form of that map); otherwise the answer is None and
-        the tool runs in-process. The bounds are the tool's own entry
+        the tool runs in-process. A tool declaring exec_isolation and no
+        isolation never reaches here from dispatch_bounds, which runs it
+        in-process whatever is named for it. The bounds are the tool's own entry
         clamped to the ceiling, where the ceiling is limits.compute
         tightened by the ceiling argument (the programmatic form of
         limits.compute); a per-tool value tightens and never widens.

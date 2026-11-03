@@ -576,25 +576,6 @@ def test_the_byte_cap_is_resolved_in_the_parent_not_again_in_the_child(
     assert cls(**construction).bounded_construction()["max_bytes"] == 123
 
 
-def test_a_shell_tool_is_rebuilt_in_the_child_from_its_root_and_programs(tree):
-    from fairlib.modules.action.tools.builtin_tools.shell_tool import (
-        ShellInput,
-        ShellTool,
-    )
-
-    tool = ShellTool(tree)
-    request = bounded_tool_request(
-        tool, ShellInput(command="echo x"), call_context(tool)
-    )
-    construction = request["construction"]
-    assert construction == {
-        "root": str(tool.root),
-        "executables": list(tool.executables),
-    }
-    rebuilt = ShellTool(**construction)  # type: ignore[arg-type]
-    assert rebuilt.bounded_construction() == construction
-
-
 # Path and pattern validation.
 
 
@@ -917,14 +898,14 @@ class TestWhatAToolDeclaresOfTheHost:
     def test_a_tool_whose_body_reads_no_file_does_not(self, tool):
         assert inspect.getattr_static(tool, "reads_host") is False
 
-    @pytest.mark.parametrize("tool", [RunPythonTool, CodeExecutionTool])
-    def test_a_code_tool_declares_the_level_its_commands_run_under(self, tool):
+    @pytest.mark.parametrize("tool", [RunPythonTool, CodeExecutionTool, ShellTool])
+    def test_a_code_tool_and_the_shell_declare_the_level_their_runs_take(self, tool):
         assert inspect.getattr_static(tool, "exec_isolation") is IsolationLevel.ISOLATED
         assert inspect.getattr_static(tool, "isolation") is None
 
     @pytest.mark.parametrize(
         "tool",
-        [ReadFileTool, WriteFileTool, ShellTool, GradeEssayFromRubricTool],
+        [ReadFileTool, WriteFileTool, GradeEssayFromRubricTool],
     )
     def test_no_other_rooted_tool_does(self, tool):
         assert inspect.getattr_static(tool, "exec_isolation") is None

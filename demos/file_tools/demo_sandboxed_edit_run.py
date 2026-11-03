@@ -10,7 +10,7 @@ Overview:
 
 Teaches:
     - ShellTool, EditFileTool, ReadFileTool: tools confined to one root directory
-    - ShellTool(executables=): the host programs the shell's child may run
+    - ShellTool(executables=): the host programs the shell's command may run
     - WriteFileTool(max_bytes=), EditFileTool(max_bytes=): the most bytes one
         write or edit commits
     - ToolCallPostEvent.output: a call's typed result, read here as a
@@ -76,7 +76,7 @@ MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
 # Every shell call that passes no timeout of its own runs under this one.
 SHELL_TIMEOUT_SECONDS = 60
 
-# The host programs the shell's child may run; sh and python3 are always added.
+# The host programs the shell's command may run; sh and python3 are always added.
 # The check needs only python3, and the shell tool's description names this set
 # to the model.
 SHELL_PROGRAMS = ("python3", "ls", "cat")
@@ -85,7 +85,7 @@ SHELL_PROGRAMS = ("python3", "ls", "cat")
 # refused with a ToolInvocationError the model reads.
 WRITE_MAX_BYTES = 4096
 
-# What the shell's isolated child can and cannot do with the bag built below.
+# What the shell's command can and cannot do with the bag built below.
 CONFINEMENT_CLAIM = (
     "Commands run in a confined child. It writes only its declared root cut to "
     "the capability bag's path prefixes (here, the project root) and its own "
@@ -174,7 +174,7 @@ async def main():
         HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
-    # The shell's isolated child reads its timeout from
+    # A shell call that passes no timeout takes
     # limits.shell.default_timeout_seconds; the overlay sets it for this run
     # and restores the settings when the run ends.
     shell_timeout = {"limits.shell.default_timeout_seconds": SHELL_TIMEOUT_SECONDS}
@@ -219,7 +219,7 @@ async def main():
         for tool in tools:
             registry.register_tool(tool)
         print(f"Tools: {list(registry.get_all_tools())}")
-        print(f"The shell's child may run: {', '.join(shell.executables)}")
+        print(f"The shell's command may run: {', '.join(shell.executables)}")
         print(f"Project root: {root}\n")
 
         executor = ToolExecutor(registry, security.with_capability_bag(bag))

@@ -16,11 +16,13 @@ from typing import Any, Callable, List, Optional, Sequence
 
 import pytest
 
+import fairlib.core.config as config_mod
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
+from fairlib.core.config_schemas import ComputeToolLimits
 from fairlib.core.events import BoundedRunEvent
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.sandbox import Bound, IsolationLevel, PathGrants
+from fairlib.core.sandbox import Bound, ComputeBounds, IsolationLevel, PathGrants
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -246,7 +248,7 @@ class TestAnAdoptersExecTool:
         audit: pytest.LogCaptureFixture,
         tool: type[_IsolatedExec],
     ) -> None:
-        compute(tools={tool.name: {"wall_seconds": 1}})
+        compute(tools={tool.name: ComputeToolLimits(wall_seconds=1)})
         result, seen = _ran(
             tool(), "import time; time.sleep(600)", SecurityManager(LocalWorkspace())
         )
@@ -259,3 +261,44 @@ class TestAnAdoptersExecTool:
         _assert_one_audit_line(
             audit, tool.name, tool.exec_isolation.value, "bound_tripped:wall"
         )
+
+    @pytest.mark.parametrize(
+        "tool",
+        [_BoundedExec, pytest.param(_IsolatedExec, marks=isolation_supported)],
+        ids=["bounded", "isolated"],
+    )
+    def test_a_wall_bound_named_for_it_on_the_manager_stops_the_run_in_its_tool(
+        self, audit: pytest.LogCaptureFixture, tool: type[_IsolatedExec]
+    ) -> None:
+        manager = SecurityManager(
+            LocalWorkspace(),
+            bounded_tools={tool.name: ComputeBounds(wall_seconds=1, output_bytes=64)},
+        )
+        result, seen = _ran(tool(), "import time; time.sleep(600)", manager)
+        assert result.timed_out is True
+        (event,) = seen
+        assert event.outcome is _Outcome.BOUND_TRIPPED
+        assert event.bound is Bound.WALL
+        assert event.tool_name == tool.name
+        assert (event.bounds.wall_seconds, event.bounds.output_bytes) == (1, 64)
+        _assert_one_audit_line(
+            audit, tool.name, tool.exec_isolation.value, "bound_tripped:wall"
+        )
+
+    @isolation_supported
+    def test_a_settings_entry_bounds_it_under_a_manager_from_settings(
+        self, compute: Callable[..., None], audit: pytest.LogCaptureFixture
+    ) -> None:
+        compute(
+            tools={
+                _IsolatedExec.name: ComputeToolLimits(wall_seconds=1, output_bytes=64)
+            }
+        )
+        manager = SecurityManager.from_settings(config_mod.settings, LocalWorkspace())
+        result, seen = _ran(_IsolatedExec(), "print('x' * 1000)", manager)
+        assert result.exit_code == 0
+        assert result.stdout == b"x" * 64
+        (event,) = seen
+        assert event.outcome is _Outcome.COMPLETED
+        assert (event.bounds.wall_seconds, event.bounds.output_bytes) == (1, 64)
+        _assert_one_audit_line(audit, _IsolatedExec.name, "isolated", "completed")

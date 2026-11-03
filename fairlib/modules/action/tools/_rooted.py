@@ -18,16 +18,14 @@ import asyncio
 import base64
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Mapping, Tuple
+from typing import Dict, List, Mapping, Tuple
 
 from pydantic_core import PydanticCustomError
 
-from fairlib.core.bounded_dispatch import require_reached_level
 from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
     ResourceBoundExceededError,
-    SandboxUnavailableError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import AbstractTool
@@ -39,7 +37,6 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.sandbox import (
-    BoundedResult,
     ComputeBounds,
     IsolationLevel,
     JsonValue,
@@ -47,9 +44,6 @@ from fairlib.core.sandbox import (
 )
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.types import SideEffect
-
-if TYPE_CHECKING:
-    from fairlib.core.security_manager import SecurityManager
 
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
 # the sample is the conventional binary signal; a binary file is refused rather
@@ -432,17 +426,21 @@ class RootedCodeTool(RootedContentTool):
 
     The tool runs in the agent's process. It reads every file of its root
     there (see _read_tree) and sends their contents, as data, to a driver
-    of fairlib's own, a registered entry point in code_drivers that
-    _run_driver runs in an isolated child through the bound security
-    manager's arun_bounded. The driver writes them as copies in a run
-    directory of the child's own (code_drivers.copy_files). The child is
-    never granted the root: path_grants is empty, and nothing the code does
-    changes the files of the root.
+    of fairlib's own, a registered entry point in code_drivers that the
+    call's workspace runs in an isolated child: the tool declares
+    exec_isolation as IsolationLevel.ISOLATED and awaits
+    context.workspace.run_entry_point with its own bounds as the call's
+    limits. The driver writes the files as copies in a run directory of the
+    child's own (code_drivers.copy_files). The child is never granted the
+    root: path_grants is empty, and nothing the code does changes the files
+    of the root.
 
     wall_seconds is required and greater than 0. Every other limit in
     fairlib is off by default, but a code-running tool always has a wall
     bound, since a run with none never returns from code that loops
-    forever and the agent waiting on it hangs.
+    forever and the agent waiting on it hangs. The workspace clamps it to
+    the manager's compute_bounds=, limits.compute and an entry named for
+    the tool under bounded_tools= or limits.compute.tools.
     """
 
     side_effect = SideEffect.MUTATING
@@ -455,8 +453,8 @@ class RootedCodeTool(RootedContentTool):
         Args:
             root: The existing directory whose files the tool runs.
             wall_seconds: The wall-clock seconds each run may take, the
-                child's start-up included; greater than 0. It is clamped
-                to limits.compute, never widened past it.
+                child's start-up included; greater than 0. The call's
+                workspace clamps it and never widens it.
 
         Raises:
             ConfigurationError: root is missing or not a directory, or
@@ -477,15 +475,6 @@ class RootedCodeTool(RootedContentTool):
             )
         self._bounds = bounds
 
-    @property
-    def wall_seconds(self) -> float:
-        """The wall-clock seconds each run may take."""
-        return self._bounds.wall_seconds
-
-    def bounded_construction(self) -> Mapping[str, JsonValue]:
-        """Return the root and the wall bound that rebuild this tool."""
-        return {**super().bounded_construction(), "wall_seconds": self.wall_seconds}
-
     def _too_large(self, candidate: str) -> ToolInvocationError:
         """The refusal of a file that does not fit what one call may send."""
         return ToolInvocationError(
@@ -495,51 +484,6 @@ class RootedCodeTool(RootedContentTool):
             tool_name=self.name,
             retryable=False,
         )
-
-    def _bound_manager(self) -> "SecurityManager":
-        """The security manager bound for this dispatch, or SandboxUnavailableError."""
-        manager = current_security_manager()
-        if manager is None:
-            raise SandboxUnavailableError(
-                f"{self.name} runs the code in an isolated child through the "
-                "security manager the executor binds, and none is bound. Build "
-                "the agent's executor with one: ToolExecutor(registry, "
-                "SecurityManager.from_settings(settings, LocalWorkspace())).",
-                required=IsolationLevel.ISOLATED,
-                available=(),
-            )
-        return manager
-
-    async def _run_driver(
-        self, entry_point: str, arguments: Mapping[str, JsonValue]
-    ) -> BoundedResult:
-        """Run a driver entry point of fairlib's own in an isolated child and return its result.
-
-        entry_point names a function registered with bounded_entry_point
-        that reads the level it runs at; arguments are its keyword
-        arguments, as plain JSON data. It runs through the bound manager's
-        arun_bounded at IsolationLevel.ISOLATED under this tool's bounds and
-        named for this tool, and a result that reports a weaker level is
-        refused (require_reached_level). That needs fairlib's isolated
-        worker, as ShellTool does: only that worker binds the level the driver
-        reads, and the driver refuses below it.
-
-        Raises:
-            SandboxUnavailableError: No manager is bound, it cannot run a
-                child at the isolated level, or the result reports a level
-                that does not satisfy it.
-            ResourceBoundExceededError: A bound stopped the run.
-            SandboxWorkerError: The child failed outside the driver.
-        """
-        manager = self._bound_manager()
-        result = await manager.arun_bounded(
-            entry_point,
-            arguments,
-            bounds=self._bounds,
-            required=IsolationLevel.ISOLATED,
-            tool_name=self.name,
-        )
-        return require_reached_level(manager, result, IsolationLevel.ISOLATED)
 
     async def _case_files(self, candidate: str) -> Tuple[str, Dict[str, JsonValue]]:
         """The root-relative path of the file to run and every file of the root.
