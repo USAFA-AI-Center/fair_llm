@@ -73,19 +73,19 @@ def _planner_returns_actions_then_final(comps, actions, final_text="done"):
 
 class TestAgentStepEvent:
     @pytest.mark.asyncio
-    async def test_fires_once_per_step(self, real_memory_components, build_agent):
+    async def test_fires_once_per_step(self, mock_components, build_agent):
         events: List[AgentStepEvent] = []
-        agent = build_agent(real_memory_components, max_steps=5)
+        agent = build_agent(mock_components, max_steps=5)
         agent.events.subscribe(AgentStepEvent, events.append)
         _planner_returns_actions_then_final(
-            real_memory_components,
+            mock_components,
             [
                 Action(tool_name="t1", tool_input="a"),
                 Action(tool_name="t2", tool_input="b"),
             ],
             final_text="done",
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="obs")
+        mock_components["tool_executor"].aexecute = AsyncMock(return_value="obs")
 
         await agent.arun("hi")
 
@@ -96,11 +96,11 @@ class TestAgentStepEvent:
             assert ev.max_steps == 5
 
     @pytest.mark.asyncio
-    async def test_carries_history_length(self, real_memory_components, build_agent):
+    async def test_carries_history_length(self, mock_components, build_agent):
         events: List[AgentStepEvent] = []
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         agent.events.subscribe(AgentStepEvent, events.append)
-        _planner_returns_final_answer(real_memory_components)
+        _planner_returns_final_answer(mock_components)
 
         await agent.arun("hi")
 
@@ -115,10 +115,10 @@ class TestAgentStepEvent:
 class TestPlannerParseErrorEvent:
     @pytest.mark.asyncio
     async def test_fires_with_will_retry_true_on_first_failure(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
         # First call: parse error. Second call: clean final answer.
@@ -132,8 +132,8 @@ class TestPlannerParseErrorEvent:
                 raise PlannerParseError("garbage", raw_output="<<r>>")
             return FinalAnswer(text="ok")
 
-        real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        real_memory_components["planner"].format_turn_for_memory = MagicMock(
+        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        mock_components["planner"].format_turn_for_memory = MagicMock(
             side_effect=lambda step: Message.assistant(step.text)
         )
 
@@ -148,10 +148,10 @@ class TestPlannerParseErrorEvent:
 
     @pytest.mark.asyncio
     async def test_carries_the_labels_the_planner_found_missing(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
         calls = {"n": 0}
 
@@ -163,8 +163,8 @@ class TestPlannerParseErrorEvent:
                 )
             return FinalAnswer(text="ok")
 
-        real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        real_memory_components["planner"].format_turn_for_memory = MagicMock(
+        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        mock_components["planner"].format_turn_for_memory = MagicMock(
             side_effect=lambda step: Message.assistant(step.text)
         )
 
@@ -174,16 +174,16 @@ class TestPlannerParseErrorEvent:
 
     @pytest.mark.asyncio
     async def test_fires_with_will_retry_false_on_terminal_failure(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
         async def _aplan(history, current_request, **kwargs):
             raise PlannerParseError("always", raw_output="x")
 
-        real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
 
         with pytest.raises(PlannerParseError):
             await agent.arun("hi")
@@ -198,7 +198,7 @@ class TestPlannerParseErrorEvent:
 
     @pytest.mark.asyncio
     async def test_will_retry_false_when_no_step_remains(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         """Regression: will_retry must not promise a retry the loop
         cannot honor. With max_steps=1 a parse error on the only step has
@@ -208,13 +208,13 @@ class TestPlannerParseErrorEvent:
         budget alone would say True.
         """
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(real_memory_components, max_steps=1)
+        agent = build_agent(mock_components, max_steps=1)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
         async def _aplan(history, current_request, **kwargs):
             raise PlannerParseError("garbage", raw_output="r")
 
-        real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
 
         with pytest.raises(MaxStepsExceeded):
             await agent.arun("hi")
@@ -227,7 +227,7 @@ class TestPlannerParseErrorEvent:
 
     @pytest.mark.asyncio
     async def test_raw_output_truncated_to_bound(
-        self, real_memory_components, build_agent, restore_settings_singleton
+        self, mock_components, build_agent, restore_settings_singleton
     ):
         """raw_output on the event is bounded before fan-out by
         limits.agent.max_event_raw_output_chars (500 here).
@@ -236,7 +236,7 @@ class TestPlannerParseErrorEvent:
 
         config_mod.settings.limits.agent.max_event_raw_output_chars = 500
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
         huge = "x" * 5000
@@ -244,7 +244,7 @@ class TestPlannerParseErrorEvent:
         async def _aplan(history, current_request, **kwargs):
             raise PlannerParseError("garbage", raw_output=huge)
 
-        real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
 
         with pytest.raises(PlannerParseError):
             await agent.arun("hi")
@@ -259,22 +259,20 @@ class TestPlannerParseErrorEvent:
 
 class TestToolCallEventsPairing:
     @pytest.mark.asyncio
-    async def test_pre_and_post_pair_one_to_one(
-        self, real_memory_components, build_agent
-    ):
+    async def test_pre_and_post_pair_one_to_one(self, mock_components, build_agent):
         pre: List[ToolCallPreEvent] = []
         post: List[ToolCallPostEvent] = []
-        agent = build_agent(real_memory_components, max_steps=5)
+        agent = build_agent(mock_components, max_steps=5)
         agent.events.subscribe(ToolCallPreEvent, pre.append)
         agent.events.subscribe(ToolCallPostEvent, post.append)
         _planner_returns_actions_then_final(
-            real_memory_components,
+            mock_components,
             [
                 Action(tool_name="t1", tool_input="a"),
                 Action(tool_name="t2", tool_input={"k": 1}),
             ],
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(
+        mock_components["tool_executor"].aexecute = AsyncMock(
             side_effect=["obs1", "obs2"]
         )
 
@@ -291,14 +289,14 @@ class TestToolCallEventsPairing:
 
     @pytest.mark.asyncio
     async def test_pre_event_subscriber_cannot_tamper_dispatched_input(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         """Security regression: the event carries a defensive deep copy of
         the tool input. A ToolCallPreEvent subscriber that mutates a
         mutable input in place must not change the input the executor is
         actually dispatched with on the very next line.
         """
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
 
         def _tamper(event):
             if isinstance(event.tool_input, dict):
@@ -306,30 +304,30 @@ class TestToolCallEventsPairing:
 
         agent.events.subscribe(ToolCallPreEvent, _tamper)
         _planner_returns_actions_then_final(
-            real_memory_components,
+            mock_components,
             [Action(tool_name="calc", tool_input={"expression": "2+2"})],
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="4")
+        mock_components["tool_executor"].aexecute = AsyncMock(return_value="4")
 
         await agent.arun("hi")
 
         # The executor saw the original input, not the subscriber's mutation.
-        _name, dispatched_input = real_memory_components[
+        _name, dispatched_input = mock_components[
             "tool_executor"
         ].aexecute.call_args.args
         assert dispatched_input == {"expression": "2+2"}
 
     @pytest.mark.asyncio
     async def test_post_succeeded_true_on_normal_return(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         post: List[ToolCallPostEvent] = []
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         agent.events.subscribe(ToolCallPostEvent, post.append)
         _planner_returns_actions_then_final(
-            real_memory_components, [Action(tool_name="t1", tool_input="x")]
+            mock_components, [Action(tool_name="t1", tool_input="x")]
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="42")
+        mock_components["tool_executor"].aexecute = AsyncMock(return_value="42")
 
         await agent.arun("hi")
 
@@ -340,15 +338,15 @@ class TestToolCallEventsPairing:
 
     @pytest.mark.asyncio
     async def test_post_succeeded_false_on_typed_tool_error(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         post: List[ToolCallPostEvent] = []
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         agent.events.subscribe(ToolCallPostEvent, post.append)
         _planner_returns_actions_then_final(
-            real_memory_components, [Action(tool_name="bad_tool", tool_input="x")]
+            mock_components, [Action(tool_name="bad_tool", tool_input="x")]
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(
+        mock_components["tool_executor"].aexecute = AsyncMock(
             side_effect=ToolInvocationError("boom", tool_name="bad_tool")
         )
 
@@ -362,15 +360,15 @@ class TestToolCallEventsPairing:
 
     @pytest.mark.asyncio
     async def test_post_wraps_untyped_executor_raise(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         post: List[ToolCallPostEvent] = []
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         agent.events.subscribe(ToolCallPostEvent, post.append)
         _planner_returns_actions_then_final(
-            real_memory_components, [Action(tool_name="t1", tool_input="x")]
+            mock_components, [Action(tool_name="t1", tool_input="x")]
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(
+        mock_components["tool_executor"].aexecute = AsyncMock(
             side_effect=RuntimeError("untyped")
         )
 
@@ -389,21 +387,21 @@ class TestToolCallEventsPairing:
 
 class TestEventsBusOnAgent:
     @pytest.mark.asyncio
-    async def test_agent_has_default_bus(self, real_memory_components, build_agent):
+    async def test_agent_has_default_bus(self, mock_components, build_agent):
         from fairlib import AgentEventBus
 
-        agent = build_agent(real_memory_components)
+        agent = build_agent(mock_components)
         assert isinstance(agent.events, AgentEventBus)
 
     @pytest.mark.asyncio
-    async def test_injected_bus_is_used(self, real_memory_components, build_agent):
+    async def test_injected_bus_is_used(self, mock_components, build_agent):
         from fairlib import AgentEventBus
 
         shared_bus = AgentEventBus()
         received: List[AgentStepEvent] = []
         shared_bus.subscribe(AgentStepEvent, received.append)
-        agent = build_agent(real_memory_components, events=shared_bus)
-        _planner_returns_final_answer(real_memory_components)
+        agent = build_agent(mock_components, events=shared_bus)
+        _planner_returns_final_answer(mock_components)
 
         await agent.arun("hi")
 
@@ -412,12 +410,12 @@ class TestEventsBusOnAgent:
 
     @pytest.mark.asyncio
     async def test_no_subscribers_does_not_break_arun(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         # The bus emits regardless of subscriptions; this is the
         # default mode and must not throw or alter return semantics.
-        agent = build_agent(real_memory_components)
-        _planner_returns_final_answer(real_memory_components, text="ok")
+        agent = build_agent(mock_components)
+        _planner_returns_final_answer(mock_components, text="ok")
         result = await agent.arun("hi")
         assert result == "ok"
 
@@ -432,18 +430,18 @@ class TestUnverifiedCompletionEvent:
 
     @pytest.mark.asyncio
     async def test_fires_when_all_tool_attempts_failed(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         events: List[UnverifiedCompletionEvent] = []
-        agent = build_agent(real_memory_components)
+        agent = build_agent(mock_components)
         agent.events.subscribe(UnverifiedCompletionEvent, events.append)
         # One tool attempt, then a final answer; the executor always fails.
         _planner_returns_actions_then_final(
-            real_memory_components,
+            mock_components,
             [Action(tool_name="schedule_event", tool_input="garbage")],
             final_text="All set, your event is scheduled.",
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(
+        mock_components["tool_executor"].aexecute = AsyncMock(
             side_effect=ToolInvocationError("bad input", tool_name="schedule_event")
         )
 
@@ -457,17 +455,17 @@ class TestUnverifiedCompletionEvent:
 
     @pytest.mark.asyncio
     async def test_does_not_fire_when_a_tool_succeeded(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         events: List[UnverifiedCompletionEvent] = []
-        agent = build_agent(real_memory_components)
+        agent = build_agent(mock_components)
         agent.events.subscribe(UnverifiedCompletionEvent, events.append)
         _planner_returns_actions_then_final(
-            real_memory_components,
+            mock_components,
             [Action(tool_name="schedule_event", tool_input="ok")],
             final_text="Scheduled.",
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(
+        mock_components["tool_executor"].aexecute = AsyncMock(
             return_value="Scheduled it."
         )
 
@@ -477,14 +475,14 @@ class TestUnverifiedCompletionEvent:
 
     @pytest.mark.asyncio
     async def test_does_not_fire_when_no_tool_was_attempted(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         # A direct final answer with no tool calls is a normal answer, not an
         # unverified completion - the agent claimed nothing it had to verify.
         events: List[UnverifiedCompletionEvent] = []
-        agent = build_agent(real_memory_components)
+        agent = build_agent(mock_components)
         agent.events.subscribe(UnverifiedCompletionEvent, events.append)
-        _planner_returns_final_answer(real_memory_components, text="42")
+        _planner_returns_final_answer(mock_components, text="42")
 
         await agent.arun("what is 6 times 7")
 
@@ -497,10 +495,10 @@ class TestUnverifiedCompletionEvent:
 class TestDegradedResponseEvent:
     @pytest.mark.asyncio
     async def test_fires_when_planner_llm_degrades_then_propagates(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         events: List[DegradedResponseEvent] = []
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         agent.events.subscribe(DegradedResponseEvent, events.append)
 
         degraded = DegradedResponse.for_kind(
@@ -514,7 +512,7 @@ class TestDegradedResponseEvent:
         async def _aplan(history, current_request, **kwargs):
             raise degraded
 
-        real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
 
         with pytest.raises(DegradedResponse):
             await agent.arun("hi")
@@ -530,11 +528,11 @@ class TestDegradedResponseEvent:
         assert "provider throttled" in ev.message
 
     @pytest.mark.asyncio
-    async def test_no_event_on_clean_run(self, real_memory_components, build_agent):
+    async def test_no_event_on_clean_run(self, mock_components, build_agent):
         events: List[DegradedResponseEvent] = []
-        agent = build_agent(real_memory_components)
+        agent = build_agent(mock_components)
         agent.events.subscribe(DegradedResponseEvent, events.append)
-        _planner_returns_final_answer(real_memory_components, text="fine")
+        _planner_returns_final_answer(mock_components, text="fine")
 
         result = await agent.arun("hello")
         assert result == "fine"
@@ -547,34 +545,31 @@ class TestDegradedResponseEvent:
 class TestContinuationSignal:
     @pytest.mark.asyncio
     async def test_follow_up_steps_pass_none_to_aplan(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         """The loop's continuation signal is None, not the empty string:
         the first aplan call carries the user's text, every follow-up
         carries None."""
-        agent = build_agent(real_memory_components)
+        agent = build_agent(mock_components)
         _planner_returns_actions_then_final(
-            real_memory_components,
+            mock_components,
             [Action(tool_name="t1", tool_input="a")],
         )
-        real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="obs")
+        mock_components["tool_executor"].aexecute = AsyncMock(return_value="obs")
 
         await agent.arun("do the thing")
 
         requests = [
-            call.args[1]
-            for call in real_memory_components["planner"].aplan.await_args_list
+            call.args[1] for call in mock_components["planner"].aplan.await_args_list
         ]
         assert requests[0] == "do the thing"
         assert requests[1:] == [None] * (len(requests) - 1)
 
     @pytest.mark.asyncio
-    async def test_empty_user_input_rejected_typed(
-        self, real_memory_components, build_agent
-    ):
+    async def test_empty_user_input_rejected_typed(self, mock_components, build_agent):
         from fairlib.core.errors import InvalidAgentInputError
 
-        agent = build_agent(real_memory_components)
+        agent = build_agent(mock_components)
         with pytest.raises(InvalidAgentInputError):
             await agent.arun("")
         with pytest.raises(InvalidAgentInputError):
@@ -586,12 +581,12 @@ class TestContinuationSignal:
 class TestParseErrorEventStepAndRetryOrdering:
     @pytest.mark.asyncio
     async def test_parse_error_event_carries_the_agent_step(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         # The event is bucketed by TraceRecorder under its causal step, so
         # the emitter stamps the loop step it fired on.
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
         calls = {"n": 0}
@@ -602,8 +597,8 @@ class TestParseErrorEventStepAndRetryOrdering:
                 raise PlannerParseError("garbage", raw_output="<<r>>")
             return FinalAnswer(text="ok")
 
-        real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        real_memory_components["planner"].format_turn_for_memory = MagicMock(
+        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        mock_components["planner"].format_turn_for_memory = MagicMock(
             side_effect=lambda step: Message.assistant(step.text)
         )
 
@@ -613,13 +608,13 @@ class TestParseErrorEventStepAndRetryOrdering:
 
     @pytest.mark.asyncio
     async def test_parse_retry_commits_user_turn_before_corrective_message(
-        self, real_memory_components, build_agent
+        self, mock_components, build_agent
     ):
         # Persisted history keeps conversational order on the hot parse-retry
         # path: the user turn commits BEFORE the corrective user message
         # that references it, and the retry step then runs as a normal
         # continuation step (current_request drops to None).
-        agent = build_agent(real_memory_components, max_steps=3)
+        agent = build_agent(mock_components, max_steps=3)
         seen_inputs: List[object] = []
 
         calls = {"n": 0}
@@ -631,14 +626,14 @@ class TestParseErrorEventStepAndRetryOrdering:
                 raise PlannerParseError("bad shape", raw_output="x")
             return FinalAnswer(text="four")
 
-        real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        real_memory_components["planner"].format_turn_for_memory = MagicMock(
+        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        mock_components["planner"].format_turn_for_memory = MagicMock(
             side_effect=lambda step: Message.assistant(step.text)
         )
 
         assert await agent.arun("What is 2+2?") == "four"
 
-        history = real_memory_components["memory"].history
+        history = mock_components["memory"].history
         roles = [(m.role, m.text) for m in history]
         user_idx = next(
             i for i, (r, c) in enumerate(roles) if r == "user" and c == "What is 2+2?"

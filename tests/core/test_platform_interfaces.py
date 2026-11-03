@@ -110,7 +110,7 @@ class _InMemorySessionStore(AbstractSessionStore):
         self, session_id: str, agent: AbstractAgent
     ) -> AbstractSessionRecord:
         record = self.load(session_id)
-        agent.memory.history = list(record.messages)
+        agent.memory.replace_history(list(record.messages))
         agent.replace_checkpoints(record.checkpoints)
         return record
 

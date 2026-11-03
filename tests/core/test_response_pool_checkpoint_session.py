@@ -11,6 +11,7 @@ from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Message, Provenance
@@ -725,8 +726,12 @@ class _HistoryIsNotIterable:
 def test_save_agent_refuses_a_memory_whose_history_cannot_be_read(
     tmp_path: Path,
 ) -> None:
-    """A history that cannot be read is an error, never an empty saved session."""
-    agent = _CheckpointAgent()
+    """A history that cannot be read is an error, never an empty saved session.
+
+    A SimpleAgent refuses such a memory when it is set, so the agent here is
+    a spec'd AbstractAgent holding one.
+    """
+    agent = MagicMock(spec=AbstractAgent)
     agent.memory = _HistoryIsNotIterable()
     store = JsonSessionStore(tmp_path)
 

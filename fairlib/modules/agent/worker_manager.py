@@ -361,7 +361,9 @@ def build_worker_manager(
         worker_tools: The tools the manager delegates through, typically
             WorkerAgentTool instances. Ordinary tools may be mixed in; the
             registry rejects duplicate names.
-        memory: The manager's memory. Defaults to a fresh WorkingMemory.
+        memory: The manager's memory, a WorkingMemory or a SummarizingMemory;
+            any other is refused with ConfigurationError. Defaults to a fresh
+            WorkingMemory.
         prompt_builder: Application prompt content for the manager planner
             (role, examples, workflow). fairlib ships no prompt content;
             the planner merges its mandatory format instructions either way.

@@ -40,6 +40,7 @@ from fairlib.core.types import (
     VerificationResult,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
 
 
 def test_hook_result_defaults():
@@ -227,10 +228,9 @@ async def test_pre_tool_veto_skips_executor(agent_components):
     await agent.arun("run")
     agent_components["tool_executor"].aexecute.assert_not_awaited()
     memory_contents = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in agent_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
     assert any("blocked by policy" in content for content in memory_contents)
     (vetoed,) = [c for c in memory_contents if "blocked by policy" in c]
@@ -277,10 +277,9 @@ async def test_post_tool_modify_changes_committed_observation(agent_components):
 
     await agent.arun("compute")
     memory_contents = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in agent_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
     assert memory_contents == ["[audited] result 4"]
 
@@ -486,10 +485,9 @@ async def test_post_tool_veto_marks_outcome_failed(agent_components):
 
     await agent.arun("compute")
     memory_contents = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in agent_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
     assert any("post-tool policy" in content for content in memory_contents)
     (withheld,) = [c for c in memory_contents if "post-tool policy" in c]
@@ -535,10 +533,9 @@ async def test_a_post_tool_veto_of_a_pre_vetoed_call_says_it_did_not_run(
     agent_components["tool_executor"].aexecute.assert_not_awaited()
     assert seen_dispatched == [False]
     memory_contents = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in agent_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
     (vetoed,) = [c for c in memory_contents if "post-tool policy" in c]
     assert "Tool 'calc' did not run: post-tool policy." in vetoed
@@ -706,10 +703,9 @@ async def test_hooks_and_action_verifier_both_run(agent_components):
 
     await agent.arun("compute")
     memory_contents = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in agent_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
     assert memory_contents == ["[hooked] result 4"]
 
@@ -756,16 +752,15 @@ async def test_no_hooks_observation_path_matches_baseline(agent_components):
             )
         )
         agent_components["tool_executor"].aexecute = AsyncMock(return_value=observation)
-        agent_components["memory"].add_message = MagicMock()
+        agent_components["memory"] = WorkingMemory(max_size=1000)
 
     _wire()
     baseline = _build_agent(agent_components)
     await baseline.arun("compute")
     baseline_obs = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in agent_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
 
     _wire()
@@ -775,10 +770,9 @@ async def test_no_hooks_observation_path_matches_baseline(agent_components):
     no_hooks = _build_agent(agent_components, events=bus, lifecycle_hooks=None)
     await no_hooks.arun("compute")
     no_hooks_obs = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in agent_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
 
     assert baseline_obs == no_hooks_obs == [observation]

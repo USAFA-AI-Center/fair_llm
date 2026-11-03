@@ -86,11 +86,7 @@ def _result(name, ok=True):
 
 
 def _added_contents(memory):
-    return [
-        call.args[0].text
-        for call in memory.add_message.call_args_list
-        if isinstance(call.args[0], Message)
-    ]
+    return [message.text for message in memory.get_history()]
 
 
 def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_agent):

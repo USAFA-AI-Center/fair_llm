@@ -39,7 +39,6 @@ def test_agent_reaches_final_answer_pytest(mock_components):
     mock_components["tool_executor"].aexecute = AsyncMock(
         return_value="Observation: sunny"
     )
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
 
     # Act
     result = asyncio.run(agent.arun("What's the weather?"))
@@ -52,8 +51,12 @@ def test_agent_reaches_final_answer_pytest(mock_components):
     )
 
 
-def test_agent_calls_aget_history_not_get_history(mock_components):
-    """SimpleAgent.arun() must call aget_history (async) not get_history (sync)."""
+def test_the_planner_reads_the_view_of_the_log(mock_components):
+    """The planner is handed the view the memory folds from the session log.
+
+    A read folds the log, so which memory method the agent awaits is not
+    pinned; what the planner reads is.
+    """
     agent = SimpleAgent(
         llm=mock_components["llm"],
         planner=mock_components["planner"],
@@ -62,12 +65,12 @@ def test_agent_calls_aget_history_not_get_history(mock_components):
     )
 
     mock_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="Done."))
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
 
-    asyncio.run(agent.arun("test"))
+    asyncio.run(agent.arun("first"))
+    asyncio.run(agent.arun("second"))
 
-    mock_components["memory"].aget_history.assert_awaited_once()
-    mock_components["memory"].get_history.assert_not_called()
+    history = mock_components["planner"].aplan.await_args.args[0]
+    assert [message.text for message in history] == ["first", "turn"]
 
 
 def _real_agent(role_description=None, **overrides):
@@ -392,24 +395,24 @@ def test_an_executor_in_the_memory_position_is_refused_naming_its_type():
     executor = ToolExecutor(registry)
     planner_bus = planner._event_bus
     with pytest.raises(
-        ConfigurationError, match="memory must be an AbstractMemory; got ToolExecutor"
+        ConfigurationError, match="SummarizingMemory as its memory; got ToolExecutor"
     ):
         SimpleAgent(llm, planner, executor, WorkingMemory())
     assert planner._event_bus is planner_bus
     assert executor.event_bus is None
 
 
-def test_a_memory_that_only_claims_to_be_an_abstract_memory_is_refused():
+def test_a_memory_that_only_claims_to_be_a_working_memory_is_refused():
     """The check reads the real type, not a __class__ the object reports."""
     from fairlib.core.errors import ConfigurationError
-    from fairlib.core.interfaces.memory import AbstractMemory
+    from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import reply_model
 
     class _Impostor:
         @property
         def __class__(self):
-            return AbstractMemory
+            return WorkingMemory
 
     llm = reply_model(_FINAL_DONE)
     with pytest.raises(ConfigurationError, match="got _Impostor"):

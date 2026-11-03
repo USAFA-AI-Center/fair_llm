@@ -3,10 +3,9 @@
 """Shared agent-test fixtures.
 
 One mock_components fixture and one build_agent factory replace the six
-near-identical per-file copies. Two memory flavors exist because the files
-split on what they assert: mock_components carries a spec'd AbstractMemory
-mock (tests inspect add_message.call_args_list), real_memory_components
-carries a real list-backed memory (tests inspect stored history contents).
+near-identical per-file copies. The components carry a real WorkingMemory
+whose window holds every test's turns, so a test reads what the agent
+committed from the view the memory folds from its session log.
 
 The mock tool executor's aexecute_batch default is load-bearing: it
 bridges a stubbed aexecute into the batch contract (one ToolCallResult per
@@ -25,7 +24,6 @@ import pytest
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
-from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import (
     Message,
@@ -36,6 +34,7 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.types import SideEffect, TextResult, ToolCallResult
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
@@ -84,56 +83,6 @@ def emit_batch_tool_events(executor_mock, calls, results, *, step, call_indices)
                 output=_copy_best_effort(result.output),
             )
         )
-
-
-def make_list_memory():
-    """A minimal real memory the agent can write to.
-
-    MagicMock(spec=AbstractMemory) does not preserve add_message side
-    effects, which memory-state assertions need to inspect. This stand-in
-    stores messages in a list and returns them on aget_history.
-    """
-
-    class _ListMemory(AbstractMemory):
-        def __init__(self):
-            self.history = []
-
-        def stored_history(self):
-            return list(self.history)
-
-        def replace_history(self, messages):
-            self.history = list(messages)
-
-        def add_message(self, message):
-            self.history.append(message)
-
-        def get_history(self):
-            return list(self.history)
-
-        async def aget_history(self):
-            return list(self.history)
-
-        def clear(self):
-            self.history = []
-
-    return _ListMemory()
-
-
-class _MemoryMock(MagicMock):
-    """A MagicMock registered as an AbstractMemory, so its real type is one.
-
-    SimpleAgent reads the real type of its memory, not the __class__ a
-    spec'd mock reports, so a plain MagicMock(spec=AbstractMemory) is
-    refused at construction.
-    """
-
-
-AbstractMemory.register(_MemoryMock)
-
-
-def memory_mock():
-    """A spec'd AbstractMemory mock that SimpleAgent accepts as its memory."""
-    return _MemoryMock(spec=AbstractMemory)
 
 
 def _bridge_aexecute_to_batch(executor_mock):
@@ -219,7 +168,7 @@ def _bridge_aexecute_to_batch(executor_mock):
     return _fallback
 
 
-def _make_components(memory):
+def _make_components():
     adapter = FakeAdapter(capabilities=fake_capabilities(streaming=False))
     components = {
         "planner": MagicMock(
@@ -229,12 +178,10 @@ def _make_components(memory):
             max_actions_per_turn=None,
         ),
         "tool_executor": MagicMock(spec=ToolExecutor),
-        "memory": memory,
+        "memory": WorkingMemory(max_size=1000),
         "llm_adapter": adapter,
         "llm": ChatModel(adapter),
     }
-    if isinstance(memory, MagicMock):
-        components["memory"].aget_history = AsyncMock(return_value=[])
     # The spec'd planner mock would return child MagicMocks for the
     # optional llm / tool_registry / max_actions_per_turn defaults; pin
     # them to None so construction guards stay quiet unless a test
@@ -270,14 +217,8 @@ def _make_components(memory):
 
 @pytest.fixture
 def mock_components():
-    """Spec'd mocks for the planner and executor, a model over a FakeAdapter, mock memory."""
-    return _make_components(memory_mock())
-
-
-@pytest.fixture
-def real_memory_components():
-    """The same, but a real list-backed memory for history assertions."""
-    return _make_components(make_list_memory())
+    """Spec'd mocks for the planner and executor, a model over a FakeAdapter, a real memory."""
+    return _make_components()
 
 
 @pytest.fixture

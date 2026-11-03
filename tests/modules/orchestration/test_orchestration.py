@@ -46,13 +46,6 @@ from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 _PATIENCE_SECONDS = 10.0
 
 
-class _Mem(WorkingMemory):
-    """A memory whose stored history the session store can save and restore."""
-
-    def __init__(self) -> None:
-        super().__init__(max_size=1000)
-
-
 class _FakeAgent(AbstractAgent):
     """Minimal AbstractAgent stub for CheckpointWorkRunner.run_one tests."""
 
@@ -64,7 +57,7 @@ class _FakeAgent(AbstractAgent):
         fail_with: Optional[BaseException] = None,
         release_event: Optional[asyncio.Event] = None,
     ) -> None:
-        self.memory = _Mem()
+        self.memory = WorkingMemory(max_size=1000)
         self.hold_seconds = hold_seconds
         self.crash_after_turns = crash_after_turns
         self.fail_with = fail_with
@@ -81,7 +74,7 @@ class _FakeAgent(AbstractAgent):
         if self.fail_with is not None:
             raise self.fail_with
         if not resume:
-            self.memory.history.append(Message.user(goal))
+            self.memory.add_message(Message.user(goal))
         turns_done = sum(1 for m in self.memory.history if m.role == "assistant")
         if self.crash_after_turns is not None and turns_done >= self.crash_after_turns:
             raise RuntimeError("worker crashed")
@@ -92,7 +85,7 @@ class _FakeAgent(AbstractAgent):
             while time.time() < deadline:
                 self.ticks += 1
                 await asyncio.sleep(0.02)
-            self.memory.history.append(Message.assistant("ok"))
+            self.memory.add_message(Message.assistant("ok"))
             return "ok"
         except asyncio.CancelledError:
             self.cancelled = True
@@ -526,17 +519,17 @@ async def test_run_one_crash_resume_via_session_store(tmp_path: Path):
 async def test_run_one_resume_uses_the_agent_contract(tmp_path: Path):
     class ResumeIgnoringAgent(AbstractAgent):
         def __init__(self):
-            self.memory = _Mem()
+            self.memory = WorkingMemory(max_size=1000)
             self.resume_seen = False
 
         async def arun(self, user_input, *, resume: bool = False):
             self.resume_seen = resume
-            self.memory.history.append(Message.assistant("done"))
+            self.memory.add_message(Message.assistant("done"))
             return "done"
 
     sessions = JsonSessionStore(tmp_path / "sessions")
     stored_agent = ResumeIgnoringAgent()
-    stored_agent.memory.history.append(Message.user("prior"))
+    stored_agent.memory.add_message(Message.user("prior"))
     sessions.save_agent(
         "resume-contract",
         stored_agent,

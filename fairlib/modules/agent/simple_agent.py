@@ -17,6 +17,7 @@ verification (post-action checks), and screening (the shared outcome shape).
 
 import dataclasses
 import difflib
+import uuid
 from pathlib import Path
 from typing import (
     Any,
@@ -99,11 +100,8 @@ from fairlib.core.message import (
     tool_turn_violation,
 )
 from fairlib.core.model_invocation import reply_usage
-from fairlib.core.session import (
-    _agent_memory,
-    _stored_agent_history,
-)
-from fairlib.core.session_records import ResumeInput
+from fairlib.core.session_log import SessionLog, TranscriptView
+from fairlib.core.session_records import Commit, ResumeInput
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import (
@@ -122,12 +120,34 @@ from fairlib.modules.agent.screening import ToolCallScreeningOutcome, feedback_c
 from fairlib.modules.agent.tool_retry import retry_retryable_tool_failures
 from fairlib.modules.agent.turn_normalize import normalize_step
 from fairlib.modules.agent.verification import verify_observation
+from fairlib.modules.memory.base import WorkingMemory, _hold_window
+from fairlib.modules.memory.summarization import SummarizingMemory
 
 logger = get_logger(__name__)
 
 # The rewrite's system message when neither role_description nor the
 # planner's role_definition names a role.
 _DEFAULT_REWRITE_ROLE = "A helpful AI assistant."
+
+
+def _checked_memory(memory: object) -> Union[WorkingMemory, SummarizingMemory]:
+    """Return memory when it is a WorkingMemory or a SummarizingMemory.
+
+    Both view the agent's session log. Any other memory, a subclass of
+    either included, is refused, since the conversation lives in the log.
+
+    Raises:
+        ConfigurationError: When memory is any other object.
+    """
+    if type(memory) is WorkingMemory or type(memory) is SummarizingMemory:
+        return memory
+    raise ConfigurationError(
+        "SimpleAgent takes a WorkingMemory or a SummarizingMemory as its "
+        f"memory; got {type_name(memory)}. A custom memory is not supported: "
+        "the conversation lives in agent.session_log, which both shipped "
+        "memories view. Pass WorkingMemory(max_size=...) for a window, or "
+        "SummarizingMemory(llm) to compact."
+    )
 
 
 class _TurnEnd(NamedTuple):
@@ -258,6 +278,9 @@ class SimpleAgent(AbstractAgent):
     # saved one holds this empty default.
     _checkpoints: Sequence[AbstractCheckpoint] = ()
 
+    # The memory the memory property holds; the log it views is session_log.
+    _memory: Union[WorkingMemory, SummarizingMemory]
+
     # Construction
 
     def __init__(
@@ -287,11 +310,14 @@ class SimpleAgent(AbstractAgent):
                 request. The count it states through max_actions_per_turn
                 is the agent's per-turn ceiling. Assigning planner later
                 runs the same checks.
-            memory: Conversation history, an AbstractMemory. Anything else
-                is refused with ConfigurationError naming its type, before
-                anything is bound.
+            memory: Conversation history, a WorkingMemory or a
+                SummarizingMemory. Anything else, a subclass of either
+                included, is refused with ConfigurationError naming its type,
+                before anything is bound. The agent takes the log the memory
+                views as its session_log, and binds its bus to it.
             max_steps: Hard ceiling on reasoning steps per run.
-            stateless: If True, memory is cleared before each run (worker use).
+            stateless: If True, the session log is reset before each run
+                (worker use).
             role_description: The agent's role, one text in three places:
                 the planner's role definition (written through
                 apply_prompt_configuration), the system message of the
@@ -372,10 +398,7 @@ class SimpleAgent(AbstractAgent):
 
         # A bare adapter is refused here, with how to wrap it, not at its first call.
         llm = checked_chat_model(llm, "SimpleAgent")
-        if not exact_isinstance(memory, AbstractMemory):
-            raise ConfigurationError(
-                f"memory must be an AbstractMemory; got {type_name(memory)}."
-            )
+        memory = _checked_memory(memory)
         # The contract declares each of these four as optional, as plain
         # attributes; this agent always has them, and holds three behind
         # properties whose setters check what they are given.
@@ -402,6 +425,7 @@ class SimpleAgent(AbstractAgent):
         # tool_executor setter runs the executor's checks and binds it.
         self._max_actions_per_turn = self._checked_planner_ceiling(planner)
         self._planner = planner
+        # The memory setter takes the log the memory views and binds the bus.
         self.memory = memory
         self.max_steps = max_steps
         self.stateless = stateless
@@ -457,6 +481,48 @@ class SimpleAgent(AbstractAgent):
         self._action_verifier = action_verifier
         warn_if_hooks_register_no_points(lifecycle_hooks)
         self._lifecycle_hooks = lifecycle_hooks
+
+    @property
+    def memory(self) -> AbstractMemory:
+        """The conversation memory, a view over session_log."""
+        return self._memory
+
+    @memory.setter
+    def memory(self, memory: AbstractMemory) -> None:
+        """Install memory and take the log it views as session_log.
+
+        Raises:
+            ConfigurationError: When memory is not a WorkingMemory or a
+                SummarizingMemory; the agent keeps its memory and log.
+        """
+        memory = _checked_memory(memory)
+        self._memory = memory
+        memory.session_log.bind_event_bus(self.events)
+
+    @property
+    def session_log(self) -> SessionLog:
+        """The log this agent's session is held in: the one its memory views."""
+        return self._memory.session_log
+
+    @session_log.setter
+    def session_log(self, log: SessionLog) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
+        """Take log: the memory views it and this agent's bus publishes its records.
+
+        Raises:
+            ConfigurationError: When log is not a SessionLog; the agent keeps
+                its log.
+        """
+        if not exact_isinstance(log, SessionLog):
+            raise ConfigurationError(
+                f"SimpleAgent.session_log takes a SessionLog; got {type_name(log)}."
+            )
+        self._memory.session_log = log
+        log.bind_event_bus(self.events)
+
+    @property
+    def transcript(self) -> TranscriptView:
+        """The view of session_log, read with no model call."""
+        return TranscriptView(self.session_log)
 
     @property
     def max_actions_per_turn(self) -> Optional[int]:
@@ -671,7 +737,7 @@ class SimpleAgent(AbstractAgent):
         """Record the current history length as a checkpoint; load_state truncates back to it."""
 
         checkpoint = AgentCheckpoint(
-            history_length=len(_stored_agent_history(self)),
+            history_length=len(self._memory.stored_history()),
             metadata=dict(metadata or {}),
         )
         self._checkpoints = (*self._checkpoints, checkpoint)
@@ -700,8 +766,8 @@ class SimpleAgent(AbstractAgent):
             raise InvalidAgentInputError(
                 "checkpoint history_length must be non-negative."
             )
-        history = _stored_agent_history(self)
-        _agent_memory(self).replace_history(history[:history_length])
+        history = self._memory.stored_history()
+        self._memory.replace_history(history[:history_length])
 
     # Public API - the single entry point
 
@@ -890,6 +956,35 @@ class SimpleAgent(AbstractAgent):
             finally:
                 self.llm.unbind_event_bus(self.events)
 
+    async def _commit(self, records: Sequence[Commit]) -> None:
+        """Append one turn's records to the log, then hold a WorkingMemory's window."""
+        if not records:
+            return
+        await self.session_log.append(records)
+        await _hold_window(self._memory)
+
+    def _record_call_ids(self, actions: Sequence[Action]) -> Tuple[str, ...]:
+        """Return one record id per call: the action's own, or a fresh one.
+
+        An action with no id, a text planner's, gets a fresh one, and so does
+        an id a step in the log already holds, since a provider may give two
+        calls one id. The action keeps its own id for the wire.
+        """
+        held = {
+            call_id
+            for record in self.session_log.records
+            if isinstance(record, Commit) and record.kind == "step"
+            for call_id in record.call_ids
+        }
+        call_ids: List[str] = []
+        for action in actions:
+            call_id = action.call_id
+            if not exact_isinstance(call_id, str) or not call_id or call_id in held:
+                call_id = uuid.uuid4().hex
+            held.add(call_id)
+            call_ids.append(call_id)
+        return tuple(call_ids)
+
     async def _arun_in_run(
         self,
         user_msg: Message,
@@ -903,9 +998,9 @@ class SimpleAgent(AbstractAgent):
         similarity_threshold: float = 0.95,
         generation_options: Optional[Mapping[str, Any]] = None,
     ) -> str:
-        # For stateless worker agents, clear memory at the start of each task.
+        # A stateless worker agent starts each task from an empty view.
         if self.stateless and not resume:
-            self.memory.clear()
+            await self.session_log.reset()
 
         active_verifier = (
             action_verifier if action_verifier is not None else self._action_verifier
@@ -918,9 +1013,9 @@ class SimpleAgent(AbstractAgent):
 
         # Fast path: no validator.
         if validator is None:
-            initial_turn = [] if resume else [user_msg]
+            initial_turn = [] if resume else [Commit("user", user_msg)]
             ended = await self._arun_loop(
-                initial_turn_messages=initial_turn,
+                initial_turn=initial_turn,
                 initial_request=current_request,
                 commit_final_answer=True,
                 generation_options=generation_options,
@@ -939,10 +1034,10 @@ class SimpleAgent(AbstractAgent):
         # tool observations as it goes and hands back the final answer so a
         # rejection drops it cleanly.
         if not resume:
-            self.memory.add_message(user_msg)
+            await self._commit([Commit("user", user_msg)])
 
         ended = await self._arun_loop(
-            initial_turn_messages=[],
+            initial_turn=[],
             initial_request=current_request,
             commit_final_answer=False,
             generation_options=generation_options,
@@ -953,7 +1048,7 @@ class SimpleAgent(AbstractAgent):
         response = ended.text
         verdict = await self._safe_validate(validator, response, attempt=1)
         if verdict.approved:
-            self.memory.add_message(ended.message)
+            await self._commit([Commit("step", ended.message)])
             return response
 
         last_response = response
@@ -987,7 +1082,7 @@ class SimpleAgent(AbstractAgent):
                 # next turn's planner sees a history shape consistent
                 # with what its parser expects.
                 approved_msg = self.planner.format_turn_for_memory(approved)
-                self.memory.add_message(approved_msg)
+                await self._commit([Commit("step", approved_msg)])
                 return retry_response
 
             last_response = retry_response
@@ -1004,7 +1099,7 @@ class SimpleAgent(AbstractAgent):
     async def _arun_loop(
         self,
         *,
-        initial_turn_messages: List[Message],
+        initial_turn: List[Commit],
         initial_request: str,
         commit_final_answer: bool,
         generation_options: Optional[Mapping[str, Any]] = None,
@@ -1013,10 +1108,10 @@ class SimpleAgent(AbstractAgent):
     ) -> _TurnEnd:
         """Core ReAct loop. Used by both arun() entry paths internally.
 
-        initial_turn_messages is the pending-commit buffer at loop start.
-        For the no-validator path the buffer holds the user message; for
-        the validator path's first attempt it is empty (the user message
-        has already been pre-committed to memory by arun()).
+        initial_turn is the pending-commit buffer at loop start. For the
+        no-validator path the buffer holds the user turn; for the validator
+        path's first attempt it is empty (the user turn has already been
+        committed by arun()).
 
         commit_final_answer controls whether the FinalAnswer planner
         message is added to memory before return. The no-validator path
@@ -1031,7 +1126,8 @@ class SimpleAgent(AbstractAgent):
             in memory when commit_final_answer was True; otherwise the
             caller commits it on approval.
         """
-        turn_messages: List[Message] = list(initial_turn_messages)
+        # One turn's records, appended together when the turn commits.
+        turn_records: List[Commit] = list(initial_turn)
         current_request = initial_request
 
         # The runner owns hook invocation and audit events; the agent builds
@@ -1082,13 +1178,13 @@ class SimpleAgent(AbstractAgent):
                 current_request=current_request,
             )
             if blocked_answer is not None:
-                return self._finalize_answer(
+                return await self._finalize_answer(
                     final_answer=blocked_answer,
                     step=step,
                     tool_attempts=_tool_attempts,
                     tool_successes=_tool_successes,
                     commit_final_answer=commit_final_answer,
-                    turn_messages=turn_messages,
+                    turn_records=turn_records,
                     veto=True,
                 )
 
@@ -1182,11 +1278,9 @@ class SimpleAgent(AbstractAgent):
                     # as a continuation step. The correction is a user turn in
                     # position with a provenance, so it is never read as the
                     # conversation's own request.
-                    for pending in turn_messages:
-                        self.memory.add_message(pending)
-                    turn_messages = []
+                    await self._commit([*turn_records, Commit("correction", retry_msg)])
+                    turn_records = []
                     current_request = None
-                    self.memory.add_message(retry_msg)
                     continue
                 logger.error(
                     "Planner failed %d consecutive times. Propagating "
@@ -1197,13 +1291,13 @@ class SimpleAgent(AbstractAgent):
 
             if isinstance(turn_outcome, FinalAnswer):
                 self._report_length_cut_final_answer(turn_outcome, step)
-                return self._finalize_answer(
+                return await self._finalize_answer(
                     final_answer=turn_outcome,
                     step=step,
                     tool_attempts=_tool_attempts,
                     tool_successes=_tool_successes,
                     commit_final_answer=commit_final_answer,
-                    turn_messages=turn_messages,
+                    turn_records=turn_records,
                     veto=False,
                 )
 
@@ -1220,7 +1314,8 @@ class SimpleAgent(AbstractAgent):
 
             # The planner owns its memory format, so it serializes its own plan.
             step_turn = self.planner.format_turn_for_memory(plan_result)
-            turn_messages.append(step_turn)
+            call_ids = self._record_call_ids(actions)
+            turn_records.append(Commit("step", step_turn, call_ids=call_ids))
 
             # Pre-tool hooks run over the whole turn before dispatch; a veto
             # becomes a synthetic failed outcome without dispatch.
@@ -1327,7 +1422,7 @@ class SimpleAgent(AbstractAgent):
             # tallies.
             verification_failed_flags: List[bool] = []
             adjusted_outcomes: List[ToolCallScreeningOutcome] = []
-            for outcome in outcomes:
+            for index, outcome in enumerate(outcomes):
                 outcome = await apply_post_tool_hook(
                     lifecycle_hooks=lifecycle_hooks,
                     hook_runner=hook_runner,
@@ -1353,14 +1448,18 @@ class SimpleAgent(AbstractAgent):
                 # defect, an untyped exception, is logged loudly where the
                 # executor wraps it.
                 logger.info("Observation: %s", observation)
-                turn_messages.append(
-                    self._checked_observation(
-                        step_turn,
-                        self.planner.format_observation_for_memory(
-                            outcome.tool_name,
-                            observation,
-                            call_id=outcome.call_id,
+                turn_records.append(
+                    Commit(
+                        "observation",
+                        self._checked_observation(
+                            step_turn,
+                            self.planner.format_observation_for_memory(
+                                outcome.tool_name,
+                                observation,
+                                call_id=outcome.call_id,
+                            ),
                         ),
+                        call_ids=(call_ids[index],),
                     )
                 )
 
@@ -1405,17 +1504,19 @@ class SimpleAgent(AbstractAgent):
                         break
                     repeated_tool_names.append(outcome.tool_name)
             if repeated_tool_names:
-                turn_messages.append(
-                    Message.user(
-                        repeated_call_note(repeated_tool_names),
-                        provenance=Provenance.CORRECTION,
+                turn_records.append(
+                    Commit(
+                        "correction",
+                        Message.user(
+                            repeated_call_note(repeated_tool_names),
+                            provenance=Provenance.CORRECTION,
+                        ),
                     )
                 )
 
             # Commit the whole turn and clear the buffer.
-            for msg in turn_messages:
-                self.memory.add_message(msg)
-            turn_messages = []
+            await self._commit(turn_records)
+            turn_records = []
             if stop_run:
                 # The repeated call ran and its turn is committed, with no
                 # note. The trip's LoopGuardTrippedEvent has already fired.
@@ -1437,7 +1538,7 @@ class SimpleAgent(AbstractAgent):
         logger.warning(str(exc))
         raise exc
 
-    def _finalize_answer(
+    async def _finalize_answer(
         self,
         *,
         final_answer: FinalAnswer,
@@ -1445,7 +1546,7 @@ class SimpleAgent(AbstractAgent):
         tool_attempts: int,
         tool_successes: int,
         commit_final_answer: bool,
-        turn_messages: List[Message],
+        turn_records: List[Commit],
         veto: bool = False,
     ) -> _TurnEnd:
         """Complete a turn that ends in a FinalAnswer.
@@ -1480,13 +1581,10 @@ class SimpleAgent(AbstractAgent):
             )
         final_msg = self.planner.format_turn_for_memory(final_answer)
         if commit_final_answer:
-            turn_messages.append(final_msg)
-            for msg in turn_messages:
-                self.memory.add_message(msg)
+            await self._commit([*turn_records, Commit("step", final_msg)])
             return _TurnEnd(final_answer_text, final_msg, step)
         # The final answer is handed back for the caller to commit on approval.
-        for msg in turn_messages:
-            self.memory.add_message(msg)
+        await self._commit(turn_records)
         return _TurnEnd(final_answer_text, final_msg, step)
 
     # Final-answer validation and corrective retry

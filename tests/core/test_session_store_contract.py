@@ -8,7 +8,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, List, Sequence
+from typing import Any, List
 from unittest.mock import MagicMock
 
 import pytest
@@ -27,6 +27,7 @@ from fairlib.core.message import (
     TextBlock,
 )
 from fairlib.core.session import JsonSessionStore, SessionRecord
+from fairlib.core.session_records import Reset
 from fairlib.core.types import SessionStatus
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
@@ -151,20 +152,6 @@ class _ListOnlyMemory(AbstractMemory):
         self.history = []
 
 
-class _RecordingMemory(_ListOnlyMemory):
-    def __init__(self) -> None:
-        super().__init__()
-        self.calls: list[str] = []
-
-    def stored_history(self) -> list[Message]:
-        self.calls.append("stored_history")
-        return list(self.history)
-
-    def replace_history(self, messages: Sequence[Message]) -> None:
-        self.calls.append("replace_history")
-        self.history = list(messages)
-
-
 def test_the_memory_defaults_refuse_stored_history_and_replace_history() -> None:
     memory = _ListOnlyMemory()
     with pytest.raises(ConfigurationError, match="stored_history"):
@@ -201,10 +188,10 @@ def test_summarizing_memory_stores_and_replaces_its_history() -> None:
     assert len(memory.stored_history()) == 3
 
 
-def test_session_restore_and_checkpoint_rewind_go_through_the_memory_contract(
+def test_session_restore_and_checkpoint_rewind_write_the_session_log(
     tmp_path: Path,
 ) -> None:
-    memory = _RecordingMemory()
+    memory = WorkingMemory(max_size=10)
     for message in _turns(4):
         memory.add_message(message)
     agent = _Agent(memory)
@@ -212,34 +199,22 @@ def test_session_restore_and_checkpoint_rewind_go_through_the_memory_contract(
     memory.add_message(Message.user("later"))
     agent.load_state(checkpoint)
     assert [m.text for m in memory.history] == [f"turn {i}" for i in range(4)]
+    assert isinstance(agent.session_log.records[-5], Reset)
 
     store = JsonSessionStore(tmp_path)
     store.save_agent("s1", agent)
-    restored = _Agent(_RecordingMemory())
+    restored = _Agent(WorkingMemory(max_size=10))
     store.restore_agent("s1", restored)
     assert [m.text for m in restored.memory.history] == [f"turn {i}" for i in range(4)]
     assert restored.checkpoints == (checkpoint,)
-    assert memory.calls == [
-        "stored_history",
-        "stored_history",
-        "replace_history",
-        "stored_history",
-    ]
-    assert restored.memory.calls == ["replace_history"]
+    assert isinstance(restored.session_log.records[0], Reset)
 
 
-def test_a_custom_memory_with_only_a_history_list_is_refused_naming_replace_history(
-    tmp_path: Path,
-) -> None:
-    memory = _ListOnlyMemory()
-    memory.add_message(Message.user("hi"))
-    agent = _Agent(memory)
-    with pytest.raises(ConfigurationError, match="stored_history"):
-        agent.save_state()
-    store = JsonSessionStore(tmp_path)
-    store.save("s1", [Message.user("hi")])
-    with pytest.raises(ConfigurationError, match="replace_history"):
-        store.restore_agent("s1", agent)
+def test_a_custom_memory_is_refused_before_it_can_be_saved_or_restored() -> None:
+    with pytest.raises(
+        ConfigurationError, match="WorkingMemory or a SummarizingMemory"
+    ):
+        _Agent(_ListOnlyMemory())
 
 
 def test_a_summarizing_memory_over_its_limit_saves_and_restores_every_stored_turn(

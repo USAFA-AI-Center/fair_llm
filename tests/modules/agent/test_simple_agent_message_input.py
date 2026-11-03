@@ -17,7 +17,6 @@ from fairlib.core.message import FinalAnswer, Message
 
 def _set_planner_final(comps, text="OK"):
     comps["planner"].aplan = AsyncMock(return_value=FinalAnswer(text=text))
-    comps["memory"].aget_history = AsyncMock(return_value=[])
     comps["planner"].format_turn_for_memory = MagicMock(
         return_value=Message.assistant(text)
     )
@@ -38,9 +37,7 @@ def test_arun_accepts_message_and_preserves_importance_and_metadata(
     result = asyncio.run(agent.arun(pinned_msg))
 
     assert result == "OK"
-    add_calls = [
-        c.args[0] for c in mock_components["memory"].add_message.call_args_list
-    ]
+    add_calls = [message for message in mock_components["memory"].get_history()]
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert len(user_msgs) == 1
     assert user_msgs[0] is pinned_msg, "Caller's Message instance must be used verbatim"
@@ -59,7 +56,6 @@ def test_arun_extracts_content_for_planner_current_request(
         return FinalAnswer(text="OK")
 
     mock_components["planner"].aplan = AsyncMock(side_effect=fake_aplan)
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
     mock_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message.assistant("OK")
     )
@@ -78,9 +74,7 @@ def test_arun_string_input_remains_supported(mock_components, build_agent):
     result = asyncio.run(agent.arun("plain string input"))
     assert result == "OK"
 
-    add_calls = [
-        c.args[0] for c in mock_components["memory"].add_message.call_args_list
-    ]
+    add_calls = [message for message in mock_components["memory"].get_history()]
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert len(user_msgs) == 1
     added = user_msgs[0]
@@ -98,9 +92,7 @@ def test_arun_message_with_normal_importance_passes_through(
     msg = Message.user("hi", metadata={"trace_id": "abc"})
     asyncio.run(agent.arun(msg))
 
-    add_calls = [
-        c.args[0] for c in mock_components["memory"].add_message.call_args_list
-    ]
+    add_calls = [message for message in mock_components["memory"].get_history()]
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert user_msgs[0].importance == "normal"
     assert user_msgs[0].metadata == {"trace_id": "abc"}

@@ -17,6 +17,7 @@ from fairlib.core.message import (
     Message,
     Provenance,
 )
+from fairlib.core.session_records import Commit
 from fairlib.modules.memory.summarization import SummarizingMemory
 from tests.fake_adapter import FakeAdapter
 
@@ -69,6 +70,14 @@ class TestBusRouting:
 # sanitize_history wiring
 
 
+def _observation(text: str, call_id: str) -> Commit:
+    return Commit(
+        "observation",
+        Message.user(text, provenance=Provenance.OBSERVATION),
+        call_ids=(call_id,),
+    )
+
+
 class TestSanitizationOnRead:
     @pytest.mark.asyncio
     async def test_aget_history_drops_orphan_observation(self):
@@ -77,13 +86,15 @@ class TestSanitizationOnRead:
             max_history_length=20,
             messages_to_keep_at_end=4,
         )
-        # Orphan observation in position 0 (no preceding assistant).
-        memory.history = [
-            Message.user("Observation: orphaned", provenance=Provenance.OBSERVATION),
-            Message.user("hi"),
-            Message.assistant("planner action"),
-            Message.user("Observation: paired", provenance=Provenance.OBSERVATION),
-        ]
+        # An observation whose call no step in the view names is an orphan.
+        await memory.session_log.append(
+            [
+                _observation("Observation: orphaned", "gone"),
+                Commit("user", Message.user("hi")),
+                Commit("step", Message.assistant("planner action"), call_ids=("c1",)),
+                _observation("Observation: paired", "c1"),
+            ]
+        )
 
         returned = await memory.aget_history()
 
@@ -100,27 +111,32 @@ class TestSanitizationOnRead:
             max_history_length=20,
             messages_to_keep_at_end=4,
         )
-        memory.history = [
-            Message.user("Observation: orphaned", provenance=Provenance.OBSERVATION),
-            Message.user("hi"),
-        ]
-        snapshot = list(memory.history)
+        await memory.session_log.append(
+            [
+                _observation("Observation: orphaned", "gone"),
+                Commit("user", Message.user("hi")),
+            ]
+        )
+        records = memory.session_log.records
 
         await memory.aget_history()
 
-        # Internal storage still holds the orphan; sanitation is read-only.
-        assert memory.history == snapshot
+        # The log still holds the orphan; the rule applies on read only.
+        assert memory.session_log.records == records
 
-    def test_get_history_sync_also_sanitizes(self):
+    @pytest.mark.asyncio
+    async def test_get_history_sync_also_sanitizes(self):
         memory = SummarizingMemory(
             llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=20,
             messages_to_keep_at_end=4,
         )
-        memory.history = [
-            Message.user("Observation: orphaned", provenance=Provenance.OBSERVATION),
-            Message.user("hi"),
-        ]
+        await memory.session_log.append(
+            [
+                _observation("Observation: orphaned", "gone"),
+                Commit("user", Message.user("hi")),
+            ]
+        )
 
         returned = memory.get_history()
 

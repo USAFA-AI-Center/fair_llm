@@ -24,7 +24,6 @@ def _final(text="done"):
 
 
 def _agent(components, build_agent):
-    components["memory"].aget_history = AsyncMock(return_value=[])
     return build_agent(components)
 
 
@@ -91,7 +90,7 @@ def test_a_truncated_turn_is_reported_as_truncation_not_format(
     assert events[0].truncated is True
     assert events[0].retry_max_tokens is None
     # The correction the retry runs with names the budget, not the format.
-    correction = mock_components["memory"].add_message.call_args_list[-2].args[0]
+    correction = mock_components["memory"].get_history()[-2]
     assert correction.role == "user"
     assert correction.provenance is Provenance.CORRECTION
     assert "cut off by the output budget" in correction.text
@@ -285,7 +284,6 @@ def test_generation_options_reach_a_streaming_validator_rewrite(
     planner.aplan = AsyncMock(return_value=_final("first"))
     adapter = FakeAdapter("hello")
     mock_components["llm"] = ChatModel(adapter)
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
     agent = build_agent(mock_components, stream=True)
 
     asyncio.run(
@@ -319,7 +317,6 @@ def test_an_option_the_bound_model_does_not_carry_fails_the_run_typed(
     planner = mock_components["planner"]
     planner.aplan = AsyncMock(return_value=_final("first"))
     mock_components["llm"] = _limited_model()
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
     agent = build_agent(mock_components)
 
     with pytest.raises(ConfigurationError, match="seed"):
@@ -339,7 +336,6 @@ def test_an_option_the_bound_model_carries_reaches_the_rewrite(
     planner = mock_components["planner"]
     planner.aplan = AsyncMock(return_value=_final("first"))
     mock_components["llm"] = _limited_model()
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
     agent = build_agent(mock_components)
 
     answer = asyncio.run(

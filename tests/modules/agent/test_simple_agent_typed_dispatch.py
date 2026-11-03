@@ -99,9 +99,7 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(
     # carrying the tool_name. We do not assume position because the
     # exact memory-write sequence is owned by the planner contract.
     added_contents = [
-        call.args[0].text
-        for call in mock_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
+        message.text for message in mock_components["memory"].get_history()
     ]
     assert any("calculator" in c and "Error" in c for c in added_contents), (
         f"Expected typed observation referencing 'calculator'; got {added_contents}"
@@ -142,9 +140,7 @@ def test_validation_error_echoes_expected_input_into_observation(
 
     assert result == "Recovered after seeing the schema."
     added_contents = [
-        call.args[0].text
-        for call in mock_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
+        message.text for message in mock_components["memory"].get_history()
     ]
     # The observation carries the typed error AND the echoed expected-input shape.
     assert any(
@@ -183,9 +179,7 @@ def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(
     # The observation must reference the tool_name (the wrapping carries
     # action.tool_name through), proving the bare Exception was wrapped.
     added_contents = [
-        call.args[0].text
-        for call in mock_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
+        message.text for message in mock_components["memory"].get_history()
     ]
     assert any("web_search" in c and "network is down" in c for c in added_contents), (
         f"Expected wrapped observation referencing 'web_search'; got {added_contents}"
@@ -221,28 +215,28 @@ def test_max_steps_exhausted_raises_with_partial_history(mock_components, build_
 
 
 def test_an_agent_restored_from_a_session_stops_at_its_own_max_steps(
-    tmp_path, real_memory_components, build_agent
+    tmp_path, mock_components, build_agent
 ):
     """A session-restored SimpleAgent runs until its own max_steps ends the run."""
-    source = build_agent(real_memory_components)
+    source = build_agent(mock_components)
     source.memory.add_message(Message.user("before"))
     checkpoint = source.save_state()
     store = JsonSessionStore(tmp_path)
     store.save_agent("s1", source)
 
     restored = build_agent(
-        {**real_memory_components, "memory": WorkingMemory(max_size=10)}, max_steps=2
+        {**mock_components, "memory": WorkingMemory(max_size=10)}, max_steps=2
     )
     store.restore_agent("s1", restored)
     assert restored.checkpoints == (checkpoint,)
 
     action = Action(tool_name="noop", tool_input="x")
-    real_memory_components["planner"].aplan = AsyncMock(
+    mock_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=Thought(text="loop"), actions=(action,))
     )
-    real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="ok")
+    mock_components["tool_executor"].aexecute = AsyncMock(return_value="ok")
 
     with pytest.raises(MaxStepsExceeded) as ei:
         asyncio.run(restored.arun("loop forever"))
     assert ei.value.max_steps == 2
-    assert real_memory_components["planner"].aplan.await_count == 2
+    assert mock_components["planner"].aplan.await_count == 2

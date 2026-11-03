@@ -23,6 +23,8 @@ from fairlib.core.message import (
     Provenance,
     TextBlock,
 )
+from fairlib.core.session_log import SessionLog
+from fairlib.core.session_records import Commit
 from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
 from tests.fake_adapter import FakeAdapter
 
@@ -615,7 +617,7 @@ async def test_strip_reground_only_still_refreshes_artifact(tmp_path: Path):
         ),
         provenance=Provenance.RE_GROUND,
     )
-    mem.history.append(stale)
+    mem.add_message(stale)
     mem.add_message(Message.user("u2"))
     mem.add_message(Message.assistant("a2"))
     # Budget exceeded only because of the stale re-ground blob.
@@ -666,24 +668,29 @@ def test_zero_token_estimate_falls_back_for_nonempty_text():
 
 
 @pytest.mark.asyncio
-async def test_session_restore_resyncs_pin_counter_on_compaction():
+async def test_a_restored_log_counts_its_pins_at_once():
     mem = summ_mod.SummarizingMemory(
         ChatModel(FakeAdapter(_SUMMARY)),
         max_history_length=6,
         messages_to_keep_at_end=2,
     )
-    mem.history = [
-        Message.system("first"),
-        Message.user("u1"),
-        Message.assistant("PIN", importance="pinned"),
-        Message.user("u2"),
-        Message.assistant("a2"),
-        Message.user("u3"),
-        Message.assistant("a3"),
-        Message.user("u4"),
-        Message.assistant("a4"),
-    ]
-    assert mem._pinned_count == 0
+    # A restored session's log, set on the memory the way a runner sets one.
+    restored = SessionLog()
+    await restored.append(
+        [
+            Commit("step", Message.system("first")),
+            Commit("user", Message.user("u1")),
+            Commit("step", Message.assistant("PIN", importance="pinned")),
+            Commit("user", Message.user("u2")),
+            Commit("step", Message.assistant("a2")),
+            Commit("user", Message.user("u3")),
+            Commit("step", Message.assistant("a3")),
+            Commit("user", Message.user("u4")),
+            Commit("step", Message.assistant("a4")),
+        ]
+    )
+    mem.session_log = restored
+    assert mem._pinned_count == 1
     await mem.aget_history()
     assert mem._pinned_count >= 1
 
@@ -806,6 +813,8 @@ async def test_pinned_observation_snip_emits_event_when_budget_stays_over():
         events=bus,
     )
     mem.add_message(Message.system("sys"))
+    # The observations answer an assistant turn, so the view reads them.
+    mem.add_message(Message.assistant("calling"))
     mem.add_message(replace(_obs("OBS_" + ("Q" * 5000)), importance="pinned"))
     mem.add_message(replace(_obs("OBS2_" + ("R" * 5000)), importance="pinned"))
     mem.add_message(Message.user("tail user"))

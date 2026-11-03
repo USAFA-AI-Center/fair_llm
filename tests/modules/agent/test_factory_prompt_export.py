@@ -13,7 +13,6 @@ from fairlib.core.agent_config import AgentConfigDocument, AgentSpec
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
@@ -43,6 +42,7 @@ from fairlib.modules.agent.factory import (
     save_multi_agent_config,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 
@@ -102,23 +102,6 @@ class _QueryInput(BaseModel):
     q: str
 
 
-class _ListMemory(AbstractMemory):
-    def __init__(self):
-        self.history = []
-
-    def add_message(self, message):
-        self.history.append(message)
-
-    async def aget_history(self):
-        return list(self.history)
-
-    def get_history(self):
-        return list(self.history)
-
-    def clear(self):
-        self.history = []
-
-
 def _render_without_date(planner) -> str:
     return planner._prepared_builder().build_system_prompt_string(
         temporal_context=False
@@ -133,7 +116,10 @@ def _build_agent() -> SimpleAgent:
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("You are a test agent.")
     return SimpleAgent(
-        llm, planner, _ListMemory(), tool_executor=_real_executor(planner=planner)
+        llm,
+        planner,
+        WorkingMemory(max_size=1000),
+        tool_executor=_real_executor(planner=planner),
     )
 
 
@@ -164,7 +150,10 @@ def test_export_is_deterministic_for_identical_agents():
         planner.prompt_builder.role_definition = RoleDefinition("Same role.")
         planner.prompt_builder.format_instructions.append(FormatInstruction("Rule."))
         return SimpleAgent(
-            llm, planner, _ListMemory(), tool_executor=_real_executor(planner=planner)
+            llm,
+            planner,
+            WorkingMemory(max_size=1000),
+            tool_executor=_real_executor(planner=planner),
         )
 
     left = _comparable(_export_config(_build()))
@@ -274,7 +263,10 @@ def test_export_without_capture_raises_configuration_error():
     )
 
     agent = SimpleAgent(
-        llm, planner, _ListMemory(), tool_executor=_real_executor(planner=planner)
+        llm,
+        planner,
+        WorkingMemory(max_size=1000),
+        tool_executor=_real_executor(planner=planner),
     )
     with pytest.raises(ConfigurationError, match="prompt configuration capture"):
         _export_config(agent)
@@ -289,7 +281,7 @@ def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
     agent = SimpleAgent(
         llm,
         planner,
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
     )
     before = _render_without_date(agent.planner)
@@ -312,7 +304,7 @@ def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
     agent = SimpleAgent(
         llm,
         planner,
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
         role_description="Original role.",
     )
@@ -334,7 +326,7 @@ def test_a_role_change_after_a_hot_reload_reaches_role_description(tmp_path):
     agent = SimpleAgent(
         llm,
         planner,
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
         role_description="Set on the agent.",
     )
@@ -360,7 +352,7 @@ def test_export_cycle_raises_configuration_error():
     dummy_worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         stateless=True,
     )
@@ -386,7 +378,7 @@ def test_export_multi_allows_shared_worker_aliases():
     shared_worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         stateless=True,
     )
@@ -841,7 +833,7 @@ def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path
     agent = SimpleAgent(
         llm,
         planner,
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
     )
     path = tmp_path / "config.json"
@@ -870,7 +862,7 @@ def test_load_agent_round_trips_nested_workers(tmp_path):
     dummy_worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         stateless=True,
         role_description="alpha worker",
@@ -893,7 +885,7 @@ def test_save_multi_agent_config_round_trips_nested_workers(tmp_path):
     dummy_worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         stateless=True,
         role_description="alpha worker",
@@ -970,7 +962,7 @@ def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
     worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         stateless=True,
     )
@@ -1059,7 +1051,7 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
     agent = SimpleAgent(
         llm,
         planner,
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         max_steps=1,
     )
@@ -1119,7 +1111,7 @@ def test_export_subclass_agent_succeeds():
     agent = MyAgent(
         llm,
         ReActPlanner(llm, registry),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     config = _export_config(agent)
@@ -1132,7 +1124,7 @@ def test_export_large_max_steps_succeeds():
     agent = SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         max_steps=1001,
     )
@@ -1214,7 +1206,7 @@ def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
     inner = SimpleAgent(
         llm,
         ReActPlanner(llm, inner_registry, reply_format=ReplyFormat.KEY_VALUE),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(inner_registry),
         stateless=True,
     )
@@ -1225,7 +1217,7 @@ def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
     outer_worker = SimpleAgent(
         llm,
         outer_planner,
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(outer_registry),
         stateless=True,
     )
@@ -1269,7 +1261,7 @@ def _build_manager_with_max_steps(llm, max_steps: int):
     worker = SimpleAgent(
         llm,
         ReActPlanner(llm, worker_registry, reply_format=ReplyFormat.KEY_VALUE),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(worker_registry),
         stateless=True,
     )
@@ -1373,7 +1365,7 @@ def test_worker_description_empty_string_round_trips(tmp_path):
     worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         stateless=True,
         role_description="A helpful AI assistant.",
@@ -1638,7 +1630,7 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
     agent = SimpleAgent(
         llm,
         MinimalPlanner(),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     with pytest.raises(ConfigurationError, match="prompt configuration capture"):
@@ -1728,12 +1720,15 @@ def test_construction_and_export_reject_registry_mismatch(
     planner = planner_class(llm, registry)
     with pytest.raises(ConfigurationError, match="different objects") as construction:
         SimpleAgent(
-            llm, planner, _ListMemory(), tool_executor=ToolExecutor(ToolRegistry())
+            llm,
+            planner,
+            WorkingMemory(max_size=1000),
+            tool_executor=ToolExecutor(ToolRegistry()),
         )
     bind.assert_not_called()
 
     agent = SimpleAgent(
-        llm, planner, _ListMemory(), tool_executor=ToolExecutor(registry)
+        llm, planner, WorkingMemory(max_size=1000), tool_executor=ToolExecutor(registry)
     )
     factory = AgentFactory()
     assert factory.export(agent).agent.tools == []
@@ -1766,11 +1761,19 @@ def test_construction_and_export_reject_llm_mismatch(planner_class):
     registry = ToolRegistry()
     planner = planner_class(llm_a, registry)
     with pytest.raises(ConfigurationError, match="different objects") as construction:
-        SimpleAgent(llm_b, planner, _ListMemory(), tool_executor=ToolExecutor(registry))
+        SimpleAgent(
+            llm_b,
+            planner,
+            WorkingMemory(max_size=1000),
+            tool_executor=ToolExecutor(registry),
+        )
     bind.assert_not_called()
 
     agent = SimpleAgent(
-        llm_a, planner, _ListMemory(), tool_executor=ToolExecutor(registry)
+        llm_a,
+        planner,
+        WorkingMemory(max_size=1000),
+        tool_executor=ToolExecutor(registry),
     )
     factory = AgentFactory()
     assert factory.export(agent).model.adapter == "ScriptedAdapter"
@@ -1789,7 +1792,7 @@ def test_export_accepts_none_planner_llm():
     planner = _RegistryPlanner(llm)
     registry = ToolRegistry()
     agent = SimpleAgent(
-        llm, planner, _ListMemory(), tool_executor=ToolExecutor(registry)
+        llm, planner, WorkingMemory(max_size=1000), tool_executor=ToolExecutor(registry)
     )
 
     assert planner.llm is None
@@ -1806,7 +1809,7 @@ def test_export_accepts_none_planner_registry():
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     agent = SimpleAgent(
-        llm, planner, _ListMemory(), tool_executor=ToolExecutor(registry)
+        llm, planner, WorkingMemory(max_size=1000), tool_executor=ToolExecutor(registry)
     )
 
     assert planner.tool_registry is None
@@ -1889,7 +1892,7 @@ def test_load_ignores_resolved_settings_edits(tmp_path):
     registry.register_tool(SafeCalculatorTool())
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     agent = SimpleAgent(
-        llm, planner, _ListMemory(), tool_executor=ToolExecutor(registry)
+        llm, planner, WorkingMemory(max_size=1000), tool_executor=ToolExecutor(registry)
     )
     factory = AgentFactory(llm)
     path = tmp_path / "agent.json"
@@ -2265,7 +2268,7 @@ def test_a_planner_without_a_prompt_builder_exports_no_prompts_record():
     agent = SimpleAgent(
         llm,
         _RegistryPlanner(llm, registry),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     config = _export_config(agent)
@@ -2341,7 +2344,7 @@ def test_saved_multi_agent_documents_are_version_1_3(tmp_path):
     worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         stateless=True,
     )
@@ -2488,7 +2491,10 @@ def _agent_with_switches(**switches) -> SimpleAgent:
         llm, registry, reply_format=ReplyFormat.KEY_VALUE, **switches
     )
     return SimpleAgent(
-        llm, planner, _ListMemory(), tool_executor=_real_executor(planner=planner)
+        llm,
+        planner,
+        WorkingMemory(max_size=1000),
+        tool_executor=_real_executor(planner=planner),
     )
 
 
@@ -2929,7 +2935,7 @@ def _agent_over(planner) -> SimpleAgent:
     return SimpleAgent(
         planner.llm,
         planner,
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
     )
 
@@ -3013,7 +3019,7 @@ def test_a_planner_that_states_no_count_records_no_count_and_no_reply_format():
     agent = SimpleAgent(
         llm,
         _RegistryPlanner(llm, registry),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     spec = AgentFactory().export(agent).agent
@@ -3031,7 +3037,7 @@ def test_the_export_reads_the_count_from_the_planner_not_the_agent_ceiling():
         agent = SimpleAgent(
             llm,
             _RegistryPlanner(llm, registry),
-            _ListMemory(),
+            WorkingMemory(max_size=1000),
             tool_executor=ToolExecutor(registry),
         )
         spec = AgentFactory().export(agent).agent
@@ -3073,7 +3079,7 @@ def _round_trip(planner_class, tmp_path):
     source = SimpleAgent(
         llm,
         planner_class(llm, registry),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     factory = AgentFactory(llm, planner_classes={planner_class.__name__: planner_class})
@@ -3118,7 +3124,7 @@ def _alpha_worker(llm):
     worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        _ListMemory(),
+        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         stateless=True,
     )
@@ -3183,7 +3189,7 @@ def test_an_edited_rendered_section_is_not_what_load_uses(tmp_path, loader):
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("Content role.")
     agent = SimpleAgent(
-        llm, planner, _ListMemory(), tool_executor=ToolExecutor(registry)
+        llm, planner, WorkingMemory(max_size=1000), tool_executor=ToolExecutor(registry)
     )
     before = _render_without_date(agent.planner)
     path = tmp_path / "agent.json"

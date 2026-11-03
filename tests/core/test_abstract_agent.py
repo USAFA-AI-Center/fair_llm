@@ -36,6 +36,7 @@ from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Message, normalize_user_input
 from fairlib.core.session import JsonSessionStore
+from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import (
     InputRequest,
     InputResponse,
@@ -748,10 +749,10 @@ class TestTheRecorderRunsAnAgent:
 
 
 class TestSimpleAgentOnTheContract:
-    def test_it_is_an_abstract_agent_with_no_session_log_yet(self) -> None:
+    def test_it_is_an_abstract_agent_holding_a_session_log(self) -> None:
         agent = _simple_agent()
         assert isinstance(agent, AbstractAgent)
-        assert agent.session_log is None
+        assert isinstance(agent.session_log, SessionLog)
         assert agent.agent_id is None
 
     def test_its_own_return_stays_the_answer(self) -> None:

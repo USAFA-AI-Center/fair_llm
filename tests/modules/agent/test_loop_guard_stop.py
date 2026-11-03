@@ -35,42 +35,42 @@ def _plans_then_final(comps, actions, final_text="done"):
 
 
 def test_max_parse_attempts_is_refused_unless_an_exact_int_of_at_least_1(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     for value in ("2", True, 0, 2.0):
         with pytest.raises(ConfigurationError, match="max_parse_attempts"):
-            build_agent(real_memory_components, max_parse_attempts=value)
+            build_agent(mock_components, max_parse_attempts=value)
 
 
 def test_the_repeated_call_threshold_is_refused_unless_an_exact_non_negative_int(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     for value in ("3", True, -1, 3.0):
         with pytest.raises(ConfigurationError, match="repeated_call_threshold"):
-            build_agent(real_memory_components, repeated_call_threshold=value)
+            build_agent(mock_components, repeated_call_threshold=value)
 
 
 def test_a_repeated_call_threshold_of_1_is_refused_since_one_call_is_no_repeat(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     with pytest.raises(ConfigurationError, match="one call is not a repeat"):
-        build_agent(real_memory_components, repeated_call_threshold=1)
-    agent = build_agent(real_memory_components, repeated_call_threshold=2)
+        build_agent(mock_components, repeated_call_threshold=1)
+    agent = build_agent(mock_components, repeated_call_threshold=2)
     assert agent.repeated_call_threshold == 2
 
 
 def test_unset_counts_read_the_agent_settings_section(
-    real_memory_components, build_agent, restore_settings_singleton
+    mock_components, build_agent, restore_settings_singleton
 ):
     import fairlib.core.config as config_mod
 
     config_mod.settings.agent.max_parse_attempts = 4
     config_mod.settings.agent.loop_guard.repeated_call_threshold = 7
-    agent = build_agent(real_memory_components)
+    agent = build_agent(mock_components)
     assert agent._max_parse_attempts == 4
     assert agent.repeated_call_threshold == 7
     explicit = build_agent(
-        real_memory_components,
+        mock_components,
         max_parse_attempts=1,
         repeated_call_threshold=0,
     )
@@ -80,18 +80,18 @@ def test_unset_counts_read_the_agent_settings_section(
 
 @pytest.mark.asyncio
 async def test_stop_on_trip_ends_the_run_at_the_first_repeat_with_no_note(
-    real_memory_components, build_agent, restore_settings_singleton
+    mock_components, build_agent, restore_settings_singleton
 ):
     import fairlib.core.config as config_mod
 
     config_mod.settings.agent.loop_guard.stop_on_trip = True
     heard: List[LoopGuardTrippedEvent] = []
-    agent = build_agent(real_memory_components, max_steps=8)
+    agent = build_agent(mock_components, max_steps=8)
     agent.events.subscribe(LoopGuardTrippedEvent, heard.append)
     a = Action(tool_name="lookup", tool_input="a")
     b = Action(tool_name="lookup", tool_input="b")
-    _plans_then_final(real_memory_components, [a, b, a, a])
-    real_memory_components["tool_executor"].aexecute = AsyncMock(
+    _plans_then_final(mock_components, [a, b, a, a])
+    mock_components["tool_executor"].aexecute = AsyncMock(
         side_effect=lambda tool_name, tool_input: f"value of {tool_input}"
     )
     with pytest.raises(LoopGuardStoppedError) as caught:

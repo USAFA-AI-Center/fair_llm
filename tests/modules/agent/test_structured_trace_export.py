@@ -7,7 +7,6 @@ from pydantic import BaseModel
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
@@ -24,6 +23,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
 from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
 from tests.evaluation.conftest import scripted_chat_model
 
 
@@ -52,23 +52,6 @@ class _QueryInput(BaseModel):
     q: str
 
 
-class _ListMemory(AbstractMemory):
-    def __init__(self):
-        self.history = []
-
-    def add_message(self, message):
-        self.history.append(message)
-
-    async def aget_history(self):
-        return list(self.history)
-
-    def get_history(self):
-        return list(self.history)
-
-    def clear(self):
-        self.history = []
-
-
 @pytest.mark.asyncio
 async def test_arun_with_trace_returns_append_only_event_trace():
     planner = MagicMock(
@@ -81,7 +64,7 @@ async def test_arun_with_trace_returns_append_only_event_trace():
         _fixed_output_tool("lookup", _QueryInput, "observation")
     )
     llm = scripted_chat_model([])
-    memory = _ListMemory()
+    memory = WorkingMemory(max_size=1000)
 
     calls = iter(
         [
@@ -149,7 +132,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
         _fixed_output_tool("b", StringInput, "obs-b"),
     )
     llm = scripted_chat_model([])
-    memory = _ListMemory()
+    memory = WorkingMemory(max_size=1000)
 
     calls = iter(
         [

@@ -34,13 +34,11 @@ from fairlib.core.errors import AdapterError, CapabilityDeniedError, Configurati
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.generation_options import checked_generation_options
-from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
+from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
 from fairlib.core.limits import (
     exact_int,
-    exact_isinstance,
     exact_str,
     exception_text,
-    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
@@ -50,11 +48,13 @@ from fairlib.core.message import (
     coalesce_user_turns,
     current_request_index,
 )
+from fairlib.core.session_log import _readable
 from fairlib.modules.memory._compaction_text import (
     SUMMARY_BANNER_CLOSE,
     SUMMARY_BANNER_OPEN,
     clean_untrusted_body,
 )
+from fairlib.modules.memory.base import _LogView
 
 _logger = get_logger(__name__)
 
@@ -151,35 +151,6 @@ def _transcript_label(msg: Message) -> str:
     return msg.role
 
 
-def _sanitize_history(messages: List[Message]) -> List[Message]:
-    """Return a sanitized copy of messages with orphaned observations dropped.
-
-    An observation (a message with Provenance.OBSERVATION) is orphaned
-    when it is not part of a contiguous run of observations immediately
-    following an assistant message, the planner's tool-call turn. A
-    multi-action turn commits one assistant message followed by N
-    observations in call order, so every observation in that run is paired,
-    not orphaned. Orphans are removed; the rest of the sequence is preserved
-    in order, unchanged.
-    """
-    cleaned: List[Message] = []
-    prev_kept_observation = False
-    for msg in messages:
-        if _is_observation(msg):
-            follows_assistant = bool(cleaned) and cleaned[-1].role == "assistant"
-            if not (follows_assistant or prev_kept_observation):
-                # Orphaned observation - no preceding assistant tool-call
-                # message and not a continuation of a kept observation run.
-                # Dropping it prevents the next planner from parsing a
-                # malformed history shape.
-                continue
-            prev_kept_observation = True
-        else:
-            prev_kept_observation = False
-        cleaned.append(msg)
-    return cleaned
-
-
 def _snip_observation_content(content: str, keep_chars: int) -> str:
     """Return content with the middle snipped when longer than keep_chars.
 
@@ -195,7 +166,7 @@ def _snip_observation_content(content: str, keep_chars: int) -> str:
     return f"{content[:head]}...[snipped {omitted} chars]...{content[-tail:]}"
 
 
-class SummarizingMemory(AbstractMemory):
+class SummarizingMemory(_LogView):
     """
     A memory class that automatically summarizes the conversation history
     when it exceeds a specified length or optional token budget.
@@ -274,11 +245,11 @@ class SummarizingMemory(AbstractMemory):
             ConfigurationError: When llm is not a ChatModel, or generation_options
                 names an option outside the provider-neutral vocabulary.
         """
+        super().__init__()
         self.llm = checked_chat_model(llm, "SummarizingMemory")
         self.generation_options: Dict[str, Any] = checked_generation_options(
             generation_options
         )
-        self.history: List[Message] = []
         self.max_history_length = max_history_length
         self.messages_to_keep_at_end = messages_to_keep_at_end
         self.events = events
@@ -301,11 +272,6 @@ class SummarizingMemory(AbstractMemory):
             0 if summary_cap is None else summary_cap,
             "SummarizingMemory max_summary_chars",
         )
-
-        # Incremental pin counter. Updated on
-        # add_message, clear, and every history rebuild so the 80% warning
-        # never rescans the full list on the multi-tool hot path.
-        self._pinned_count: int = 0
 
         # Edge-triggered latch for the 80 percent pinning warning. Tracks
         # whether the warning has already been emitted for the current
@@ -341,11 +307,9 @@ class SummarizingMemory(AbstractMemory):
             )
 
     def add_message(self, message: Message) -> None:
-        """Adds a message to the conversation history."""
-        self.history.append(message)
+        """Commit message to the log this memory views."""
+        super().add_message(message)
         self._message_token_cache.clear()
-        if message.importance == "pinned":
-            self._pinned_count += 1
         self._check_pinning_threshold()
 
     def _check_pinning_threshold(self) -> None:
@@ -353,7 +317,8 @@ class SummarizingMemory(AbstractMemory):
 
         Fires once when pinned count crosses from below to at-or-above the
         threshold. Resets when count drops back below so a subsequent crossing
-        emits again. Uses the incremental counter only (no history scan).
+        emits again. The count is the view's, so a reset of the log under the
+        memory resets it too.
         """
         pinned_count = self._pinned_count
         threshold = _PINNING_WARNING_FRACTION * self.max_history_length
@@ -368,10 +333,10 @@ class SummarizingMemory(AbstractMemory):
         elif not is_over and self._pinning_warning_active:
             self._pinning_warning_active = False
 
-    def _sync_pinned_count(self) -> None:
-        """Recompute the incremental pin counter from self.history."""
-        self._pinned_count = sum(1 for m in self.history if m.importance == "pinned")
-        self._check_pinning_threshold()
+    @property
+    def _pinned_count(self) -> int:
+        """The pinned messages the view holds now."""
+        return sum(1 for m in self.history if m.importance == "pinned")
 
     def _estimate_text_tokens(self, text: str) -> int:
         """Estimate tokens for text via the LLM, with a len//4 fallback.
@@ -432,7 +397,7 @@ class SummarizingMemory(AbstractMemory):
         """Sanitized read view; flush deferred plugin events after compaction."""
         if flush_degraded:
             self._flush_pending_plugin_degraded_events()
-        return _sanitize_history(self.history)
+        return self.history
 
     def _estimated_history_tokens(
         self, messages: Optional[Sequence[Message]] = None
@@ -601,8 +566,8 @@ class SummarizingMemory(AbstractMemory):
             return
         prospective = self.history + re_grounded
         if not self._needs_compaction(prospective):
-            self.history = prospective
-            self._sync_pinned_count()
+            await self._write_history(prospective, "re-ground")
+            self._check_pinning_threshold()
         else:
             _logger.warning(
                 "Skipping %d re-ground message(s) after strip: would exceed budget.",
@@ -686,15 +651,14 @@ class SummarizingMemory(AbstractMemory):
         Message.importance="pinned". Sync callers are warned and should migrate
         to the async path.
 
-        Return value is passed through _sanitize_history so orphaned
-        observation messages are dropped before the caller sees them. The
-        underlying self.history is not mutated.
+        The placeholder layout is read by the one orphan rule, so an orphaned
+        observation is left out, and the log is not written.
         """
         # This is a simplified, blocking version. The async version is preferred.
         # A real-world sync implementation might use asyncio.run(self.aget_history()).
         self._message_token_cache.clear()
         if not self._needs_compaction():
-            return _sanitize_history(self.history)
+            return self.history
         if not self.history:
             return []
         # The async version contains the full, correct logic. The sync
@@ -713,7 +677,7 @@ class SummarizingMemory(AbstractMemory):
         assistant_ph = Message.assistant("...summary...", provenance=origin)
         kept_request = [request] if request is not None else []
         placeholder_layout = [user_ph, assistant_ph] + kept_request + tail
-        return _sanitize_history(placeholder_layout)
+        return _readable(placeholder_layout)
 
     async def aget_history(self) -> List[Message]:
         """
@@ -734,10 +698,9 @@ class SummarizingMemory(AbstractMemory):
         history (no compression that round) and fires the event with a
         placeholder summary message and reason="adapter_failure_fallback".
 
-        Every return value is passed through _sanitize_history so orphaned
-        observation messages are removed before the caller (typically the
-        agent's next planner step) sees the history. self.history itself
-        is left unsanitized; the sanitation is the read-side view.
+        Every compaction, snip and re-ground appends a Range to the log, and
+        every return value is the log's view, so an orphaned observation is
+        left out by the one orphan rule.
         """
         self._message_token_cache = {}
         self._refresh_cache = None
@@ -745,12 +708,11 @@ class SummarizingMemory(AbstractMemory):
         self._plugin_degraded_emitted = set()
         self._plugin_degraded_pending = set()
 
+        # The agent's loop appends to the log without add_message, so the
+        # warning is checked before any threshold-dependent work.
+        self._check_pinning_threshold()
         if not self._needs_compaction():
-            return _sanitize_history(self.history)
-
-        # Session restore may assign history without going through add_message;
-        # resync the incremental counter before any threshold-dependent work.
-        self._sync_pinned_count()
+            return self.history
 
         # Overhead alone over budget with an empty history cannot compact.
         if not self.history:
@@ -764,12 +726,14 @@ class SummarizingMemory(AbstractMemory):
         stripped_re_grounds = any(
             m.provenance is Provenance.RE_GROUND for m in self.history
         )
-        self.history = self._strip_prior_re_grounds(self.history)
-        self._sync_pinned_count()
+        await self._write_history(
+            self._strip_prior_re_grounds(self.history), "re-ground"
+        )
+        self._check_pinning_threshold()
         if not self._needs_compaction():
             if stripped_re_grounds:
                 await self._apply_refresh_if_budget_allows()
-            return _sanitize_history(self.history)
+            return self.history
 
         triggered_by_tokens = (
             self._over_token_budget() and not self._over_message_limit()
@@ -796,8 +760,8 @@ class SummarizingMemory(AbstractMemory):
                 prospective = without_old + re_grounded
                 snip_dropped = _snip_dropped(pre_snip, snipped_all)
                 if not self._needs_compaction(prospective):
-                    self.history = prospective
-                    self._sync_pinned_count()
+                    await self._write_history(prospective, "snip")
+                    self._check_pinning_threshold()
                     if _any_pinned_altered(snip_dropped):
                         note = _pinned_observation_snip_note()
                         reason = SummarizationReason.PINNED_OBSERVATION_SNIPPED
@@ -817,8 +781,8 @@ class SummarizingMemory(AbstractMemory):
                     return self._return_sanitized()
                 # Snip helped but not enough - persist snipped observations
                 # so later LLM / message-limit paths see shorter text.
-                self.history = snipped_all
-                self._sync_pinned_count()
+                await self._write_history(snipped_all, "snip")
+                self._check_pinning_threshold()
                 if _any_pinned_altered(snip_dropped):
                     self._emit_summarized_event(
                         dropped=snip_dropped,
@@ -893,7 +857,7 @@ class SummarizingMemory(AbstractMemory):
                     include_pinned_observations=True,
                 )
                 if pin_snip_changed:
-                    self.history = snipped_all
+                    await self._write_history(snipped_all, "snip")
                     dropped_pins = tuple(
                         orig
                         for orig, new in zip(pre_pin_snip, snipped_all)
@@ -947,8 +911,8 @@ class SummarizingMemory(AbstractMemory):
             if not self._needs_compaction(prospective):
                 # Cheap pass alone is enough. Persist snipped observations
                 # plus a single fresh re-ground set; skip the LLM.
-                self.history = prospective
-                self._sync_pinned_count()
+                await self._write_history(prospective, "snip")
+                self._check_pinning_threshold()
                 note = Message.assistant(
                     f"{SUMMARY_BANNER_OPEN}\n"
                     "<cheap pass: long tool observations snipped>\n"
@@ -1109,14 +1073,14 @@ class SummarizingMemory(AbstractMemory):
                     len(re_grounded),
                 )
             new_history = base_history
-        self.history = new_history
-        self._sync_pinned_count()
+        await self._write_history(new_history, "compaction")
+        self._check_pinning_threshold()
 
         if self._over_token_budget() and not self._over_message_limit():
             snipped_all, post_snip = self._cheap_snip_messages(self.history)
             if post_snip:
-                self.history = snipped_all
-                self._sync_pinned_count()
+                await self._write_history(snipped_all, "snip")
+                self._check_pinning_threshold()
 
         if triggered_by_tokens:
             reason = SummarizationReason.TOKEN_BUDGET_EXCEEDED
@@ -1181,25 +1145,14 @@ class SummarizingMemory(AbstractMemory):
         )
         self.events.emit(event)
 
-    def stored_history(self) -> List[Message]:
-        """Return a copy of the stored history, before any compaction or sanitizing."""
-        return list(self.history)
-
     def replace_history(self, messages: Sequence[Message]) -> None:
-        """Replace the stored history with messages and recount the pinned ones."""
-        history = list(messages)
-        for index, item in enumerate(history):
-            if not exact_isinstance(item, Message):
-                raise ConfigurationError(
-                    f"replace_history entry {index} is {type_name(item)}, not a Message."
-                )
-        self.history = history
+        """Replace the view with messages and recount the pinned ones."""
+        super().replace_history(messages)
         self._message_token_cache.clear()
-        self._sync_pinned_count()
+        self._check_pinning_threshold()
 
     def clear(self) -> None:
-        """Clears the conversation history."""
-        self.history = []
+        """Empty the view: append a Reset to the log."""
+        super().clear()
         self._message_token_cache.clear()
-        self._pinned_count = 0
         self._pinning_warning_active = False

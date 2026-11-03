@@ -39,6 +39,7 @@ from fairlib.core.types import (
     VerificationResult,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
 
 
 def test_verification_result_factories():
@@ -105,9 +106,7 @@ async def test_agent_appends_verification_feedback_on_reject(agent_components):
     assert "numeric result" in events[0].feedback
 
     memory_contents = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
+        message.text for message in agent_components["memory"].get_history()
     ]
     assert any("Verification failed:" in content for content in memory_contents)
     assert any(content.startswith("plain words only") for content in memory_contents)
@@ -147,9 +146,7 @@ async def test_agent_leaves_observation_unchanged_when_verifier_passes(
     assert events[0].passed is True
 
     memory_contents = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
+        message.text for message in agent_components["memory"].get_history()
     ]
     assert "result 4" in memory_contents
     assert not any("Verification failed:" in content for content in memory_contents)
@@ -502,16 +499,15 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
             )
         )
         agent_components["tool_executor"].aexecute = AsyncMock(return_value=observation)
-        agent_components["memory"].add_message = MagicMock()
+        agent_components["memory"] = WorkingMemory(max_size=1000)
 
     _wire_planner_and_tool()
     baseline = _build_agent(agent_components)
     await baseline.arun("compute")
     baseline_obs = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in agent_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
 
     _wire_planner_and_tool()
@@ -520,10 +516,9 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
     no_verifier.events.subscribe(ActionVerificationEvent, events.append)
     await no_verifier.arun("compute")
     no_verifier_obs = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in agent_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
 
     assert baseline_obs == no_verifier_obs == [observation]
@@ -573,10 +568,9 @@ async def test_verification_feedback_truncated_in_observation(
     assert len(events[0].feedback) == 500
 
     memory_contents = [
-        call.args[0].text
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in agent_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
     assert len(memory_contents) == 1
     assert memory_contents[0] == rejected_tool_observation(

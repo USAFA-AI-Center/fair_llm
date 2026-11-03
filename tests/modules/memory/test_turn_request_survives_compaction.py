@@ -311,9 +311,13 @@ def test_working_memory_trimming_keeps_the_request():
 
     history = memory.get_history()
 
-    assert len(history) == 4
+    # A trim takes a call with its observation, so the window reads under its size.
+    assert len(history) == 3
     assert history[0] is request
-    assert history[-1].text == "Observation: 3"
+    assert [message.text for message in history[1:]] == [
+        _call("3").text,
+        "Observation: 3",
+    ]
 
 
 @pytest.mark.parametrize("max_size", [1, 0, -1])
@@ -338,9 +342,13 @@ def test_the_smallest_working_memory_window_keeps_the_request_and_the_newest():
 
     history = memory.get_history()
 
+    # The request and the newest call with its observation read over the size.
     assert history[0] is request
-    assert history[1].text == "Observation: 2"
-    assert len(history) == 2
+    assert [message.text for message in history[1:]] == [
+        _call("2").text,
+        "Observation: 2",
+    ]
+    assert len(history) == 3
 
 
 def _numbered_adapter(fail_on: int = 0) -> FakeAdapter:

@@ -1,5 +1,6 @@
 # <NOT_REVIEWED>
 # tests/modules/memory/test_summarization.py
+import asyncio
 import logging
 from dataclasses import FrozenInstanceError
 
@@ -409,8 +410,12 @@ class TestSummarizingMemoryPinningAsync:
         # The orphan is dropped from the returned read-side view.
         assert orphan not in out
         assert out == [m for m in msgs if m is not orphan]
-        # Internal history is left verbatim - sanitation is the read view.
-        assert mem.history == msgs
+        # The log keeps the orphan's record; the view leaves it out.
+        assert mem.history == out
+        assert any(
+            getattr(record, "message", None) is orphan
+            for record in mem.session_log.records
+        )
         # Still no summarization: no LLM call and no event.
         assert len(adapter.requests) == 0
         assert events == []
@@ -709,6 +714,27 @@ class TestSummarizingMemoryEightyPercentWarning:
         pin_warnings = [w for w in warnings if "pinned" in w.getMessage().lower()]
         # Exactly one edge-triggered warning across the lifetime
         assert len(pin_warnings) == 1
+
+    def test_the_warning_fires_again_after_the_log_is_reset_under_it(self, caplog):
+        """A stateless agent resets the log, not the memory; the count follows the view."""
+        mem = summ_mod.SummarizingMemory(
+            ChatModel(FakeAdapter(_SUMMARY)),
+            max_history_length=10,
+            messages_to_keep_at_end=4,
+        )
+        with caplog.at_level(logging.WARNING):
+            for i in range(8):
+                mem.add_message(_pin(f"P{i}"))
+            asyncio.run(mem.session_log.reset())
+            for i in range(8):
+                mem.add_message(_pin(f"Q{i}"))
+
+        pin_warnings = [
+            r
+            for r in caplog.records
+            if r.levelno == logging.WARNING and "pinned" in r.getMessage().lower()
+        ]
+        assert len(pin_warnings) == 2
 
 
 class TestSummarizingMemorySyncPath:

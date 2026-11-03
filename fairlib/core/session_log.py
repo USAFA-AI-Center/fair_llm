@@ -14,7 +14,13 @@ from typing import Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
 from fairlib.core.errors import InvalidAgentInputError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.limits import exact_isinstance, type_name
-from fairlib.core.message import Message, Provenance, ToolCallBlock, ToolResultBlock
+from fairlib.core.message import (
+    Message,
+    Provenance,
+    ToolCallBlock,
+    ToolResultBlock,
+    current_request_index,
+)
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Answered,
@@ -24,6 +30,7 @@ from fairlib.core.session_records import (
     Pending,
     PendingCall,
     Range,
+    RangeCause,
     Reset,
     Rewound,
 )
@@ -89,63 +96,230 @@ def _answered_call_id(message: Message) -> Optional[str]:
     return None
 
 
-def _without_orphan_observations(messages: Sequence[Message]) -> Tuple[Message, ...]:
-    """Leave out an observation whose call is not in the view.
+@dataclass
+class _Group:
+    """An atomic group of the view, which a Range takes or leaves whole.
 
-    An observation holding a call id reads only when the assistant turn it
-    follows, with nothing but observations between them, holds a call of that
-    id. A text planner's action has no id, so an observation with no call id
-    reads when it follows an assistant turn or an observation that reads.
-    Commits already read whole, so this holds a Range's literal messages to the
-    same rule.
+    A group is a step with its observations, a summary exchange, or one other
+    turn. positions holds the log position each message reads from; a Range's
+    literal messages read from its from_position.
     """
-    kept: List[Message] = []
-    calls: Optional[Set[str]] = None
-    for message in messages:
+
+    messages: List[Message]
+    positions: List[int]
+    summary: bool = False
+
+
+def _answers(group: _Group, observation: Message) -> bool:
+    """Whether observation reads after group: its call is the group's last call turn.
+
+    The group ends in an assistant turn followed by observations only, and when
+    the observation names a call id that turn holds a call of that id. A text
+    planner's action has no id, so an observation naming none reads after any
+    assistant turn.
+    """
+    for message in reversed(group.messages):
         if message.provenance is Provenance.OBSERVATION:
-            if calls is None:
-                continue
-            call_id = _answered_call_id(message)
-            if call_id is not None and call_id not in calls:
-                continue
-        elif message.role == "assistant":
-            calls = {
-                block.id
-                for block in message.content
-                if isinstance(block, ToolCallBlock)
-            }
-        else:
-            calls = None
-        kept.append(message)
-    return tuple(kept)
+            continue
+        if message.role != "assistant":
+            return False
+        call_id = _answered_call_id(observation)
+        return call_id is None or any(
+            isinstance(block, ToolCallBlock) and block.id == call_id
+            for block in message.content
+        )
+    return False
+
+
+def _place(groups: List[_Group], position: int, message: Message) -> None:
+    """Place one message the records do not pair, under the one orphan rule.
+
+    An observation joins the group whose call it answers and is left out when
+    there is none. A summary exchange reads as one group. Any other message is a
+    group of its own.
+    """
+    if message.provenance is Provenance.OBSERVATION:
+        if groups and _answers(groups[-1], message):
+            groups[-1].messages.append(message)
+            groups[-1].positions.append(position)
+        return
+    summary = message.provenance is Provenance.SUMMARY
+    if summary and groups and groups[-1].summary:
+        groups[-1].messages.append(message)
+        groups[-1].positions.append(position)
+        return
+    groups.append(_Group([message], [position], summary))
+
+
+def _readable_at(messages: Sequence[Message]) -> List[int]:
+    """Return the indices of the messages the view reads, an orphan's left out."""
+    groups: List[_Group] = []
+    for index, message in enumerate(messages):
+        _place(groups, index, message)
+    return [index for group in groups for index in group.positions]
+
+
+def _readable(messages: Sequence[Message]) -> List[Message]:
+    """Return messages as the view reads them: an orphaned observation left out."""
+    return [messages[index] for index in _readable_at(messages)]
+
+
+def _fold_groups(records: Sequence[LogRecord]) -> List[_Group]:
+    """Return the atomic groups the records fold to, in order.
+
+    A step reads only when every call has an observation, and then with them in
+    call order, wherever the log holds them, so a step with an unsettled call is
+    not in the view and the first observation of a call stands. An observation
+    whose call id names no step in the view, and a Range's literal messages, are
+    placed by the one orphan rule (_place), so an observation whose call is not
+    in the view is left out, whichever memory or compactor made the view.
+    """
+    items = _items_after_ranges(_in_scope(records))
+    step_call_ids = {
+        call_id
+        for _, item in items
+        if isinstance(item, Commit) and item.kind == "step"
+        for call_id in item.call_ids
+    }
+    observations: Dict[str, Commit] = {}
+    for _, item in items:
+        if (
+            isinstance(item, Commit)
+            and item.kind == "observation"
+            and item.call_ids[0] in step_call_ids
+        ):
+            observations.setdefault(item.call_ids[0], item)
+    groups: List[_Group] = []
+    for position, item in items:
+        if isinstance(item, Message):
+            _place(groups, position, item)
+        elif item.kind == "step" and item.call_ids:
+            if all(call_id in observations for call_id in item.call_ids):
+                answers = [observations[call_id] for call_id in item.call_ids]
+                groups.append(
+                    _Group(
+                        [item.message, *(answer.message for answer in answers)],
+                        [position, *(answer.position for answer in answers)],
+                    )
+                )
+        elif item.kind != "observation" or item.call_ids[0] not in step_call_ids:
+            _place(groups, position, item.message)
+    return groups
 
 
 def _fold_messages(records: Sequence[LogRecord]) -> Tuple[Message, ...]:
-    """Return the messages the records fold to.
+    """Return the messages the records fold to."""
+    return tuple(
+        message for group in _fold_groups(records) for message in group.messages
+    )
 
-    A step reads only when every call has an observation, and then with them in
-    call order, wherever the log holds them. So a step with an unsettled call is
-    not in the view, an observation never reads without its call, and a call
-    never reads without its observation. The first observation of a call stands.
+
+def _request_group(groups: Sequence[_Group]) -> Optional[int]:
+    """Return the index of the group holding the request of the turn in progress."""
+    at = current_request_index(
+        [message for group in groups for message in group.messages]
+    )
+    if at is None:
+        return None
+    for index, group in enumerate(groups):
+        if at < len(group.messages):
+            return index
+        at -= len(group.messages)
+    return None
+
+
+def _trimmed(records: Sequence[LogRecord], max_size: int) -> Optional[Range]:
+    """Return the trim Range that brings the view within max_size, or None.
+
+    A trim removes groups oldest first and never removes the request of the
+    turn in progress or the newest group, so a window too small to hold them
+    reads over its size by that much: max_size is a target.
     """
-    items = _items_after_ranges(_in_scope(records))
-    observations: Dict[str, Commit] = {}
-    for _, item in items:
-        if isinstance(item, Commit) and item.kind == "observation":
-            observations.setdefault(item.call_ids[0], item)
-    messages: List[Message] = []
-    for _, item in items:
-        if isinstance(item, Message):
-            messages.append(item)
-        elif item.kind == "step":
-            if all(call_id in observations for call_id in item.call_ids):
-                messages.append(item.message)
-                messages.extend(
-                    observations[call_id].message for call_id in item.call_ids
-                )
-        elif item.kind != "observation":
-            messages.append(item.message)
-    return _without_orphan_observations(messages)
+    groups = _fold_groups(records)
+    size = sum(len(group.messages) for group in groups)
+    if size <= max_size:
+        return None
+    request = _request_group(groups)
+    kept = [True] * len(groups)
+    for index in range(len(groups) - 1):
+        if size <= max_size:
+            break
+        if index != request:
+            kept[index] = False
+            size -= len(groups[index].messages)
+    view = [
+        message
+        for group, keep in zip(groups, kept)
+        if keep
+        for message in group.messages
+    ]
+    return _rewrite(records, view, "trim")
+
+
+def _same(group: _Group, messages: Sequence[Message], at: int) -> bool:
+    """Whether messages hold group's messages, the same objects, from index at."""
+    end = at + len(group.messages)
+    return end <= len(messages) and all(
+        kept is given for kept, given in zip(group.messages, messages[at:end])
+    )
+
+
+def _rewrite(
+    records: Sequence[LogRecord],
+    messages: Sequence[Message],
+    cause: RangeCause,
+    compactor_id: Optional[str] = None,
+) -> Optional[Range]:
+    """Return the Range that makes the view read messages, or None when it does.
+
+    The groups messages keeps unchanged at the head and at the tail, the same
+    objects, stay as they are; the Range covers every group between them whole
+    and holds the rest of messages literally, but for an orphan the view would
+    leave out, so the log never stores one a later Range could put back in the
+    view. A group that shares a position with a covered one is covered too and
+    its messages written again, so a Range never takes part of a group.
+    """
+    groups = _fold_groups(records)
+    head, taken = 0, 0
+    while head < len(groups) and _same(groups[head], messages, taken):
+        taken += len(groups[head].messages)
+        head += 1
+    tail, left = len(groups), len(messages)
+    while tail > head:
+        at = left - len(groups[tail - 1].messages)
+        if at < taken or not _same(groups[tail - 1], messages, at):
+            break
+        tail -= 1
+        left = at
+    readable = set(_readable_at(messages))
+    if head == tail and not readable.intersection(range(taken, left)):
+        return None
+    end = max(
+        (position + 1 for group in groups for position in group.positions),
+        default=_scope_end(records),
+    )
+    while True:
+        covered = [p for group in groups[head:tail] for p in group.positions]
+        if covered:
+            low, high = min(covered), max(covered) + 1
+        else:
+            low = min(groups[tail].positions) if tail < len(groups) else end
+            high = low
+        if head and max(groups[head - 1].positions) >= low:
+            head -= 1
+            taken -= len(groups[head].messages)
+        elif tail < len(groups) and min(groups[tail].positions) < high:
+            left += len(groups[tail].messages)
+            tail += 1
+        else:
+            break
+    literal = tuple(messages[i] for i in range(taken, left) if i in readable)
+    return Range(low, high, cause, literal, compactor_id)
+
+
+def _scope_end(records: Sequence[LogRecord]) -> int:
+    """The position after the last record, where an empty view's Range starts."""
+    return records[-1].position + 1 if records else 0
 
 
 @dataclass(frozen=True)
@@ -248,8 +422,9 @@ class SessionLog:
     Every record is published on the bus an agent binds when it takes the log. A
     log no agent holds has no bus, so its records reach no subscriber.
 
-    An append's cost follows what it appends, whatever the log already holds, but
-    for a Range, which folds to find the turn it may cover.
+    An append costs what it appends, whatever the log already holds, except a
+    Range: it folds the records to find the step it may cover, so it costs what
+    the log holds, as every read of the view does.
     """
 
     def __init__(self) -> None:
@@ -301,6 +476,13 @@ class SessionLog:
                 is not an append boundary, holds a Range over an unfinished step,
                 or holds a step reusing a call id of any step already in the log.
             ConfigurationError: When a Range reaches past its own position.
+        """
+        self._append_in_process(records)
+
+    def _append_in_process(self, records: Sequence[LogRecord]) -> None:
+        """Do what append does, with nothing to await: the log holds no store.
+
+        A memory's sync add_message, clear and replace_history write here.
         """
         stamped = self._stamped(records)
         self._write(stamped)

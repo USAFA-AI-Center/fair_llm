@@ -118,9 +118,11 @@ uniquely identified ones.
 
 \begin{itemize}
 \item
-  \textbf{Persistent Short-Term Memory}: Instead of the default
-  WorkingMemory, you would implement a custom memory module that saves
-  the conversation history to a persistent, session-based store. A
+  \textbf{Persistent Short-Term Memory}: The agent keeps its
+  conversation in its session log, which lives in process. To keep it
+  across processes, you would implement a session store that saves the
+  conversation history to a persistent, session-based backend, rather
+  than a custom memory, which the agent refuses. A
   key-value database like Redis is an excellent choice for this, as it
   provides the speed needed for rapid conversational turns. Each user
   session would have a unique key (e.g.,

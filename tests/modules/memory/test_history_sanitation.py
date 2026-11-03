@@ -1,25 +1,27 @@
 # <NOT_REVIEWED>
-"""Tests for the _sanitize_history helper in SummarizingMemory (v0.3.4).
+"""The one orphan rule over plain messages, as the view reads them.
 
-_sanitize_history is a pure function over List[Message] that enforces
-the planner-action / observation pairing invariant, keyed on
-Provenance.OBSERVATION. It is the
-belt-and-suspenders companion to AbstractPlanner.format_turn_for_memory
-(v0.3.1) - even when a buggy planner or a partial-commit code path
-leaves orphans behind, the sanitizer keeps history coherent before it
-reaches the next planner.aplan call. It runs on every history-returning
-path of SummarizingMemory; these tests exercise the helper directly.
-
-Closes the orphaned-observation bug class (the 281 -> 0 parse-error
-cascade).
+An observation (a message with Provenance.OBSERVATION) reads only after the
+assistant turn holding its call, with nothing but observations between them,
+so a planner never reads a malformed history shape. These tests exercise the
+rule through a memory's read of messages it was given.
 """
+
+from typing import List, Sequence
 
 from fairlib.core.message import (
     Message,
     Provenance,
     TextBlock,
 )
-from fairlib.modules.memory.summarization import _sanitize_history as sanitize_history
+from fairlib.modules.memory.base import WorkingMemory
+
+
+def read_back(messages: Sequence[Message]) -> List[Message]:
+    """Return what a memory given messages reads."""
+    memory = WorkingMemory(max_size=1000)
+    memory.replace_history(messages)
+    return memory.get_history()
 
 
 def _msg(role, content):
@@ -31,12 +33,12 @@ def _obs(content):
     return Message.user(content, provenance=Provenance.OBSERVATION)
 
 
-class TestSanitizeHistoryIsPure:
+class TestTheReadIsPure:
     def test_returns_new_list_does_not_mutate_input(self):
         original = [_msg("user", "hi"), _msg("assistant", "{}")]
         snapshot = list(original)
 
-        cleaned = sanitize_history(original)
+        cleaned = read_back(original)
 
         # Input list unchanged.
         assert original == snapshot
@@ -44,7 +46,7 @@ class TestSanitizeHistoryIsPure:
         assert cleaned is not original
 
     def test_empty_input_returns_empty_list(self):
-        assert sanitize_history([]) == []
+        assert read_back([]) == []
 
 
 class TestObservationOrphanDropping:
@@ -59,14 +61,14 @@ class TestObservationOrphanDropping:
             _msg("assistant", '{"action":{"tool_name":"calc"}}'),
             _obs("Observation: 4"),
         ]
-        assert sanitize_history(messages) == messages
+        assert read_back(messages) == messages
 
     def test_drops_observation_at_start_of_history(self):
         messages = [
             _obs("Observation: orphaned"),
             _msg("user", "hi"),
         ]
-        assert sanitize_history(messages) == [_msg("user", "hi")]
+        assert read_back(messages) == [_msg("user", "hi")]
 
     def test_drops_observation_after_user_message(self):
         messages = [
@@ -75,7 +77,7 @@ class TestObservationOrphanDropping:
             _msg("assistant", "ok"),
         ]
         expected = [_msg("user", "hi"), _msg("assistant", "ok")]
-        assert sanitize_history(messages) == expected
+        assert read_back(messages) == expected
 
     def test_drops_observation_after_system_message(self):
         # Two system messages in a row, second is an orphan observation.
@@ -85,7 +87,7 @@ class TestObservationOrphanDropping:
             _msg("user", "hi"),
         ]
         expected = [_msg("system", "system note"), _msg("user", "hi")]
-        assert sanitize_history(messages) == expected
+        assert read_back(messages) == expected
 
     def test_keeps_multiple_paired_assistant_observation_sequences(self):
         messages = [
@@ -96,7 +98,7 @@ class TestObservationOrphanDropping:
             _obs("Observation: r2"),
             _msg("assistant", "final"),
         ]
-        assert sanitize_history(messages) == messages
+        assert read_back(messages) == messages
 
     def test_keeps_contiguous_observation_run_after_assistant(self):
         # Contract change with multi-tool turns (task 9.5): one assistant
@@ -111,7 +113,7 @@ class TestObservationOrphanDropping:
             _msg("assistant", '{"action":2}'),
             _obs("Observation: paired"),
         ]
-        assert sanitize_history(messages) == messages
+        assert read_back(messages) == messages
 
 
 class TestNonObservationSystemMessagesPreserved:
@@ -126,7 +128,7 @@ class TestNonObservationSystemMessagesPreserved:
             _msg("system", "Summary of earlier turns: ..."),
             _msg("user", "continue"),
         ]
-        assert sanitize_history(messages) == messages
+        assert read_back(messages) == messages
 
     def test_keeps_system_reprompt_messages(self):
         messages = [
@@ -135,7 +137,7 @@ class TestNonObservationSystemMessagesPreserved:
             _msg("assistant", '{"action":1}'),
             _obs("Observation: r"),
         ]
-        assert sanitize_history(messages) == messages
+        assert read_back(messages) == messages
 
     def test_does_not_strip_observation_substring_in_non_prefix(self):
         # A message whose content mentions 'Observation:' is not an
@@ -144,7 +146,7 @@ class TestNonObservationSystemMessagesPreserved:
             _msg("system", "Reminder: Use Observation: for tool output."),
             _msg("user", "ok"),
         ]
-        assert sanitize_history(messages) == messages
+        assert read_back(messages) == messages
 
     def test_observation_without_trailing_space_is_not_an_observation(self):
         # Text that starts with the observation label is not an
@@ -154,18 +156,18 @@ class TestNonObservationSystemMessagesPreserved:
             _msg("user", "hi"),
             _msg("system", "Observation:nospace token, not a tool result"),
         ]
-        assert sanitize_history(messages) == messages
+        assert read_back(messages) == messages
 
 
 class TestRoleEdgeCases:
     def test_assistant_directly_followed_by_assistant_keeps_both(self):
-        # Not the orphan invariant - sanitize_history only acts on
+        # Not the orphan invariant - the rule only acts on
         # orphaned observations. Other shapes pass through.
         messages = [
             _msg("assistant", "thinking..."),
             _msg("assistant", "more thinking..."),
         ]
-        assert sanitize_history(messages) == messages
+        assert read_back(messages) == messages
 
     def test_user_message_can_immediately_follow_observation(self):
         messages = [
@@ -173,7 +175,7 @@ class TestRoleEdgeCases:
             _obs("Observation: r"),
             _msg("user", "what about another problem?"),
         ]
-        assert sanitize_history(messages) == messages
+        assert read_back(messages) == messages
 
 
 class TestBatchObservationRuns:
@@ -188,7 +190,7 @@ class TestBatchObservationRuns:
             _obs("Observation: [read_b] obs-b"),
             _obs("Observation: [read_c] obs-c"),
         ]
-        cleaned = sanitize_history(history)
+        cleaned = read_back(history)
         assert len(cleaned) == 5, "no observation of a batch turn may be dropped"
 
     def test_observation_run_without_assistant_is_still_dropped(self):
@@ -197,7 +199,7 @@ class TestBatchObservationRuns:
             _obs("Observation: orphan-1"),
             _obs("Observation: orphan-2"),
         ]
-        cleaned = sanitize_history(history)
+        cleaned = read_back(history)
         assert [m.role for m in cleaned] == ["user"], (
             "an observation run with no preceding assistant turn is orphaned"
         )
@@ -209,7 +211,7 @@ class TestBatchObservationRuns:
             Message.system("You are a helpful assistant."),
             _obs("Observation: dropped-orphan"),
         ]
-        cleaned = sanitize_history(history)
+        cleaned = read_back(history)
         contents = [m.text for m in cleaned]
         assert "Observation: kept-1" in contents
         assert "Observation: dropped-orphan" not in contents
@@ -220,4 +222,4 @@ def test_a_labelled_system_message_without_the_provenance_is_never_dropped():
         _msg("system", "Observation: text with the label but no provenance"),
         _msg("user", "hi"),
     ]
-    assert sanitize_history(messages) == messages
+    assert read_back(messages) == messages

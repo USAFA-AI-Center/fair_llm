@@ -137,11 +137,7 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
     assert "Tool 'calc' gave no result" in observation
     assert post_events[0].succeeded is False
 
-    memory_calls = [
-        call.args[0].text
-        for call in mock_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-    ]
+    memory_calls = [message.text for message in mock_components["memory"].get_history()]
     assert any("no result from it" in c.lower() for c in memory_calls)
 
 
@@ -228,10 +224,9 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
     # failure on the committed record, which is the observable contract now.
     assert [e.tool_name for e in post_events] == ["calc", "calc_b"]
     committed = [
-        call.args[0].text
-        for call in mock_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].provenance is Provenance.OBSERVATION
+        message.text
+        for message in mock_components["memory"].get_history()
+        if message.provenance is Provenance.OBSERVATION
     ]
     calc_obs = committed[0]
     assert calc_obs.startswith("Error in tool")

@@ -65,17 +65,15 @@ def _llm_returns_in_sequence(comps, *response_texts):
 
 
 @pytest.mark.asyncio
-async def test_validator_none_default_runs_v0_3_2_arun(
-    real_memory_components, build_agent
-):
+async def test_validator_none_default_runs_v0_3_2_arun(mock_components, build_agent):
     """validator defaults to None: arun("hello") works exactly as v0.3.2."""
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "the answer")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "the answer")
 
     result = await agent.arun("hello")
     assert result == "the answer"
 
-    history = real_memory_components["memory"].history
+    history = mock_components["memory"].history
     user_msgs = [m for m in history if m.role == "user"]
     assistant_msgs = [m for m in history if m.role == "assistant"]
     assert len(user_msgs) == 1
@@ -84,17 +82,15 @@ async def test_validator_none_default_runs_v0_3_2_arun(
 
 
 @pytest.mark.asyncio
-async def test_validator_none_explicit_runs_v0_3_2_arun(
-    real_memory_components, build_agent
-):
+async def test_validator_none_explicit_runs_v0_3_2_arun(mock_components, build_agent):
     """Passing validator=None explicitly is identical to omitting it."""
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "the answer")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "the answer")
 
     result = await agent.arun("hello", validator=None)
     assert result == "the answer"
     # llm.ainvoke never called (no validator means no retry path).
-    assert real_memory_components["llm_adapter"].requests == []
+    assert mock_components["llm_adapter"].requests == []
 
 
 # -- Approve on first try -----------------------------------------
@@ -102,10 +98,10 @@ async def test_validator_none_explicit_runs_v0_3_2_arun(
 
 @pytest.mark.asyncio
 async def test_approve_on_first_try_returns_response_no_retries(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "first response")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "first response")
 
     validator = AsyncMock(return_value=Verdict.approve())
 
@@ -114,7 +110,7 @@ async def test_approve_on_first_try_returns_response_no_retries(
     assert result == "first response"
     validator.assert_awaited_once_with("first response")
 
-    history = real_memory_components["memory"].history
+    history = mock_components["memory"].history
     user_msgs = [m for m in history if m.role == "user"]
     assistant_msgs = [m for m in history if m.role == "assistant"]
 
@@ -124,20 +120,20 @@ async def test_approve_on_first_try_returns_response_no_retries(
     assert assistant_msgs[0].text == "first response"
 
     # No retry: llm.ainvoke never called.
-    assert real_memory_components["llm_adapter"].requests == []
+    assert mock_components["llm_adapter"].requests == []
 
 
 # -- Reject then approve on retry -----------------------------------
 
 
 @pytest.mark.asyncio
-async def test_reject_then_approve_on_retry(real_memory_components, build_agent):
+async def test_reject_then_approve_on_retry(mock_components, build_agent):
     """First attempt via planner is rejected; retry via direct llm.ainvoke
     is approved. Memory contains user msg + approved retry, NOT rejected
     response and NOT feedback strings."""
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "rejected response")
-    _llm_returns_in_sequence(real_memory_components, "approved retry response")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "rejected response")
+    _llm_returns_in_sequence(mock_components, "approved retry response")
 
     verdicts = iter(
         [
@@ -153,7 +149,7 @@ async def test_reject_then_approve_on_retry(real_memory_components, build_agent)
 
     assert result == "approved retry response"
 
-    history = real_memory_components["memory"].history
+    history = mock_components["memory"].history
     user_msgs = [m for m in history if m.role == "user"]
     assistant_msgs = [m for m in history if m.role == "assistant"]
 
@@ -176,23 +172,21 @@ async def test_reject_then_approve_on_retry(real_memory_components, build_agent)
     )
 
     # Retry went through llm.ainvoke (direct), not a second planner.aplan.
-    assert real_memory_components["planner"].aplan.call_count == 1
-    assert len(real_memory_components["llm_adapter"].requests) == 1
+    assert mock_components["planner"].aplan.call_count == 1
+    assert len(mock_components["llm_adapter"].requests) == 1
 
 
 # -- All rejects raises -----------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_all_rejects_exhausts_retries_and_raises(
-    real_memory_components, build_agent
-):
+async def test_all_rejects_exhausts_retries_and_raises(mock_components, build_agent):
     """When every attempt is rejected, ValidatorRejectedError carries
     the last response, last feedback, and total attempt count."""
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "first attempt")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "first attempt")
     _llm_returns_in_sequence(
-        real_memory_components,
+        mock_components,
         "second attempt",
         "third attempt",
     )
@@ -213,7 +207,7 @@ async def test_all_rejects_exhausts_retries_and_raises(
 
     # Memory contract: user msg pre-committed; NO assistant messages (all
     # rejected); NO feedback messages.
-    history = real_memory_components["memory"].history
+    history = mock_components["memory"].history
     assert len([m for m in history if m.role == "user"]) == 1
     assert len([m for m in history if m.role == "assistant"]) == 0
     assert not any(
@@ -226,10 +220,10 @@ async def test_all_rejects_exhausts_retries_and_raises(
 
 @pytest.mark.asyncio
 async def test_validator_raises_bubbles_as_validator_error(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "response")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "response")
 
     raised = RuntimeError("validator explosion")
 
@@ -246,21 +240,21 @@ async def test_validator_raises_bubbles_as_validator_error(
     # attempt attribute carries the position in the retry sequence.
     assert err.attempt == 1
     # No retry attempted: planner.aplan called once, llm.ainvoke never.
-    assert real_memory_components["planner"].aplan.call_count == 1
-    assert real_memory_components["llm_adapter"].requests == []
+    assert mock_components["planner"].aplan.call_count == 1
+    assert mock_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
 async def test_validator_raises_fairlib_error_propagates_uncaught(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """A validator that raises a FairlibError subclass (e.g. AdapterError
     from a nested LLM call inside the validator) surfaces as that type,
     NOT wrapped in ValidatorError. The framework's typed-error contract
     takes precedence over the validator's "I errored" signal so that
     callers can route on the original error type."""
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "response")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "response")
 
     inner = AdapterError("nested adapter call failed", provider="openai")
 
@@ -274,20 +268,20 @@ async def test_validator_raises_fairlib_error_propagates_uncaught(
     assert exc_info.value is inner
     assert exc_info.value.provider == "openai"
     # No retry attempted.
-    assert real_memory_components["planner"].aplan.call_count == 1
-    assert real_memory_components["llm_adapter"].requests == []
+    assert mock_components["planner"].aplan.call_count == 1
+    assert mock_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
 async def test_validator_raises_planner_parse_error_propagates_uncaught(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """Same propagation contract for PlannerParseError raised inside the
     validator. The validator is a consumer-side oracle; if it bubbles up
     a typed framework error, that's a structured signal the caller wants
     to handle as itself, not as a generic ValidatorError."""
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "response")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "response")
 
     inner = PlannerParseError("validator's nested planner choked", raw_output="...")
 
@@ -306,7 +300,7 @@ async def test_validator_raises_planner_parse_error_propagates_uncaught(
 
 @pytest.mark.asyncio
 async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """On rejection, llm.ainvoke receives:
     [system msg with role_description,
@@ -314,11 +308,11 @@ async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(
      assistant msg with the rejected response (ephemeral),
      user msg with feedback + framing]
     """
-    _planner_with_role(real_memory_components, None)
-    agent = build_agent(real_memory_components)
+    _planner_with_role(mock_components, None)
+    agent = build_agent(mock_components)
     agent.role_description = "TUTOR_ROLE"
-    _planner_returns_final_answer(real_memory_components, "rejected text")
-    _llm_returns_in_sequence(real_memory_components, "approved retry")
+    _planner_returns_final_answer(mock_components, "rejected text")
+    _llm_returns_in_sequence(mock_components, "approved retry")
 
     verdicts = iter(
         [
@@ -337,8 +331,8 @@ async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(
     )
 
     # Retry call: llm.ainvoke called exactly once.
-    assert len(real_memory_components["llm_adapter"].requests) == 1
-    messages = real_memory_components["llm_adapter"].requests[-1].messages
+    assert len(mock_components["llm_adapter"].requests) == 1
+    messages = mock_components["llm_adapter"].requests[-1].messages
 
     # Position 0: system message carrying role_description.
     assert messages[0].role == "system"
@@ -367,16 +361,16 @@ async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(
 
 @pytest.mark.asyncio
 async def test_multi_retry_only_shows_most_recent_rejected_response(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """On retry 2 (third overall attempt), llm.ainvoke sees retry 1's
     rejected response as the ephemeral assistant turn — NOT the chain of
     all prior rejections. Avoids ballooning context and anchoring on
     cumulative bad patterns."""
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "first rejected")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "first rejected")
     _llm_returns_in_sequence(
-        real_memory_components,
+        mock_components,
         "second rejected",
         "third approved",
     )
@@ -399,17 +393,17 @@ async def test_multi_retry_only_shows_most_recent_rejected_response(
     )
 
     assert result == "third approved"
-    assert len(real_memory_components["llm_adapter"].requests) == 2
+    assert len(mock_components["llm_adapter"].requests) == 2
 
     # Retry 1: ephemeral assistant turn carries "first rejected".
-    first_call_messages = real_memory_components["llm_adapter"].requests[0].messages
+    first_call_messages = mock_components["llm_adapter"].requests[0].messages
     assert first_call_messages[-2].role == "assistant"
     assert first_call_messages[-2].text == "first rejected"
     assert "reason 1" in first_call_messages[-1].text
 
     # Retry 2: ephemeral assistant turn carries "second rejected" — the
     # most recent — NOT "first rejected".
-    second_call_messages = real_memory_components["llm_adapter"].requests[1].messages
+    second_call_messages = mock_components["llm_adapter"].requests[1].messages
     assert second_call_messages[-2].role == "assistant"
     assert second_call_messages[-2].text == "second rejected"
     assert "reason 2" in second_call_messages[-1].text
@@ -421,14 +415,14 @@ async def test_multi_retry_only_shows_most_recent_rejected_response(
 
 @pytest.mark.asyncio
 async def test_approved_retry_committed_via_planner_format_turn_for_memory(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """The approved retry response is serialized through the planner's
     format_turn_for_memory(FinalAnswer(text=...)) so the next turn's
     planner sees a consistent history shape."""
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "rejected")
-    _llm_returns_in_sequence(real_memory_components, "approved")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "rejected")
+    _llm_returns_in_sequence(mock_components, "approved")
 
     # Capture every format_turn_for_memory call so we can verify the
     # approved retry was serialized as a FinalAnswer.
@@ -438,9 +432,7 @@ async def test_approved_retry_committed_via_planner_format_turn_for_memory(
         format_calls.append(step)
         return Message.assistant(step.text)
 
-    real_memory_components["planner"].format_turn_for_memory = MagicMock(
-        side_effect=_format
-    )
+    mock_components["planner"].format_turn_for_memory = MagicMock(side_effect=_format)
 
     verdicts = iter([Verdict.reject("no"), Verdict.approve()])
 
@@ -466,19 +458,19 @@ async def test_approved_retry_committed_via_planner_format_turn_for_memory(
 
 @pytest.mark.asyncio
 async def test_response_repeat_event_fires_on_near_duplicate(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     fired_events: list = []
-    agent = build_agent(real_memory_components)
+    agent = build_agent(mock_components)
     agent.events.subscribe(ResponseRepeatEvent, fired_events.append)
 
     _planner_returns_final_answer(
-        real_memory_components,
+        mock_components,
         "Take a deep breath and try again with the power rule.",
     )
     # Retry produces a near-duplicate (differ by one word).
     _llm_returns_in_sequence(
-        real_memory_components,
+        mock_components,
         "Take a deep breath and try again with the chain rule.",
     )
 
@@ -506,22 +498,22 @@ async def test_response_repeat_event_fires_on_near_duplicate(
 
 @pytest.mark.asyncio
 async def test_response_repeat_event_fires_on_bus_without_kwarg(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """The bus is the sole surface: a ResponseRepeatEvent subscriber
     registered on agent.events receives the event emitted during validator
     retries.
     """
     bus_events: list = []
-    agent = build_agent(real_memory_components)
+    agent = build_agent(mock_components)
     agent.events.subscribe(ResponseRepeatEvent, bus_events.append)
 
     _planner_returns_final_answer(
-        real_memory_components,
+        mock_components,
         "Take a deep breath and try again with the power rule.",
     )
     _llm_returns_in_sequence(
-        real_memory_components,
+        mock_components,
         "Take a deep breath and try again with the chain rule.",
     )
 
@@ -547,18 +539,18 @@ async def test_response_repeat_event_fires_on_bus_without_kwarg(
 
 @pytest.mark.asyncio
 async def test_response_repeat_event_not_fired_on_divergent(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     fired_events: list = []
-    agent = build_agent(real_memory_components)
+    agent = build_agent(mock_components)
     agent.events.subscribe(ResponseRepeatEvent, fired_events.append)
 
     _planner_returns_final_answer(
-        real_memory_components,
+        mock_components,
         "Have you considered the power rule?",
     )
     _llm_returns_in_sequence(
-        real_memory_components,
+        mock_components,
         "What does the constant in front mean for the rate of change?",
     )
 
@@ -579,18 +571,18 @@ async def test_response_repeat_event_not_fired_on_divergent(
 
 @pytest.mark.asyncio
 async def test_response_repeat_event_fires_with_custom_low_threshold(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """Threshold knob: lowering it makes the event fire on weaker similarity."""
     fired_events: list = []
-    agent = build_agent(real_memory_components)
+    agent = build_agent(mock_components)
     agent.events.subscribe(ResponseRepeatEvent, fired_events.append)
     _planner_returns_final_answer(
-        real_memory_components,
+        mock_components,
         "Have you considered the power rule?",
     )
     _llm_returns_in_sequence(
-        real_memory_components,
+        mock_components,
         "What does the constant in front mean for the rate of change?",
     )
     verdicts = iter([Verdict.reject("nope"), Verdict.approve()])
@@ -611,7 +603,7 @@ async def test_response_repeat_event_fires_with_custom_low_threshold(
 
 @pytest.mark.asyncio
 async def test_subscriber_isolation_repeat_event_mutation(
-    real_memory_components, build_agent, caplog
+    mock_components, build_agent, caplog
 ):
     """A subscriber that tries to mutate ResponseRepeatEvent fields gets a
     FrozenInstanceError; a subscriber that raises is caught and logged so
@@ -628,14 +620,14 @@ async def test_subscriber_isolation_repeat_event_mutation(
             pass
         raise RuntimeError("subscriber explosion")
 
-    agent = build_agent(real_memory_components)
+    agent = build_agent(mock_components)
     agent.events.subscribe(ResponseRepeatEvent, hostile_subscriber)
     _planner_returns_final_answer(
-        real_memory_components,
+        mock_components,
         "Take a deep breath and try again with the power rule.",
     )
     _llm_returns_in_sequence(
-        real_memory_components,
+        mock_components,
         "Take a deep breath and try again with the chain rule.",
     )
     verdicts = iter([Verdict.reject("again please"), Verdict.approve()])
@@ -667,10 +659,10 @@ async def test_subscriber_isolation_repeat_event_mutation(
 
 @pytest.mark.asyncio
 async def test_max_retries_zero_one_attempt_then_raise_on_reject(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "the only response")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "the only response")
 
     async def _validator(response):
         return Verdict.reject("no")
@@ -681,15 +673,13 @@ async def test_max_retries_zero_one_attempt_then_raise_on_reject(
     assert err.attempt_count == 1
     assert err.last_response == "the only response"
     # No retry attempts: llm.ainvoke never called.
-    assert real_memory_components["llm_adapter"].requests == []
+    assert mock_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
-async def test_max_retries_zero_approves_in_one_attempt(
-    real_memory_components, build_agent
-):
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "good first try")
+async def test_max_retries_zero_approves_in_one_attempt(mock_components, build_agent):
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "good first try")
 
     validator = AsyncMock(return_value=Verdict.approve())
 
@@ -699,11 +689,9 @@ async def test_max_retries_zero_approves_in_one_attempt(
 
 
 @pytest.mark.asyncio
-async def test_negative_max_retries_raises_invalid_input(
-    real_memory_components, build_agent
-):
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "x")
+async def test_negative_max_retries_raises_invalid_input(mock_components, build_agent):
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "x")
 
     async def _validator(response):
         return Verdict.approve()
@@ -716,11 +704,11 @@ async def test_negative_max_retries_raises_invalid_input(
 
 
 @pytest.mark.asyncio
-async def test_max_steps_exceeded_propagates(real_memory_components, build_agent):
+async def test_max_steps_exceeded_propagates(mock_components, build_agent):
     """When the FIRST attempt's ReAct loop exhausts max_steps,
     MaxStepsExceeded propagates; the validator is never called and no
     retry runs (we never produced a final answer)."""
-    agent = build_agent(real_memory_components, max_steps=1)
+    agent = build_agent(mock_components, max_steps=1)
 
     async def _aplan(history, current_request, **kwargs):
         return ToolCallBatch(
@@ -728,11 +716,11 @@ async def test_max_steps_exceeded_propagates(real_memory_components, build_agent
             actions=(Action(tool_name="x", tool_input={}),),
         )
 
-    real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-    real_memory_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+    mock_components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message.assistant("step")
     )
-    real_memory_components["tool_executor"].execute = MagicMock(return_value="ok")
+    mock_components["tool_executor"].execute = MagicMock(return_value="ok")
 
     validator = AsyncMock(return_value=Verdict.approve())
 
@@ -740,19 +728,19 @@ async def test_max_steps_exceeded_propagates(real_memory_components, build_agent
         await agent.arun("hello", validator=validator, max_retries=2)
 
     validator.assert_not_awaited()
-    assert real_memory_components["llm_adapter"].requests == []
+    assert mock_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
-async def test_planner_parse_error_propagates(real_memory_components, build_agent):
+async def test_planner_parse_error_propagates(mock_components, build_agent):
     """PlannerParseError from the FIRST attempt propagates; validator
     never called; no retry runs."""
-    agent = build_agent(real_memory_components, max_steps=2)
+    agent = build_agent(mock_components, max_steps=2)
 
     async def _aplan(history, current_request, **kwargs):
         raise PlannerParseError("garbage", raw_output="<<garbage>>")
 
-    real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+    mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
 
     validator = AsyncMock(return_value=Verdict.approve())
 
@@ -760,20 +748,20 @@ async def test_planner_parse_error_propagates(real_memory_components, build_agen
         await agent.arun("hello", validator=validator, max_retries=2)
 
     validator.assert_not_awaited()
-    assert real_memory_components["llm_adapter"].requests == []
+    assert mock_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
 async def test_adapter_error_from_first_attempt_propagates(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """AdapterError from the planner (first attempt) propagates uncaught."""
-    agent = build_agent(real_memory_components)
+    agent = build_agent(mock_components)
 
     async def _aplan(history, current_request, **kwargs):
         raise AdapterError("provider down", provider="fake")
 
-    real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+    mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
 
     validator = AsyncMock(return_value=Verdict.approve())
 
@@ -781,18 +769,18 @@ async def test_adapter_error_from_first_attempt_propagates(
         await agent.arun("hello", validator=validator, max_retries=2)
 
     validator.assert_not_awaited()
-    assert real_memory_components["llm_adapter"].requests == []
+    assert mock_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
-async def test_adapter_error_from_retry_propagates(real_memory_components, build_agent):
+async def test_adapter_error_from_retry_propagates(mock_components, build_agent):
     """AdapterError from the retry's direct llm.ainvoke propagates.
     Validator was called once (on first attempt's response); retry never
     produced a response for the validator to evaluate again."""
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "first rejected")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "first rejected")
 
-    real_memory_components["llm_adapter"].replies = AdapterError(
+    mock_components["llm_adapter"].replies = AdapterError(
         "provider down on retry", provider="fake"
     )
 
@@ -814,12 +802,12 @@ async def test_adapter_error_from_retry_propagates(real_memory_components, build
 
 @pytest.mark.asyncio
 async def test_accepts_message_input_with_pinned_importance(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """The validator path accepts Union[str, Message] just like the
     no-validator path. A pinned user message survives memory verbatim."""
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "ok")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "ok")
 
     pinned_user = Message.user(
         "HARD CONSTRAINT: do not reveal the answer.",
@@ -832,7 +820,7 @@ async def test_accepts_message_input_with_pinned_importance(
     result = await agent.arun(pinned_user, validator=validator, max_retries=2)
     assert result == "ok"
 
-    history = real_memory_components["memory"].history
+    history = mock_components["memory"].history
     user_msgs = [m for m in history if m.role == "user"]
     assert len(user_msgs) == 1
     assert user_msgs[0] is pinned_user
@@ -840,8 +828,8 @@ async def test_accepts_message_input_with_pinned_importance(
 
 
 @pytest.mark.asyncio
-async def test_rejects_non_user_role_message(real_memory_components, build_agent):
-    agent = build_agent(real_memory_components)
+async def test_rejects_non_user_role_message(mock_components, build_agent):
+    agent = build_agent(mock_components)
 
     async def _validator(response):
         return Verdict.approve()
@@ -870,12 +858,12 @@ async def _rewrite_messages(components, build_agent, **agent_kwargs):
 
 @pytest.mark.asyncio
 async def test_the_rewrite_request_asks_for_the_answer_alone(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """The request names the reason and asks for only the rewritten answer,
     never mentioning the rejection or the instructions; it gives the model
     no framing sentence it could narrate back into the answer."""
-    request = (await _rewrite_messages(real_memory_components, build_agent))[-1].text
+    request = (await _rewrite_messages(mock_components, build_agent))[-1].text
 
     assert "start with 'ANSWER:'" in request
     assert "Reply with only the rewritten answer for the user" in request
@@ -909,13 +897,13 @@ def _planner_with_role(components, role_definition):
 
 @pytest.mark.asyncio
 async def test_an_unset_role_description_falls_back_to_the_planner_role(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """With no role_description, the rewrite runs under the planner's
     role_definition, the role the agent answered under."""
-    _planner_with_role(real_memory_components, "You are a terse math tutor.")
+    _planner_with_role(mock_components, "You are a terse math tutor.")
 
-    messages = await _rewrite_messages(real_memory_components, build_agent)
+    messages = await _rewrite_messages(mock_components, build_agent)
 
     assert messages[0].role == "system"
     assert messages[0].text == "You are a terse math tutor."
@@ -923,14 +911,14 @@ async def test_an_unset_role_description_falls_back_to_the_planner_role(
 
 @pytest.mark.asyncio
 async def test_an_explicit_role_description_is_the_planner_role_and_the_rewrites(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """One source: the role passed to the agent replaces the planner's role,
     and the rewrite runs under it."""
-    state = _planner_with_role(real_memory_components, "You are a terse math tutor.")
+    state = _planner_with_role(mock_components, "You are a terse math tutor.")
 
     messages = await _rewrite_messages(
-        real_memory_components, build_agent, role_description="REWRITE_ROLE"
+        mock_components, build_agent, role_description="REWRITE_ROLE"
     )
 
     assert messages[0].text == "REWRITE_ROLE"
@@ -939,13 +927,13 @@ async def test_an_explicit_role_description_is_the_planner_role_and_the_rewrites
 
 @pytest.mark.asyncio
 async def test_a_role_description_assigned_later_is_the_planner_role_and_the_rewrites(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
-    state = _planner_with_role(real_memory_components, "You are a terse math tutor.")
-    agent = build_agent(real_memory_components)
+    state = _planner_with_role(mock_components, "You are a terse math tutor.")
+    agent = build_agent(mock_components)
     agent.role_description = "ASSIGNED_ROLE"
-    _planner_returns_final_answer(real_memory_components, "221")
-    _llm_returns_in_sequence(real_memory_components, "ANSWER: 221")
+    _planner_returns_final_answer(mock_components, "221")
+    _llm_returns_in_sequence(mock_components, "ANSWER: 221")
     verdicts = iter([Verdict.reject("start with 'ANSWER:'"), Verdict.approve()])
 
     async def _validator(response):
@@ -953,28 +941,28 @@ async def test_a_role_description_assigned_later_is_the_planner_role_and_the_rew
 
     await agent.arun("what is 13 * 17?", validator=_validator, max_retries=2)
 
-    messages = real_memory_components["llm_adapter"].requests[-1].messages
+    messages = mock_components["llm_adapter"].requests[-1].messages
     assert messages[0].text == "ASSIGNED_ROLE"
     assert state["content"].role_definition == "ASSIGNED_ROLE"
 
 
 @pytest.mark.asyncio
 async def test_no_role_anywhere_uses_the_default_rewrite_role(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """A planner that has no prompt configuration leaves the default role."""
     from fairlib.core.errors import PromptConfigurationUnsupportedError
 
-    real_memory_components["planner"].capture_prompt_configuration = MagicMock(
+    mock_components["planner"].capture_prompt_configuration = MagicMock(
         side_effect=PromptConfigurationUnsupportedError("no prompt configuration")
     )
-    refusing = await _rewrite_messages(real_memory_components, build_agent)
+    refusing = await _rewrite_messages(mock_components, build_agent)
     assert refusing[0].text == "A helpful AI assistant."
 
 
 @pytest.mark.asyncio
 async def test_the_rewrite_after_a_batch_strictly_alternates(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """Observations and the request are joined into one user turn for the rewrite;
     memory keeps them as separate stamped messages."""
@@ -982,7 +970,7 @@ async def test_the_rewrite_after_a_batch_strictly_alternates(
         Provenance,
     )
 
-    memory = real_memory_components["memory"]
+    memory = mock_components["memory"]
     for message in (
         Message.user("earlier request"),
         Message.assistant("batch of two calls"),
@@ -990,7 +978,7 @@ async def test_the_rewrite_after_a_batch_strictly_alternates(
         Message.user("Observation: 2", provenance=Provenance.OBSERVATION),
     ):
         memory.add_message(message)
-    messages = await _rewrite_messages(real_memory_components, build_agent)
+    messages = await _rewrite_messages(mock_components, build_agent)
     roles = [m.role for m in messages]
     assert roles[0] == "system"
     assert roles[1:] == ["user", "assistant", "user", "assistant", "user"]
@@ -1006,16 +994,16 @@ async def test_the_rewrite_after_a_batch_strictly_alternates(
 
 @pytest.mark.asyncio
 async def test_an_approved_rewrite_is_stored_with_its_usage(
-    real_memory_components, build_agent
+    mock_components, build_agent
 ):
     """The approved rewrite carries the usage of the model call that wrote it."""
     from fairlib.core.message import Usage
 
-    agent = build_agent(real_memory_components)
-    _planner_returns_final_answer(real_memory_components, "rejected")
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "rejected")
     rewrite_usage = Usage(prompt_tokens=11, completion_tokens=7, model="rewriter")
 
-    real_memory_components["llm_adapter"].replies = Message.assistant(
+    mock_components["llm_adapter"].replies = Message.assistant(
         "approved", usage=rewrite_usage
     )
     format_calls = []
@@ -1024,9 +1012,7 @@ async def test_an_approved_rewrite_is_stored_with_its_usage(
         format_calls.append(step)
         return Message.assistant(step.text)
 
-    real_memory_components["planner"].format_turn_for_memory = MagicMock(
-        side_effect=_format
-    )
+    mock_components["planner"].format_turn_for_memory = MagicMock(side_effect=_format)
     verdicts = iter([Verdict.reject("no"), Verdict.approve()])
 
     async def _validator(response):

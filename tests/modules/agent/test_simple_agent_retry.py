@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.message import FinalAnswer
+from fairlib.core.message import FinalAnswer, Provenance
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 
@@ -27,14 +27,16 @@ def test_retry_once_then_succeed(mock_components):
             FinalAnswer(text="Recovered response."),
         ]
     )
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
 
     result = asyncio.run(agent.arun("test input"))
 
     assert result == "Recovered response."
     assert mock_components["planner"].aplan.await_count == 2
-    # Should have added a retry system message to memory
-    assert mock_components["memory"].add_message.call_count >= 1
+    # The parse failure's correction is a user turn the view reads.
+    assert any(
+        message.role == "user" and message.provenance is Provenance.CORRECTION
+        for message in mock_components["memory"].get_history()
+    )
 
 
 def test_two_consecutive_failures_propagates_planner_parse_error(mock_components):
@@ -52,7 +54,6 @@ def test_two_consecutive_failures_propagates_planner_parse_error(mock_components
 
     raised = PlannerParseError("always empty", raw_output="garbage")
     mock_components["planner"].aplan = AsyncMock(side_effect=raised)
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
 
     with pytest.raises(PlannerParseError) as ei:
         asyncio.run(agent.arun("test input"))
@@ -77,7 +78,6 @@ def test_parse_error_counter_resets_on_success(mock_components):
             FinalAnswer(text="Ok."),
         ]
     )
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
 
     result = asyncio.run(agent.arun("test input"))
     assert result == "Ok."

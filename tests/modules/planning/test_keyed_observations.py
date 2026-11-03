@@ -21,8 +21,11 @@ from fairlib.core.message import (
     Message,
     Provenance,
     TextBlock,
+    ToolCallBlock,
     observation_text,
 )
+from fairlib.core.session_log import _readable
+from fairlib.core.session_records import Commit
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -33,7 +36,7 @@ from fairlib.core.types import (
     ToolCallContext,
     ToolOutput,
 )
-from fairlib.modules.memory.summarization import _is_observation, _sanitize_history
+from fairlib.modules.memory.summarization import _is_observation
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.dispatching import dispatch_batch
 from tests.fake_adapter import result_block
@@ -175,6 +178,12 @@ async def test_batch_threads_call_id_through_success_and_failure():
 # --- Memory recognition --------------------------------------------------------
 
 
+def _calling(*call_ids: str) -> Message:
+    """An assistant turn holding a call of each id, which keyed results answer."""
+    calls = tuple(ToolCallBlock(call_id, "echo_tool", {}) for call_id in call_ids)
+    return Message("assistant", (TextBlock("calling tools"), *calls))
+
+
 def _keyed_observation(text: str, call_id: str) -> Message:
     """The role="tool" shape a native planner emits, as the agent commits it."""
     return replace(
@@ -196,36 +205,45 @@ def test_is_observation_recognizes_the_provenance_only():
 def test_sanitize_keeps_paired_keyed_observations_and_drops_orphans():
     paired = [
         Message.user("q"),
-        Message.assistant("calling tools"),
+        _calling("c1", "c2"),
         _keyed_observation("result 1", "c1"),
         _keyed_observation("result 2", "c2"),
     ]
-    assert _sanitize_history(paired) == paired
+    assert _readable(paired) == paired
 
     orphaned = [
         Message.user("q"),
         _keyed_observation("stray", "c9"),
         Message.assistant("reply"),
     ]
-    cleaned = _sanitize_history(orphaned)
+    cleaned = _readable(orphaned)
     assert all(not _is_observation(m) for m in cleaned)
     assert len(cleaned) == 2
 
 
-def test_summarization_walk_back_covers_keyed_observations():
+@pytest.mark.asyncio
+async def test_summarization_walk_back_covers_keyed_observations():
     # The keep-at-end boundary must walk back over a keyed observation run to
     # its assistant head, exactly as it does for the user-role text shape.
     from fairlib.modules.memory.summarization import SummarizingMemory
 
-    memory = SummarizingMemory.__new__(SummarizingMemory)
-    memory.history = [
-        Message.system("[first]"),
-        Message.user("q"),
-        Message.assistant("calling tools"),
-        _keyed_observation("result 1", "c1"),
-        _keyed_observation("result 2", "c2"),
-    ]
-    memory.messages_to_keep_at_end = 2
+    memory = SummarizingMemory(
+        ChatModel(ScriptedAdapter([])), messages_to_keep_at_end=2
+    )
+    await memory.session_log.append(
+        [
+            Commit("step", Message.system("[first]")),
+            Commit("user", Message.user("q")),
+            Commit("step", _calling("c1", "c2"), call_ids=("c1", "c2")),
+            Commit(
+                "observation", _keyed_observation("result 1", "c1"), call_ids=("c1",)
+            ),
+            Commit(
+                "observation", _keyed_observation("result 2", "c2"), call_ids=("c2",)
+            ),
+        ]
+    )
+    assert len(memory.history) == 5
     # Without the walk-back the boundary would land inside the observation
     # run (index 3); it must retreat to the assistant head (index 2).
     assert memory._verbatim_tail_start() == 2
@@ -241,11 +259,11 @@ def test_sanitize_mixed_text_and_keyed_history():
     )
     mixed = [
         Message.user("q"),
-        Message.assistant("calling tools"),
+        _calling("c1"),
         legacy,
         _keyed_observation("keyed result", "c1"),
     ]
-    assert _sanitize_history(mixed) == mixed
+    assert _readable(mixed) == mixed
 
     orphan_mix = [
         Message.user("q"),
@@ -253,6 +271,6 @@ def test_sanitize_mixed_text_and_keyed_history():
         _keyed_observation("stray keyed", "c2"),
         Message.assistant("reply"),
     ]
-    cleaned = _sanitize_history(orphan_mix)
+    cleaned = _readable(orphan_mix)
     assert all(not _is_observation(m) for m in cleaned)
     assert len(cleaned) == 2
