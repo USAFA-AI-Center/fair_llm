@@ -157,7 +157,7 @@ class _NoEgressManager(SecurityManager):
     def validate_input(self, input_data, schema: Optional[dict] = None) -> bool:
         return True
 
-    def validate_network_egress(self, host: str, port: int) -> None:
+    def check_egress(self, host: str, port: int) -> None:
         raise AssertionError("should not be called without declared egress")
 
 
@@ -541,14 +541,14 @@ def test_string_side_effect_rejected_at_registration() -> None:
         registry.register_tool(_BadSideEffectTool())
 
 
-def test_validate_network_egress_rejects_bool_port() -> None:
+def test_check_egress_rejects_bool_port() -> None:
     with pytest.raises(ConfigurationError, match="port"):
         from fairlib.core.tool_declarations import validate_network_egress_declaration
 
         validate_network_egress_declaration([("host.example", True)], tool_name="probe")
 
 
-def test_validate_network_egress_rejects_out_of_range_port() -> None:
+def test_check_egress_rejects_out_of_range_port() -> None:
     with pytest.raises(ConfigurationError, match="0..65535"):
         from fairlib.core.tool_declarations import validate_network_egress_declaration
 
@@ -642,7 +642,7 @@ class _RuntimeHostCheckingTool(AbstractTool):
         manager = current_security_manager()
         assert manager is not None
         try:
-            manager.validate_network_egress(host, 443)
+            manager.check_egress(host, 443)
         except CapabilityDeniedError as exc:
             raise NetworkEgressDeniedError(
                 str(exc), host=host, port=443, tool_name=self.name
@@ -717,7 +717,7 @@ class _LegacyNetworkEgressManager(SecurityManager):
     def validate_input(self, input_data, schema: Optional[dict] = None) -> bool:
         return True
 
-    def validate_network_egress(self, host: str, port: int) -> None:
+    def check_egress(self, host: str, port: int) -> None:
         raise NetworkEgressDeniedError(
             f"Network egress to {host}:{port} is not allowed.",
             host=host,

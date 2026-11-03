@@ -10,6 +10,7 @@ type. What crosses to the child is in core/bounded_request.
 
 from typing import TYPE_CHECKING, Mapping, Optional
 
+from fairlib.core._identity_marks import IdentityMarks
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -40,6 +41,21 @@ if TYPE_CHECKING:
 
 
 _REFUSAL_TEXT_CHARS = 200
+
+# Every error that refused a bounded run before any child of it started, by
+# identity while it lives: a dispatch that failed with one of them reached no
+# tool. An error that is not here may have come after a child ran.
+_BEFORE_ANY_CHILD = IdentityMarks()
+
+
+def _mark_before_any_child(refusal: BaseException) -> None:
+    """Record that refusal stopped its run before any child started."""
+    _BEFORE_ANY_CHILD.mark(refusal)
+
+
+def _raised_before_any_child(value: object) -> bool:
+    """Whether value is a refusal _mark_before_any_child recorded, by identity."""
+    return _BEFORE_ANY_CHILD.holds(value)
 
 
 def require_reached_level(

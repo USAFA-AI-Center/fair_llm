@@ -257,7 +257,8 @@ class TestTheExecutorBuildsTheDriver:
         with pytest.raises(ToolInvocationError) as caught:
             _run(_dispatch(_executor([_Execs()]), "execs"))
         assert type(caught.value.__cause__) is SandboxUnavailableError
-        assert "No bounded run can start here" in str(caught.value)
+        assert "No bounded run can start here" in str(caught.value.__cause__)
+        assert "must run in a separate process" in str(caught.value)
 
     def test_the_bounds_key_on_the_name_the_registry_dispatches_under(self) -> None:
         tool = _Execs()

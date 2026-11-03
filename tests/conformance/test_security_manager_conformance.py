@@ -119,7 +119,7 @@ class _PermitsPathsUnderABag(_Storing):
 
 
 class _EgressSkipsTheHostCheck(_Bare):
-    def validate_network_egress(self, host: str, port: int) -> None:
+    def check_egress(self, host: str, port: int) -> None:
         return
 
 
@@ -259,10 +259,10 @@ class _AllowlistFirst(_Bare):
 
     allowed: frozenset = frozenset({("example.org", 443)})
 
-    def validate_network_egress(self, host: str, port: int) -> None:
+    def check_egress(self, host: str, port: int) -> None:
         if (host, port) not in self.allowed:
             raise EgressPolicyDeniedError("not allowlisted", host=host, port=port)
-        super().validate_network_egress(host, port)
+        super().check_egress(host, port)
 
 
 class _AllowlistAdmitsTheProbe(_AllowlistFirst):
@@ -270,7 +270,7 @@ class _AllowlistAdmitsTheProbe(_AllowlistFirst):
 
 
 class _AllowlistAdmitsTheProbeSkipsTheHostCheck(_AllowlistAdmitsTheProbe):
-    def validate_network_egress(self, host: str, port: int) -> None:
+    def check_egress(self, host: str, port: int) -> None:
         if (host, port) not in self.allowed:
             raise EgressPolicyDeniedError("not allowlisted", host=host, port=port)
 

@@ -380,9 +380,9 @@ def test_simple_agent_opens_exactly_one_run_and_mints_no_id_of_its_own() -> None
     opened: List[Optional[str]] = []
 
     class _Counting(ToolExecutor):
-        def run(self, *, run_id: Optional[str] = None) -> Any:
+        def run(self, *, run_id: Optional[str] = None, authorizers: Any = ()) -> Any:
             opened.append(run_id)
-            return super().run(run_id=run_id)
+            return super().run(run_id=run_id, authorizers=authorizers)
 
     tool = _Tool()
     executor = _Counting(_executor(tool).tool_registry)

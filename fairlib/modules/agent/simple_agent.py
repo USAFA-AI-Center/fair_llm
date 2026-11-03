@@ -43,6 +43,7 @@ from fairlib.core.errors import (
     MaxStepsExceeded,
     PlannerParseError,
     PromptConfigurationUnsupportedError,
+    ToolInputValidationError,
     ToolInvocationError,
     ValidatorError,
     ValidatorRejectedError,
@@ -56,9 +57,12 @@ from fairlib.core.events import (
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     StreamSource,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
     TruncatedFinalAnswerEvent,
     UnverifiedCompletionEvent,
     Verdict,
+    defensive_copy,
 )
 from fairlib.core.generation_options import (
     checked_generation_options,
@@ -66,6 +70,7 @@ from fairlib.core.generation_options import (
 )
 from fairlib.core.interfaces.action_verifier import ActionVerifier
 from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
@@ -360,9 +365,10 @@ class SimpleAgent(AbstractAgent):
             repeated_call_threshold: Times one call is made in a run, the
                 same tool, the same input and the same result, before the
                 loop guard trips and LoopGuardTrippedEvent fires; every
-                later repeat fires one too. The result is the tool's own
-                observation text, before the post-tool hook and the action
-                verifier. 0 disables; otherwise at least 2, and 1 is
+                later repeat fires one too. Every call the model asked for
+                counts, a refused one included, with the model's own input;
+                the result is the observation text before the post-tool hook
+                and the action verifier. 0 disables; otherwise at least 2, and 1 is
                 refused with ConfigurationError, since one call is not a
                 repeat. None reads
                 agent.loop_guard.repeated_call_threshold. A trip ends its
@@ -794,6 +800,7 @@ class SimpleAgent(AbstractAgent):
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
         generation_options: Optional[Mapping[str, Any]] = None,
+        authorizers: Sequence[Authorizer] = (),
     ) -> str:
         """Run the agent and return the final answer.
 
@@ -874,6 +881,14 @@ class SimpleAgent(AbstractAgent):
                 budget the length-retry policy (limits.agent) may raise when
                 a planner turn is cut off on LENGTH. A name outside that
                 vocabulary is refused before any model call.
+            authorizers: Authorizers that join the chain of every tool call
+                of this run, after the security manager's and after those a
+                run delegating to this one passed down, and that reach the
+                runs this run's tools open, a worker's included
+                (ToolExecutor.run). They hold for this run only, so a resume
+                passes them again if they were set. Anything but a list or
+                tuple of named Authorizer is refused with ConfigurationError
+                before any model call.
 
         Raises:
             InvalidAgentInputError: when user_input is a ResumeInput or a
@@ -921,6 +936,13 @@ class SimpleAgent(AbstractAgent):
                 of a call is; when the executor's own manager holds
                 begin_run as something not callable, or reading it raises,
                 raised before any model call.
+            AuthorizationDeniedError: when an authorizer denied a call of
+                the run, or of a run it delegated to, with ends_run True. An
+                authorizer that raised a FairlibError ends the run with that
+                error, and one that raised anything else, returned something
+                other than a Decision, or asked for a person's approval ends it
+                with ConfigurationError. Either is raised before any
+                observation of it reaches the model or memory.
             ValidatorRejectedError: when every attempt under validator=
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.
@@ -966,7 +988,7 @@ class SimpleAgent(AbstractAgent):
                 user_msg, current_request = normalize_user_input(user_input)
                 # The executor owns the run's duties: its id, the security
                 # binding, begin_run, the tool sources and every tool's on_run_start.
-                async with self.tool_executor.run():
+                async with self.tool_executor.run(authorizers=authorizers):
                     return await self._arun_in_run(
                         user_msg,
                         current_request,
@@ -1198,9 +1220,10 @@ class SimpleAgent(AbstractAgent):
 
         # Loop-guard state: a trip signals, and stops the run only under
         # agent.loop_guard.stop_on_trip; max_steps is the hard ceiling.
-        # Every dispatched call of the run as (tool_name, tool_input, the
-        # tool's own observation), compared by equality.
-        _dispatched_calls: List[Tuple[str, object, str]] = []
+        # Every call the model asked for in the run as (tool_name, the model's
+        # tool_input, the observation before the hook and verifier), compared
+        # by equality.
+        _asked_calls: List[Tuple[str, object, str]] = []
         # Tallies for the unverified-completion check.
         _tool_attempts = 0
         _tool_successes = 0
@@ -1367,9 +1390,8 @@ class SimpleAgent(AbstractAgent):
 
             # The planner owns its memory format, so it serializes its plan with
             # the minted call ids and a stand-in for each refused input.
-            step_turn = self.planner.format_turn_for_memory(
-                step_to_store(batch, refusals)
-            )
+            stored_step = step_to_store(batch, refusals)
+            step_turn = self.planner.format_turn_for_memory(stored_step)
             # The step's records, appended together when the step commits.
             turn_records: List[Commit] = [Commit("step", step_turn, call_ids=call_ids)]
 
@@ -1380,6 +1402,13 @@ class SimpleAgent(AbstractAgent):
             veto_by_index: dict[int, str] = {
                 idx: refusal.render_observation() for idx, refusal in refusals.items()
             }
+            # A refused input publishes the tool events any input refused before
+            # dispatch does, holding the stand-in, never the value. It reaches
+            # no authorizer, so it has no AuthorizationEvent.
+            for idx, refusal in sorted(refusals.items()):
+                self._publish_refused_input(
+                    stored_step.actions[idx], refusal, veto_by_index[idx], idx, step
+                )
             for idx, act in enumerate(actions):
                 if idx in refusals:
                     resolved_actions.append(act)
@@ -1466,14 +1495,16 @@ class SimpleAgent(AbstractAgent):
                     result = dataclasses.replace(
                         result, observation=str(result.observation)
                     )
+                # The post-tool hook and the verifier read the input that ran,
+                # which is the Action's own input unless an authorizer rewrote it.
                 outcomes.append(
                     ToolCallScreeningOutcome(
                         tool_name=result.tool_name,
                         observation=result.observation,
                         succeeded=result.succeeded,
-                        tool_input=act.tool_input,
+                        tool_input=result.tool_input,
                         call_id=act.call_id,
-                        dispatched=True,
+                        dispatched=result.dispatched,
                         batch_index=idx,
                         output=result.output,
                     )
@@ -1535,26 +1566,24 @@ class SimpleAgent(AbstractAgent):
                 if o.succeeded and not vf
             )
 
-            # Repeated-call guard: a dispatched call whose tool, input and
-            # result equal an earlier call of the run trips once it has been
-            # made threshold times, and again at every later repeat, one event
-            # each. The result is the tool's own observation, before the
-            # post-tool hook and the verifier, as ToolCallPostEvent carries it.
-            # While the run goes on, the turn ends with one correction turn
-            # holding a sentence per repeated call, after its observations.
+            # Repeated-call guard: a call whose tool, input and result equal an
+            # earlier call of the run trips once it has been made threshold
+            # times, and again at every later repeat, one event each. Every
+            # call the model asked for counts, a refused one the same as one
+            # that ran, and each is read as the model asked for it: never a
+            # hook's or an authorizer's rewrite, and a refused input as the
+            # stand-in the stored step holds. The result is the observation
+            # before the post-tool hook and the verifier, as ToolCallPostEvent
+            # carries it. While the run goes on, the turn ends with one
+            # correction turn holding a sentence per repeated call, after its
+            # observations.
             stop_run = False
             repeated_tool_names: List[str] = []
             if self.repeated_call_threshold > 0:
-                for outcome in outcomes:
-                    if not outcome.dispatched:
-                        continue
-                    call = (
-                        outcome.tool_name,
-                        outcome.tool_input,
-                        outcome.observation,
-                    )
-                    count = _dispatched_calls.count(call) + 1
-                    _dispatched_calls.append(call)
+                for outcome, asked in zip(outcomes, stored_step.actions):
+                    call = (asked.tool_name, asked.tool_input, outcome.observation)
+                    count = _asked_calls.count(call) + 1
+                    _asked_calls.append(call)
                     if count < self.repeated_call_threshold:
                         continue
                     self.events.emit(
@@ -2034,14 +2063,49 @@ class SimpleAgent(AbstractAgent):
             "turn, or a keyed role 'tool' turn on a model that declares tool_results."
         )
 
+    def _publish_refused_input(
+        self,
+        stored: Action,
+        refusal: ToolInputValidationError,
+        observation: str,
+        index: int,
+        step: int,
+    ) -> None:
+        """Publish the ToolCallPreEvent and the failed ToolCallPostEvent of a call refused at normalization.
+
+        stored is the call as the stored step holds it, its input the stand-in
+        naming the refused input's type.
+        """
+        self.events.emit(
+            ToolCallPreEvent(
+                step=step,
+                tool_name=stored.tool_name,
+                tool_input=defensive_copy(stored.tool_input),
+                call_index=index,
+            )
+        )
+        self.events.emit(
+            ToolCallPostEvent(
+                step=step,
+                tool_name=stored.tool_name,
+                tool_input=defensive_copy(stored.tool_input),
+                succeeded=False,
+                observation=observation,
+                call_index=index,
+                error=refusal,
+                output=None,
+            )
+        )
+
     @staticmethod
     def _raise_security_refusal(results: Sequence[ToolCallResult]) -> None:
         """Raise the first security refusal a settled batch carries.
 
         A call refused for security (ToolCallResult.security_refusal: a
-        CapabilityAttenuationError, or the ConfigurationError of a refused
-        bag answer or of a tool whose declarations can never work on the
-        workspace) settles in the batch like any failure; the run ends here
+        CapabilityAttenuationError, the ConfigurationError of a refused bag
+        answer or of a tool whose declarations can never work on the
+        workspace, or an authorizer's run-ending refusal, a worker's
+        included) settles in the batch like any failure; the run ends here
         with the refusal, typed, before any observation, hook, verifier or
         memory append sees it, so the model never reads it.
         """

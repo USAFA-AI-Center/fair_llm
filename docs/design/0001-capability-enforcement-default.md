@@ -23,7 +23,7 @@ The abstract interface enforces the bag a manager stores: its
 `check_tool_capability`, `check_path_capability`, `check_host_capability` and
 `check_model_capability` read `get_capability_bag()`, permit everything when it
 is `None` and deny anything a bag does not grant, and its
-`validate_network_egress` asks `check_host_capability`. The base class stores
+`check_egress` asks `check_host_capability`. The base class stores
 no bag: its `set_capability_bag` refuses one with `ConfigurationError`, so a
 manager that holds bags implements `get_capability_bag`, `set_capability_bag`
 and `with_capability_bag` and inherits the checks. The security-manager

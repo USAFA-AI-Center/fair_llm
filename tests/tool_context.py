@@ -5,11 +5,13 @@ from typing import Optional
 
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.managed_workspace import ManagedWorkspace
-from fairlib.core.types import ToolCallContext
+from fairlib.core.types import Taint, ToolCallContext
 
 
 def call_context(
     tool: AbstractTool, run_id: str = "t", call_id: Optional[str] = None
 ) -> ToolCallContext:
-    """The context a direct call of tool passes; its workspace holds no backend."""
-    return ToolCallContext(run_id, call_id, ManagedWorkspace(None, tool))
+    """The context a direct call of tool passes; its workspace holds no backend, no manager and an unknown taint."""
+    return ToolCallContext(
+        run_id, call_id, ManagedWorkspace(None, tool), None, Taint.UNKNOWN
+    )

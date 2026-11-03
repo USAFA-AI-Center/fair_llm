@@ -22,7 +22,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) by passing `MCPToolSource([MCPServerConfig(...)])` to `ToolRegistry.add_source`, beside any tools registered locally. fairlib connects at the start of each run and closes at its end. MCP connections are configured in code through `MCPServerConfig`.
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (a key-value filter for the text path of a `reply_format=KEY_VALUE` planner, a JSON filter for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/events/demo_streaming_agent.py`.
-  * **Secure by Design**: The `SecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, at the isolated level through the call's workspace. See [Security](#security).
+  * **Secure by Design**: The `SecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, runs the `Authorizer` policies an application gives it (`SecurityManager(authorizers=)`, or `agent.arun(..., authorizers=)` for one run and its workers) before those checks, where any `Deny` is final, frames a refused call to the model as a refusal rather than a failure, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, at the isolated level through the call's workspace. See [Security](#security).
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_arun_validator.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
   * **Agent Evaluation**: Measure your own agent on your own tasks. Write an async `AgentBuilder` of `(task, workspace)`, declare each task as a `TaskSpec` with an async `Checker` that reads a `CheckContext` after the run and answers a `CheckResult`, and `arun_cell` runs them as one cell: a new agent for every run, every count read from the typed events on the agent's own bus, and the evidence written per task and per call. `write_report` turns the cells into a `SUMMARY.md` table with one row per label. See [Evaluate Your Agent](#evaluate-your-agent).
   * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
@@ -339,6 +339,24 @@ outbound calls. Multi-agent setups must set `security_manager` on each agent
 level (`build_worker_manager` forwards the manager's policy recursively to nested
 worker executors).
 
+**A host a tool learns while running** is held to the bag and the allowlist by
+`context.security.check_egress(host, port)`, which the tool calls before it
+connects; `context.security` is None with no manager bound and in a bounded child.
+
+### Authorizers and refused calls
+
+An `Authorizer` decides each tool call: `Allow(arguments=None)`, `Deny(reason,
+ends_run=False)` or `Ask(prompt)`. `SecurityManager(authorizers=[...])` applies
+to every run under the manager, and `agent.arun(goal, authorizers=[...])` to one
+run and the runs its tools open. The chain runs after input validation and
+before the manager's capability, budget, input-screen and egress checks; any
+`Deny` is final, a decision is held per call id for the run, and each dispatch
+that reaches the chain emits one `AuthorizationEvent`, a retry of a held call
+too. An `Ask` is refused until an input channel exists. A refused call reads to the model as "The call to tool 'x' was refused:
+<reason> It has no result, and the same call will be refused again.", and a
+call that ran and failed as "Error in tool 'x': ... The call did not work, and
+there is no result from it." See docs/SECURITY.md.
+
 ### Bounded and isolated runs
 
 A tool declares where it runs; the executor's security manager runs it there.
@@ -588,7 +606,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/security/demo_bounded_entry_point.py`: An application runs its own compute over an agent's answers with `arun_bounded`, outside any tool (the entry point in `demos/security/number_factoring.py`): a `BoundedResult`, a `RaisedInChild` from an input the entry point refuses, and a `ResourceBoundExceededError` from a CPU bound the compute really exceeds.
   * `demos/security/demo_bounded_tool_evaluation.py`: Tools run in child processes under bounds: the shipped `AdvancedCalculusTool` (`IsolationLevel.BOUNDED`, its bounds given as `SecurityManager(LocalWorkspace(), bounded_tools=)`) and a calculator of the adopter's own that declares `IsolationLevel.ISOLATED`, `executables`, `path_grants` and `bounded_construction`, its bounds set under `limits.compute.tools`; one call runs past its wall bound and reaches the model as `ResourceExhaustedError`, another returns a reply over `limits.compute.reply_bytes`, refused as a `SandboxWorkerError` (`FAIR_LLM_DEMO_MODEL`).
-  * `demos/security/demo_input_validation.py`: The executor screens each tool input against the security manager's patterns before dispatch; a note that matches one is refused with "Input validation failed for tool ..." and is never saved (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/security/demo_input_validation.py`: The executor screens each tool input against the security manager's patterns before dispatch; a note that matches one is refused, the model reading "The call to tool 'save_note' was refused: Its input holds text the security screen does not allow. ...", and is never saved (`FAIR_LLM_DEMO_MODEL`).
   * `demos/security/demo_network_egress.py`: A network tool declares where it connects (`network_egress`, `reaches_network`); under `SecurityManager(LocalWorkspace(), allowed_egress=...)` an allowlisted target dispatches, while a target off the allowlist and an undeclared network tool are refused before the tool runs, reported through `NetworkEgressDeniedEvent` (`FAIR_LLM_DEMO_MODEL`).
   * `demos/security/demo_secure_configuration.py`: Default-deny capability grants on a local model: an empty `CapabilityBag` refuses the model, a narrow bag lets the agent read a granted file and refuses an ungranted one as `CAPABILITY_DENIED`, the same grants written as `security.grants` build the manager through `SecurityManager.from_settings`, where `security.grants.hosts` refuses a tool whose declared `network_egress` host it does not name before the tool runs; then `ReadFileTool` declared `IsolationLevel.ISOLATED` is refused with `SandboxUnavailableError` on an executor with no security manager, and under one runs every read in a confined child that reaches only the granted paths, reported through `BoundedRunEvent` and `CapabilityDeniedEvent` (`FAIR_LLM_DEMO_MODEL`).
 
@@ -621,7 +639,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/mcp/demo_multi_agent_research_team.py`: The most advanced agent demo. A manager delegates to researcher, analyst and writer workers through `WorkerAgentTool` and `build_worker_manager`; the researcher's web search comes from a Brave Search MCP server fed to its registry by an `MCPToolSource`.
   * `demos/mcp/demo_mcp_agent_tool_calling.py`: Local tools and MCP tools in one agent: feed one `ToolRegistry` from an `MCPToolSource`, list and re-discover a server's tools, then remove the server.
   * `demos/mcp/demo_mcp_hostile_server.py`: A hostile MCP server: what reaches the model by default, and when hardened.
-  * `demos/mcp/demo_mcp_server.py`: Serve your own tool over MCP with `MCPServer`, under the server's own `SecurityManager`, and call it back through `MCPToolSource` over a stdio `MCPServerConfig`; a note quoting a prompt-injection pattern is refused by the server and reaches the model as a failed call (Qwen2.5-7B; it spawns `demos/mcp/notebook_mcp_server.py`).
+  * `demos/mcp/demo_mcp_server.py`: Serve your own tool over MCP with `MCPServer`, under the server's own `SecurityManager`, and call it back through `MCPToolSource` over a stdio `MCPServerConfig`; a note quoting a prompt-injection pattern is refused by the server and reaches the model as a refusal, through the `fairlib/refused` mark in the tool error's `_meta` (Qwen2.5-7B; it spawns `demos/mcp/notebook_mcp_server.py`).
 
 ### conformance
 

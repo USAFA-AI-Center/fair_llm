@@ -120,6 +120,7 @@ def _bridge_aexecute_to_batch(executor_mock):
                         side_effect=SideEffect.READ_ONLY,
                         error=err,
                         call_id=call.call_id,
+                        tool_input=call.tool_input,
                     )
                 )
                 continue
@@ -145,6 +146,7 @@ def _bridge_aexecute_to_batch(executor_mock):
                         side_effect=SideEffect.READ_ONLY,
                         error=err,
                         call_id=call.call_id,
+                        tool_input=call.tool_input,
                     )
                 )
                 continue
@@ -155,6 +157,7 @@ def _bridge_aexecute_to_batch(executor_mock):
                     succeeded=True,
                     side_effect=SideEffect.READ_ONLY,
                     call_id=call.call_id,
+                    tool_input=call.tool_input,
                     output=TextResult(result=str(observation)),
                 )
             )

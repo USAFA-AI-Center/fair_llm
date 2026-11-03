@@ -12,8 +12,8 @@ Overview:
     the security-manager conformance suite over it and prints the report,
     then gives the manager to a ToolExecutor and asks a help desk agent to
     file two tickets. The executor screens each tool input through
-    validate_input before dispatch, so the second ticket, which quotes a
-    Social Security number, is refused before the tool runs.
+    validate_input before dispatch, so a request for the second ticket that
+    quotes a Social Security number is refused before the tool runs.
 
 Teaches:
     - SecurityManager: subclassed by overriding validate_input, and built
@@ -36,9 +36,10 @@ You will see:
     and leaves no refusal to prove, and the rest passed.
     Then for each ticket request, the line the tool body prints when it
     runs, the input the model wrote, the observation the model read and the
-    agent's answer. Only the first request reaches the tool; the second
-    reads the executor's input-validation refusal. The run ends with the
-    filed tickets.
+    agent's answer. The request carrying the Social Security number never
+    reaches the tool: the model reads that the call was refused because its
+    input holds text the screen does not allow, and it may file again
+    without the number. The run ends with the filed tickets.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"

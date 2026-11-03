@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Coroutine, Iterable, Mapping, Optional, Sequence
 
-from fairlib.core.bounded_dispatch import tool_name_of
+from fairlib.core.bounded_dispatch import _mark_before_any_child, tool_name_of
 from fairlib.core.capability_bag import (
     CapabilityBag,
     _path_covered_by_prefix,
@@ -364,7 +364,12 @@ class ManagedWorkspace:
                 refused, the child died or reported a failure, or the backend raised
                 outside its contract.
         """
-        record = _Record(_named_entry(entry), None, time.monotonic())
+        try:
+            named = _named_entry(entry)
+        except FairlibError as exc:
+            _mark_before_any_child(exc)
+            raise
+        record = _Record(named, None, time.monotonic())
         result = await self._recorded(
             record, "run", self._run_entry_point(record, entry, payload, limits)
         )
@@ -403,35 +408,44 @@ class ManagedWorkspace:
         payload: Mapping[str, JsonValue],
         limits: Optional[ComputeBounds],
     ) -> BoundedResult:
-        name = self._run_name()
-        record.label = name
-        required = self._run_level()
-        record.required = required
-        effective = self._effective(name, required, limits)
-        record.bounds = effective
-        if entry == CODE_RUN_ENTRY_POINT and required is not IsolationLevel.ISOLATED:
-            raise ConfigurationError(
-                f"{CODE_RUN_ENTRY_POINT} runs model-written code and runs only at the "
-                f"{IsolationLevel.ISOLATED.value} level, not {required.value}; run the "
-                "code through asandbox_code_execution."
+        try:
+            name = self._run_name()
+            record.label = name
+            required = self._run_level()
+            record.required = required
+            effective = self._effective(name, required, limits)
+            record.bounds = effective
+            if (
+                entry == CODE_RUN_ENTRY_POINT
+                and required is not IsolationLevel.ISOLATED
+            ):
+                raise ConfigurationError(
+                    f"{CODE_RUN_ENTRY_POINT} runs model-written code and runs only at the "
+                    f"{IsolationLevel.ISOLATED.value} level, not {required.value}; run the "
+                    "code through asandbox_code_execution."
+                )
+            backend = self._backend
+            if backend is None or current_isolation() is not None:
+                raise _no_backend(required)
+            subject = subject_of(entry, name)
+            declared = self.isolation
+            if not declared.fairlib_inside:
+                raise SandboxUnavailableError(
+                    f"{type_name(backend)} declares Isolation(fairlib_inside=False), and "
+                    f"a named run of {subject} starts fairlib's worker from this host's "
+                    "interpreter and paths, which that backend does not share.",
+                    required=required,
+                    available=declared.levels,
+                )
+            self._refuse_an_undeclared_level(declared, required, subject)
+            run, frame, confinement = await asyncio.to_thread(
+                self._prepared, entry, payload, effective, required, subject
             )
-        backend = self._backend
-        if backend is None or current_isolation() is not None:
-            raise _no_backend(required)
-        subject = subject_of(entry, name)
-        declared = self.isolation
-        if not declared.fairlib_inside:
-            raise SandboxUnavailableError(
-                f"{type_name(backend)} declares Isolation(fairlib_inside=False), and "
-                f"a named run of {subject} starts fairlib's worker from this host's "
-                "interpreter and paths, which that backend does not share.",
-                required=required,
-                available=declared.levels,
-            )
-        self._refuse_an_undeclared_level(declared, required, subject)
-        run, frame, confinement = await asyncio.to_thread(
-            self._prepared, entry, payload, effective, required, subject
-        )
+        except FairlibError as exc:
+            # No child has started yet, so the tool this run carries was not
+            # reached, whatever refused it.
+            _mark_before_any_child(exc)
+            raise
         answer: object = None
         tripped: Optional[FairlibError] = None
         try:

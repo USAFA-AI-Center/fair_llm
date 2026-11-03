@@ -20,6 +20,7 @@ from typing import (
 from pydantic import BaseModel
 
 from fairlib.core.bounded_dispatch import (
+    _mark_before_any_child,
     bounded_tool_output,
     dispatch_bounds,
     require_reached_level,
@@ -33,12 +34,19 @@ from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
+    FairlibError,
     GrantKind,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BudgetExceededEvent
+from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.workspace import AbstractWorkspace
-from fairlib.core.limits import exact_int, exact_isinstance, type_name
+from fairlib.core.limits import (
+    exact_int,
+    exact_isinstance,
+    exception_type_name,
+    type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
@@ -116,6 +124,40 @@ class _ExternalRunBudget:
             self.crossed = False
 
 
+def checked_authorizers(value: object, owner: str) -> Tuple[Authorizer, ...]:
+    """Return value as a tuple of authorizers, each an Authorizer with a non-empty str name.
+
+    Raises:
+        ConfigurationError: When value is not a list or a tuple, or holds
+            anything else, naming owner.
+    """
+    if not isinstance(value, (list, tuple)):
+        raise ConfigurationError(
+            f"{owner} takes authorizers as a list or a tuple of Authorizer, "
+            f"not a {type_name(value)}."
+        )
+    held = tuple(value)
+    for authorizer in held:
+        if not exact_isinstance(authorizer, Authorizer):
+            raise ConfigurationError(
+                f"{owner} takes Authorizer instances as authorizers, not a "
+                f"{type_name(authorizer)}."
+            )
+        try:
+            name = authorizer.name
+        except Exception as exc:
+            raise ConfigurationError(
+                f"{owner} could not read the name of the authorizer "
+                f"{type_name(authorizer)}: {exception_type_name(exc)}."
+            ) from exc
+        if type(name) is not str or not name.strip():
+            raise ConfigurationError(
+                f"The authorizer {type_name(authorizer)} declares a name that is "
+                "not a non-empty str; each AuthorizationEvent names who decided by it."
+            )
+    return held
+
+
 def checked_security_manager(value: object, owner: str) -> "SecurityManager":
     """Return value when it is a SecurityManager; a caller that takes a manager runs this first.
 
@@ -171,7 +213,7 @@ class SecurityManager:
     Capability enforcement is opt-in by design for 1.0. With capability_bag=None,
     grants are not enforced. Supplying any bag enables default-deny checks;
     an empty CapabilityBag denies every tool, path, host, and model, and
-    validate_network_egress asks the same check, so a bag governs declared egress
+    check_egress asks the same check, so a bag governs declared egress
     too. Changing this default requires a major-version release.
 
     A policy of your own subclasses this class and overrides what it decides; every
@@ -189,6 +231,7 @@ class SecurityManager:
         events: Optional[AgentEventBus] = None,
         compute_bounds: Optional[ComputeBounds] = None,
         bounded_tools: Optional[Mapping[str, ComputeBounds]] = None,
+        authorizers: Sequence[Authorizer] = (),
     ) -> None:
         """
         Args:
@@ -218,6 +261,10 @@ class SecurityManager:
                 when the bounds hold each run it starts through its
                 workspace; the bounds are clamped to the ceiling. None means
                 the settings map alone applies.
+            authorizers: The authorizers every dispatch under this manager
+                meets first, in order, before those of the run; a list or a
+                tuple of Authorizer, each with a non-empty str name, or
+                ConfigurationError is raised.
         """
         if not exact_isinstance(workspace, AbstractWorkspace):
             raise ConfigurationError(
@@ -242,6 +289,7 @@ class SecurityManager:
                         "bounded_tools maps a str tool name to a ComputeBounds; got "
                         f"{type_name(name)} -> {type_name(value)}."
                     )
+        self._authorizers = checked_authorizers(authorizers, type_name(self))
         self._compute_bounds = compute_bounds
         self._bounded_tools = dict(bounded_tools) if bounded_tools is not None else None
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
@@ -401,6 +449,15 @@ class SecurityManager:
             )
             return event, error
 
+    @property
+    def authorizers(self) -> Tuple[Authorizer, ...]:
+        """The authorizers every dispatch under this manager meets first, in order.
+
+        A manager derived with with_capability_bag holds the same ones, so a
+        worker under a derived manager meets them too.
+        """
+        return self._authorizers
+
     def get_capability_bag(self) -> Optional[CapabilityBag]:
         """Return the attached capability bag, or None when grants are not enforced."""
         return self._capability_bag
@@ -414,7 +471,7 @@ class SecurityManager:
 
         The EXTERNAL run budget object is shared by reference so worker clones
         cannot multiply the parent ceiling. The copy keeps this manager's
-        workspace.
+        workspace and its authorizers.
         """
         derived = copy.copy(self)
         # Shallow copy shares the patterns list; duplicate it so a child
@@ -454,14 +511,15 @@ class SecurityManager:
 
         return True
 
-    def validate_network_egress(self, host: str, port: int) -> None:
+    def check_egress(self, host: str, port: int) -> None:
         """Raise on a target not granted by the bag or egress allowlist.
 
-        This is not a network sandbox: it validates declared (host, port)
-        tuples only. The executor calls it for each entry in a tool's static
-        network_egress declaration before dispatch; a destination a tool takes
-        from its input is not checked. A manager with neither a bag nor an
-        allowlist permits all targets.
+        This is not a network sandbox: it checks the (host, port) it is given.
+        The executor calls it for each entry in a tool's static network_egress
+        declaration before dispatch, and a tool that learns a host while
+        running calls it as context.security.check_egress(host, port) before
+        it connects. A manager with neither a bag nor an allowlist permits all
+        targets.
 
         Capability bag denials raise CapabilityDeniedError (grant_kind=host).
         Allowlist denials raise EgressPolicyDeniedError. Callers that only
@@ -643,7 +701,7 @@ class SecurityManager:
                 that is not a tool: the run is then named by its entry point.
 
         The dispatch boundary still wraps an error with the dispatching
-        tool's name and preserves the cause, as validate_network_egress
+        tool's name and preserves the cause, as check_egress
         says; tool_name does not change which error is raised.
 
         Raises:
@@ -666,13 +724,17 @@ class SecurityManager:
         capability bag, and removes both fields before the entry point runs,
         or refuses the run with ConfigurationError before any child starts.
         """
-        driver = ManagedWorkspace(
-            self._workspace,
-            None,
-            events=self._events,
-            required=required,
-            tool_name=tool_name,
-        )
+        try:
+            driver = ManagedWorkspace(
+                self._workspace,
+                None,
+                events=self._events,
+                required=required,
+                tool_name=tool_name,
+            )
+        except FairlibError as exc:
+            _mark_before_any_child(exc)
+            raise
         return await driver.run_entry_point(entry_point, arguments, limits=bounds)
 
     async def asandbox_code_execution(
@@ -697,7 +759,11 @@ class SecurityManager:
         SandboxUnavailableError. A result global that is not plain JSON data is the
         code's own failure: it comes back in raised, as a ConfigurationError.
         """
-        arguments = code_run_arguments(code, language=language, bindings=bindings)
+        try:
+            arguments = code_run_arguments(code, language=language, bindings=bindings)
+        except FairlibError as exc:
+            _mark_before_any_child(exc)
+            raise
         result = await self.arun_bounded(
             CODE_RUN_ENTRY_POINT,
             arguments,
@@ -730,17 +796,21 @@ class SecurityManager:
         None reads the tool's own name. A tool that does not hold what registration
         asks of it is ConfigurationError naming the member.
         """
-        validate_tool_declarations(tool)
-        if type(dispatch) is not BoundedDispatch:
-            raise ConfigurationError(
-                "arun_tool_bounded takes the BoundedDispatch compute_bounds_for "
-                f"answered, not a {type_name(dispatch)}."
+        try:
+            validate_tool_declarations(tool)
+            if type(dispatch) is not BoundedDispatch:
+                raise ConfigurationError(
+                    "arun_tool_bounded takes the BoundedDispatch compute_bounds_for "
+                    f"answered, not a {type_name(dispatch)}."
+                )
+            name = tool_name_of(tool, tool_name)
+            bag = _bag_of(self)
+            request = bounded_tool_request(
+                tool, tool_input, context, tool_name=name, capability_bag=bag
             )
-        name = tool_name_of(tool, tool_name)
-        bag = _bag_of(self)
-        request = bounded_tool_request(
-            tool, tool_input, context, tool_name=name, capability_bag=bag
-        )
+        except FairlibError as exc:
+            _mark_before_any_child(exc)
+            raise
         result = await self.arun_bounded(
             BOUNDED_TOOL_ENTRY_POINT,
             request,

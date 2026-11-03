@@ -430,14 +430,17 @@ class TestCallIdsAreFairlibs:
         seen: List[Optional[str]] = []
         planner = _KeyedPlanner([_two_calls({"input": object()}), FinalAnswer("done")])
         agent = _keyed_agent(planner, seen)
-        dispatched: List[ToolCallPreEvent] = []
-        agent.events.subscribe(ToolCallPreEvent, dispatched.append)
+        announced: List[ToolCallPreEvent] = []
+        agent.events.subscribe(ToolCallPreEvent, announced.append)
         assert await agent.arun("go") == "done"
 
         commits = _commits(agent.session_log)
         step = next(c for c in commits if c.kind == "step" and c.call_ids)
         assert seen == [step.call_ids[1]]
-        assert len(dispatched) == 1
+        assert [event.tool_input for event in announced] == [
+            {"refused_input": "dict"},
+            {"input": "b"},
+        ]
         observations = [c for c in commits if c.kind == "observation"]
         assert [c.call_ids for c in observations] == [
             (step.call_ids[0],),

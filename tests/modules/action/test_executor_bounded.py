@@ -207,8 +207,11 @@ class TestThePolicyAtDispatch:
     ) -> None:
         compute(wall_seconds=5.0)
         tool = _Declared()
-        with pytest.raises(ToolInvocationError, match="no security manager") as info:
+        with pytest.raises(
+            ToolInvocationError, match="must run in a separate process"
+        ) as info:
             _run(_executor(tool, None), "declared_tool", "x")
+        assert "no security manager" in str(info.value.__cause__)
         assert info.value.tool_name == "declared_tool"
         assert info.value.retryable is False
         assert tool.calls == []

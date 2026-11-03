@@ -20,6 +20,7 @@ import pytest
 
 import fairlib.core.config as config_mod
 from fairlib.conformance import ToolCase, check_conformance
+from fairlib.conformance.authorizers import _Delegates, _Echo
 from fairlib.conformance.partners import MinimalTool
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
@@ -452,6 +453,20 @@ CASES: Dict[str, Callable] = {
     ),
     "mcp_adapter": lambda tmp: ToolCase(
         make=lambda: _mcp_adapter(), expected_fragment="mcp says hello"
+    ),
+    "authorizer_suite_echo": lambda tmp: ToolCase(
+        make=_Echo,
+        example_input={"text": "conformance suite output " * 3},
+        expected_fragment="conformance suite output",
+        failing_input={"text": ""},
+        parallel_inputs=({"text": "a"}, {"text": "b"}, {"text": "c"}),
+    ),
+    "authorizer_suite_delegate": lambda tmp: ToolCase(
+        make=_Delegates,
+        example_input={"text": "conformance suite output " * 3},
+        expected_fragment="conformance suite output",
+        failing_input={"text": ""},
+        parallel_inputs=({"text": "a"}, {"text": "b"}, {"text": "c"}),
     ),
 }
 

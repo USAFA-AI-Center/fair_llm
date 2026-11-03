@@ -30,6 +30,7 @@ from fairlib.core.types import (
     ModelDescription,
     SideEffect,
     StringInput,
+    Taint,
     TextResult,
     ToolCallContext,
     ToolCallResult,
@@ -149,27 +150,37 @@ def _in_a_child() -> SecurityManager:
 
 
 class TestTheValue:
-    def test_it_holds_the_run_the_call_and_the_driver(self) -> None:
+    def test_it_holds_the_run_the_call_the_driver_the_manager_and_the_taint(
+        self,
+    ) -> None:
         assert [field.name for field in fields(ToolCallContext)] == [
             "run_id",
             "call_id",
             "workspace",
+            "security",
+            "taint",
         ]
         tool = _Holder()
         workspace = ManagedWorkspace(None, tool)
-        context = ToolCallContext("run", "call", workspace)
-        assert (context.run_id, context.call_id, context.workspace) == (
-            "run",
-            "call",
-            workspace,
-        )
+        context = ToolCallContext("run", "call", workspace, None, Taint.CLEAN)
+        assert (
+            context.run_id,
+            context.call_id,
+            context.workspace,
+            context.security,
+            context.taint,
+        ) == ("run", "call", workspace, None, Taint.CLEAN)
 
-    @pytest.mark.parametrize("field", ["run_id", "call_id", "workspace"])
+    @pytest.mark.parametrize(
+        "field", ["run_id", "call_id", "workspace", "security", "taint"]
+    )
     def test_it_is_frozen(self, field: str) -> None:
         with pytest.raises(FrozenInstanceError):
             setattr(call_context(_Holder()), field, "other")
 
-    @pytest.mark.parametrize("field", ["run_id", "call_id", "workspace"])
+    @pytest.mark.parametrize(
+        "field", ["run_id", "call_id", "workspace", "security", "taint"]
+    )
     def test_no_field_has_a_default(self, field: str) -> None:
         held = {item.name: item for item in fields(ToolCallContext)}
         with pytest.raises(TypeError):
@@ -482,6 +493,8 @@ class TestTheBoundedRoute:
             run_id,  # type: ignore[arg-type]
             call_id,  # type: ignore[arg-type]
             ManagedWorkspace(None, tool),
+            None,
+            Taint.UNKNOWN,
         )
         with pytest.raises(ConfigurationError, match="run id|call id"):
             bounded_tool_request(tool, StringInput(input="x"), context)

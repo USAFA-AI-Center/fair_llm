@@ -11,7 +11,7 @@ server's clients, and a spent EXTERNAL call ceiling stays spent.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, cast
 
 from pydantic import AnyUrl, ValidationError
 
@@ -63,7 +63,13 @@ else:
         TextContent = None
         Tool = None
 
-from fairlib.core.errors import ConfigurationError, FairlibError, ToolInvocationError
+from fairlib.core.errors import (
+    AuthorizationDeniedError,
+    BudgetExceededError,
+    ConfigurationError,
+    FairlibError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import (
@@ -74,7 +80,11 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.mcp_specs import MCPPromptSpec, MCPResourceSpec
+from fairlib.core.mcp_specs import (
+    MCP_REFUSED_META_KEY,
+    MCPPromptSpec,
+    MCPResourceSpec,
+)
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import input_json_schema
 
@@ -87,7 +97,7 @@ _ERROR_TEXT_CHARS = 4000
 # The text a client reads for a call the server's security configuration
 # refused; the refusal's detail names that configuration, so it stays in the
 # server's log.
-_SECURITY_REFUSAL_TEXT = "refused by the server's security configuration"
+_SECURITY_REFUSAL_TEXT = "The server's security configuration refused this call."
 
 
 def _specs(value: object, keyword: str, spec_type: type) -> Sequence[Any]:
@@ -256,14 +266,17 @@ class MCPServer:
 
             A failure is returned as the protocol's tool error, a result
             with isError set, so the client reads it as a failed call
-            rather than as the tool's output. Its text is bounded, since it
-            can carry the client's own input back. The dispatch happens in
-            the run arun opened, which this handler's task inherits.
+            rather than as the tool's output. Its text is the failure's own,
+            with no framing, since the client frames it, and is bounded,
+            since it can carry the client's own input back. A call a check
+            refused also sets MCP_REFUSED_META_KEY in the result's _meta.
+            The dispatch happens in the run arun opened, which this
+            handler's task inherits.
             """
             try:
                 result = await self._executor.aexecute(name, arguments)
             except Exception as exc:
-                return _tool_error(name, _failure_detail(name, exc))
+                return _tool_error(*_failure_detail(name, exc))
             return CallToolResult(
                 content=[TextContent(type="text", text=result)],
                 isError=False,
@@ -351,27 +364,34 @@ class MCPServer:
                 await self._server.run(read_stream, write_stream, init_options)
 
 
-def _failure_detail(name: str, exc: Exception) -> str:
-    """The text a client reads for a call the executor failed.
+def _failure_detail(name: str, exc: Exception) -> Tuple[str, bool]:
+    """The text a client reads for a call the executor failed, and whether a check refused it.
 
     A ConfigurationError from the executor is a refusal by the server's
     security configuration (its capability bag could not be read, the
-    executor's manager is wider than the enclosing scope's, or the handler
-    runs outside a run of the executor); its detail is logged here and the
-    client reads a fixed text. A fairlib error is shown
+    executor's manager is wider than the enclosing scope's, the handler
+    runs outside a run of the executor, or an authorizer could not decide),
+    and so is an authorizer's run-ending Deny; the detail of either is
+    logged here and the client reads a fixed text. A ToolInvocationError is
+    shown as it is, refused when its kind is a refusal. A spent external
+    budget is shown as it is and refused; any other fairlib error is shown
     as it is. Any other raise is a defect in the executor, logged once with
     its traceback and shown as ToolInvocationError.wrap renders it.
     """
     quoted = bounded(name, MAX_QUOTED_KEY_CHARS)
-    if exact_isinstance(exc, ConfigurationError):
+    if exact_isinstance(exc, (ConfigurationError, AuthorizationDeniedError)):
         logger.warning(
             "MCP call to tool %r was refused by the security configuration: %s",
             quoted,
             exception_text(exc),
         )
-        return _SECURITY_REFUSAL_TEXT
+        return _SECURITY_REFUSAL_TEXT, True
+    if exact_isinstance(exc, ToolInvocationError):
+        return exception_text(exc), cast(ToolInvocationError, exc).refused
+    if exact_isinstance(exc, BudgetExceededError):
+        return exception_text(exc), True
     if exact_isinstance(exc, FairlibError):
-        return exception_text(exc)
+        return exception_text(exc), False
     logger.error(
         "The executor raised an untyped %s for MCP tool %r; the call fails with "
         "its text.",
@@ -379,10 +399,14 @@ def _failure_detail(name: str, exc: Exception) -> str:
         quoted,
         exc_info=exc,
     )
-    return exception_text(ToolInvocationError.wrap(name, exc))
+    return exception_text(ToolInvocationError.wrap(name, exc)), False
 
 
-def _tool_error(name: str, detail: str) -> "CallToolResult":
-    """The protocol's tool error for a failed call, its text bounded."""
-    text = bounded(f"Error executing tool '{name}': {detail}", _ERROR_TEXT_CHARS)
-    return CallToolResult(content=[TextContent(type="text", text=text)], isError=True)
+def _tool_error(detail: str, refused: bool) -> "CallToolResult":
+    """The protocol's tool error for a failed call, its text bounded, marked when refused."""
+    text = bounded(detail, _ERROR_TEXT_CHARS)
+    return CallToolResult(
+        content=[TextContent(type="text", text=text)],
+        isError=True,
+        _meta={MCP_REFUSED_META_KEY: True} if refused else None,
+    )

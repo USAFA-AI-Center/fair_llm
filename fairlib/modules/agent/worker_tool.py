@@ -187,11 +187,13 @@ class WorkerAgentTool(AbstractTool):
     boundary converts any raise, typed or not, into a failed
     ToolCallResult, so a failing worker becomes a failure observation for
     the manager and never aborts sibling delegations. A security refusal
-    is the exception (ToolCallResult.security_refusal): a nested worker's
-    CapabilityAttenuationError, refused bag read or refused dispatch of a tool
-    whose declarations can never work on its workspace, and the refusal of the
-    delegation's own binding when its child bag grants outside the bag of
-    the run delegating to it, settle the call and end the manager's run
+    is the exception (ToolCallResult.security_refusal): any refusal the
+    worker's run ends with that fairlib marked as one (a nested worker's
+    CapabilityAttenuationError, a refused bag read, a refused dispatch of a
+    tool whose declarations can never work on its workspace, an authorizer's
+    run-ending Deny or raise), and the refusal of the delegation's own
+    binding when its child bag grants outside the bag of the run delegating
+    to it, cross acall unchanged, settle the call and end the manager's run
     instead of reaching its model. The raises acall adds are a delegation
     cycle, a worker whose arun violates the str return contract, a
     worker_bag with no parent_bag, a parent_bag with no worker_bag over a

@@ -54,7 +54,7 @@ from fairlib.core.sandbox import (
 from fairlib.core.security_context import reset_security_manager, set_security_manager
 from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.tool_input_schema import validate_tool_input
-from fairlib.core.types import ToolCallContext, ToolOutput
+from fairlib.core.types import Taint, ToolCallContext, ToolOutput
 
 if TYPE_CHECKING:
     from fairlib.core.security_manager import SecurityManager
@@ -198,7 +198,11 @@ def run_tool(
             f"{exception_text(exc)}",
             tool_name=tool_name,
         ) from exc
-    context = ToolCallContext(run_id, call_id, ManagedWorkspace(None, instance))
+    # The child holds no security manager a tool may reach, and the run's taint
+    # does not cross the process boundary, so the child's context reads as unknown.
+    context = ToolCallContext(
+        run_id, call_id, ManagedWorkspace(None, instance), None, Taint.UNKNOWN
+    )
     token = set_security_manager(manager)
     try:
         output = _run_on_a_private_loop(instance.acall(model, context))

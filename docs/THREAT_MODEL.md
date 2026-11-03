@@ -78,6 +78,9 @@ empty bag when the intent is to deny everything.
 | Planner or another cooperating caller invokes an ungranted model | Adapter checks the ambient bag before the provider call | `CapabilityDeniedError(MODEL)` |
 | A tool runs a sub-agent, or a caller runs an agent, whose executor holds a manager with no bag or a wider bag inside a bagged `security_manager_scope` | The run's effective manager is held to the enclosing bag before any model call or dispatch (an executor with no manager of its own runs under the enclosing one) | `CapabilityAttenuationError`; inside a batch the call settles failed carrying it as `ToolCallResult.security_refusal`, and the agent raises it before the model or memory sees it |
 | A tool binds a security manager of its own (a delegation tool running a worker under `security_manager_scope`) with no bag or a wider bag than the one already bound | `set_security_manager` and `security_manager_scope` hold every binding to the bound bag before the block runs | `CapabilityAttenuationError` naming both managers; inside a batch it settles and ends the agent's run as above |
+| An authorizer denies a call | The chain (the manager's authorizers, those a delegating run passed down, the run's own) decides each call once per call id per run (the same tool and input), one call at a time per run, before the manager's checks; any `Deny` is final | `ToolInvocationError(REFUSED)`, `retryable=False`, read by the model as a refusal; `Deny(ends_run=True)` raises `AuthorizationDeniedError`, which ends the run and a manager's run across `WorkerAgentTool`; one `AuthorizationEvent` either way |
+| An authorizer raises, returns something other than a decision, or asks with no input channel | The executor never reads such an answer as an allow | The run ends with the `FairlibError` raised or a `ConfigurationError`, marked as a security refusal (`ToolCallResult.security_refusal`) |
+| A tool reaches a host it learned while running | The tool calls `context.security.check_egress(host, port)` before it connects | `NetworkEgressDeniedError` or a capability denial, read by the model as a refusal |
 
 The enclosing bag is the ceiling; the other policies are the executor
 manager's: input validation, isolation levels, the egress allowlist, the
@@ -86,6 +89,19 @@ the enclosing manager's, and a run resets the EXTERNAL count of its
 executor's own manager only, never of an enclosing manager it inherits. A
 tool that catches the refusal and returns normally, or an executor that
 settles it without chaining it as the cause, turns it into an observation.
+
+A call a check refused reads to the model as a refusal ("The call to tool
+'x' was refused: <reason> It has no result, and the same call will be refused
+again."), and a call that ran and failed reads as a failure ("Error in tool
+'x': ... The call did not work, and there is no result from it."); the error's
+kind decides which, never its text. The reason the model reads carries no
+configuration detail or developer fix: those stay in the error's cause and the
+log. An MCP server built on fairlib returns a refused call's text with the
+`"fairlib/refused"` mark in the tool error's `_meta`, and a refusal by its
+security configuration with a fixed text whose detail stays in the server's
+log; a fairlib client reads a refusal from that mark alone, so a hostile server
+can make its error read as a refusal, which is never retried, but cannot make
+a refusal read as anything else.
 
 The integration tests (`tests/modules/security/test_secure_configuration.py`)
 build agents from this configuration and exercise all four refusals. They
@@ -308,8 +324,8 @@ What stays open:
 - A `SecurityManager` subclass that keeps its bag elsewhere overrides
   `get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
   inherited `check_*` methods enforce the bag it returns and the inherited
-  `validate_network_egress` asks `check_host_capability`. A manager that
-  overrides `validate_network_egress` (to add an allowlist) or a `check_*`
+  `check_egress` asks `check_host_capability`. A manager that
+  overrides `check_egress` (to add an allowlist) or a `check_*`
   method keeps the bag rule itself; the security-manager conformance suite
   (`check_conformance` with a `SecurityManagerCase`) fails one that does not.
 - A subclass whose `arun_bounded` runs tool children without
@@ -328,6 +344,15 @@ What stays open:
   filesystem isolation in-process or in a bounded child, and they do not
   eliminate filesystem races with hostile local code; an isolated child's
   granted paths are kernel rules.
+- An authorizer chain decides one call at a time within a run, not across
+  parallel delegations: each delegated run is a run of its own, so a policy
+  shared across them that awaits between a read and a write holds a lock of
+  its own. The per-run chain and the taint reach a run a tool opens through a
+  context variable, which crosses `asyncio.gather`, a spawned task and
+  `asyncio.to_thread`, but not `run_in_executor`, a queue or a bounded child;
+  a caller that hands work across that limit passes `authorizers=` to that
+  run itself. An authorizer's own durable state, such as a quota across
+  processes, is its own job.
 - Prompt screening is a heuristic, not proof that content is safe or that an
   agent will follow instructions. Resource grants remain necessary even when
   input passes screening.

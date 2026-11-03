@@ -41,7 +41,7 @@ def test_default_egress_reaches_check_host_capability() -> None:
         def check_host_capability(self, host: str, port: int) -> None:
             seen.append((host, port))
 
-    _HostRecording(LocalWorkspace()).validate_network_egress("api.example.com", 443)
+    _HostRecording(LocalWorkspace()).check_egress("api.example.com", 443)
     assert seen == [("api.example.com", 443)]
 
 

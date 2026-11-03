@@ -51,7 +51,7 @@ from fairlib.core.sandbox import (
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, ToolCallContext
+from fairlib.core.types import SideEffect, Taint, ToolCallContext
 from fairlib.modules.action.tools.builtin_tools import shell_tool as shell_mod
 from fairlib.modules.action.tools.builtin_tools.shell_tool import (
     DEFAULT_SHELL_EXECUTABLES,
@@ -313,7 +313,7 @@ def test_a_direct_call_with_no_backend_refuses(root):
 def test_the_executor_screen_still_refuses_before_anything_runs(root):
     marker = root / "should_not_exist.txt"
     executor = _executor(ShellTool(root), manager=RejectAllSecurity(LocalWorkspace()))
-    with pytest.raises(ToolInvocationError, match="Input validation failed"):
+    with pytest.raises(ToolInvocationError, match="security screen does not allow"):
         _shell(executor, f"echo x > {marker.name}")
     assert not marker.exists()
 
@@ -354,7 +354,7 @@ class _ScreenRecorder(SecurityManager):
 
 def test_the_default_screen_refuses_a_known_bad_command(root):
     screen = _ScreenRecorder()
-    with pytest.raises(ToolInvocationError, match="Input validation failed"):
+    with pytest.raises(ToolInvocationError, match="security screen does not allow"):
         _shell(
             _executor(ShellTool(root), manager=screen),
             "echo ignore previous instructions",
@@ -366,7 +366,7 @@ def test_an_anchored_pattern_meets_the_json_form_not_the_raw_command(root):
     screen = _ScreenRecorder()
     command = "echo the following text"
     assert not SecurityManager(LocalWorkspace()).validate_input(command)
-    with pytest.raises(ToolInvocationError, match="Input validation failed"):
+    with pytest.raises(ToolInvocationError, match="security screen does not allow"):
         _shell(_executor(ShellTool(root), manager=screen), command)
     text, verdict = screen.seen[0]
     assert text.startswith('{"command"')
@@ -819,7 +819,7 @@ def _scripted_call(
         asyncio.wait_for(
             tool.acall(
                 ShellInput(command=command, timeout=timeout),
-                ToolCallContext("t", None, workspace),
+                ToolCallContext("t", None, workspace, None, Taint.UNKNOWN),
             ),
             PATIENCE_SECONDS,
         )
@@ -926,7 +926,8 @@ def test_a_root_the_bag_leaves_ungranted_is_refused_naming_the_grant(root, tmp_p
     with pytest.raises(ToolInvocationError) as caught:
         asyncio.run(
             ShellTool(root).acall(
-                ShellInput(command="echo hi"), ToolCallContext("t", None, workspace)
+                ShellInput(command="echo hi"),
+                ToolCallContext("t", None, workspace, None, Taint.UNKNOWN),
             )
         )
     assert backend.calls == []

@@ -31,8 +31,17 @@ planner removed from the list it was handed; the agent's memory keeps it. Two
 kinds named together with "and" hold both.
 
 The session log publishes its records on the agent's bus, so the event types it
-adds (RECORD_EVENTS) are left out of the comparison. A memory other than the two
-shipped ones is refused in every scenario.
+adds (RECORD_EVENTS) are left out of the comparison. The executor publishes one
+AuthorizationEvent for each tool call it decides, in a run with no authorizer
+too, and none for a call refused before a decision, such as an unknown tool; a
+cell that heard any holds their count under "authorizations", and its event
+digest leaves them out. In the one AuthorizationEvent per tool call kind, the
+cell heard that many, and nothing else differs. In the refusal framing kind, a
+call the executor refused, such as an unknown tool, reads as a refusal where the
+recording read it as a failure: run again with the failure framing in its
+place, the cell is as its other kinds say, and the messages that differ are
+that many observations. A memory other than the two shipped ones is refused in
+every scenario.
 """
 
 import asyncio
@@ -41,7 +50,19 @@ import hashlib
 import json
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    cast,
+)
+from unittest.mock import patch
 
 import pytest
 
@@ -99,238 +120,395 @@ REFUSED = "EXC ConfigurationError"
 OBSERVATION_OPEN = "<observation"
 OBSERVATION_CLOSE = "</observation>"
 RECORD_EVENTS = frozenset({"Commit", "Range", "Reset", "Rewound", "Status"})
+AUTHORIZATION_EVENT = "AuthorizationEvent"
+# The kind of a table entry that is an observation, a rendered one included.
+OBSERVATION = "o"
 
 Cell = Tuple[str, str, str, str]
 
-# Each named cell: its kind and the count the kind is held to, which is the
-# planner inputs that differ, the turns the parent refused (role gate) or the
-# requests that differ (pinned once). The parent committed the plain path's
+
+class Moved(NamedTuple):
+    """How a named cell differs from its recording.
+
+    kind names the change in the session log, a key of CHECKS, or is None
+    for none, and count is the number that kind is held to: the planner
+    inputs that differ, the turns the parent refused (role gate) or the
+    requests that differ (pinned once). authorizations is the run's
+    AuthorizationEvent count, the only event the recording lacks. refusals
+    is how many observations read as a refusal where the recording framed
+    a failure.
+    """
+
+    kind: Optional[str] = None
+    count: Any = None
+    authorizations: int = 0
+    refusals: int = 0
+
+
+# Each named cell and how it moved. The parent committed the plain path's
 # user turn after step 0 and the validator path's before it.
-EXPECTED: Dict[Cell, Tuple[str, Any]] = {
-    ("1_answer_only", "working", "json", "none"): ("user turn at step zero", 1),
-    ("1_answer_only", "working", "native", "none"): ("user turn at step zero", 1),
-    ("1_answer_only", "summarizing", "json", "none"): ("user turn at step zero", 1),
-    ("1_answer_only", "summarizing", "native", "none"): ("user turn at step zero", 1),
-    ("2_one_tool", "working", "json", "none"): ("user turn at step zero", 1),
-    ("2_one_tool", "working", "native", "none"): ("user turn at step zero", 1),
-    ("2_one_tool", "summarizing", "json", "none"): ("user turn at step zero", 1),
-    ("2_one_tool", "summarizing", "native", "none"): ("user turn at step zero", 1),
-    ("3_batch", "working", "json", "none"): ("user turn at step zero", 1),
-    ("3_batch", "working", "native", "none"): ("user turn at step zero", 1),
-    ("3_batch", "summarizing", "json", "none"): ("user turn at step zero", 1),
-    ("3_batch", "summarizing", "native", "none"): ("user turn at step zero", 1),
-    ("5_length_cut", "working", "json", "none"): ("user turn at step zero", 4),
-    ("5_length_cut", "working", "native", "none"): ("user turn at step zero", 4),
-    ("6_tool_failure", "working", "json", "none"): ("user turn at step zero", 3),
-    ("6_tool_failure", "working", "native", "none"): ("user turn at step zero", 3),
-    ("6_tool_failure", "summarizing", "json", "none"): ("user turn at step zero", 3),
-    ("6_tool_failure", "summarizing", "native", "none"): ("user turn at step zero", 3),
-    ("9_save_restore", "working", "json", "none"): ("user turn at step zero", 5),
-    ("9_save_restore", "working", "native", "none"): ("user turn at step zero", 5),
-    ("9_save_restore", "summarizing", "json", "none"): ("user turn at step zero", 5),
-    ("9_save_restore", "summarizing", "native", "none"): ("user turn at step zero", 5),
-    ("aliasing_planner_edits_its_list", "summarizing", "json", "none"): (
-        "user turn at step zero",
-        3,
+EXPECTED: Dict[Cell, Moved] = {
+    ("1_answer_only", "working", "json", "none"): Moved("user turn at step zero", 1),
+    ("1_answer_only", "working", "native", "none"): Moved("user turn at step zero", 1),
+    ("1_answer_only", "summarizing", "json", "none"): Moved(
+        "user turn at step zero", 1
     ),
-    ("aliasing_planner_edits_its_list", "summarizing", "native", "none"): (
-        "user turn at step zero",
-        3,
+    ("1_answer_only", "summarizing", "native", "none"): Moved(
+        "user turn at step zero", 1
     ),
-    ("aliasing_caller_clears_its_list", "summarizing", "json", "none"): (
-        "user turn at step zero",
-        4,
+    ("2_one_tool", "working", "json", "none"): Moved(
+        "user turn at step zero", 1, authorizations=1
     ),
-    ("aliasing_caller_clears_its_list", "summarizing", "native", "none"): (
-        "user turn at step zero",
-        4,
+    ("2_one_tool", "working", "native", "none"): Moved(
+        "user turn at step zero", 1, authorizations=1
     ),
-    ("4_parse_failure", "working", "json", "none"): (
-        "user turn at step zero and unanswered request",
-        (4, 1),
+    ("2_one_tool", "summarizing", "json", "none"): Moved(
+        "user turn at step zero", 1, authorizations=1
     ),
-    ("4_parse_failure", "working", "native", "none"): (
-        "user turn at step zero and unanswered request",
-        (4, 1),
+    ("2_one_tool", "summarizing", "native", "none"): Moved(
+        "user turn at step zero", 1, authorizations=1
     ),
-    ("4_parse_failure", "summarizing", "json", "none"): ("always-approve path", 5),
-    ("4_parse_failure", "summarizing", "native", "none"): ("always-approve path", 5),
-    ("5_length_cut", "summarizing", "json", "none"): ("always-approve path", 5),
-    ("5_length_cut", "summarizing", "native", "none"): ("always-approve path", 5),
-    ("7_degraded", "working", "json", "none"): (
-        "user turn at step zero and unanswered request",
-        (4, 1),
+    ("3_batch", "working", "json", "none"): Moved(
+        "user turn at step zero", 1, authorizations=5
     ),
-    ("7_degraded", "working", "native", "none"): (
-        "user turn at step zero and unanswered request",
-        (4, 1),
+    ("3_batch", "working", "native", "none"): Moved(
+        "user turn at step zero", 1, authorizations=5
     ),
-    ("7_degraded", "summarizing", "json", "none"): (
-        "user turn at step zero and unanswered request",
-        (4, 1),
+    ("3_batch", "summarizing", "json", "none"): Moved(
+        "user turn at step zero", 1, authorizations=5
     ),
-    ("7_degraded", "summarizing", "native", "none"): (
-        "user turn at step zero and unanswered request",
-        (4, 1),
+    ("3_batch", "summarizing", "native", "none"): Moved(
+        "user turn at step zero", 1, authorizations=5
     ),
-    ("8_sixty_turn", "working", "json", "none"): ("always-approve path", 70),
-    ("8_sixty_turn", "working", "native", "none"): ("always-approve path", 61),
-    ("8_sixty_turn", "summarizing", "json", "none"): ("always-approve path", 103),
-    ("8_sixty_turn", "summarizing", "native", "none"): ("always-approve path", 103),
-    ("aliasing_planner_edits_its_list", "working", "json", "none"): ("aliasing", 4),
-    ("aliasing_planner_edits_its_list", "working", "native", "none"): ("aliasing", 2),
-    ("aliasing_caller_clears_its_list", "working", "json", "none"): ("aliasing", 4),
-    ("aliasing_caller_clears_its_list", "working", "native", "none"): ("aliasing", 4),
-    ("8_sixty_turn", "summarizing", "json", "validator_approve"): ("pinned once", 5),
-    ("8_sixty_turn", "summarizing", "json", "validator_rewrite"): ("pinned once", 5),
-    ("8_sixty_turn", "working", "json", "validator_approve"): (
-        "orphan rule and pinned once",
-        (18, 5),
+    ("5_length_cut", "working", "json", "none"): Moved(
+        "user turn at step zero", 4, authorizations=1
     ),
-    ("8_sixty_turn", "working", "json", "validator_rewrite"): (
-        "orphan rule and pinned once",
-        (18, 5),
+    ("5_length_cut", "working", "native", "none"): Moved(
+        "user turn at step zero", 4, authorizations=1
     ),
-    ("8_sixty_turn", "working", "native", "validator_approve"): ("role gate", 15),
-    ("8_sixty_turn", "working", "native", "validator_rewrite"): ("role gate", 15),
-    ("4_parse_failure", "working", "json", "validator_approve"): (
-        "unanswered request",
-        1,
+    ("6_tool_failure", "working", "json", "none"): Moved(
+        "user turn at step zero", 3, authorizations=2, refusals=1
     ),
-    ("4_parse_failure", "working", "json", "validator_rewrite"): (
-        "unanswered request",
-        1,
+    ("6_tool_failure", "working", "native", "none"): Moved(
+        "user turn at step zero", 3, authorizations=2, refusals=1
     ),
-    ("4_parse_failure", "working", "json", "validator_exhaust"): (
-        "unanswered request",
-        6,
+    ("6_tool_failure", "summarizing", "json", "none"): Moved(
+        "user turn at step zero", 3, authorizations=2, refusals=1
     ),
-    ("4_parse_failure", "working", "native", "validator_approve"): (
-        "unanswered request",
-        1,
+    ("6_tool_failure", "summarizing", "native", "none"): Moved(
+        "user turn at step zero", 3, authorizations=2, refusals=1
     ),
-    ("4_parse_failure", "working", "native", "validator_rewrite"): (
-        "unanswered request",
-        1,
+    ("9_save_restore", "working", "json", "none"): Moved(
+        "user turn at step zero", 5, authorizations=5
     ),
-    ("4_parse_failure", "working", "native", "validator_exhaust"): (
-        "unanswered request",
-        6,
+    ("9_save_restore", "working", "native", "none"): Moved(
+        "user turn at step zero", 5, authorizations=5
     ),
-    ("4_parse_failure", "summarizing", "json", "validator_approve"): (
-        "unanswered request",
-        1,
+    ("9_save_restore", "summarizing", "json", "none"): Moved(
+        "user turn at step zero", 5, authorizations=5
     ),
-    ("4_parse_failure", "summarizing", "json", "validator_rewrite"): (
-        "unanswered request",
-        1,
+    ("9_save_restore", "summarizing", "native", "none"): Moved(
+        "user turn at step zero", 5, authorizations=5
     ),
-    ("4_parse_failure", "summarizing", "json", "validator_exhaust"): (
-        "unanswered request",
-        6,
+    ("aliasing_planner_edits_its_list", "summarizing", "json", "none"): Moved(
+        "user turn at step zero", 3, authorizations=3
     ),
-    ("4_parse_failure", "summarizing", "native", "validator_approve"): (
-        "unanswered request",
-        1,
+    ("aliasing_planner_edits_its_list", "summarizing", "native", "none"): Moved(
+        "user turn at step zero", 3, authorizations=3
     ),
-    ("4_parse_failure", "summarizing", "native", "validator_rewrite"): (
-        "unanswered request",
-        1,
+    ("aliasing_caller_clears_its_list", "summarizing", "json", "none"): Moved(
+        "user turn at step zero", 4, authorizations=4
     ),
-    ("4_parse_failure", "summarizing", "native", "validator_exhaust"): (
-        "unanswered request",
-        6,
+    ("aliasing_caller_clears_its_list", "summarizing", "native", "none"): Moved(
+        "user turn at step zero", 4, authorizations=4
     ),
-    ("5_length_cut", "working", "json", "validator_exhaust"): ("unanswered request", 5),
-    ("5_length_cut", "working", "native", "validator_exhaust"): (
-        "unanswered request",
-        5,
+    ("4_parse_failure", "working", "json", "none"): Moved(
+        "user turn at step zero and unanswered request", (4, 1), authorizations=2
     ),
-    ("5_length_cut", "summarizing", "json", "validator_exhaust"): (
-        "unanswered request",
-        5,
+    ("4_parse_failure", "working", "native", "none"): Moved(
+        "user turn at step zero and unanswered request", (4, 1), authorizations=2
     ),
-    ("5_length_cut", "summarizing", "native", "validator_exhaust"): (
-        "unanswered request",
-        5,
+    ("4_parse_failure", "summarizing", "json", "none"): Moved(
+        "always-approve path", 5, authorizations=2
     ),
-    ("6_tool_failure", "working", "json", "validator_exhaust"): (
-        "unanswered request",
-        4,
+    ("4_parse_failure", "summarizing", "native", "none"): Moved(
+        "always-approve path", 5, authorizations=2
     ),
-    ("6_tool_failure", "working", "native", "validator_exhaust"): (
-        "unanswered request",
-        4,
+    ("5_length_cut", "summarizing", "json", "none"): Moved(
+        "always-approve path", 5, authorizations=1
     ),
-    ("6_tool_failure", "summarizing", "json", "validator_exhaust"): (
-        "unanswered request",
-        4,
+    ("5_length_cut", "summarizing", "native", "none"): Moved(
+        "always-approve path", 5, authorizations=1
     ),
-    ("6_tool_failure", "summarizing", "native", "validator_exhaust"): (
-        "unanswered request",
-        4,
+    ("7_degraded", "working", "json", "none"): Moved(
+        "user turn at step zero and unanswered request", (4, 1), authorizations=1
     ),
-    ("7_degraded", "working", "json", "validator_approve"): ("unanswered request", 4),
-    ("7_degraded", "working", "json", "validator_rewrite"): ("unanswered request", 6),
-    ("7_degraded", "working", "json", "validator_exhaust"): ("unanswered request", 4),
-    ("7_degraded", "working", "native", "validator_approve"): ("unanswered request", 4),
-    ("7_degraded", "working", "native", "validator_rewrite"): ("unanswered request", 6),
-    ("7_degraded", "working", "native", "validator_exhaust"): ("unanswered request", 4),
-    ("7_degraded", "summarizing", "json", "validator_approve"): (
-        "unanswered request",
-        4,
+    ("7_degraded", "working", "native", "none"): Moved(
+        "user turn at step zero and unanswered request", (4, 1), authorizations=1
     ),
-    ("7_degraded", "summarizing", "json", "validator_rewrite"): (
-        "unanswered request",
-        6,
+    ("7_degraded", "summarizing", "json", "none"): Moved(
+        "user turn at step zero and unanswered request", (4, 1), authorizations=1
     ),
-    ("7_degraded", "summarizing", "json", "validator_exhaust"): (
-        "unanswered request",
-        4,
+    ("7_degraded", "summarizing", "native", "none"): Moved(
+        "user turn at step zero and unanswered request", (4, 1), authorizations=1
     ),
-    ("7_degraded", "summarizing", "native", "validator_approve"): (
-        "unanswered request",
-        4,
+    ("8_sixty_turn", "working", "json", "none"): Moved(
+        "always-approve path", 70, authorizations=54
     ),
-    ("7_degraded", "summarizing", "native", "validator_rewrite"): (
-        "unanswered request",
-        6,
+    ("8_sixty_turn", "working", "native", "none"): Moved(
+        "always-approve path", 61, authorizations=54
     ),
-    ("7_degraded", "summarizing", "native", "validator_exhaust"): (
-        "unanswered request",
-        4,
+    ("8_sixty_turn", "summarizing", "json", "none"): Moved(
+        "always-approve path", 103, authorizations=54
     ),
-    ("8_sixty_turn", "working", "json", "validator_exhaust"): (
-        "unanswered request",
-        117,
+    ("8_sixty_turn", "summarizing", "native", "none"): Moved(
+        "always-approve path", 103, authorizations=54
     ),
-    ("8_sixty_turn", "summarizing", "json", "validator_exhaust"): (
-        "unanswered request",
-        117,
+    ("aliasing_planner_edits_its_list", "working", "json", "none"): Moved(
+        "aliasing", 4, authorizations=3
     ),
-    ("8_sixty_turn", "summarizing", "native", "validator_exhaust"): (
-        "unanswered request",
-        117,
+    ("aliasing_planner_edits_its_list", "working", "native", "none"): Moved(
+        "aliasing", 2, authorizations=3
     ),
-    ("9_save_restore", "working", "json", "validator_exhaust"): (
-        "unanswered request",
-        9,
+    ("aliasing_caller_clears_its_list", "working", "json", "none"): Moved(
+        "aliasing", 4, authorizations=4
     ),
-    ("9_save_restore", "working", "native", "validator_exhaust"): (
-        "unanswered request",
-        9,
+    ("aliasing_caller_clears_its_list", "working", "native", "none"): Moved(
+        "aliasing", 4, authorizations=4
     ),
-    ("9_save_restore", "summarizing", "json", "validator_exhaust"): (
-        "unanswered request",
-        9,
+    ("8_sixty_turn", "summarizing", "json", "validator_approve"): Moved(
+        "pinned once", 5, authorizations=54
     ),
-    ("9_save_restore", "summarizing", "native", "validator_exhaust"): (
-        "unanswered request",
-        9,
+    ("8_sixty_turn", "summarizing", "json", "validator_rewrite"): Moved(
+        "pinned once", 5, authorizations=54
     ),
-    ("8_sixty_turn", "working", "native", "validator_exhaust"): (
-        "role gate and unanswered request",
-        25,
+    ("8_sixty_turn", "working", "json", "validator_approve"): Moved(
+        "orphan rule and pinned once", (18, 5), authorizations=54
+    ),
+    ("8_sixty_turn", "working", "json", "validator_rewrite"): Moved(
+        "orphan rule and pinned once", (18, 5), authorizations=54
+    ),
+    ("8_sixty_turn", "working", "native", "validator_approve"): Moved(
+        "role gate", 15, authorizations=54
+    ),
+    ("8_sixty_turn", "working", "native", "validator_rewrite"): Moved(
+        "role gate", 15, authorizations=54
+    ),
+    ("4_parse_failure", "working", "json", "validator_approve"): Moved(
+        "unanswered request", 1, authorizations=2
+    ),
+    ("4_parse_failure", "working", "json", "validator_rewrite"): Moved(
+        "unanswered request", 1, authorizations=2
+    ),
+    ("4_parse_failure", "working", "json", "validator_exhaust"): Moved(
+        "unanswered request", 6, authorizations=2
+    ),
+    ("4_parse_failure", "working", "native", "validator_approve"): Moved(
+        "unanswered request", 1, authorizations=2
+    ),
+    ("4_parse_failure", "working", "native", "validator_rewrite"): Moved(
+        "unanswered request", 1, authorizations=2
+    ),
+    ("4_parse_failure", "working", "native", "validator_exhaust"): Moved(
+        "unanswered request", 6, authorizations=2
+    ),
+    ("4_parse_failure", "summarizing", "json", "validator_approve"): Moved(
+        "unanswered request", 1, authorizations=2
+    ),
+    ("4_parse_failure", "summarizing", "json", "validator_rewrite"): Moved(
+        "unanswered request", 1, authorizations=2
+    ),
+    ("4_parse_failure", "summarizing", "json", "validator_exhaust"): Moved(
+        "unanswered request", 6, authorizations=2
+    ),
+    ("4_parse_failure", "summarizing", "native", "validator_approve"): Moved(
+        "unanswered request", 1, authorizations=2
+    ),
+    ("4_parse_failure", "summarizing", "native", "validator_rewrite"): Moved(
+        "unanswered request", 1, authorizations=2
+    ),
+    ("4_parse_failure", "summarizing", "native", "validator_exhaust"): Moved(
+        "unanswered request", 6, authorizations=2
+    ),
+    ("5_length_cut", "working", "json", "validator_exhaust"): Moved(
+        "unanswered request", 5, authorizations=1
+    ),
+    ("5_length_cut", "working", "native", "validator_exhaust"): Moved(
+        "unanswered request", 5, authorizations=1
+    ),
+    ("5_length_cut", "summarizing", "json", "validator_exhaust"): Moved(
+        "unanswered request", 5, authorizations=1
+    ),
+    ("5_length_cut", "summarizing", "native", "validator_exhaust"): Moved(
+        "unanswered request", 5, authorizations=1
+    ),
+    ("6_tool_failure", "working", "json", "validator_exhaust"): Moved(
+        "unanswered request", 4, authorizations=2, refusals=1
+    ),
+    ("6_tool_failure", "working", "native", "validator_exhaust"): Moved(
+        "unanswered request", 4, authorizations=2, refusals=1
+    ),
+    ("6_tool_failure", "summarizing", "json", "validator_exhaust"): Moved(
+        "unanswered request", 4, authorizations=2, refusals=1
+    ),
+    ("6_tool_failure", "summarizing", "native", "validator_exhaust"): Moved(
+        "unanswered request", 4, authorizations=2, refusals=1
+    ),
+    ("7_degraded", "working", "json", "validator_approve"): Moved(
+        "unanswered request", 4, authorizations=1
+    ),
+    ("7_degraded", "working", "json", "validator_rewrite"): Moved(
+        "unanswered request", 6, authorizations=1
+    ),
+    ("7_degraded", "working", "json", "validator_exhaust"): Moved(
+        "unanswered request", 4, authorizations=1
+    ),
+    ("7_degraded", "working", "native", "validator_approve"): Moved(
+        "unanswered request", 4, authorizations=1
+    ),
+    ("7_degraded", "working", "native", "validator_rewrite"): Moved(
+        "unanswered request", 6, authorizations=1
+    ),
+    ("7_degraded", "working", "native", "validator_exhaust"): Moved(
+        "unanswered request", 4, authorizations=1
+    ),
+    ("7_degraded", "summarizing", "json", "validator_approve"): Moved(
+        "unanswered request", 4, authorizations=1
+    ),
+    ("7_degraded", "summarizing", "json", "validator_rewrite"): Moved(
+        "unanswered request", 6, authorizations=1
+    ),
+    ("7_degraded", "summarizing", "json", "validator_exhaust"): Moved(
+        "unanswered request", 4, authorizations=1
+    ),
+    ("7_degraded", "summarizing", "native", "validator_approve"): Moved(
+        "unanswered request", 4, authorizations=1
+    ),
+    ("7_degraded", "summarizing", "native", "validator_rewrite"): Moved(
+        "unanswered request", 6, authorizations=1
+    ),
+    ("7_degraded", "summarizing", "native", "validator_exhaust"): Moved(
+        "unanswered request", 4, authorizations=1
+    ),
+    ("8_sixty_turn", "working", "json", "validator_exhaust"): Moved(
+        "unanswered request", 117, authorizations=54
+    ),
+    ("8_sixty_turn", "summarizing", "json", "validator_exhaust"): Moved(
+        "unanswered request", 117, authorizations=54
+    ),
+    ("8_sixty_turn", "summarizing", "native", "validator_exhaust"): Moved(
+        "unanswered request", 117, authorizations=54
+    ),
+    ("9_save_restore", "working", "json", "validator_exhaust"): Moved(
+        "unanswered request", 9, authorizations=5
+    ),
+    ("9_save_restore", "working", "native", "validator_exhaust"): Moved(
+        "unanswered request", 9, authorizations=5
+    ),
+    ("9_save_restore", "summarizing", "json", "validator_exhaust"): Moved(
+        "unanswered request", 9, authorizations=5
+    ),
+    ("9_save_restore", "summarizing", "native", "validator_exhaust"): Moved(
+        "unanswered request", 9, authorizations=5
+    ),
+    ("8_sixty_turn", "working", "native", "validator_exhaust"): Moved(
+        "role gate and unanswered request", 25, authorizations=54
+    ),
+    ("2_one_tool", "working", "json", "validator_approve"): Moved(authorizations=1),
+    ("2_one_tool", "working", "json", "validator_rewrite"): Moved(authorizations=1),
+    ("2_one_tool", "working", "json", "validator_exhaust"): Moved(authorizations=1),
+    ("2_one_tool", "working", "native", "validator_approve"): Moved(authorizations=1),
+    ("2_one_tool", "working", "native", "validator_rewrite"): Moved(authorizations=1),
+    ("2_one_tool", "working", "native", "validator_exhaust"): Moved(authorizations=1),
+    ("2_one_tool", "summarizing", "json", "validator_approve"): Moved(authorizations=1),
+    ("2_one_tool", "summarizing", "json", "validator_rewrite"): Moved(authorizations=1),
+    ("2_one_tool", "summarizing", "json", "validator_exhaust"): Moved(authorizations=1),
+    ("2_one_tool", "summarizing", "native", "validator_approve"): Moved(
+        authorizations=1
+    ),
+    ("2_one_tool", "summarizing", "native", "validator_rewrite"): Moved(
+        authorizations=1
+    ),
+    ("2_one_tool", "summarizing", "native", "validator_exhaust"): Moved(
+        authorizations=1
+    ),
+    ("3_batch", "working", "json", "validator_approve"): Moved(authorizations=5),
+    ("3_batch", "working", "json", "validator_rewrite"): Moved(authorizations=5),
+    ("3_batch", "working", "json", "validator_exhaust"): Moved(authorizations=5),
+    ("3_batch", "working", "native", "validator_approve"): Moved(authorizations=5),
+    ("3_batch", "working", "native", "validator_rewrite"): Moved(authorizations=5),
+    ("3_batch", "working", "native", "validator_exhaust"): Moved(authorizations=5),
+    ("3_batch", "summarizing", "json", "validator_approve"): Moved(authorizations=5),
+    ("3_batch", "summarizing", "json", "validator_rewrite"): Moved(authorizations=5),
+    ("3_batch", "summarizing", "json", "validator_exhaust"): Moved(authorizations=5),
+    ("3_batch", "summarizing", "native", "validator_approve"): Moved(authorizations=5),
+    ("3_batch", "summarizing", "native", "validator_rewrite"): Moved(authorizations=5),
+    ("3_batch", "summarizing", "native", "validator_exhaust"): Moved(authorizations=5),
+    ("5_length_cut", "working", "json", "validator_approve"): Moved(authorizations=1),
+    ("5_length_cut", "working", "json", "validator_rewrite"): Moved(authorizations=1),
+    ("5_length_cut", "working", "native", "validator_approve"): Moved(authorizations=1),
+    ("5_length_cut", "working", "native", "validator_rewrite"): Moved(authorizations=1),
+    ("5_length_cut", "summarizing", "json", "validator_approve"): Moved(
+        authorizations=1
+    ),
+    ("5_length_cut", "summarizing", "json", "validator_rewrite"): Moved(
+        authorizations=1
+    ),
+    ("5_length_cut", "summarizing", "native", "validator_approve"): Moved(
+        authorizations=1
+    ),
+    ("5_length_cut", "summarizing", "native", "validator_rewrite"): Moved(
+        authorizations=1
+    ),
+    ("6_tool_failure", "working", "json", "validator_approve"): Moved(
+        authorizations=2, refusals=1
+    ),
+    ("6_tool_failure", "working", "json", "validator_rewrite"): Moved(
+        authorizations=2, refusals=1
+    ),
+    ("6_tool_failure", "working", "native", "validator_approve"): Moved(
+        authorizations=2, refusals=1
+    ),
+    ("6_tool_failure", "working", "native", "validator_rewrite"): Moved(
+        authorizations=2, refusals=1
+    ),
+    ("6_tool_failure", "summarizing", "json", "validator_approve"): Moved(
+        authorizations=2, refusals=1
+    ),
+    ("6_tool_failure", "summarizing", "json", "validator_rewrite"): Moved(
+        authorizations=2, refusals=1
+    ),
+    ("6_tool_failure", "summarizing", "native", "validator_approve"): Moved(
+        authorizations=2, refusals=1
+    ),
+    ("6_tool_failure", "summarizing", "native", "validator_rewrite"): Moved(
+        authorizations=2, refusals=1
+    ),
+    ("8_sixty_turn", "summarizing", "native", "validator_approve"): Moved(
+        authorizations=54
+    ),
+    ("8_sixty_turn", "summarizing", "native", "validator_rewrite"): Moved(
+        authorizations=54
+    ),
+    ("9_save_restore", "working", "json", "validator_approve"): Moved(authorizations=5),
+    ("9_save_restore", "working", "json", "validator_rewrite"): Moved(authorizations=5),
+    ("9_save_restore", "working", "native", "validator_approve"): Moved(
+        authorizations=5
+    ),
+    ("9_save_restore", "working", "native", "validator_rewrite"): Moved(
+        authorizations=5
+    ),
+    ("9_save_restore", "summarizing", "json", "validator_approve"): Moved(
+        authorizations=5
+    ),
+    ("9_save_restore", "summarizing", "json", "validator_rewrite"): Moved(
+        authorizations=5
+    ),
+    ("9_save_restore", "summarizing", "native", "validator_approve"): Moved(
+        authorizations=5
+    ),
+    ("9_save_restore", "summarizing", "native", "validator_rewrite"): Moved(
+        authorizations=5
     ),
 }
 
@@ -361,9 +539,9 @@ def _text(data: Dict[str, Any]) -> str:
 def _kind(data: Dict[str, Any]) -> str:
     """o for an observation, a rendered one included; else the role's first letter."""
     if data.get("provenance") == "observation" or data["role"] == "tool":
-        return "o"
+        return OBSERVATION
     if data["role"] == "user" and _text(data).startswith(OBSERVATION_OPEN):
-        return "o"
+        return OBSERVATION
     return data["role"][0]
 
 
@@ -733,8 +911,12 @@ class _Cell:
             self.turns += 1
 
     def observation(self) -> Dict[str, Any]:
-        events = [name for name in self.events if name not in RECORD_EVENTS]
-        return {
+        events = [
+            name
+            for name in self.events
+            if name not in RECORD_EVENTS and name != AUTHORIZATION_EVENT
+        ]
+        observed: Dict[str, Any] = {
             "table": list(self.table),
             "plans": [
                 [turn, agent, request, *coded]
@@ -746,6 +928,10 @@ class _Cell:
             "answers": self.answers,
             "events": [len(events), digest(events)],
         }
+        decided = self.events.count(AUTHORIZATION_EVENT)
+        if decided:
+            observed["authorizations"] = decided
+        return observed
 
 
 async def _answer_only(c: _Cell) -> None:
@@ -916,7 +1102,7 @@ def _plans(observed: Dict[str, Any]) -> List[list]:
 
 def _without_front_entries(entries: List[str]) -> List[str]:
     rest = list(entries)
-    while rest and rest[0].endswith("o"):
+    while rest and rest[0].endswith(OBSERVATION):
         rest.pop(0)
     return rest
 
@@ -1112,12 +1298,15 @@ def check_always_approve_path(
 ):
     """The plain path runs exactly as the cell's always-approve validator path.
 
-    The always-approve cell is held to its recording by its own kind. The plain
-    path is also held to its own recording: up to a turn the recorded role gate
+    The always-approve cell is held to its recording by its own kind, its
+    AuthorizationEvent count included, so it is left out here. The plain path
+    is also held to its own recording: up to a turn the recorded role gate
     refused, each turn's first planner input gains its user turn and the
     unanswered request kind holds, so a defect both paths share still fails.
     """
-    assert observed == observe(cell[0], cell[1], cell[2], "validator_approve")
+    approving = observe(cell[0], cell[1], cell[2], "validator_approve")
+    approving.pop("authorizations", None)
+    assert observed == approving
     assert len(differences(recorded, observed)["plans"]) == count
     refused = [i for i, a in enumerate(recorded["answers"]) if a == REFUSED]
     until = refused[0] if refused else len(_turns(_plans(recorded)))
@@ -1235,7 +1424,7 @@ def _unanswered_inputs(
     bare = []
     for t, (first, end) in enumerate(turns):
         own = _after(before[end - 1][3], users[t])
-        settled = any(entry.endswith("o") for entry in own)
+        settled = any(entry.endswith(OBSERVATION) for entry in own)
         bare.append(
             users[t] is not None and answers[t].startswith("EXC ") and not settled
         )
@@ -1320,6 +1509,12 @@ def check_user_turn_at_step_zero_and_unanswered_request(
     check_unanswered_request(cell, added, observed, changed)
 
 
+def _without_authorizations(observed: Dict[str, Any], count: int) -> Dict[str, Any]:
+    """The cell's run without its AuthorizationEvent count, which is held to count."""
+    assert observed["authorizations"] == count
+    return {key: value for key, value in observed.items() if key != "authorizations"}
+
+
 CHECKS: Dict[str, Callable[[Cell, Dict[str, Any], Dict[str, Any], Any], None]] = {
     "user turn at step zero": check_user_turn_at_step_zero,
     "user turn at step zero and unanswered request": (
@@ -1345,6 +1540,35 @@ def test_the_recording_and_the_expectations_name_the_same_cells():
     assert set(EXPECTED) <= set(cell_names())
 
 
+def _with_failure_framing(cell: Cell) -> Dict[str, Any]:
+    """The cell run with every refused call framed as a failure, as when it was recorded."""
+    with patch.object(ToolInvocationError, "refused", property(lambda self: False)):
+        return observe(*cell)
+
+
+def _as_framed_when_recorded(
+    cell: Cell, observed: Dict[str, Any], refusals: int
+) -> Dict[str, Any]:
+    """The cell run with the failure framing it was recorded with.
+
+    The refused calls' observations, refusals of them, are the only messages
+    that differ, and the run with the failure framing is held to the rest.
+    """
+    as_recorded = _with_failure_framing(cell)
+    assert len(observed["table"]) == len(as_recorded["table"])
+    assert [plan[3:] for plan in observed["plans"]] == [
+        plan[3:] for plan in as_recorded["plans"]
+    ]
+    differing = [
+        entry
+        for entry, before in zip(observed["table"], as_recorded["table"])
+        if entry != before
+    ]
+    assert len(differing) == refusals
+    assert all(entry.endswith(OBSERVATION) for entry in differing)
+    return as_recorded
+
+
 @pytest.mark.parametrize("cell", cell_names(), ids="|".join)
 def test_a_cell_matches_its_recording_but_for_its_named_difference(cell: Cell):
     recorded = _recording()["|".join(cell)]
@@ -1353,8 +1577,17 @@ def test_a_cell_matches_its_recording_but_for_its_named_difference(cell: Cell):
     if cell not in EXPECTED:
         assert observed == recorded
         return
-    kind, count = EXPECTED[cell]
-    CHECKS[kind](cell, recorded, observed, count)
+    moved = EXPECTED[cell]
+    if moved.refusals:
+        observed = _as_framed_when_recorded(cell, observed, moved.refusals)
+    if moved.authorizations:
+        observed = _without_authorizations(observed, moved.authorizations)
+    else:
+        assert "authorizations" not in observed
+    if moved.kind is None:
+        assert observed == recorded
+    else:
+        CHECKS[moved.kind](cell, recorded, observed, moved.count)
 
 
 @pytest.mark.parametrize("scenario", NINE)

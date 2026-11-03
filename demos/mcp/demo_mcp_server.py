@@ -10,8 +10,9 @@ Overview:
     agent is asked to save two notes word for word. The first is saved by
     the server. The second quotes an email holding one of the manager's
     prompt-injection patterns, so the server's executor refuses the call
-    before the tool runs, and the refusal travels back over MCP as a failed
-    tool call that the model reads as its observation.
+    before the tool runs. The refusal travels back over MCP as a tool error
+    the server marks as refused, and the model reads that the call was
+    refused, why, and that the same call will be refused again.
 
 Teaches:
     - MCPServer(tool_executor): serves the tools in the executor's registry
@@ -25,6 +26,8 @@ Teaches:
         across runs
     - The server's own screen: its security manager checks each served
         call's input, whoever the client is
+    - The refused mark: a fairlib server sets fairlib/refused in a refused
+        call's _meta, and a fairlib client frames that call as a refusal
 
 You will see:
     The tool the server serves, as the client offers it. Then, for each

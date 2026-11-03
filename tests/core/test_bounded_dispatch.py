@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Optional
 
 import pytest
@@ -271,3 +272,43 @@ def test_a_code_run_takes_its_code_and_its_bindings() -> None:
 def test_a_code_run_is_refused_before_any_spawn(keywords, match) -> None:
     with pytest.raises(ConfigurationError, match=match):
         code_run_arguments("x = 1", **keywords)
+
+
+def test_a_code_run_refused_before_any_spawn_reached_no_child() -> None:
+    """The code-run arguments' refusal is marked as raised before any child started."""
+    from fairlib.core.bounded_dispatch import _raised_before_any_child
+
+    manager = SecurityManager(LocalWorkspace())
+    with pytest.raises(ConfigurationError, match="runs python only") as info:
+        asyncio.run(
+            asyncio.wait_for(
+                manager.asandbox_code_execution("x = 1", language="ruby"), 5
+            )
+        )
+    assert _raised_before_any_child(info.value)
+
+
+class _UnnamedEntry:
+    """An entry whose name cannot be read, refused as it is named."""
+
+    def __repr__(self) -> str:
+        raise ConfigurationError("This entry has no name.")
+
+
+def test_a_named_run_refused_as_its_entry_is_named_reached_no_child() -> None:
+    """A refusal raised while the run's entry is named is marked as raised before any child started."""
+    from fairlib.core.bounded_dispatch import _raised_before_any_child
+
+    manager = SecurityManager(LocalWorkspace())
+    with pytest.raises(ConfigurationError, match="no name") as info:
+        asyncio.run(
+            asyncio.wait_for(
+                manager.arun_bounded(
+                    _UnnamedEntry(),  # type: ignore[arg-type]
+                    {},
+                    required=IsolationLevel.BOUNDED,
+                ),
+                5,
+            )
+        )
+    assert _raised_before_any_child(info.value)

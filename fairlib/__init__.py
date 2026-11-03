@@ -63,6 +63,7 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     CapabilityDeniedError,
     CapabilityAttenuationError,
+    AuthorizationDeniedError,
     PromptConfigurationUnsupportedError,
     MaxStepsExceeded,
     LoopGuardStoppedError,
@@ -117,6 +118,7 @@ from fairlib.core.events import (
     SummarizationReason,
     ToolBatchScheduledEvent,
     NetworkEgressDeniedEvent,
+    AuthorizationEvent,
     CapabilityDeniedEvent,
     BudgetExceededEvent,
     BoundedRunEvent,
@@ -154,6 +156,14 @@ from fairlib.core.types import ReplyFormat
 _LAZY_LOAD_MAP = {
     # Action verification
     "ActionVerifier": "fairlib.core.interfaces.action_verifier",
+    # Tool-call authorization
+    "Authorizer": "fairlib.core.interfaces.authorizer",
+    "Allow": "fairlib.core.authorization",
+    "Deny": "fairlib.core.authorization",
+    "Ask": "fairlib.core.authorization",
+    "Decision": "fairlib.core.authorization",
+    "AuthorizationRequest": "fairlib.core.authorization",
+    "Taint": "fairlib.core.types",
     "Validator": "fairlib.core.interfaces.validator",
     "VerificationContext": "fairlib.core.types",
     "VerificationResult": "fairlib.core.types",
@@ -395,6 +405,7 @@ _LAZY_LOAD_MAP = {
     "ChunkerCase": "fairlib.conformance",
     "TextExtractorCase": "fairlib.conformance",
     "AgentBuilderCase": "fairlib.conformance",
+    "AuthorizerCase": "fairlib.conformance",
     "SourceLookupCase": "fairlib.conformance",
     "GroundedContextBuilderCase": "fairlib.conformance",
     "CommunicatorCase": "fairlib.conformance",
@@ -478,6 +489,7 @@ __all__ = [
     "DuplicateJobError",
     "WorkQueueBusyError",
     "CapabilityAttenuationError",
+    "AuthorizationDeniedError",
     "PromptConfigurationUnsupportedError",
     "MaxStepsExceeded",
     "LoopGuardStoppedError",
@@ -527,6 +539,7 @@ __all__ = [
     "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
     "NetworkEgressDeniedEvent",
+    "AuthorizationEvent",
     "CapabilityDeniedEvent",
     "BudgetExceededEvent",
     "BoundedRunEvent",
@@ -548,6 +561,13 @@ __all__ = [
     "Validator",
     "Verdict",
     "ActionVerifier",
+    "Authorizer",
+    "Allow",
+    "Deny",
+    "Ask",
+    "Decision",
+    "AuthorizationRequest",
+    "Taint",
     "VerificationContext",
     "VerificationResult",
     "GroundedContextBuilder",
@@ -783,6 +803,7 @@ __all__ = [
     "ChunkerCase",
     "TextExtractorCase",
     "AgentBuilderCase",
+    "AuthorizerCase",
     "SourceLookupCase",
     "GroundedContextBuilderCase",
     "CommunicatorCase",
@@ -941,6 +962,15 @@ if TYPE_CHECKING:
         AbstractSessionStore,
     )
     from fairlib.core.interfaces.action_verifier import ActionVerifier
+    from fairlib.core.interfaces.authorizer import Authorizer
+    from fairlib.core.authorization import (
+        Allow,
+        Ask,
+        AuthorizationRequest,
+        Decision,
+        Deny,
+    )
+    from fairlib.core.types import Taint
     from fairlib.core.interfaces.validator import Validator
     from fairlib.core.types import VerificationContext, VerificationResult
     from fairlib.core.interfaces.grounding import (
@@ -1137,6 +1167,7 @@ if TYPE_CHECKING:
         ChunkerCase,
         TextExtractorCase,
         AgentBuilderCase,
+        AuthorizerCase,
         SourceLookupCase,
         GroundedContextBuilderCase,
         CommunicatorCase,

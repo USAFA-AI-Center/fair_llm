@@ -339,7 +339,7 @@ def test_opt_in_contract_on_all_grant_axes(configuration, tmp_path):
     checks = [
         (GrantKind.TOOL, security.check_tool_capability, ("ungranted",)),
         (GrantKind.PATH, security.check_path_capability, (str(tmp_path),)),
-        (GrantKind.HOST, security.validate_network_egress, ("ungranted.example", 443)),
+        (GrantKind.HOST, security.check_egress, ("ungranted.example", 443)),
         (GrantKind.MODEL, security.check_model_capability, ("ungranted",)),
     ]
     for axis, check, args in checks:

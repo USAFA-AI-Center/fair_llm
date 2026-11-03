@@ -18,10 +18,11 @@ entry point runs, and nothing else in fairlib binds it.
 
 from __future__ import annotations
 
-import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from typing import TYPE_CHECKING, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Iterator, Optional
+
+from fairlib.core._identity_marks import IdentityMarks
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
@@ -42,21 +43,17 @@ _CURRENT_ISOLATION: ContextVar[Optional["IsolationLevel"]] = ContextVar(
 # and every wiring refusal the executor made, by identity while it lives: a call
 # that failed with one of them as its cause was refused for security, wherever
 # the read was.
-_SECURITY_REFUSALS: Dict[int, "weakref.ref[BaseException]"] = {}
+_SECURITY_REFUSALS = IdentityMarks()
 
 
 def _mark_security_refusal(refusal: BaseException) -> None:
     """Record refusal as a security refusal for as long as it lives."""
-    key = id(refusal)
-    _SECURITY_REFUSALS[key] = weakref.ref(
-        refusal, lambda _: _SECURITY_REFUSALS.pop(key, None)
-    )
+    _SECURITY_REFUSALS.mark(refusal)
 
 
 def is_security_refusal(value: object) -> bool:
     """Whether value is a refusal _mark_security_refusal recorded, by identity."""
-    held = _SECURITY_REFUSALS.get(id(value))
-    return held is not None and held() is value
+    return _SECURITY_REFUSALS.holds(value)
 
 
 def current_security_manager() -> Optional["SecurityManager"]:

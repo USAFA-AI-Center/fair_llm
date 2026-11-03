@@ -17,6 +17,7 @@ import string
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from functools import total_ordering
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 
@@ -36,6 +37,7 @@ from fairlib.core._safe_files import read_regular
 from fairlib.core.errors import (
     CapabilityAttenuationError,
     ConfigurationError,
+    FairlibError,
     ToolInvocationError,
 )
 from fairlib.core.generation_options import CALL_OPTION_NAMES, option_name_labels
@@ -45,6 +47,7 @@ from fairlib.core.security_context import is_security_refusal
 if TYPE_CHECKING:
     from fairlib.core.interfaces.evaluation import Checker
     from fairlib.core.managed_workspace import ManagedWorkspace
+    from fairlib.core.security_manager import SecurityManager
     from fairlib.core.session_records import InputRequest, InputResponse
     from fairlib.core.trace import AgentRunTrace
 
@@ -118,6 +121,28 @@ class SideEffect(Enum):
         catalog renders from.
         """
         return self in (SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ)
+
+
+@total_ordering
+class Taint(Enum):
+    """How far the text a run's context holds can be trusted, ordered CLEAN below UNKNOWN below UNTRUSTED.
+
+    CLEAN is text the caller vouches for, UNTRUSTED is text nothing vouches
+    for, and UNKNOWN is what a loop that says nothing reads as. Members
+    compare by that order, so max(a, b) is the stronger of two and a policy
+    writes taint > Taint.CLEAN. A Taint compared with anything else is
+    refused with TypeError, as Python refuses an unordered comparison.
+    """
+
+    CLEAN = "clean"
+    UNKNOWN = "unknown"
+    UNTRUSTED = "untrusted"
+
+    def __lt__(self, other: object) -> bool:
+        if type(other) is not Taint:
+            return NotImplemented
+        order = (Taint.CLEAN, Taint.UNKNOWN, Taint.UNTRUSTED)
+        return order.index(self) < order.index(other)
 
 
 class ToolOutput(BaseModel):
@@ -197,7 +222,7 @@ class ToolCallContext:
 
     One is built per dispatch, so two calls at once hold two and share nothing.
     Each field is required: a test that calls a tool directly builds one,
-    ToolCallContext("t", None, ManagedWorkspace(None, tool)).
+    ToolCallContext("t", None, ManagedWorkspace(None, tool), None, Taint.UNKNOWN).
 
     Attributes:
         run_id: The id of the run this dispatch happens in, the one
@@ -206,11 +231,21 @@ class ToolCallContext:
             holds none.
         workspace: The driver a tool runs a program through. It is never None:
             where no run can start, its members refuse, typed.
+        security: The SecurityManager the dispatch runs under, or None with
+            no manager bound and in a bounded child. A tool that learns a host
+            while running holds it to the manager with
+            security.check_egress(host, port), and one that may run where
+            this is None checks for it.
+        taint: How far the text the run's context holds can be trusted, the
+            stronger of what the loop passed and what an enclosing run holds;
+            UNKNOWN in a bounded child, which the taint does not cross.
     """
 
     run_id: str
     call_id: Optional[str]
     workspace: "ManagedWorkspace"
+    security: Optional["SecurityManager"]
+    taint: Taint
 
 
 @dataclass(frozen=True)
@@ -264,16 +299,31 @@ class ToolCallResult:
             is True, None when it is False; the pairing is checked at
             construction, so an executor cannot report a success without
             the value it succeeded with.
+        tool_input: The input that ran: the Action's own input object,
+            unchanged, when no authorizer rewrote it, the rewriting
+            authorizer's arguments when one did, and the model's input for a
+            call that did not run. ToolExecutor always sets it; None, the
+            default, stands for a result built by hand.
+        dispatched: Whether the call reached its tool. False for a call
+            refused or failed before the tool ran (an unknown tool, an input
+            that did not validate, a Deny, a refusal of the manager's checks,
+            a child run refused before any child starts); True, the default,
+            for a call whose tool ran or may have run, a child run refused
+            after its child started included, so a result built by hand for
+            a tool's outcome stands. A succeeded result is always dispatched,
+            which is checked at construction.
 
     A call refused for security settles like any failed call, with the
     refusal as its error's __cause__; security_refusal reads it. That is a
     CapabilityAttenuationError (a manager bound wider than the bag already
     bound, a nested agent's refusal, a worker bag wider than its parent),
-    the ConfigurationError a security manager's bag answer was refused
-    with (a read that raised or answered something other than a
-    CapabilityBag), wherever the dispatch or the tool read it, or the
-    ConfigurationError of a tool whose declarations can never work on the
-    dispatch's workspace.
+    or a FairlibError fairlib marked as a security refusal: the
+    ConfigurationError a security manager's bag answer was refused with (a
+    read that raised or answered something other than a CapabilityBag),
+    wherever the dispatch or the tool read it, the ConfigurationError of a
+    tool whose declarations can never work on the dispatch's workspace, and
+    an authorizer's refusal that ends the run (an AuthorizationDeniedError,
+    an authorizer's raise or wrong return, an Ask with no input channel).
     """
 
     tool_name: str
@@ -283,8 +333,19 @@ class ToolCallResult:
     error: Optional[ToolInvocationError] = None
     call_id: Optional[str] = None
     output: Optional[ToolOutput] = None
+    tool_input: object = None
+    dispatched: bool = True
 
     def __post_init__(self) -> None:
+        if type(self.dispatched) is not bool:
+            raise ConfigurationError(
+                "ToolCallResult.dispatched is a bool, not a "
+                f"{type_name(self.dispatched)}."
+            )
+        if self.succeeded and not self.dispatched:
+            raise ConfigurationError(
+                "A succeeded ToolCallResult reached its tool; dispatched is True."
+            )
         if self.succeeded:
             if not exact_isinstance(self.output, ToolOutput):
                 raise ConfigurationError(
@@ -298,27 +359,26 @@ class ToolCallResult:
             )
 
     @property
-    def security_refusal(self) -> Optional[ConfigurationError]:
+    def security_refusal(self) -> Optional[FairlibError]:
         """The security refusal this call was refused with, else None.
 
         It is the error's __cause__ when that is a CapabilityAttenuationError
-        by its real type, or a ConfigurationError the typed bag reader
-        raised for this call, or the executor settled for it from the
-        dispatch's refused security snapshot or its check of the tool's
-        declarations, read by identity, so a ConfigurationError the tool
-        raises for itself is not one. An agent
-        loop that dispatches through aexecute_batch raises it before it
-        renders any observation of the batch, so the refusal never reaches
-        the model or memory.
+        by its real type, or a FairlibError fairlib marked as a security
+        refusal for this call (the typed bag reader, the dispatch's refused
+        security snapshot, its check of the tool's declarations, an
+        authorizer's run-ending refusal), read by identity, so an error the
+        tool raises for itself is not one. An agent loop that dispatches
+        through aexecute_batch raises it before it renders any observation of
+        the batch, so the refusal never reaches the model or memory.
         """
         if self.error is None:
             return None
         cause = self.error.__cause__
-        if exact_isinstance(cause, ConfigurationError):
-            refusal = cast(ConfigurationError, cause)
-            if exact_isinstance(
-                refusal, CapabilityAttenuationError
-            ) or is_security_refusal(refusal):
+        if exact_isinstance(cause, CapabilityAttenuationError):
+            return cast(CapabilityAttenuationError, cause)
+        if exact_isinstance(cause, FairlibError):
+            refusal = cast(FairlibError, cause)
+            if is_security_refusal(refusal):
                 return refusal
         return None
 

@@ -605,8 +605,8 @@ class TestRenderObservation:
         )
         rendered = err.render_observation()
         assert rendered == (
-            "Error in tool 't': bad. The call did not work, and there is no "
-            "result from it.\nExpected input for 't':\nfield_a (str)"
+            "The call to tool 't' was refused: bad. It has no result, and the "
+            "same call will be refused again.\nExpected input for 't':\nfield_a (str)"
         )
 
     def test_validation_error_without_hint_renders_plain(self):
@@ -614,8 +614,8 @@ class TestRenderObservation:
 
         err = ToolInputValidationError("bad", tool_name="t")
         assert err.render_observation() == (
-            "Error in tool 't': bad. The call did not work, and there is no "
-            "result from it."
+            "The call to tool 't' was refused: bad. It has no result, and the "
+            "same call will be refused again."
         )
 
     def test_a_bound_error_keeps_its_guidance_after_the_sentence(self):
@@ -670,7 +670,8 @@ class TestRenderObservation:
             message, tool_name="t", schema_hint="field_a (str)"
         )
         assert validation.render_observation() == (
-            f"Error in tool 't': {message}{sentence}\nExpected input for 't':\n"
+            f"The call to tool 't' was refused: {message}\nIt has no result, and "
+            "the same call will be refused again.\nExpected input for 't':\n"
             "field_a (str)"
         )
         bound = ResourceExhaustedError(message, bound=Bound.WALL, tool_name="t")
@@ -719,7 +720,7 @@ class TestRenderObservation:
         hint_block = rendered.split("\nExpected input for 't':\n", 1)[1]
         assert len(hint_block) <= 4096
         assert rendered.endswith("...")
-        assert rendered.startswith("Error in tool 't': bad")
+        assert rendered.startswith("The call to tool 't' was refused: bad")
         # A short, legitimate hint is untouched (structure preserved).
         ok = ToolInputValidationError(
             "bad", tool_name="t", schema_hint="    q (str, required): the query"

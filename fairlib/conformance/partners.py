@@ -37,6 +37,7 @@ from typing import (
 )
 
 from fairlib.conformance.model_adapters import ModelScenario
+from fairlib.core.authorization import Allow, AuthorizationRequest, Decision
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -65,6 +66,7 @@ from fairlib.core.grounding import (
     SourceLookupStatus,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
 from fairlib.core.interfaces.embedder import AbstractEmbedder
@@ -113,6 +115,15 @@ from fairlib.core.types import (
 from fairlib.core.vector_checks import checked_embedding_batch, checked_vector_length
 
 _Step = Union[Message, Exception, Tuple[object, ...]]
+
+
+class MinimalAuthorizer(Authorizer):
+    """Allows every call as it stands; it reads nothing of the request and keeps no state."""
+
+    name = "minimal"
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        return Allow()
 
 
 class MinimalCommunicator(AbstractCommunicator):
@@ -786,6 +797,7 @@ async def minimal_text_extractor(path: str) -> Sequence[Document]:
 
 
 __all__ = [
+    "MinimalAuthorizer",
     "MinimalCommunicator",
     "MinimalCostLedger",
     "MinimalEmbedder",

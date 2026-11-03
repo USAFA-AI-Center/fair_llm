@@ -15,6 +15,7 @@ from fairlib.conformance._report import (
     ConformanceReport,
 )
 from fairlib.conformance._runner import ConformanceCase
+from fairlib.conformance.authorizers import AuthorizerCase
 from fairlib.conformance.callables import (
     ActionVerifierCase,
     AgentBuilderCase,
@@ -45,6 +46,7 @@ from fairlib.conformance.work_queues import WorkQueueCase
 __all__ = [
     "ActionVerifierCase",
     "AgentBuilderCase",
+    "AuthorizerCase",
     "CheckerCase",
     "CheckStatus",
     "ChunkerCase",

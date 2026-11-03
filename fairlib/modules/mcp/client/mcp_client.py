@@ -16,6 +16,7 @@ from fairlib.core.limits import (
     exception_text,
     exception_type_name,
 )
+from fairlib.core.mcp_specs import MCP_REFUSED_META_KEY
 from fairlib.core.text_hygiene import strip_invisible_text
 
 if TYPE_CHECKING:
@@ -427,7 +428,11 @@ class MCPClient:
                 exceeds the configured timeout, and when the server reports
                 the call as a tool error (a result with isError set); the
                 server's text is rendered by render_server_text (cleaned,
-                then bounded) into the message and raw_output.
+                then bounded) into the message and raw_output, with no
+                framing of its own, since the executor frames the
+                observation. The error's kind is REFUSED when the result's
+                _meta holds MCP_REFUSED_META_KEY set to True, as a fairlib
+                server marks a call a check refused, and UNKNOWN otherwise.
         """
         session = self.session
         if not self.is_connected or session is None:
@@ -470,13 +475,22 @@ class MCPClient:
 
         # The protocol reports a failed tool call as a result with isError
         # set, not as a transport error; it is a tool failure, never output.
+        # Only the refused mark, never the text, makes it a refusal.
         if getattr(result, "isError", False) is True:
             detail = render_server_text(text, _TOOL_ERROR_TEXT_CHARS)
+            meta = getattr(result, "meta", None)
+            refused = (
+                exact_isinstance(meta, dict) and meta.get(MCP_REFUSED_META_KEY) is True
+            )
             raise ToolInvocationError(
-                f"MCP server '{self.name}' reported an error from tool "
-                f"'{tool_name}': {detail}",
+                detail,
                 tool_name=tool_name,
                 raw_output=detail,
+                kind=(
+                    ToolInvocationError.Kind.REFUSED
+                    if refused
+                    else ToolInvocationError.Kind.UNKNOWN
+                ),
             )
         return text
 

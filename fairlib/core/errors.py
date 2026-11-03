@@ -94,6 +94,7 @@ __all__ = [
     "CapabilityDeniedError",
     "GrantKind",
     "CapabilityAttenuationError",
+    "AuthorizationDeniedError",
     "MaxStepsExceeded",
     "LoopGuardStoppedError",
     "InvalidAgentInputError",
@@ -481,6 +482,14 @@ class MCPError(FairlibError):
 class ToolInvocationError(FairlibError):
     """Raised when a tool's acall fails or the executor cannot dispatch to it.
 
+    A call can fail in two ways. It is refused when a check decided it may
+    not run as asked: its input did not validate, no tool has its name, the
+    capability bag, the egress policy, the external call budget, the
+    security screen on tool input or an authorizer refused it, or the
+    isolation it needs cannot be given here. Every other failure is a call
+    that ran and failed. The kind says which (refused), and the observation
+    the model reads is framed to match (render_observation).
+
     Attributes:
         tool_name: The tool that raised.
         raw_output: The original exception text or partial output.
@@ -490,7 +499,13 @@ class ToolInvocationError(FairlibError):
     """
 
     class Kind(Enum):
-        """What kind of tool failure occurred."""
+        """What kind of tool failure occurred.
+
+        VALIDATION, CAPABILITY_DENIED, EGRESS_DENIED, TOOL_NOT_FOUND and
+        REFUSED are refusals; REFUSED names a refusal no narrower kind
+        names: an authorizer's Deny, the external call budget, the security
+        screen on tool input, or a dispatch whose isolation cannot be given.
+        """
 
         TIMEOUT = "timeout"
         CONNECTION = "connection"
@@ -500,6 +515,7 @@ class ToolInvocationError(FairlibError):
         RATE_LIMIT = "rate_limit"
         RESOURCE_EXHAUSTED = "resource_exhausted"
         TOOL_NOT_FOUND = "tool_not_found"
+        REFUSED = "refused"
         UNKNOWN = "unknown"
 
     _RETRYABLE_KINDS = frozenset({Kind.TIMEOUT, Kind.CONNECTION, Kind.RATE_LIMIT})
@@ -522,6 +538,11 @@ class ToolInvocationError(FairlibError):
             retryable = self.kind in self._RETRYABLE_KINDS
         self.retryable = retryable
         self.retry_after = retry_after
+
+    @property
+    def refused(self) -> bool:
+        """Whether a check refused the call, rather than the call running and failing."""
+        return self.kind in _REFUSAL_KINDS
 
     @classmethod
     def classify(cls, exc: Exception, *, tool_name: str) -> "ToolInvocationError":
@@ -564,12 +585,24 @@ class ToolInvocationError(FairlibError):
                 stderr=exc.stderr,
             )
 
+        if exact_isinstance(exc, SandboxUnavailableError):
+            # The dispatch was refused before any child ran. The error's own
+            # text tells the developer what to bind or declare; the model
+            # reads only what cannot be done, and the error stays the cause.
+            return cls(
+                f"Tool '{tool_name}' must run in a separate process at the "
+                f"{exc.required.value} level, and none can be started for it here.",
+                tool_name=tool_name,
+                kind=cls.Kind.REFUSED,
+                retryable=False,
+            )
+
         if exact_isinstance(exc, SandboxWorkerError):
             # A bounded child that died or could not start may run when the
             # call is sent again; every other worker failure would fail alike.
             text = exception_text(exc)
             return cls(
-                f"Tool '{tool_name}' raised: {text}",
+                f"Running tool '{tool_name}' in a separate process failed: {text}",
                 tool_name=tool_name,
                 raw_output=text,
                 kind=cls.Kind.UNKNOWN,
@@ -648,11 +681,11 @@ class ToolInvocationError(FairlibError):
         return cls.classify(exc, tool_name=tool_name)
 
     def with_tool_name(self, tool_name: str) -> "ToolInvocationError":
-        """Return a copy labeled for a different dispatch boundary tool name."""
+        """Return a copy labeled for a different dispatch boundary tool name, its message kept."""
         if self.tool_name == tool_name:
             return self
         return ToolInvocationError(
-            f"Tool '{tool_name}' raised: {self}",
+            str(self),
             tool_name=tool_name,
             raw_output=self.raw_output,
             kind=self.kind,
@@ -666,16 +699,20 @@ class ToolInvocationError(FairlibError):
         Single owner of the tool-failure observation format: the executor's
         per-call paths, the batch default, and the agent loop all call this,
         so the text stored in memory and carried on ToolCallPostEvent is
-        identical no matter which boundary caught the failure. The line
-        names the tool and the failure, then says the call did not work and
-        there is no result from it, so a model reading it neither reports a
-        result nor treats the call as done. That sentence follows the failure
-        message after a space when the message ends with '.', '!' or '?'
-        (trailing whitespace aside). A one-line message that does not gets a
-        period first, so the sentence starts a sentence of its own. A message
-        of several lines whose last line does not, such as one that ends with
-        a shown line of a file, gets no period, and the sentence starts on a
-        line of its own, so nothing is added to the text the message shows.
+        identical no matter which boundary caught the failure. A refusal
+        (refused) reads "The call to tool 'x' was refused: " and its reason,
+        then that it has no result and the same call will be refused again,
+        so a model reading it changes the call or its plan instead of
+        resending it. A failure names the tool and the failure, then says the
+        call did not work and there is no result from it, so a model reading
+        it neither reports a result nor treats the call as done. The closing
+        sentence follows the message after a space when the message ends
+        with '.', '!' or '?' (trailing whitespace aside). A one-line message
+        that does not gets a period first, so the sentence starts a sentence
+        of its own. A message of several lines whose last line does not, such
+        as one that ends with a shown line of a file, gets no period, and the
+        sentence starts on a line of its own, so nothing is added to the text
+        the message shows. A refusal with no message reads "was refused."
         Subclasses extend the text with their own guidance after that line
         (see ToolInputValidationError).
 
@@ -692,11 +729,34 @@ class ToolInvocationError(FairlibError):
                 gap = "\n"
             else:
                 detail += "."
+        if not self.refused:
+            return collapse_untrusted_text(
+                f"Error in tool '{self.tool_name}': {detail}{gap}The call did not "
+                "work, and there is no result from it.",
+                None,
+            )
+        head = (
+            f"The call to tool '{self.tool_name}' was refused: {detail}{gap}"
+            if detail
+            else f"The call to tool '{self.tool_name}' was refused. "
+        )
         return collapse_untrusted_text(
-            f"Error in tool '{self.tool_name}': {detail}{gap}The call did not "
-            "work, and there is no result from it.",
+            f"{head}It has no result, and the same call will be refused again.",
             None,
         )
+
+
+# The kinds a check gives a call it refused; every other kind is a call that
+# ran and failed.
+_REFUSAL_KINDS = frozenset(
+    {
+        ToolInvocationError.Kind.VALIDATION,
+        ToolInvocationError.Kind.CAPABILITY_DENIED,
+        ToolInvocationError.Kind.EGRESS_DENIED,
+        ToolInvocationError.Kind.TOOL_NOT_FOUND,
+        ToolInvocationError.Kind.REFUSED,
+    }
+)
 
 
 # The model failure kinds a tool kind names; ToolInvocationError.classify
@@ -1220,10 +1280,11 @@ class MaxStepsExceeded(FairlibError):
 class LoopGuardStoppedError(FairlibError):
     """Raised when SimpleAgent's loop guard trips and agent.loop_guard.stop_on_trip is on.
 
-    The guard trips on a dispatched call whose tool, input and result equal
-    an earlier call of the run, once that call has been made threshold
-    times. Its LoopGuardTrippedEvent fires first; the run then stops at that
-    first trip with this error, after the turn that made the repeated call
+    The guard trips on a call the model asked for whose tool, input and
+    result equal an earlier call of the run, once that call has been made
+    threshold times, a refused call counting the same as one that ran. Its
+    LoopGuardTrippedEvent fires first; the run then stops at that first trip
+    with this error, after the turn that made the repeated call
     is committed with no note. It is not a MaxStepsExceeded: the run ended
     early by policy, not at its step ceiling.
 
@@ -1380,6 +1441,30 @@ class CapabilityAttenuationError(ConfigurationError):
         super().__init__(message)
         self.parent = parent
         self.requested = requested
+
+
+class AuthorizationDeniedError(FairlibError):
+    """Raised when an authorizer denies a tool call with Deny(reason, ends_run=True).
+
+    The executor marks it as a security refusal and settles the call with it
+    as its error's __cause__ (ToolCallResult.security_refusal), so the run
+    ends with it, the model never reads it, and a worker's refusal ends the
+    run that delegated to the worker.
+
+    Attributes:
+        reason: The Deny's reason.
+        authorizer: The name of the authorizer that denied.
+        tool_name: The tool the denied call named.
+    """
+
+    def __init__(self, reason: str, *, authorizer: str, tool_name: str) -> None:
+        super().__init__(
+            f"Authorizer '{authorizer}' denied a call of tool '{tool_name}' "
+            f"and ended the run: {reason}"
+        )
+        self.reason = reason
+        self.authorizer = authorizer
+        self.tool_name = tool_name
 
 
 class SandboxUnavailableError(ConfigurationError):

@@ -139,12 +139,12 @@ def test_check_path_and_model_denied():
     security.check_model_capability("m1")
 
 
-def test_host_capability_via_validate_network_egress():
+def test_host_capability_via_check_egress():
     bag = CapabilityBag.from_grants(hosts=["api.example.com:443"])
     security = SecurityManager(LocalWorkspace(), capability_bag=bag)
-    security.validate_network_egress("api.example.com", 443)
+    security.check_egress("api.example.com", 443)
     with pytest.raises(CapabilityDeniedError):
-        security.validate_network_egress("evil.example.com", 443)
+        security.check_egress("evil.example.com", 443)
 
 
 def test_path_capability_enforced_via_rooted_file_resolve(tmp_path):
@@ -223,9 +223,9 @@ def test_with_capability_bag_preserves_egress_and_patterns():
     assert derived is not parent
     assert derived.get_capability_bag() == child_bag
     assert derived.validate_input("FORBIDDEN payload") is False
-    derived.validate_network_egress("ok.example", 443)
+    derived.check_egress("ok.example", 443)
     with pytest.raises(EgressPolicyDeniedError):
-        derived.validate_network_egress("evil.example", 443)
+        derived.check_egress("evil.example", 443)
 
 
 def test_capability_denied_event_on_tool_deny():
@@ -353,10 +353,10 @@ def test_host_check_under_a_scope_meets_the_ambient_child_bag():
     parent_mgr = SecurityManager(LocalWorkspace(), capability_bag=parent)
     child_mgr = SecurityManager(LocalWorkspace(), capability_bag=child)
     with security_manager_scope(parent_mgr):
-        current_security_manager().validate_network_egress("example.com", 443)
+        current_security_manager().check_egress("example.com", 443)
         with security_manager_scope(child_mgr):
             with pytest.raises(CapabilityDeniedError):
-                current_security_manager().validate_network_egress("example.com", 443)
+                current_security_manager().check_egress("example.com", 443)
 
 
 def test_bracketed_ipv6_host_grant_matches_runtime_host():

@@ -95,7 +95,7 @@ A `SecurityManager` subclass that keeps its bag elsewhere overrides
 `get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
 inherited `check_tool_capability`, `check_path_capability`,
 `check_host_capability` and `check_model_capability` enforce the bag
-`get_capability_bag` returns, and the inherited `validate_network_egress` asks
+`get_capability_bag` returns, and the inherited `check_egress` asks
 `check_host_capability`, so an override that adds an allowlist keeps that
 call. The base class refuses a bag it cannot store with `ConfigurationError`.
 `fairlib.conformance.check_conformance` with a `SecurityManagerCase` checks a
@@ -283,6 +283,114 @@ Build its manager with a bag that holds its root (and `shell.exec` and the
 model), and grant a scratch copy of a project rather than a live repository: files the shell writes there
 (git hooks, Makefiles, `.pth` files, symlinks) may later be read or run
 unconfined on the host.
+
+## Authorizers: a policy on each tool call
+
+An `Authorizer` (`fairlib.core.interfaces.authorizer`) answers whether one tool
+call may run, and with what arguments. It declares `name`, which each
+`AuthorizationEvent` names it by, and implements `async authorize(request)`,
+returning `Allow(arguments=None)`, `Deny(reason, ends_run=False)` or
+`Ask(prompt)`. The request carries the tool's name, the validated input as
+JSON data in wire form, the call and run ids, the step, the taint of the run's
+context, the tool's `side_effect`, `required_capability`, `reaches_network` and
+`network_egress`, and `confinement`, the isolation level the dispatch will reach
+(None for a call in the agent's process).
+
+```python
+class ReadOnlyWhenTainted(Authorizer):
+    name = "read-only-when-tainted"
+
+    async def authorize(self, request):
+        if (
+            request.taint is not Taint.CLEAN
+            and request.side_effect is SideEffect.MUTATING
+            and request.confinement is not IsolationLevel.ISOLATED
+        ):
+            return Deny("Not with text in context that nothing vouches for.")
+        return Allow()
+
+
+SecurityManager(LocalWorkspace(), authorizers=[ReadOnlyWhenTainted()])  # every run
+await agent.arun(goal, authorizers=[TurnPolicy(evidence)])  # this run and its workers
+```
+
+- **Where they sit.** `SecurityManager(authorizers=)` holds the ones every
+  dispatch under the manager meets; a manager derived with
+  `with_capability_bag` keeps them. `agent.arun(..., authorizers=)` (and
+  `ToolExecutor.run(authorizers=)` for a custom loop) adds ones for that run
+  and the runs its tools open, a worker's included.
+- **Order.** A dispatch runs the wiring check, the tool's start, input
+  validation, then the chain, then the manager's own checks (the capability
+  bag, the external call budget, the tool-input screen and egress), then the
+  tool. The chain is the manager's authorizers, then those a delegating run
+  passed down, then the run's own. The pass stops at the first `Deny`, so any
+  deny is final, and goes on past an `Ask`. The manager's checks are not
+  authorizers: they run at every dispatch and judge the arguments that will
+  run. `Allow(arguments)` that differ from the input in wire form are a
+  rewrite, validated against the tool's schema again, passed to the next
+  authorizer and named to the model in the call's observation; a rewrite
+  that does not validate is a deny.
+- **One at a time per run, held per call id.** The chain decides one call at a
+  time per run, in the order the calls were dispatched, so a counting policy
+  cannot race inside a parallel group. A delegated run is a run of its own,
+  so a policy shared across parallel delegations that awaits between a read
+  and a write holds a lock of its own. A decision is held per call id for the
+  run: a retry of the same call neither asks again nor counts again, and a
+  call of another tool or with other input under that id is decided again. A
+  call whose `call_id` is None is decided at every dispatch; a custom loop
+  that wants a decision held mints ids on its `Action`s.
+- **What a decision does.** `Deny(reason)` refuses the call: the model reads
+  the reason, and the call is never retried. `Deny(reason, ends_run=True)`
+  ends the run with `AuthorizationDeniedError`, which the model never reads
+  and which crosses `WorkerAgentTool` to end a manager's run. An authorizer
+  that raises or returns anything but a decision ends the run the same way
+  (its `FairlibError`, or a `ConfigurationError`). An `Ask` nobody denied ends
+  the run with a `ConfigurationError`, since the executor has no input
+  channel to ask a person through.
+- **One event per dispatch.** Each dispatch that reaches the chain emits one
+  `AuthorizationEvent`, in a run with no authorizer too: an allow, a deny
+  naming the authorizer or the manager's check that refused (beside that
+  check's own event), or an ask. It is one per dispatch, not per call id: a
+  retry of a held call emits its own, carrying the held verdict, since the
+  manager's checks judge every dispatch again; a call refused before the
+  chain (an unknown tool, an input that does not validate or is not JSON
+  data, a route no child can run) has none. An allow means the call was
+  dispatched; the tool may still refuse inside it (a rooted tool's path
+  grant), which settles as a refusal with no second event.
+- **A host learned while running.** A tool that learns a host while it runs
+  calls `context.security.check_egress(host, port)`, which holds the host to
+  the bag and the allowlist and raises typed, with its event.
+  `context.security` is None with no manager bound and in a bounded child, so
+  a tool that may run there checks for it and declares its hosts.
+
+## What the model reads for a refused call
+
+A refused call and a failed call read differently, so a model does not resend
+a call that will be refused again, and does not take a refusal for a crash.
+A call a check refused reads:
+
+```text
+The call to tool 'open_ticket' was refused: Its input holds text the security screen does not allow. It has no result, and the same call will be refused again.
+```
+
+That is the observation for an authorizer's `Deny`, a rewrite that does not
+validate, the capability bag, the external call budget, the tool-input screen,
+the egress check (at dispatch and from `check_egress` in a tool), an unknown
+tool, an input that does not validate or is not JSON data, and a dispatch
+whose isolation cannot be given here. A call that ran and failed (a raise
+inside the tool, a timeout, a bad reply from a child) reads "Error in tool
+'x': ... The call did not work, and there is no result from it." The error's
+kind decides which (`ToolInvocationError.refused`), never its text. The reason
+the model reads is one it can act on; what a developer must bind, declare or
+fix stays in the exception's cause and the log.
+
+An MCP server built on fairlib returns a failed call's own text, unframed,
+and marks a refused call with `"fairlib/refused": true` in the tool error's
+`_meta`; a refusal by the server's security configuration reads "The
+server's security configuration refused this call.", its detail kept in the
+server's log. A fairlib client reads a refusal from that mark alone, so the
+client's model reads one framing layer, and an error from any other server
+reads as a failure.
 
 ## Run the example and verification
 

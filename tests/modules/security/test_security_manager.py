@@ -77,17 +77,17 @@ def test_an_unsupported_language_is_refused_before_any_run():
         asyncio.run(mgr.asandbox_code_execution("some code", language="javascript"))
 
 
-def test_validate_network_egress_permits_all_when_no_allowlist():
+def test_check_egress_permits_all_when_no_allowlist():
     mgr = SecurityManager(LocalWorkspace())
-    mgr.validate_network_egress("any.host", 443)
+    mgr.check_egress("any.host", 443)
     assert mgr.requires_declared_egress() is False
 
 
 def test_allowed_egress_accepts_yaml_list_shape():
     mgr = SecurityManager(LocalWorkspace(), allowed_egress=[["api.openai.com", 443]])
-    mgr.validate_network_egress("api.openai.com", 443)
+    mgr.check_egress("api.openai.com", 443)
     with pytest.raises(EgressPolicyDeniedError):
-        mgr.validate_network_egress("other.host", 443)
+        mgr.check_egress("other.host", 443)
 
 
 # Bounded runs through the manager. Every case below that spawns a child goes

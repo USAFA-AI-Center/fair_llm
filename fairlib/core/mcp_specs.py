@@ -16,6 +16,12 @@ from typing import Dict, List, Literal, Optional, Tuple, get_args
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import type_name
 
+# The key a fairlib MCP server sets to True in a tool error's _meta when a
+# check refused the call rather than the call running and failing; a fairlib
+# client reads a refusal from it and from nothing else, so another server's
+# error reads as a failure.
+MCP_REFUSED_META_KEY = "fairlib/refused"
+
 # The two roles MCP allows on a prompt message.
 _PromptRole = Literal["user", "assistant"]
 _PROMPT_ROLES = get_args(_PromptRole)

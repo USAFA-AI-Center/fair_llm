@@ -1,8 +1,9 @@
 # <NOT_REVIEWED>
 """The repeated-call loop guard and the note it commits to the model's context.
 
-A dispatched call whose tool, input and result equal an earlier call of the
-same run trips the guard at the threshold and at every later repeat. While
+A call whose tool, input and result equal an earlier call of the same run
+trips the guard at the threshold and at every later repeat. Every call the
+model asked for counts, a refused one included, read as the model asked for it. While
 the run continues, each tripped turn ends with one correction turn holding
 one fixed sentence per repeated call, after the turn's observations. The
 tests drive a real SimpleAgent, a real ToolExecutor and real memory with a
@@ -15,14 +16,18 @@ from typing import List
 import pytest
 
 from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.authorization import Allow, AuthorizationRequest, Decision, Deny
+from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import LoopGuardTrippedEvent
+from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.lifecycle_hooks import (
     CallableLifecycleHooks,
     HookResult,
     PostToolHookContext,
+    PreToolHookContext,
 )
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
@@ -38,6 +43,7 @@ from fairlib.core.message import (
     current_request_index,
     tool_turn_violation,
 )
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import repeated_call_note
 from fairlib.core.tool_registry import ToolRegistry
@@ -54,6 +60,7 @@ from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import fake_capabilities
 
 
@@ -474,7 +481,14 @@ async def test_a_refused_call_that_repeats_with_the_same_refusal_trips(
     history = await agent.memory.aget_history()
     (note,) = _notes(history)
     assert note.text == _sentence("edit_file")
-    assert "Error in tool 'edit_file'" in history[history.index(note) - 1].text
+    # A tool's own refusal is a failure it reports; an input the schema
+    # refuses is a refusal.
+    head = (
+        "Error in tool 'edit_file'"
+        if "new_string" in tool_input
+        else "The call to tool 'edit_file' was refused"
+    )
+    assert head in history[history.index(note) - 1].text
     assert (tmp_path / "a.py").read_text() == "x = 1\n"
 
 
@@ -493,9 +507,7 @@ async def test_a_call_whose_input_keys_come_in_another_order_is_the_same_input(
 
 
 @pytest.mark.asyncio
-async def test_a_vetoed_call_is_not_counted():
-    from fairlib.core.interfaces.lifecycle_hooks import PreToolHookContext
-
+async def test_a_vetoed_call_counts_like_any_refused_call():
     async def pre_tool(context: PreToolHookContext) -> HookResult:
         return HookResult.veto("not now")
 
@@ -505,5 +517,100 @@ async def test_a_vetoed_call_is_not_counted():
     )
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
+    assert [(e.step, e.count) for e in heard] == [(1, 2)]
+    (note,) = _notes(await agent.memory.aget_history())
+    assert note.text == _sentence("lookup")
+
+
+# Every call the model asked for counts, read as the model asked for it
+
+
+class _Rewrites(Authorizer):
+    """Runs every call of lookup with the input z, or denies every call when deny is set."""
+
+    name = "rewrites"
+
+    def __init__(self, deny: bool = False) -> None:
+        self.deny = deny
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        if self.deny:
+            return Deny("not this one")
+        return Allow(arguments={"input": "z"})
+
+
+class _Granted(_LookupTool):
+    """A lookup a capability bag must grant."""
+
+    required_capability = "lookup.read"
+
+
+@pytest.mark.asyncio
+async def test_a_denied_call_that_repeats_trips_and_earns_the_note():
+    agent = _agent([_turn(A), _turn(A)])
+    heard = _trips(agent)
+    assert await agent.arun("go", authorizers=[_Rewrites(deny=True)]) == "done"
+    assert [(e.step, e.count) for e in heard] == [(1, 2)]
+    (note,) = _notes(await agent.memory.aget_history())
+    assert note.text == _sentence("lookup")
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_bag_denies_that_repeats_trips_and_earns_the_note():
+    manager = SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())
+    agent = SimpleAgent(
+        llm=ChatModel(ScriptedAdapter([])),
+        planner=_StepsPlanner([_turn(A), _turn(A)]),
+        memory=WorkingMemory(),
+        tool_executor=ToolExecutor(_registry(_Granted()), manager),
+        events=AgentEventBus(),
+        max_steps=4,
+    )
+    heard = _trips(agent)
+    assert await agent.arun("go") == "done"
+    assert [(e.step, e.count) for e in heard] == [(1, 2)]
+    history = await agent.memory.aget_history()
+    (note,) = _notes(history)
+    assert note.text == _sentence("lookup")
+    assert "not granted" in history[history.index(note) - 1].text
+
+
+@pytest.mark.asyncio
+async def test_an_input_that_is_not_json_data_that_repeats_trips_and_earns_the_note():
+    not_json = _call("lookup", {"input": float("nan")})
+    agent = _agent([_turn(not_json), _turn(not_json)])
+    heard = _trips(agent)
+    assert await agent.arun("go") == "done"
+    assert [(e.step, e.count) for e in heard] == [(1, 2)]
+    (note,) = _notes(await agent.memory.aget_history())
+    assert note.text == _sentence("lookup")
+
+
+@pytest.mark.asyncio
+async def test_an_authorizers_rewrite_never_makes_two_different_calls_a_repeat():
+    agent = _agent([_turn(A), _turn(B)])
+    heard = _trips(agent)
+    assert await agent.arun("go", authorizers=[_Rewrites()]) == "done"
     assert heard == []
-    assert _notes(await agent.memory.aget_history()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_pre_tool_rewrite_never_makes_two_different_calls_a_repeat():
+    async def pre_tool(context: PreToolHookContext) -> HookResult:
+        return HookResult.modify_tool_input({"input": "z"})
+
+    agent = _agent(
+        [_turn(A), _turn(B)],
+        lifecycle_hooks=CallableLifecycleHooks(pre_tool=pre_tool),
+    )
+    heard = _trips(agent)
+    assert await agent.arun("go") == "done"
+    assert heard == []
+
+
+@pytest.mark.asyncio
+async def test_a_same_call_an_authorizer_rewrites_alike_still_repeats():
+    agent = _agent([_turn(A), _turn(A)])
+    heard = _trips(agent)
+    assert await agent.arun("go", authorizers=[_Rewrites()]) == "done"
+    assert [(e.step, e.count) for e in heard] == [(1, 2)]

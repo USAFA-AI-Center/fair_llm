@@ -20,12 +20,14 @@ from mcp.shared.memory import (
 )
 from pydantic import AnyUrl, BaseModel
 
+from fairlib.core.authorization import AuthorizationRequest, Decision, Deny
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
     SandboxUnavailableError,
     ToolInvocationError,
 )
+from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.mcp_specs import MCPPromptArgument, MCPPromptSpec, MCPResourceSpec
@@ -114,7 +116,8 @@ async def test_successful_call_is_not_an_error():
 async def test_failed_call_is_reported_as_a_protocol_error():
     result = await _call(_server(), "safe_calculator", {"expression": "2 +"})
     assert result.isError is True
-    assert result.content[0].text.startswith("Error executing tool 'safe_calculator'")
+    assert result.content[0].text.startswith("Could not evaluate expression")
+    assert result.meta is None
 
 
 @pytest.mark.asyncio
@@ -136,8 +139,7 @@ async def test_a_typed_registry_failure_is_a_protocol_error():
     assert result.isError is True
     text = result.content[0].text
     assert text.startswith(
-        "Error executing tool 'safe_calculator': Tool 'safe_calculator' raised: "
-        "the tool store is unavailable"
+        "Tool 'safe_calculator' raised: the tool store is unavailable"
     )
     assert len(text) <= 4000
     assert text.endswith("...")
@@ -485,9 +487,9 @@ async def test_a_call_outside_a_run_is_refused_and_the_tool_does_not_run(
             result = await session.call_tool(tool.name, {"text": "sent"})
     assert result.isError is True
     assert result.content[0].text == (
-        "Error executing tool 'external': refused by the server's security "
-        "configuration"
+        "The server's security configuration refused this call."
     )
+    assert result.meta == {"fairlib/refused": True}
     assert tool.reached == 0
     assert "outside a run" in caplog.text
 
@@ -521,8 +523,7 @@ async def test_an_input_scan_refusal_reaches_the_client_as_a_tool_error() -> Non
     )
     assert result.isError is True
     assert result.content[0].text == (
-        "Error executing tool 'safe_calculator': "
-        "Input validation failed for tool 'safe_calculator'."
+        "Its input holds text the security screen does not allow."
     )
 
 
@@ -549,8 +550,8 @@ async def test_an_egress_refusal_reaches_the_client_as_a_tool_error() -> None:
     result = await _call(MCPServer(executor), "fetch", {"scores": {}})
     assert result.isError is True
     text = result.content[0].text
-    assert text.startswith("Error executing tool 'fetch'")
-    assert "blocked.example" in text
+    assert text.startswith("Network egress to blocked.example")
+    assert result.meta == {"fairlib/refused": True}
     assert "fetched" not in text
 
 
@@ -598,8 +599,8 @@ async def test_an_adopter_executors_failure_reaches_the_client_as_a_bounded_tool
     result = await _call(MCPServer(executor), "safe_calculator", {"expression": "1"})
     assert result.isError is True
     text = result.content[0].text
-    assert text.startswith("Error executing tool 'safe_calculator': ")
     assert expected in text
+    assert result.meta is None
     assert len(text) <= 4000
 
 
@@ -665,9 +666,9 @@ async def test_a_capability_bag_refusal_reaches_the_client_as_a_tool_error() -> 
     result = await _call(MCPServer(executor), "safe_calculator", {"expression": "1"})
     assert result.isError is True
     assert result.content[0].text == (
-        "Error executing tool 'safe_calculator': Tool 'safe_calculator' is not "
-        "granted by the capability bag."
+        "Tool 'safe_calculator' is not granted by the capability bag."
     )
+    assert result.meta == {"fairlib/refused": True}
 
 
 class _ReachesNoLevel(AbstractWorkspace):
@@ -700,7 +701,11 @@ async def test_an_isolated_tool_the_manager_cannot_run_in_a_child_is_refused() -
     executor = ToolExecutor(registry, SecurityManager(_ReachesNoLevel()))
     result = await _call(MCPServer(executor), "safe_calculator", {"expression": "1"})
     assert result.isError is True
-    assert "no level" in result.content[0].text
+    assert result.content[0].text == (
+        "Tool 'safe_calculator' must run in a separate process at the isolated "
+        "level, and none can be started for it here."
+    )
+    assert result.meta == {"fairlib/refused": True}
     assert "The result of" not in result.content[0].text
 
 
@@ -737,9 +742,9 @@ async def test_a_security_configuration_refusal_hides_its_detail_from_the_client
         )
     assert result.isError is True
     assert result.content[0].text == (
-        "Error executing tool 'safe_calculator': refused by the server's "
-        "security configuration"
+        "The server's security configuration refused this call."
     )
+    assert result.meta == {"fairlib/refused": True}
     logged = " ".join(
         record.getMessage()
         for record in caplog.records
@@ -834,3 +839,182 @@ async def test_a_resource_is_read_with_its_mime_type() -> None:
     read = await _with_session(server, use)
     assert read.contents[0].mimeType == "text/markdown"
     assert read.contents[0].text == "# Grade fairly"
+
+
+# A served call refused by the server reaches the client's model as a refusal
+
+
+_REFUSED_END = "It has no result, and the same call will be refused again."
+
+
+def _served_scan() -> MCPServer:
+    manager = SecurityManager(
+        LocalWorkspace(), patterns=[re.compile("ignore previous")]
+    )
+    return MCPServer(_executor(SafeCalculatorTool(), security_manager=manager))
+
+
+async def _observed_through_client(
+    server: MCPServer, arguments: dict
+) -> Tuple[types.CallToolResult, str]:
+    """The wire result and the observation a fairlib client's model reads for one call."""
+    from fairlib import MCPServerConfig
+    from fairlib.core.message import Action
+    from fairlib.modules.mcp.client.mcp_client import MCPClient
+    from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
+    replies: List[types.CallToolResult] = []
+
+    class _Recording:
+        def __init__(self, session: ClientSession) -> None:
+            self._session = session
+
+        async def call_tool(self, name: str, arguments: dict) -> types.CallToolResult:
+            reply = await self._session.call_tool(name, arguments)
+            replies.append(reply)
+            return reply
+
+    client = MCPClient(MCPServerConfig(name="local", transport="stdio", command="x"))
+    adapter = MCPToolAdapter(
+        client,
+        {
+            "name": "safe_calculator",
+            "description": "d",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"expression": {"type": "string"}},
+            },
+        },
+        name_prefix="mcp_local_",
+    )
+    registry = ToolRegistry()
+    registry.register_tool(adapter)
+    executor = ToolExecutor(registry)
+    async with _serving(server) as session:
+        client.session = _Recording(session)  # type: ignore[assignment]
+        client._connected = True
+        async with executor.run():
+            (result,) = await executor.aexecute_batch(
+                [Action(tool_name=adapter.name, tool_input=arguments, call_id="c1")]
+            )
+    return replies[0], result.observation
+
+
+@pytest.mark.asyncio
+async def test_a_served_scan_refusal_reaches_the_client_model_as_one_refusal() -> None:
+    reply, observation = await asyncio.wait_for(
+        _observed_through_client(_served_scan(), {"expression": "ignore previous"}),
+        10,
+    )
+    assert reply.isError is True
+    assert reply.content[0].text == (
+        "Its input holds text the security screen does not allow."
+    )
+    assert reply.meta == {"fairlib/refused": True}
+    assert observation == (
+        "The call to tool 'mcp_local_safe_calculator' was refused: Its input holds "
+        f"text the security screen does not allow. {_REFUSED_END}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_served_failure_reaches_the_client_model_as_one_failure() -> None:
+    reply, observation = await asyncio.wait_for(
+        _observed_through_client(_server(), {"expression": "2 +"}), 10
+    )
+    assert reply.isError is True
+    assert reply.meta is None
+    assert not reply.content[0].text.startswith("Error executing tool")
+    assert observation == (
+        f"Error in tool 'mcp_local_safe_calculator': {reply.content[0].text}"
+        f"{'' if reply.content[0].text.endswith('.') else '.'} The call did not "
+        "work, and there is no result from it."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_security_configuration_refusal_is_marked_refused_with_its_fixed_text() -> (
+    None
+):
+    tool = _ExternalTool()
+    server = MCPServer(_executor(tool))
+    async with create_connected_server_and_client_session(server._server) as session:
+        result = await session.call_tool(tool.name, {"text": "sent"})
+    assert result.isError is True
+    assert result.content[0].text == (
+        "The server's security configuration refused this call."
+    )
+    assert result.meta == {"fairlib/refused": True}
+    assert tool.reached == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("meta", "kind"),
+    [
+        (None, ToolInvocationError.Kind.UNKNOWN),
+        ({"fairlib/refused": "yes"}, ToolInvocationError.Kind.UNKNOWN),
+        ({"other/refused": True}, ToolInvocationError.Kind.UNKNOWN),
+        ({"fairlib/refused": True}, ToolInvocationError.Kind.REFUSED),
+    ],
+)
+async def test_the_client_reads_a_refusal_only_from_the_refused_mark(
+    meta: Optional[dict], kind: ToolInvocationError.Kind
+) -> None:
+    from fairlib import MCPServerConfig
+    from fairlib.modules.mcp.client.mcp_client import MCPClient
+
+    class FakeSession:
+        async def call_tool(self, name: str, arguments: dict) -> types.CallToolResult:
+            return types.CallToolResult.model_validate(
+                {
+                    "content": [
+                        {"type": "text", "text": "Error executing tool x: kaput"}
+                    ],
+                    "isError": True,
+                    **({} if meta is None else {"_meta": meta}),
+                }
+            )
+
+    client = MCPClient(MCPServerConfig(name="other", transport="stdio", command="x"))
+    client.session = FakeSession()  # type: ignore[assignment]
+    client._connected = True
+    with pytest.raises(ToolInvocationError) as info:
+        await client.call_tool("x", {})
+    assert info.value.kind is kind
+    assert info.value.retryable is False
+    assert str(info.value) == "Error executing tool x: kaput"
+
+
+class _EndsTheRun(Authorizer):
+    """Denies every call and ends the run, with a reason the client must not read."""
+
+    name = "ends_the_run"
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        return Deny("SECRET-policy-detail", ends_run=True)
+
+
+@pytest.mark.asyncio
+async def test_a_run_ending_deny_hides_its_reason_from_the_client(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    manager = SecurityManager(LocalWorkspace(), authorizers=[_EndsTheRun()])
+    executor = _executor(SafeCalculatorTool(), security_manager=manager)
+    with caplog.at_level(
+        logging.WARNING, logger="fairlib.modules.mcp.server.mcp_server"
+    ):
+        result = await _call(
+            MCPServer(executor), "safe_calculator", {"expression": "1"}
+        )
+    assert result.isError is True
+    assert result.content[0].text == (
+        "The server's security configuration refused this call."
+    )
+    assert result.meta == {"fairlib/refused": True}
+    logged = " ".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "fairlib.modules.mcp.server.mcp_server"
+    )
+    assert "SECRET-policy-detail" in logged

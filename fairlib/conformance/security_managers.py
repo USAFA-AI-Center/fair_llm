@@ -209,23 +209,21 @@ def _check_egress_reaches_host_check(
             check, "the manager's check_host_capability cannot be observed"
         )
     try:
-        manager.validate_network_egress(_PROBE_HOST, _PROBE_PORT)
+        manager.check_egress(_PROBE_HOST, _PROBE_PORT)
     except EgressPolicyDeniedError:
         if not seen:
             return not_observed(
                 check,
                 f"the manager's allowlist refused the probe address "
                 f"{_PROBE_HOST}:{_PROBE_PORT} before its host check, so whether "
-                "validate_network_egress asks check_host_capability is not "
+                "check_egress asks check_host_capability is not "
                 "checked; allow that address in the case's manager to check it",
             )
     except Exception as exc:
-        return failed(check, f"validate_network_egress raised {_raised(exc)}")
+        return failed(check, f"check_egress raised {_raised(exc)}")
     if seen != [(_PROBE_HOST, _PROBE_PORT)]:
-        return failed(
-            check, "validate_network_egress did not ask check_host_capability"
-        )
-    return passed(check, "validate_network_egress asks check_host_capability")
+        return failed(check, "check_egress did not ask check_host_capability")
+    return passed(check, "check_egress asks check_host_capability")
 
 
 def _check_with_capability_bag_derives(
@@ -417,7 +415,7 @@ _CHECKS: Tuple[Check[SecurityManagerCase, SecurityManager], ...] = (
     ),
     _off_loop(
         "egress_reaches_host_check",
-        "SecurityManager.validate_network_egress",
+        "SecurityManager.check_egress",
         _check_egress_reaches_host_check,
     ),
     _off_loop(

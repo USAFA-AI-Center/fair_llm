@@ -1385,6 +1385,9 @@ _NOT_A_MANAGER_NAME_READ = {
     "modules/security/sandbox_selftest.py:_context_view:workspace": (
         "a key of the context a probe reports"
     ),
+    "core/session_records.py:<module>:authorizers": (
+        "the name of a RunState field of text entries"
+    ),
 }
 
 # Names ending in _manager tested for truth that do not hold a security
@@ -1764,7 +1767,7 @@ def test_the_seam_refusal_of_no_manager_names_no_security_manager(binder: str) -
 class _OwnAttenuationOnEgress(SecurityManager):
     """A manager whose egress check raises an attenuation refusal of its own, unmarked."""
 
-    def validate_network_egress(self, host: str, port: int) -> None:
+    def check_egress(self, host: str, port: int) -> None:
         raise CapabilityAttenuationError("egress store narrower than the request")
 
 

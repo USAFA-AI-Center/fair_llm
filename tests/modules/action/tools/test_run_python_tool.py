@@ -52,7 +52,7 @@ from fairlib.core.security_context import security_manager_scope
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, ToolCallContext
+from fairlib.core.types import SideEffect, Taint, ToolCallContext
 from fairlib.modules.action.tools import run_python_tool as rpt
 from fairlib.modules.action.tools.run_python_tool import (
     PythonRunResult,
@@ -149,7 +149,9 @@ def _call(
     async def run() -> PythonRunResult:
         tool = RunPythonTool(case, wall_seconds=wall_seconds)
         context = (
-            call_context(tool) if driver is None else ToolCallContext("t", None, driver)
+            call_context(tool)
+            if driver is None
+            else ToolCallContext("t", None, driver, None, Taint.UNKNOWN)
         )
         with security_manager_scope(manager):
             result = await tool.acall(RunPythonInput(file=file), context)

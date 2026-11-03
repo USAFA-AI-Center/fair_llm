@@ -137,6 +137,7 @@ it ships:
 | Vector stores | `check_conformance` with a `VectorStoreCase` | `tests/modules/memory/conformance/` |
 | Security managers | `check_conformance` with a `SecurityManagerCase` | `tests/conformance/test_security_manager_conformance.py` |
 | Work queues | `check_conformance` with a `WorkQueueCase` | `tests/conformance/test_work_queue_conformance.py` (`MinimalWorkQueue` and `FileWorkQueue`) |
+| Authorizers | `check_conformance` with an `AuthorizerCase` | `tests/conformance/test_authorizer_conformance.py` (`MinimalAuthorizer`) |
 
 - An adapter implements `AbstractModelAdapter` from
   `fairlib/core/interfaces/model_adapter.py`, runs under `ChatModel(adapter)`,

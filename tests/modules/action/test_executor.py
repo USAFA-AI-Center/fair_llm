@@ -111,7 +111,7 @@ def test_structured_dict_input_is_scanned() -> None:
     with pytest.raises(ToolInvocationError) as ei:
         asyncio.run(dispatch_one(ex, "pair", {"a": "ok", "b": "please INJECT now"}))
     assert ei.value.tool_name == "pair"
-    assert "validation failed" in str(ei.value).lower()
+    assert str(ei.value) == "Its input holds text the security screen does not allow."
 
 
 def test_clean_structured_input_passes() -> None:
@@ -569,8 +569,8 @@ def test_unknown_tool_refusal_names_the_registered_tools() -> None:
     assert result.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
     assert str(result.error) == "Unknown tool 'ls'. The tools are: echo, pair, ping."
     assert result.observation == (
-        "Error in tool 'ls': Unknown tool 'ls'. The tools are: echo, pair, ping. "
-        "The call did not work, and there is no result from it."
+        "The call to tool 'ls' was refused: Unknown tool 'ls'. The tools are: "
+        "echo, pair, ping. It has no result, and the same call will be refused again."
     )
     assert "final_answer" not in result.observation
 
@@ -593,7 +593,8 @@ def test_a_long_unknown_tool_name_is_quoted_bounded() -> None:
     assert "n" * (MAX_QUOTED_KEY_CHARS // 2) in result.observation
     assert len(result.error.tool_name) <= MAX_QUOTED_KEY_CHARS
     assert result.observation.endswith(
-        "The tools are: echo. The call did not work, and there is no result from it."
+        "The tools are: echo. It has no result, and the same call will be refused "
+        "again."
     )
 
 

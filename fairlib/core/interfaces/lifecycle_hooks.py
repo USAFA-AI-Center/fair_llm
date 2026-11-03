@@ -111,9 +111,10 @@ class PostToolHookContext:
     """Inputs for a post-tool lifecycle hook.
 
     Attributes:
-        dispatched: False when the tool never ran (pre-tool veto). In that
-            case succeeded is False and observation is synthetic; do not
-            treat that as a runtime dispatch failure.
+        dispatched: False when the tool never ran: a pre-tool veto, whose
+            observation is synthetic, or a call refused before its tool. In
+            that case succeeded is False; do not treat it as a runtime
+            dispatch failure.
         output: When succeeded is True, a copy of the ToolOutput the tool
             returned, whole even when the observation was cut to the
             executor's cap; None for a call that failed or never ran. A

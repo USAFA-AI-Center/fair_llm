@@ -98,8 +98,7 @@ def normalize_step(
             reason = tool_input_refusal(action.tool_input)
             if reason is not None:
                 refusals[index] = ToolInputValidationError(
-                    f"The call to '{action.tool_name}' was not made: {reason}. "
-                    "Send the input as a JSON value.",
+                    f"{reason[:1].upper()}{reason[1:]}. Send the input as a JSON value.",
                     tool_name=action.tool_name,
                 )
         return dataclasses.replace(plan_result, actions=minted), call_ids, refusals

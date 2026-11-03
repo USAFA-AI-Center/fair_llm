@@ -2,17 +2,20 @@
 """The one tool executor: fairlib finds and runs the tools an agent decides to use."""
 
 import asyncio
+import dataclasses
 import json
 import uuid
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
+from contextvars import ContextVar, Token
+from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from typing import (
+    Any,
     AsyncIterator,
     Callable,
     Dict,
     List,
+    Literal,
     NoReturn,
     Optional,
     Sequence,
@@ -22,8 +25,17 @@ from typing import (
 
 from pydantic import BaseModel, ValidationError
 
-from fairlib.core.bounded_dispatch import dispatch_bounds
+from fairlib.core.authorization import (
+    _AMBIENT,
+    Allow,
+    Ask,
+    AuthorizationRequest,
+    Deny,
+    _Ambient,
+)
+from fairlib.core.bounded_dispatch import _raised_before_any_child, dispatch_bounds
 from fairlib.core.errors import (
+    AuthorizationDeniedError,
     BudgetExceededError,
     CapabilityAttenuationError,
     CapabilityDeniedError,
@@ -38,6 +50,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    AuthorizationEvent,
     CapabilityDeniedEvent,
     NetworkEgressDeniedEvent,
     ScheduledGroup,
@@ -46,6 +59,7 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     defensive_copy,
 )
+from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
@@ -76,7 +90,11 @@ from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
 )
-from fairlib.core.security_manager import SecurityManager, checked_security_manager
+from fairlib.core.security_manager import (
+    SecurityManager,
+    checked_authorizers,
+    checked_security_manager,
+)
 from fairlib.core.tool_declarations import (
     exec_isolation_of,
     is_verified_no_agent_side_egress,
@@ -92,6 +110,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     StringInput,
+    Taint,
     ToolCallContext,
     ToolCallResult,
     ToolOutput,
@@ -101,10 +120,142 @@ from fairlib.core.types import (
 
 logger = get_logger(__name__)
 
-# The runs that enclose this context, as (executor, run id), innermost last. A
-# task a run starts inherits them, and a task started elsewhere does not.
-_ACTIVE_RUNS: ContextVar[Tuple[Tuple["ToolExecutor", str], ...]] = ContextVar(
+# What a verdict of the authorizer chain is.
+_Kind = Literal["allow", "deny", "ask"]
+
+
+@dataclass(frozen=True)
+class _Verdict:
+    """The chain's answer for one call: its kind, who decided and why, and what runs.
+
+    arguments is the input in wire form at the verdict. rewrite is the
+    arguments object of the last authorizer that rewrote the input, or None.
+    refusal is set when the verdict ends the run. told is the reason the
+    model reads for a Deny when it is not reason itself.
+    """
+
+    kind: _Kind
+    decided_by: str
+    reason: str
+    arguments: Any
+    rewrite: Optional[Dict[str, Any]] = None
+    refusal: Optional[FairlibError] = None
+    told: Optional[str] = None
+
+
+@dataclass
+class _Turn:
+    """One call's place in its run's line to the authorizer chain.
+
+    before is done once every call dispatched earlier in the run has left the
+    line, and mine is set once this call has. left turns True when this call
+    leaves, whether or not the calls before it have.
+    """
+
+    before: "Optional[asyncio.Future[None]]"
+    mine: "asyncio.Future[None]"
+    left: bool = False
+
+    async def wait(self) -> None:
+        """Wait until every call dispatched earlier in the run has left the line."""
+        if self.before is not None and not self.before.done():
+            # Shielded, so a cancelled wait leaves the earlier call's place as it is.
+            await asyncio.shield(self.before)
+
+    def leave(self) -> None:
+        """Leave the line; a second call does nothing.
+
+        A call that met the chain leaves at once. One that never reached it
+        leaves as soon as every earlier call has, so it holds nobody behind it.
+        """
+        self.left = True
+        if self.mine.done():
+            return
+        if self.before is None or self.before.done():
+            self.mine.set_result(None)
+            return
+        mine = self.mine
+        self.before.add_done_callback(
+            lambda _: None if mine.done() else mine.set_result(None)
+        )
+
+
+@dataclass
+class _RunScope:
+    """What one run of an executor holds for its authorizer chain.
+
+    authorizers are the ones the runs around it passed down, then its own.
+    Each call that meets a chain takes a turn when its dispatch begins, so the
+    calls meet it one at a time in the order they were dispatched, whatever
+    each awaits on the way. decisions holds, for each call id for the run,
+    the tool name and the input as JSON text the verdict was decided for, and
+    the verdict.
+    """
+
+    run_id: str
+    authorizers: Tuple[Authorizer, ...]
+    decisions: Dict[str, Tuple[Tuple[str, str], _Verdict]] = field(default_factory=dict)
+    last: "Optional[asyncio.Future[None]]" = None
+
+    def take_turn(self) -> _Turn:
+        """The next place in the line, behind every call that took one before.
+
+        Raises:
+            ConfigurationError: When this context holds a place in this line it
+                has not left: a dispatch from a tool's on_run_start or from an
+                authorizer, through the same executor and run, would wait for
+                the call it is part of. Marked as a security refusal, so it ends
+                the run.
+        """
+        for scope, turn in _HELD_TURNS.get():
+            if scope is self and not turn.left:
+                refusal = ConfigurationError(
+                    f"A dispatch re-entered run '{self.run_id}' of this "
+                    "ToolExecutor while a call of that run held its turn at the "
+                    "authorizer chain, from that call's tool start or from an "
+                    "authorizer, so it would wait for itself. Dispatch it in a "
+                    "run of its own: async with executor.run(): ..."
+                )
+                _mark_security_refusal(refusal)
+                raise refusal
+        loop = asyncio.get_running_loop()
+        before = self.last
+        if before is not None and before.get_loop() is not loop:
+            # A call on another event loop cannot be waited for from this one.
+            before = None
+        mine: "asyncio.Future[None]" = loop.create_future()
+        self.last = mine
+        return _Turn(before, mine)
+
+
+@dataclass
+class _CallState:
+    """What one dispatch learned on its way, read by every path that settles it.
+
+    tool_input is the input that ran, or the model's for a call that did not;
+    dispatched is True once the tool may have been reached, and stays False
+    for a child run refused before any child starts; rewritten says an
+    authorizer changed the arguments; turn is the call's place in the line to
+    the chain, None when no authorizer meets it.
+    """
+
+    tool_input: object
+    dispatched: bool = False
+    rewritten: bool = False
+    turn: Optional[_Turn] = None
+
+
+# The runs that enclose this context, as (executor, run scope), innermost last.
+# A task a run starts inherits them, and a task started elsewhere does not.
+_ACTIVE_RUNS: ContextVar[Tuple[Tuple["ToolExecutor", _RunScope], ...]] = ContextVar(
     "fairlib_active_tool_runs", default=()
+)
+
+# The places this context holds in a run's line to the authorizer chain, as
+# (run scope, turn). A dispatch from inside the work of a call that holds one
+# (its tool's start, an authorizer) is refused in that run, never left waiting.
+_HELD_TURNS: ContextVar[Tuple[Tuple[_RunScope, _Turn], ...]] = ContextVar(
+    "fairlib_held_authorizer_turns", default=()
 )
 
 # How many run ids an executor remembers the started tools of. A refresh keeps
@@ -178,6 +329,44 @@ def _check_wiring(
     except ConfigurationError as exc:
         _mark_security_refusal(exc)
         raise
+
+
+def _chain_of(
+    manager: Optional[SecurityManager], scope: _RunScope
+) -> Tuple[Authorizer, ...]:
+    """The authorizers a dispatch meets: the manager's, then the run's (those passed down first)."""
+    return (*(() if manager is None else manager.authorizers), *scope.authorizers)
+
+
+def _name_of(authorizer: Authorizer) -> str:
+    """The authorizer's declared name, or its type's name when reading it fails."""
+    try:
+        name = authorizer.name
+    except Exception:
+        return type_name(authorizer)
+    return name if type(name) is str else type_name(authorizer)
+
+
+def _ending(
+    name: str,
+    reason: str,
+    request: AuthorizationRequest,
+    refusal: FairlibError,
+    *,
+    kind: _Kind = "deny",
+) -> _Verdict:
+    """A verdict that ends the run with refusal, marked so ToolCallResult.security_refusal reads it."""
+    _mark_security_refusal(refusal)
+    return _Verdict(kind, name, reason, request.tool_input, refusal=refusal)
+
+
+def _rewrite_note(arguments: object) -> str:
+    """The sentence an observation starts with when an authorizer changed the call's arguments."""
+    try:
+        shown = json.dumps(arguments, ensure_ascii=False, default=type_name)
+    except (TypeError, ValueError):
+        shown = type_name(arguments)
+    return f"An authorizer changed the arguments of this call to {shown}.\n\n"
 
 
 def _field_of(refusal: BaseException, name: str) -> object:
@@ -356,6 +545,17 @@ def _unreached(manager: SecurityManager, level: IsolationLevel, subject: str) ->
     return (
         f"{subject} at the {level.value} level, which {type_name(manager)} does not "
         f"reach on this host (it reaches {shown})."
+    )
+
+
+def _unchecked_declaration(tool_name: str) -> str:
+    """What the model reads for a network declaration the egress check cannot read.
+
+    The declaration's defect and its fix are the developer's, and go to the log.
+    """
+    return (
+        f"Tool '{tool_name}' has a network declaration that cannot be checked, so "
+        "its network access is not allowed."
     )
 
 
@@ -606,8 +806,19 @@ class ToolExecutor:
         self._events = bus
 
     @asynccontextmanager
-    async def run(self, *, run_id: Optional[str] = None) -> AsyncIterator[str]:
+    async def run(
+        self,
+        *,
+        run_id: Optional[str] = None,
+        authorizers: Sequence[Authorizer] = (),
+    ) -> AsyncIterator[str]:
         """One run of this executor, the scope every dispatch happens in; yields the run id.
+
+        authorizers join the chain of every dispatch of the run, after the
+        manager's and after those the runs around it passed down, which a
+        dispatch hands to any run its tool opens (a worker's). A list or a
+        tuple of Authorizer, each with a non-empty str name, or
+        ConfigurationError is raised before anything starts.
 
         Entering binds the run's security manager (this executor's own, held
         under the enclosing scope's bag, or the enclosing one when it has
@@ -638,8 +849,8 @@ class ToolExecutor:
         Raises:
             CapabilityAttenuationError: When the executor's manager carries no
                 bag, or a bag wider than the enclosing scope's. Nothing starts.
-            ConfigurationError: When reading a manager's bag is refused, a tool
-                source is refused (add_source, refresh_tools), or a tool's
+            ConfigurationError: When authorizers is refused, reading a manager's
+                bag is refused, a tool source is refused (add_source, refresh_tools), or a tool's
                 declarations can never work (ManagedWorkspace.check_wiring). The
                 tools after it are not started, and the body does not run.
             SandboxWorkerError: When the backend raises outside its contract as
@@ -648,6 +859,9 @@ class ToolExecutor:
                 other than a FairlibError, which propagates as it is. The
                 tools after it are not started, and the body does not run.
         """
+        own = checked_authorizers(authorizers, "ToolExecutor.run")
+        ambient = _AMBIENT.get()
+        passed_down = () if ambient is None else ambient.authorizers
         manager = self.security_manager
         security_token = set_security_manager(
             current_security_manager() if manager is None else manager
@@ -657,9 +871,10 @@ class ToolExecutor:
                 manager.begin_run()
             run_id = uuid.uuid4().hex if run_id is None else run_id
             context = ToolSourceContext(run_id=run_id, step=0)
+            scope = _RunScope(run_id, (*passed_down, *own))
             async with self._tool_registry.hold_sources(context):
                 await self._read_tools(context)
-                run_token = _ACTIVE_RUNS.set((*_ACTIVE_RUNS.get(), (self, run_id)))
+                run_token = _ACTIVE_RUNS.set((*_ACTIVE_RUNS.get(), (self, scope)))
                 try:
                     yield run_id
                 finally:
@@ -744,9 +959,17 @@ class ToolExecutor:
         Raises:
             ConfigurationError: When no run of this executor encloses it.
         """
-        for held, run_id in reversed(_ACTIVE_RUNS.get()):
+        return self._current_scope().run_id
+
+    def _current_scope(self) -> _RunScope:
+        """This executor's innermost run around this context.
+
+        Raises:
+            ConfigurationError: When no run of this executor encloses it.
+        """
+        for held, scope in reversed(_ACTIVE_RUNS.get()):
             if held is self:
-                return run_id
+                return scope
         raise ConfigurationError(
             "A tool was dispatched outside a run of this ToolExecutor. "
             "Dispatch inside: async with executor.run(): ..."
@@ -784,18 +1007,26 @@ class ToolExecutor:
                 executor, or when the call was refused because the tool's
                 declarations can never work on the effective manager's workspace,
                 or because a security manager's bag answer is not a CapabilityBag,
-                or reading it raised, wherever the dispatch or the tool read it
-                (ToolCallResult.security_refusal).
+                or reading it raised, wherever the dispatch or the tool read it,
+                or because an authorizer raised, returned something other than
+                a Decision, or asked with no input channel, or because the
+                dispatch was made in its run while a call of that run held its
+                turn at the chain, from that call's tool start or from an
+                authorizer (ToolCallResult.security_refusal).
+            AuthorizationDeniedError: when an authorizer denied the call with
+                ends_run True. An authorizer that raised a FairlibError ends
+                the call with that error.
         """
         self._require_run()
         action = Action(tool_name=tool_name, tool_input=tool_input)
         security = self._security_snapshot()
         side_effect = self._scheduling_side_effect(action)
+        taint = self._effective_taint(Taint.UNKNOWN)
         self._emit_tool_pre(action, 0, None)
         # One path to a typed result for both dispatch shapes: _arun_one
         # captures every failure, the tool's own or a plugin's, as a
         # ToolInvocationError, which the single-call contract raises.
-        result = await self._arun_one(action, side_effect, security)
+        result = await self._arun_one(action, side_effect, security, None, taint)
         self._emit_tool_post(action, 0, result, None)
         if result.error is not None:
             # Single-call aexecute still surfaces BudgetExceededError and a
@@ -811,15 +1042,20 @@ class ToolExecutor:
         return result.observation
 
     async def _run_to_output(
-        self, action: Action, manager: Optional[SecurityManager]
+        self,
+        action: Action,
+        manager: Optional[SecurityManager],
+        state: _CallState,
+        step: Optional[int],
+        taint: Taint,
     ) -> tuple[ToolOutput, str]:
-        """The single-call path: find, normalize, validate, run, render.
+        """The single-call path: find, normalize, validate, route, decide, check, run, render.
 
         Returns the ToolOutput the tool returned and the capped observation
         rendered from it. Raises ToolInvocationError on any failure. The
         batch path runs this inside _arun_one, which captures the typed
         failure into a ToolCallResult instead of letting it cross the batch
-        boundary.
+        boundary. state records what ran and whether the tool was reached.
         """
         tool_name = action.tool_name
         tool_input = action.tool_input
@@ -840,88 +1076,134 @@ class ToolExecutor:
 
         model = self._normalize_input(tool, tool_input)
 
-        # Default-deny capability bag: deny tools not granted before any
-        # input scan or network check runs.
-        if manager is not None:
-            try:
-                manager.check_tool_capability(tool_name, tool.required_capability)
-            except CapabilityDeniedError as exc:
-                self._emit_capability_denied(
-                    tool_name=tool_name,
-                    grant_kind=exc.grant_kind,
-                    resource=exc.resource,
-                    reason=str(exc),
-                )
-                raise ToolInvocationError(
-                    str(exc),
-                    tool_name=tool_name,
-                    kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
-                    retryable=False,
-                ) from exc
+        # The route is read once, before the chain: a call no child can run is
+        # refused before any authorizer or check meets it, so an allow always
+        # goes on to the run.
+        dispatch = self._dispatch_for(tool, tool_name, manager)
+        if dispatch is not None and manager is None:
+            raise _child_without_a_manager(tool_name, dispatch)
+        confinement = exec_isolation_of(tool)
+        if confinement is None and dispatch is not None:
+            confinement = dispatch.required
 
-        # Per-run EXTERNAL / EXTERNAL_READ side-effect budget.
-        # Checked before input scan so a spent ceiling never runs the tool;
-        # recorded only after pre-dispatch checks pass so a failed scan does
-        # not burn the counter.
-        side_effect = tool.side_effect
-        external_budgeted = side_effect in (
-            SideEffect.EXTERNAL,
-            SideEffect.EXTERNAL_READ,
+        # The authorizer chain decides first, so the manager's checks below
+        # judge the arguments that will run.
+        scope = self._current_scope()
+        model, arguments = await self._authorize(
+            tool, action, model, manager, scope, state, step, taint, confinement
         )
-        if external_budgeted and manager is not None:
-            manager.check_external_tool_budget(tool_name=tool_name)
 
-        # The security scanner inspects strings, so scan the normalized model's
-        # serialized form, which carries every field's text.
-        if manager is not None:
-            try:
-                serialized = model.model_dump_json()
-            except Exception as exc:
-                # Serializing the input is part of the scan: a value the JSON
-                # encoder rejects (bytes that are not UTF-8 text) is an input
-                # the tool cannot be given, refused like any other input.
-                raise ToolInputValidationError(
-                    f"Input for tool '{tool_name}' holds a value the security "
-                    "scan cannot read as JSON text: "
-                    f"{exception_type_name(exc)}",
-                    tool_name=tool_name,
-                    schema_hint=render_schema_hint(tool.input_schema),
-                ) from exc
-            if not manager.validate_input(serialized):
-                raise ToolInvocationError(
-                    f"Input validation failed for tool '{tool_name}'.",
-                    tool_name=tool_name,
-                )
+        # The manager's checks run at every dispatch, each refusal on its own
+        # raising path with its own event, and an AuthorizationEvent naming
+        # the check beside it.
+        check = "capability"
+        try:
+            # Default-deny capability bag: deny tools not granted before any
+            # input scan or network check runs.
+            if manager is not None:
+                try:
+                    manager.check_tool_capability(tool_name, tool.required_capability)
+                except CapabilityDeniedError as exc:
+                    self._emit_capability_denied(
+                        tool_name=tool_name,
+                        grant_kind=exc.grant_kind,
+                        resource=exc.resource,
+                        reason=str(exc),
+                    )
+                    raise ToolInvocationError(
+                        str(exc),
+                        tool_name=tool_name,
+                        kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                        retryable=False,
+                    ) from exc
 
-        self._check_network_egress(tool, manager)
+            # Per-run EXTERNAL / EXTERNAL_READ side-effect budget.
+            # Checked before input scan so a spent ceiling never runs the tool;
+            # recorded only after pre-dispatch checks pass so a failed scan does
+            # not burn the counter.
+            check = "budget"
+            side_effect = tool.side_effect
+            external_budgeted = side_effect in (
+                SideEffect.EXTERNAL,
+                SideEffect.EXTERNAL_READ,
+            )
+            if external_budgeted and manager is not None:
+                manager.check_external_tool_budget(tool_name=tool_name)
 
-        if external_budgeted and manager is not None:
-            manager.record_external_tool_call()
+            # The security scanner inspects strings, so scan the normalized model's
+            # serialized form, which carries every field's text.
+            check = "input_scan"
+            if manager is not None:
+                try:
+                    serialized = model.model_dump_json()
+                except Exception as exc:
+                    # Serializing the input is part of the scan: a value the JSON
+                    # encoder rejects (bytes that are not UTF-8 text) is an input
+                    # the tool cannot be given, refused like any other input.
+                    raise ToolInputValidationError(
+                        f"Input for tool '{tool_name}' holds a value the security "
+                        "scan cannot read as JSON text: "
+                        f"{exception_type_name(exc)}",
+                        tool_name=tool_name,
+                        schema_hint=render_schema_hint(tool.input_schema),
+                    ) from exc
+                if not manager.validate_input(serialized):
+                    # The manager logs the pattern that matched; the model
+                    # reads that its input is what was refused.
+                    raise ToolInvocationError(
+                        "Its input holds text the security screen does not allow.",
+                        tool_name=tool_name,
+                        kind=ToolInvocationError.Kind.REFUSED,
+                        retryable=False,
+                    )
+
+            check = "egress"
+            self._check_network_egress(tool, manager)
+
+            check = "budget"
+            if external_budgeted and manager is not None:
+                manager.record_external_tool_call()
+        except Exception as exc:
+            self._emit_authorization(
+                action, "deny", check, arguments, model, exception_text(exc), taint
+            )
+            raise
+        self._emit_authorization(action, "allow", "", arguments, model, "", taint)
 
         security_token = set_security_manager(manager)
+        ambient_token = _AMBIENT.set(_Ambient(scope.authorizers, taint))
         try:
-            dispatch = self._dispatch_for(tool, tool_name, manager)
             context = ToolCallContext(
-                self._current_run_id(),
+                scope.run_id,
                 action.call_id,
                 ManagedWorkspace(None, tool, events=self._events, tool_name=tool_name)
                 if manager is None
                 else manager.workspace_for(
                     tool, tool_name=tool_name, events=self._events
                 ),
+                manager,
+                taint,
             )
             if dispatch is None:
+                state.dispatched = True
                 result = await tool.acall(model, context)
-            elif manager is None:
-                raise _child_without_a_manager(tool_name, dispatch)
             else:
                 # The manager decided this dispatch runs in a child and owns the
                 # mechanism: the tool is rebuilt in the child and its
                 # output_schema value comes back as the ToolOutput rendered
                 # below like any other. The tool itself knows nothing of this.
-                result = await manager.arun_tool_bounded(
-                    tool, model, dispatch, context, tool_name=tool_name
-                )
+                # Only a refusal raised before any child started reached no
+                # tool; any other failure may have come after the tool ran.
+                # A child dispatch with no manager was refused above.
+                state.dispatched = True
+                try:
+                    result = await cast(SecurityManager, manager).arun_tool_bounded(
+                        tool, model, dispatch, context, tool_name=tool_name
+                    )
+                except FairlibError as exc:
+                    if _raised_before_any_child(exc):
+                        state.dispatched = False
+                    raise
         except CapabilityDeniedError as exc:
             # Path (and other in-tool) capability denials bubble as typed
             # denials. A model's guard has already published its denial on
@@ -991,8 +1273,17 @@ class ToolExecutor:
                     exception_type_name(exc),
                     exc_info=exc,
                 )
+            elif exact_isinstance(exc, SandboxUnavailableError):
+                # The model reads that the call was refused; what to bind or
+                # declare is the developer's, kept here and in the cause.
+                logger.warning(
+                    "Tool '%s' was refused before any child ran: %s",
+                    tool_name,
+                    exception_text(exc),
+                )
             raise ToolInvocationError.wrap(tool_name, exc) from exc
         finally:
+            _AMBIENT.reset(ambient_token)
             reset_security_manager(security_token)
 
         # A return that is not the declared output schema breaks the contract
@@ -1115,6 +1406,7 @@ class ToolExecutor:
         step: Optional[int] = None,
         call_indices: Optional[Sequence[int]] = None,
         original_batch_size: Optional[int] = None,
+        taint: Taint = Taint.UNKNOWN,
     ) -> List[ToolCallResult]:
         """Schedule a turn's tool calls by side-effect class, preserving order.
 
@@ -1141,6 +1433,29 @@ class ToolExecutor:
         batch, as SimpleAgent does; a custom loop that ignores a refusal sees a
         failed result, and its observation reaches whatever the loop feeds.
 
+        Each call whose input validates and whose route is read (a route no
+        child can run is refused first) meets the authorizer chain: the
+        manager's authorizers, those the runs around this one passed down, and
+        this run's, one call at a time per run, in call order. The pass stops
+        at the first Deny and goes on past an Ask; an Allow with arguments
+        that differ in wire form rewrites the input, validated again. A
+        decision is held per call id for the run, so a retry of the same call
+        reuses it; a call of another tool or input under that id is decided
+        again, and a call whose call_id is None is decided at each
+        dispatch; a custom loop that wants a decision held across its own
+        retry mints ids on its Actions. A Deny settles a failed call that is
+        never retried; Deny(ends_run=True), an authorizer's raise or wrong
+        return, and an Ask (this executor has no input channel) settle as a
+        security refusal, as does a dispatch through this executor and run
+        made from a call's tool start or from an authorizer while that call
+        holds its turn, which would otherwise wait for itself. The manager's
+        checks (capability, budget, input scan, egress) then judge the
+        arguments that will run. Each dispatch that reaches the chain emits
+        one AuthorizationEvent, a retry of a held call too; a call refused
+        before the chain emits none. The result's
+        tool_input is the input that ran and dispatched says whether the tool
+        was reached.
+
         Args:
             calls: The turn's tool calls.
             step: The agent loop step the batch belongs to, stamped on every
@@ -1153,12 +1468,19 @@ class ToolExecutor:
                 ToolBatchScheduledEvent, when some calls were vetoed before
                 dispatch or a partial retry reports fewer calls than the turn
                 started with.
+            taint: How far the text the loop's context holds can be trusted.
+                The calls are decided and run under the stronger of it and
+                the taint of the run around this one, so a nested loop cannot
+                lower it; it reaches AuthorizationRequest.taint and
+                ToolCallContext.taint.
 
         Raises:
             ConfigurationError: When the dispatch is outside a run of this
-                executor, or call_indices does not match calls.
+                executor, call_indices does not match calls, or taint is not
+                a Taint.
         """
         self._require_run()
+        taint = self._effective_taint(taint)
         calls = list(calls)
         if not calls:
             return []
@@ -1196,6 +1518,7 @@ class ToolExecutor:
                             semaphore,
                             step,
                             security,
+                            taint,
                         )
                         for i in indices
                     )
@@ -1211,6 +1534,7 @@ class ToolExecutor:
                         None,
                         step,
                         security,
+                        taint,
                     )
         # Every index is assigned exactly once above; the filter is a type guard.
         return [result for result in results if result is not None]
@@ -1223,6 +1547,7 @@ class ToolExecutor:
         semaphore: Optional[asyncio.Semaphore],
         step: Optional[int],
         security: "_SecuritySnapshot",
+        taint: Taint,
     ) -> ToolCallResult:
         """Run one batch member with its events, gated by the group semaphore.
 
@@ -1235,15 +1560,22 @@ class ToolExecutor:
         if semaphore is not None:
             async with semaphore:
                 self._emit_tool_pre(action, call_index, step)
-                result = await self._arun_one(action, side_effect, security)
+                result = await self._arun_one(
+                    action, side_effect, security, step, taint
+                )
         else:
             self._emit_tool_pre(action, call_index, step)
-            result = await self._arun_one(action, side_effect, security)
+            result = await self._arun_one(action, side_effect, security, step, taint)
         self._emit_tool_post(action, call_index, result, step)
         return result
 
     async def _arun_one(
-        self, action: Action, side_effect: SideEffect, security: "_SecuritySnapshot"
+        self,
+        action: Action,
+        side_effect: SideEffect,
+        security: "_SecuritySnapshot",
+        step: Optional[int],
+        taint: Taint,
     ) -> ToolCallResult:
         """Run one call to a typed result, never raising across the batch boundary.
 
@@ -1251,44 +1583,40 @@ class ToolExecutor:
         and schema_hint survive; any other exception is wrapped, so a sibling
         in the same gather is never cancelled by another call's failure. A
         refused security snapshot settles the call failed with the refusal as
-        its error's cause, and no tool runs.
+        its error's cause, and no tool runs. Every result holds the input that
+        ran and whether the tool was reached.
         """
+        state = _CallState(action.tool_input)
+        held_token: Optional[Token] = None
         try:
             if security.refusal is not None:
                 raise security.fresh_refusal()
-            output, observation = await self._run_to_output(action, security.manager)
-            return ToolCallResult(
-                tool_name=action.tool_name,
-                observation=observation,
-                succeeded=True,
-                side_effect=side_effect,
-                call_id=action.call_id,
-                output=output,
+            # The turn is taken before anything this dispatch awaits, so the
+            # calls of a run meet the chain in the order they were dispatched.
+            scope = self._current_scope()
+            if _chain_of(security.manager, scope):
+                state.turn = scope.take_turn()
+                held_token = _HELD_TURNS.set((*_HELD_TURNS.get(), (scope, state.turn)))
+            output, observation = await self._run_to_output(
+                action, security.manager, state, step, taint
             )
+            return self._settled(action, side_effect, state, observation, output=output)
         except BudgetExceededError as exc:
+            # The error's own text names the ceiling's scope for the
+            # developer; the model reads that the run's budget is spent.
             wrapped = ToolInvocationError(
-                str(exc),
+                f"This run's budget of {int(exc.limit)} external tool calls is spent.",
                 tool_name=action.tool_name,
-                kind=ToolInvocationError.Kind.UNKNOWN,
+                kind=ToolInvocationError.Kind.REFUSED,
                 retryable=False,
             )
             wrapped.__cause__ = exc
-            return ToolCallResult(
-                tool_name=action.tool_name,
-                observation=self._cap_observation(wrapped.render_observation()),
-                succeeded=False,
-                side_effect=side_effect,
-                error=wrapped,
-                call_id=action.call_id,
+            return self._settled(
+                action, side_effect, state, wrapped.render_observation(), error=wrapped
             )
         except ToolInvocationError as exc:
-            return ToolCallResult(
-                tool_name=action.tool_name,
-                observation=self._cap_observation(exc.render_observation()),
-                succeeded=False,
-                side_effect=side_effect,
-                error=exc,
-                call_id=action.call_id,
+            return self._settled(
+                action, side_effect, state, exc.render_observation(), error=exc
             )
         except Exception as exc:
             if not exact_isinstance(exc, FairlibError):
@@ -1303,16 +1631,300 @@ class ToolExecutor:
                     exception_type_name(exc),
                     exc_info=exc,
                 )
+            elif exact_isinstance(exc, SandboxUnavailableError):
+                logger.warning(
+                    "Tool '%s' was refused before any child ran: %s",
+                    action.tool_name,
+                    exception_text(exc),
+                )
             wrapped = ToolInvocationError.wrap(action.tool_name, exc)
             wrapped.__cause__ = exc
-            return ToolCallResult(
-                tool_name=action.tool_name,
-                observation=self._cap_observation(wrapped.render_observation()),
-                succeeded=False,
-                side_effect=side_effect,
-                error=wrapped,
-                call_id=action.call_id,
+            return self._settled(
+                action, side_effect, state, wrapped.render_observation(), error=wrapped
             )
+        finally:
+            # A call that never reached the chain, or was cancelled on its way,
+            # still leaves the line, so the calls behind it are not held.
+            if state.turn is not None:
+                state.turn.leave()
+            if held_token is not None:
+                _HELD_TURNS.reset(held_token)
+
+    def _settled(
+        self,
+        action: Action,
+        side_effect: SideEffect,
+        state: _CallState,
+        observation: str,
+        *,
+        output: Optional[ToolOutput] = None,
+        error: Optional[ToolInvocationError] = None,
+    ) -> ToolCallResult:
+        """The result of one call: what it observed, what ran, and whether the tool was reached.
+
+        An observation of a call whose arguments an authorizer changed starts
+        with a note saying so and naming the arguments it ran with.
+        """
+        if state.rewritten:
+            observation = self._cap_observation(
+                _rewrite_note(state.tool_input) + observation
+            )
+        elif error is not None:
+            observation = self._cap_observation(observation)
+        return ToolCallResult(
+            tool_name=action.tool_name,
+            observation=observation,
+            succeeded=error is None,
+            side_effect=side_effect,
+            error=error,
+            call_id=action.call_id,
+            output=output,
+            tool_input=state.tool_input,
+            dispatched=state.dispatched,
+        )
+
+    def _effective_taint(self, taint: object) -> Taint:
+        """The stronger of taint and the taint of the run around this one.
+
+        Raises:
+            ConfigurationError: When taint is not a Taint.
+        """
+        if type(taint) is not Taint:
+            raise ConfigurationError(
+                f"taint is a Taint, not a {type_name(taint)}; pass Taint.UNKNOWN "
+                "when the loop does not know."
+            )
+        ambient = _AMBIENT.get()
+        return taint if ambient is None else max(taint, ambient.taint)
+
+    async def _authorize(
+        self,
+        tool: AbstractTool,
+        action: Action,
+        model: BaseModel,
+        manager: Optional[SecurityManager],
+        scope: _RunScope,
+        state: _CallState,
+        step: Optional[int],
+        taint: Taint,
+        confinement: Optional[IsolationLevel],
+    ) -> Tuple[BaseModel, Any]:
+        """Decide one call with the chain and return the model to run and its wire form.
+
+        With no authorizer the model returns as it came, and its wire form is
+        None, read only for an event. A verdict held for the call id answers
+        a call of the same tool with the same input in wire form; any other
+        call under that id is decided again, and its verdict is held instead.
+        A Deny raises a ToolInvocationError that is not retryable; a verdict
+        that ends the run raises one whose cause is the marked refusal.
+        """
+        tool_name = action.tool_name
+        chain = _chain_of(manager, scope)
+        if not chain:
+            return model, None
+        try:
+            arguments = input_wire_dump(model)
+        except ConfigurationError as exc:
+            raise ToolInputValidationError(
+                f"Input for tool '{tool_name}' holds a value an authorizer cannot "
+                f"read as JSON data: {exception_text(exc)}",
+                tool_name=tool_name,
+                schema_hint=render_schema_hint(tool.input_schema),
+            ) from exc
+        call_id = action.call_id
+        rewritten_model: Optional[BaseModel] = None
+        turn = state.turn
+        if turn is not None:
+            await turn.wait()
+        try:
+            asked = (tool_name, json.dumps(arguments, sort_keys=True))
+            held = None if call_id is None else scope.decisions.get(call_id)
+            verdict = held[1] if held is not None and held[0] == asked else None
+            if verdict is None:
+                request = AuthorizationRequest(
+                    tool_name=tool_name,
+                    tool_input=arguments,
+                    call_id=call_id,
+                    run_id=scope.run_id,
+                    step=step,
+                    taint=taint,
+                    side_effect=tool.side_effect,
+                    required_capability=tool.required_capability,
+                    reaches_network=tool.reaches_network,
+                    network_egress=tool.network_egress,
+                    confinement=confinement,
+                )
+                verdict, rewritten_model = await self._walk(chain, tool, request)
+                if call_id is not None:
+                    scope.decisions[call_id] = (asked, verdict)
+        finally:
+            if turn is not None:
+                turn.leave()
+        if verdict.kind == "allow":
+            if verdict.rewrite is None:
+                return model, verdict.arguments
+            state.tool_input = verdict.rewrite
+            state.rewritten = True
+            if rewritten_model is None:
+                rewritten_model = self._normalize_input(tool, verdict.rewrite)
+            return rewritten_model, verdict.arguments
+        self._emit_authorization(
+            action,
+            verdict.kind,
+            verdict.decided_by,
+            verdict.arguments,
+            model,
+            verdict.reason,
+            taint,
+        )
+        if verdict.refusal is not None:
+            raise ToolInvocationError(
+                f"Tool '{tool_name}' was refused, and the run ends: {verdict.reason}",
+                tool_name=tool_name,
+                retryable=False,
+            ) from verdict.refusal
+        raise ToolInvocationError(
+            verdict.reason if verdict.told is None else verdict.told,
+            tool_name=tool_name,
+            kind=ToolInvocationError.Kind.REFUSED,
+            retryable=False,
+        )
+
+    async def _walk(
+        self,
+        chain: Sequence[Authorizer],
+        tool: AbstractTool,
+        request: AuthorizationRequest,
+    ) -> Tuple[_Verdict, Optional[BaseModel]]:
+        """Ask each authorizer in turn, and return the verdict and any rewritten model.
+
+        The pass stops at the first Deny and goes on past an Ask. A rewrite
+        is validated, and the next authorizer reads it; one that does not
+        validate is a Deny. A raise, a wrong return or an Ask nobody denied
+        gives a verdict holding a marked refusal. A cancellation propagates.
+        Each authorizer is handed its own copy of the input and of the egress
+        declaration, so a change it makes in place reaches nothing.
+        """
+        asked: Optional[Tuple[str, str]] = None
+        rewrite: Optional[Dict[str, Any]] = None
+        rewritten_model: Optional[BaseModel] = None
+        for authorizer in chain:
+            name = _name_of(authorizer)
+            try:
+                egress = request.network_egress
+                handed = dataclasses.replace(
+                    request,
+                    tool_input=defensive_copy(request.tool_input),
+                    network_egress=egress
+                    if is_verified_no_agent_side_egress(egress)
+                    else defensive_copy(egress),
+                )
+                decision: object = await authorizer.authorize(handed)
+            except Exception as exc:
+                if exact_isinstance(exc, FairlibError):
+                    refusal = cast(FairlibError, exc)
+                else:
+                    refusal = ConfigurationError(
+                        f"Authorizer '{name}' raised {exception_type_name(exc)}: "
+                        f"{exception_text(exc)}"
+                    )
+                    refusal.__cause__ = exc
+                return _ending(name, exception_text(refusal), request, refusal), None
+            kind = type(decision)
+            if kind is Deny:
+                deny = cast(Deny, decision)
+                if deny.ends_run:
+                    refusal = AuthorizationDeniedError(
+                        deny.reason, authorizer=name, tool_name=request.tool_name
+                    )
+                    return _ending(name, deny.reason, request, refusal), None
+                return _Verdict("deny", name, deny.reason, request.tool_input), None
+            if kind is Ask:
+                if asked is None:
+                    asked = (name, cast(Ask, decision).prompt)
+                continue
+            if kind is not Allow:
+                refusal = ConfigurationError(
+                    f"Authorizer '{name}' returned a {type_name(decision)}, not "
+                    "an Allow, a Deny or an Ask."
+                )
+                return _ending(name, exception_text(refusal), request, refusal), None
+            arguments = cast(Allow, decision).arguments
+            if arguments is None:
+                continue
+            try:
+                if input_wire_dump(arguments) == request.tool_input:
+                    continue
+                validated = self._normalize_input(tool, arguments)
+                wire = input_wire_dump(validated)
+            except (ToolInvocationError, ConfigurationError) as exc:
+                reason = (
+                    f"its rewritten arguments do not validate: {exception_text(exc)}"
+                )
+                logger.warning(
+                    "Authorizer '%s' rewrote the arguments of tool '%s' to ones "
+                    "that do not validate, so the call is refused: %s",
+                    name,
+                    request.tool_name,
+                    exception_text(exc),
+                )
+                told = (
+                    "A policy changed its arguments to ones the tool does not accept."
+                )
+                verdict = _Verdict("deny", name, reason, request.tool_input, told=told)
+                return verdict, None
+            # Arguments that validate to the input already held, a "6" for a
+            # 6 or a default left out, change nothing the tool would get.
+            if wire == request.tool_input:
+                continue
+            rewritten_model = validated
+            rewrite = arguments
+            request = dataclasses.replace(request, tool_input=wire)
+        if asked is not None:
+            name, prompt = asked
+            refusal = ConfigurationError(
+                f"Authorizer '{name}' asked for a person's approval of a call of "
+                f"tool '{request.tool_name}' ({prompt}), and this executor has no "
+                "input channel to ask through."
+            )
+            return _ending(name, prompt, request, refusal, kind="ask"), None
+        verdict = _Verdict("allow", "", "", request.tool_input, rewrite=rewrite)
+        return verdict, (rewritten_model if rewrite is not None else None)
+
+    def _emit_authorization(
+        self,
+        action: Action,
+        kind: _Kind,
+        decided_by: str,
+        arguments: Any,
+        model: BaseModel,
+        reason: str,
+        taint: Taint,
+    ) -> None:
+        """Emit the AuthorizationEvent of one dispatch, if a bus is set.
+
+        arguments None, a call no authorizer read, is read here from model,
+        and stays None when model has no wire form.
+        """
+        if self._events is None:
+            return
+        if arguments is None:
+            try:
+                arguments = input_wire_dump(model)
+            except ConfigurationError:
+                arguments = None
+        self._events.emit(
+            AuthorizationEvent(
+                tool_name=action.tool_name,
+                call_id=action.call_id,
+                kind=kind,
+                decided_by=decided_by,
+                arguments=defensive_copy(arguments),
+                tool_input=defensive_copy(action.tool_input),
+                reason=reason,
+                taint=taint,
+            )
+        )
 
     def _security_snapshot(self) -> "_SecuritySnapshot":
         """The effective security manager for one call or one batch, or its refusal.
@@ -1429,31 +2041,41 @@ class ToolExecutor:
                     reason="undeclared network_egress under restrictive policy",
                 )
                 raise ToolInvocationError(
-                    f"Tool '{tool.name}' reaches the network but declares no "
-                    "network_egress targets while egress policy is restrictive.",
+                    f"Tool '{tool.name}' reaches the network without naming the "
+                    "hosts it reaches, and only named hosts are allowed here.",
                     tool_name=tool.name,
                     kind=ToolInvocationError.Kind.EGRESS_DENIED,
                 )
             return
         if isinstance(egress, (list, tuple)) and len(egress) == 0:
+            logger.warning(
+                "Network egress denied: tool '%s' declares empty network_egress; "
+                "use VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP.",
+                tool.name,
+            )
             self._emit_egress_denied(tool, reason="empty network_egress declaration")
             raise ToolInvocationError(
-                f"Tool '{tool.name}' declares empty network_egress; use "
-                "VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP.",
+                _unchecked_declaration(tool.name),
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             )
         try:
             validate_network_egress_declaration(egress, tool_name=tool.name)
         except ConfigurationError as exc:
+            logger.warning(
+                "Network egress denied: tool '%s' has a malformed network_egress "
+                "declaration: %s",
+                tool.name,
+                exception_text(exc),
+            )
             raise ToolInvocationError(
-                str(exc),
+                _unchecked_declaration(tool.name),
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             ) from exc
         for host, port in cast(Sequence[Tuple[str, int]], egress):
             try:
-                manager.validate_network_egress(host, port)
+                manager.check_egress(host, port)
             except CapabilityDeniedError as exc:
                 logger.warning(
                     "Capability denied network host for tool '%s': %s",
@@ -1494,7 +2116,7 @@ class ToolExecutor:
                     reason=str(exc),
                 )
                 raise ToolInvocationError(
-                    str(exc),
+                    _unchecked_declaration(tool.name),
                     tool_name=tool.name,
                     kind=ToolInvocationError.Kind.EGRESS_DENIED,
                 ) from exc
@@ -1608,8 +2230,9 @@ class ToolExecutor:
     ) -> None:
         """Emit a ToolCallPostEvent for one batch member, if a bus is set.
 
-        The input and the output are deep copies, so a subscriber cannot
-        mutate the value being dispatched or the output the result returns.
+        The input is the one that ran (ToolCallResult.tool_input). The input
+        and the output are deep copies, so a subscriber cannot mutate the
+        value being dispatched or the output the result returns.
         """
         if self._events is None:
             return
@@ -1624,7 +2247,7 @@ class ToolExecutor:
             ToolCallPostEvent(
                 step=step,
                 tool_name=action.tool_name,
-                tool_input=defensive_copy(action.tool_input),
+                tool_input=defensive_copy(result.tool_input),
                 succeeded=result.succeeded,
                 observation=result.observation,
                 call_index=index,

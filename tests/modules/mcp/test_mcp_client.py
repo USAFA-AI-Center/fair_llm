@@ -1891,7 +1891,7 @@ async def test_a_server_error_detail_is_cleaned_before_it_is_bounded(
     with pytest.raises(ToolInvocationError) as caught:
         await adapter.acall(adapter.input_schema(), call_context(adapter))
     assert caught.value.raw_output == visible
-    assert str(caught.value).endswith(f"reported an error from tool 'x': {visible}")
+    assert str(caught.value) == visible
 
 
 @pytest.mark.asyncio

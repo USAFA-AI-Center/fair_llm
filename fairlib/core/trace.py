@@ -21,6 +21,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AddedNullsRemovedEvent,
     AgentStepEvent,
+    AuthorizationEvent,
     BoundedRunEvent,
     ChatTemplateFallbackEvent,
     ConstrainedDecodingDeclinedEvent,
@@ -109,6 +110,9 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # A model call that failed as a DegradedResponse, with its kind, status
     # and retry_after, so a degraded run is reproducible from its trace.
     DegradedResponseEvent,
+    # The verdict on each dispatch, who decided it and the arguments it ran
+    # with, so a run an authorizer changed is reproducible from its trace.
+    AuthorizationEvent,
 )
 
 

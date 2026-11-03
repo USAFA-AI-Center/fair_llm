@@ -151,17 +151,20 @@ def resolve_within_root(root: Path, candidate: str, tool_name: str) -> Path:
     The candidate is joined to the root, so an absolute candidate stands for
     itself and is accepted only when it lies inside the root. A parent
     traversal above the root and a symlink pointing outside it are each
-    rejected as a ToolInvocationError. The returned path is the absolute,
-    symlink-resolved location. When a capability bag is active on the
-    dispatching security manager, the resolved path must also be granted;
-    a refused read of that bag raises its ConfigurationError unchanged, a
-    security refusal that ends the agent run rather than an observation.
+    refused as a ToolInvocationError of kind REFUSED. The returned path is
+    the absolute, symlink-resolved location. When a capability bag is active
+    on the dispatching security manager, the resolved path must also be
+    granted; a refused read of that bag raises its ConfigurationError
+    unchanged, a security refusal that ends the agent run rather than an
+    observation.
     """
     target = (root / (candidate or "")).resolve()
     if target != root and not target.is_relative_to(root):
         raise ToolInvocationError(
             f"Path '{candidate}' resolves outside the tool's permitted root.",
             tool_name=tool_name,
+            kind=ToolInvocationError.Kind.REFUSED,
+            retryable=False,
         )
     security = current_security_manager()
     if security is not None:

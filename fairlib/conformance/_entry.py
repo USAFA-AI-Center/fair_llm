@@ -7,6 +7,8 @@ from typing import Dict
 
 from fairlib.conformance._report import ConformanceReport
 from fairlib.conformance._runner import ConformanceCase, Suite, run_suite
+from fairlib.conformance.authorizers import SUITE as _AUTHORIZERS
+from fairlib.conformance.authorizers import AuthorizerCase
 from fairlib.conformance.callables import ACTION_VERIFIER_SUITE as _ACTION_VERIFIERS
 from fairlib.conformance.callables import AGENT_BUILDER_SUITE as _AGENT_BUILDERS
 from fairlib.conformance.callables import CHECKER_SUITE as _CHECKERS
@@ -56,6 +58,7 @@ from fairlib.core.limits import type_name
 _SUITES: Dict[type, Suite] = {
     ActionVerifierCase: _ACTION_VERIFIERS,
     AgentBuilderCase: _AGENT_BUILDERS,
+    AuthorizerCase: _AUTHORIZERS,
     CheckerCase: _CHECKERS,
     ChunkerCase: _CHUNKERS,
     CommunicatorCase: _COMMUNICATORS,

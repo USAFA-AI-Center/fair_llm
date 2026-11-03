@@ -11,7 +11,7 @@ SubscriptionHandle, what a bus returns from subscribe, lives here too.
 import copy
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from fairlib.core.errors import EventBusError, FairlibError
 from fairlib.core.limits import exact_isinstance, type_name
@@ -23,7 +23,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     isolation_satisfies,
 )
-from fairlib.core.types import ReplyFormat, SideEffect, ToolOutput
+from fairlib.core.types import ReplyFormat, SideEffect, Taint, ToolOutput
 
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
@@ -62,6 +62,7 @@ __all__ = [
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
+    "AuthorizationEvent",
     "BudgetExceededEvent",
     "BoundedRunEvent",
     "JobClaimedEvent",
@@ -632,6 +633,51 @@ class NetworkEgressDeniedEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
+class AuthorizationEvent(FairlibEvent):
+    """The final verdict on one dispatch of a tool call, and who decided it.
+
+    The executor emits one for each dispatch that reaches the chain (its tool
+    found, its input validated, its route read), in a run with no authorizer
+    too, between the call's ToolCallPreEvent and ToolCallPostEvent, once the
+    verdict is final: a deny when an authorizer's Deny stops the pass, or when
+    one of the manager's checks refuses the call, beside that check's own
+    event; an ask when nobody denied and an authorizer asked; else an allow
+    once the checks pass. It is one per dispatch, not one per call id: a retry
+    of a call whose verdict is held emits its own, carrying that verdict,
+    since the manager's checks judge every dispatch again; and a call refused
+    before the chain (an unknown tool, an input that does not validate or is
+    not JSON data, a refused security snapshot, a wiring refusal, a route no
+    child can run) has none, its ToolCallPreEvent and failed ToolCallPostEvent
+    saying what happened. An allow means the call was dispatched; the tool may
+    still refuse inside it (a rooted tool's path grant), which settles as a
+    refusal with no second event.
+
+    Attributes:
+        tool_name: The tool the call names.
+        call_id: The id of the Action, or None.
+        kind: "allow", "deny" or "ask".
+        decided_by: The name of the authorizer that denied or asked, or of the
+            manager's check that refused ("capability", "budget",
+            "input_scan", "egress"); empty for an allow.
+        arguments: The input as JSON data in wire form at the verdict: after
+            any rewrite, and as the denier read it.
+        tool_input: A defensive copy of the model's own input to the call.
+        reason: Why: a Deny's reason, an Ask's prompt, the refusal's text;
+            empty for an allow.
+        taint: The taint the call was decided under.
+    """
+
+    tool_name: str
+    call_id: Optional[str]
+    kind: Literal["allow", "deny", "ask"]
+    decided_by: str
+    arguments: Any
+    tool_input: object
+    reason: str
+    taint: Taint
+
+
+@dataclass(frozen=True)
 class BudgetExceededEvent(FairlibEvent):
     """Fired the first time a spend or EXTERNAL tool-call ceiling is crossed.
 
@@ -910,8 +956,9 @@ class ToolCallPreEvent(FairlibEvent):
     Attributes:
         step: The agent loop step; None when the executor is driven directly.
         tool_name: The tool's registered name.
-        tool_input: A defensive copy of the planner's input; a string, dict,
-            or Pydantic model depending on the tool's schema.
+        tool_input: A defensive copy of the model's own input, fired before
+            any authorizer decides on the call, on a retry too; a string,
+            dict, or Pydantic model depending on the tool's schema.
         call_index: The call's position within the turn's batch. With tool
             retries enabled the same (step, call_index) can recur; pair with
             ToolCallRetryEvent.retry_attempt to tell attempts apart.
@@ -934,7 +981,10 @@ class ToolCallPostEvent(FairlibEvent):
     Attributes:
         step: The agent loop step, matching the paired pre event.
         tool_name: The tool's registered name.
-        tool_input: The same input passed to the paired pre event.
+        tool_input: A defensive copy of the input that ran
+            (ToolCallResult.tool_input): the model's own input when no
+            authorizer rewrote it, the rewritten arguments when one did, and
+            the model's input for a call that did not run.
         succeeded: True iff the tool returned without raising.
         observation: The result text the memory commit wraps for the next planner step.
         call_index: The call's position within the turn's batch, matching the pre event.
@@ -1053,11 +1103,13 @@ class ToolBatchScheduledEvent(FairlibEvent):
 class LoopGuardTrippedEvent(FairlibEvent):
     """Fired when SimpleAgent's loop guard trips on a repeated call.
 
-    The guard trips on a dispatched call whose tool, input and result equal
-    an earlier call of the run, once that call has been made threshold
-    times, and again at every later repeat, so each such call has its own
-    event. The result compared is the tool's own observation text, before
-    the post-tool hook and the action verifier.
+    The guard trips on a call whose tool, input and result equal an earlier
+    call of the run, once that call has been made threshold times, and again
+    at every later repeat, so each such call has its own event. Every call
+    the model asked for counts, a refused one the same as one that ran, and
+    the input compared is the model's own, never a hook's or an authorizer's
+    rewrite. The result compared is the observation text before the
+    post-tool hook and the action verifier.
 
     While the run goes on, a tripped turn ends with one correction turn
     after its observations, holding one sentence per repeated call, so the
