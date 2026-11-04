@@ -286,7 +286,6 @@ async def main():
         reader_bus = AgentEventBus()
         reader_bus.subscribe(BoundedRunEvent, on_bounded_run)
         reader_bus.subscribe(ToolCallPostEvent, on_tool_call)
-        bagless.bind_event_bus(reader_bus)
         reader_executor = ToolExecutor(reader_registry, bagless, events=reader_bus)
         print(f"No bag; read_file declares {reader.path_grants}.")
         async with reader_executor.run():

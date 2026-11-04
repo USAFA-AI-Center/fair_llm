@@ -932,9 +932,13 @@ class BoundedResult:
     Attributes:
         value: The entry point's JSON return value; None when it raised.
         raised: The exception the entry point raised; None when it returned.
-        stdout: The child's standard output, bounded.
-        stderr: The child's standard error, bounded.
-        truncated: The names of the streams that were cut at the bound.
+        stderr: Everything the run printed on either stream, bounded: print,
+            sys.stdout and sys.stderr, file descriptors 1 and 2, and what a
+            process the run started wrote, less what the entry point
+            captured itself. A named run has this one output stream; its
+            standard output carries fairlib's reply.
+        truncated: The names of the streams that were cut at the bound,
+            which is stderr or none.
         isolation: The level the child ran under.
         exit_status: The child's exit status; None when it has none.
         duration_seconds: Wall-clock seconds from spawn to exit.
@@ -947,7 +951,6 @@ class BoundedResult:
 
     value: JsonValue
     raised: Optional[RaisedInChild]
-    stdout: str
     stderr: str
     truncated: frozenset[str]
     isolation: IsolationLevel

@@ -39,7 +39,6 @@ def _reported(level: object, value: object = 7) -> object:
     return BoundedResult(
         value=value,  # type: ignore[arg-type]
         raised=None,
-        stdout="",
         stderr="",
         truncated=frozenset(),
         isolation=level,  # type: ignore[arg-type]

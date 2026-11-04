@@ -602,7 +602,6 @@ class TestAGoodReply:
 
     def test_standard_output_is_merged_so_the_frames_are_never_output(self) -> None:
         result = _replying(_handshake() + _result(), stderr=b"printed")
-        assert result.stdout == ""
         assert result.stderr == "printed"
 
     def test_a_raise_comes_back_as_what_it_raised(self) -> None:
@@ -923,7 +922,6 @@ class TestOnARealWorkspace:
     ) -> None:
         result = self._entry(workspace, level, "print_then_return", {"text": "said"})
         assert result.value == "said"
-        assert result.stdout == ""
         assert result.stderr == "said\n"
 
     def test_a_raise_comes_back(self, workspace, level) -> None:

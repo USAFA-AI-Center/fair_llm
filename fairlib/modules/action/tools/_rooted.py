@@ -351,8 +351,8 @@ SEND_CEILING_BYTES = 1 << 28
 def wall_stop_text(exc: ResourceBoundExceededError) -> str:
     """The note a code tool's report carries for a run the wall bound ended.
 
-    It follows the error output the run wrote before the bound, which the
-    error carries already bounded.
+    It follows what the run wrote to its descriptors before the bound, its
+    one output stream, which the error carries in stderr, already bounded.
     """
     partial = exc.stderr or ""
     return (partial + "\n" if partial else "") + (

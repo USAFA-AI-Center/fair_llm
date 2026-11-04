@@ -445,8 +445,10 @@ class SecurityManager:
 
         It carries BudgetExceededEvent when the EXTERNAL call ceiling is crossed
         and one BoundedRunEvent for each bounded or isolated run, including the
-        runs of the code tools' drivers. from_settings binds no bus, and a
-        manager without a bus emits nothing. A copy from with_capability_bag
+        runs of the code tools' drivers. from_settings binds no bus. A manager
+        without a bus emits nothing of its own; the runs of a dispatch then go to
+        the bus its executor passes to workspace_for and arun_tool_bounded, on
+        every route. A copy from with_capability_bag
         starts with the bus this manager holds when the copy is made; a later
         bind on either one does not reach the other. A SimpleAgent whose
         executor holds this manager binds it to the agent's own bus when the
@@ -683,6 +685,7 @@ class SecurityManager:
         bounds: Optional[ComputeBounds] = None,
         required: IsolationLevel = IsolationLevel.BOUNDED,
         tool_name: Optional[str] = None,
+        events: Optional[AgentEventBus] = None,
     ) -> BoundedResult:
         """Run a registered entry point on this manager's workspace, off the event loop.
 
@@ -704,7 +707,8 @@ class SecurityManager:
         computed, raises ConfigurationError before a run exists and emits nothing.
         Every accepted run, whatever its outcome, emits one BoundedRunEvent on
         this loop to the bus this manager holds when the call starts (events= at
-        construction, or bind_event_bus); a manager with no bus emits nothing. A
+        construction, or bind_event_bus), or to the events given here when it
+        holds none; with neither, nothing is emitted. A
         request accepted and then refused before any child starts - a capability
         bag grant that does not exist, a level or a task scope the workspace does
         not reach - raises its error with a REFUSED event.
@@ -743,6 +747,9 @@ class SecurityManager:
                 and in the run's texts, so a consumer can attribute the run
                 without inferring it from event order. None for compute
                 that is not a tool: the run is then named by its entry point.
+            events: The bus the run publishes on when this manager holds
+                none, as workspace_for takes it; this manager's own bus comes
+                first.
 
         The dispatch boundary still wraps an error with the dispatching
         tool's name and preserves the cause, as check_egress
@@ -772,7 +779,7 @@ class SecurityManager:
             driver = ManagedWorkspace(
                 self._workspace,
                 None,
-                events=self._events,
+                events=events if self._events is None else self._events,
                 required=required,
                 tool_name=tool_name,
             )
@@ -789,6 +796,7 @@ class SecurityManager:
         context: ToolCallContext,
         *,
         tool_name: Optional[str] = None,
+        events: Optional[AgentEventBus] = None,
     ) -> ToolOutput:
         """Run one dispatch of tool in a child at the dispatch's level and return its output.
 
@@ -801,7 +809,9 @@ class SecurityManager:
         what cannot cross to a child, is ConfigurationError before any child starts.
         tool_name is the name the registry dispatches tool under, which names the run;
         None reads the tool's own name. A tool that does not hold what registration
-        asks of it is ConfigurationError naming the member.
+        asks of it is ConfigurationError naming the member. events is the bus the run
+        publishes on when this manager holds none, as workspace_for takes it, so a
+        run in a child is heard where a call's exec is; the executor passes its own.
         """
         try:
             validate_tool_declarations(tool)
@@ -824,6 +834,7 @@ class SecurityManager:
             bounds=dispatch.bounds,
             required=dispatch.required,
             tool_name=name,
+            events=events,
         )
         result = require_reached_level(self, result, dispatch.required)
         return bounded_tool_output(tool, result, tool_name=name, capability_bag=bag)

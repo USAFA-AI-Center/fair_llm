@@ -16,7 +16,7 @@ from typing import Any, Coroutine, List, Optional, Sequence
 
 import pytest
 
-from fairlib.conformance.partners import MinimalToolSource
+from fairlib.conformance.partners import MinimalToolSource, MinimalWorkspace
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
@@ -38,6 +38,7 @@ from fairlib.core.sandbox import (
     Isolation,
     IsolationLevel,
     PathGrants,
+    ToolRouteKind,
 )
 from fairlib.core.security_context import security_manager_scope
 from fairlib.core.security_manager import SecurityManager
@@ -58,6 +59,7 @@ from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 BOUNDED = IsolationLevel.BOUNDED
@@ -1181,6 +1183,48 @@ class TestTheDriversBus:
         )
         assert len(seen_own) == 1
         assert len(seen_given) == 1
+
+    def _child_dispatch(
+        self,
+        manager_bus: Optional[AgentEventBus],
+        executor_bus: Optional[AgentEventBus],
+    ) -> str:
+        """One dispatch of a tool its manager runs in a child, on a real backend."""
+        name = SelftestTool.name
+        registry = ToolRegistry()
+        registry.register_tool(SelftestTool())
+        manager = SecurityManager(
+            MinimalWorkspace(),
+            events=manager_bus,
+            bounded_tools={name: ComputeBounds(wall_seconds=60)},
+        )
+        executor = ToolExecutor(registry, manager, events=executor_bus)
+        assert executor.route_for(name).kind is ToolRouteKind.CHILD
+
+        async def dispatched() -> str:
+            async with executor.run():
+                return await executor.aexecute(name, {"input": "echo:from the child"})
+
+        return asyncio.run(asyncio.wait_for(dispatched(), 120))
+
+    def test_a_child_dispatch_publishes_on_the_executors_bus_when_the_manager_holds_none(
+        self,
+    ) -> None:
+        bus, seen = self._bus()
+        assert "from the child" in self._child_dispatch(None, bus)
+        assert [event.outcome for event in seen] == [BoundedRunEvent.Outcome.COMPLETED]
+        assert seen[0].tool_name == SelftestTool.name
+
+    def test_a_child_dispatch_publishes_on_the_managers_bus_when_it_holds_one(
+        self,
+    ) -> None:
+        on_executor, seen_on_executor = self._bus()
+        on_manager, seen_on_manager = self._bus()
+        assert "from the child" in self._child_dispatch(on_manager, on_executor)
+        assert [event.outcome for event in seen_on_manager] == [
+            BoundedRunEvent.Outcome.COMPLETED
+        ]
+        assert seen_on_executor == []
 
 
 def test_a_dispatch_of_an_exec_tool_never_routes_to_a_child_by_its_name() -> None:

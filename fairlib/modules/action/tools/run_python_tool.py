@@ -167,14 +167,18 @@ class RunPythonTool(RootedCodeTool):
     The workspace clamps it to the manager's compute_bounds=, limits.compute
     and an entry named for the tool under bounded_tools= or
     limits.compute.tools. A run the wall bound ended is a result with
-    timed_out true. Every other failure of the run passes through as the
-    workspace raised it:
+    timed_out true and an empty stdout; its stderr holds what the file
+    wrote to the process's own descriptors, either of them, before the
+    bound, then a note naming the bound. What it printed through sys.stdout
+    and sys.stderr is lost with the child. Every other failure of the run
+    passes through as the workspace raised it:
     SandboxWorkerError when the child died outside the file (os._exit in
     the file included), SandboxUnavailableError, and
     ResourceBoundExceededError for any bound but the wall.
 
-    The output is what the interpreter's sys.stdout and sys.stderr received;
-    output a program writes to the process's own descriptors is not in it.
+    The output of a run that ends on its own is what the interpreter's
+    sys.stdout and sys.stderr received; output a program writes to the
+    process's own descriptors is not in it.
     In both streams the files read by their paths relative to the root, as
     the model names them to its tools: the driver rewrites the absolute
     path of the child's own run directory out of them, and nothing else.
@@ -222,7 +226,7 @@ class RunPythonTool(RootedCodeTool):
                 raise
             return PythonRunResult(
                 exit_code=None,
-                stdout=exc.stdout or "",
+                stdout="",
                 stderr=wall_stop_text(exc),
                 timed_out=True,
             )

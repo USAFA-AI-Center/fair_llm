@@ -2,12 +2,14 @@
 """The tool conformance suite, proven against tools that break one rule each."""
 
 import asyncio
+import contextvars
 import copy
 import dataclasses
 import datetime
 import enum
 import os
 import sys
+import threading
 import time
 import uuid
 from typing import Annotated, Any, Mapping, Optional
@@ -26,7 +28,7 @@ from pydantic import (
 )
 
 from fairlib.conformance import CheckStatus, ToolCase, check_conformance
-from fairlib.conformance.partners import MinimalTool
+from fairlib.conformance.partners import MinimalTool, MinimalWorkspace
 from fairlib.conformance.tools import SUITE
 from fairlib.core import tool_executor as executor_module
 from fairlib.core.errors import (
@@ -34,12 +36,16 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     ToolInvocationError,
 )
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import BoundedRunEvent
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     BoundedDispatch,
     BoundedResult,
     ComputeBounds,
+    ExecConfinement,
     IsolationLevel,
     JsonValue,
     RaisedInChild,
@@ -65,6 +71,11 @@ from fairlib.core.types import (
 from fairlib.modules.security import confinement
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from fairlib.modules.security.sandbox_selftest import SelftestTool
+from tests.conformance._printing_tool import (
+    PRINTED,
+    IsolatedPrintingEchoTool,
+    PrintingEchoTool,
+)
 
 
 class EchoTool(AbstractTool):
@@ -133,7 +144,15 @@ def test_conforming_tool_passes_every_check(tmp_path):
     report = _report(_case(EchoTool(), watched_root=tmp_path))
     assert report.ok, report.render()
     assert [f.check for f in report.findings] == [check.name for check in SUITE.checks]
-    assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
+    # It runs in the agent's process and runs nothing on a workspace.
+    assert _status(report, "each_workspace_run_emits_one_event") is (
+        CheckStatus.NOT_APPLICABLE
+    )
+    assert all(
+        f.status is CheckStatus.PASSED
+        for f in report.findings
+        if f.check != "each_workspace_run_emits_one_event"
+    ), report.render()
     assert report.render().startswith("EchoTool (AbstractTool): conforms")
 
 
@@ -150,6 +169,8 @@ def test_static_only_case_leaves_behaviour_not_observed_and_not_proven():
         "parallel_safe_calls_do_not_cross",
         "on_run_start_per_run_id",
         "result_carries_output_taint",
+        "context_holds_a_managed_workspace",
+        "each_workspace_run_emits_one_event",
     }
     assert "not proven" in report.render()
 
@@ -1548,6 +1569,8 @@ _BEHAVIOURAL_CHECKS = {
     "parallel_safe_calls_do_not_cross",
     "on_run_start_per_run_id",
     "result_carries_output_taint",
+    "context_holds_a_managed_workspace",
+    "each_workspace_run_emits_one_event",
 }
 
 _HOST_SUPPORT = confinement.probe_support()
@@ -1755,6 +1778,7 @@ class _ChildReportingManager(SecurityManager):
         bounds: Optional[ComputeBounds] = None,
         required: IsolationLevel = IsolationLevel.BOUNDED,
         tool_name: Optional[str] = None,
+        events: Optional[AgentEventBus] = None,
     ) -> BoundedResult:
         tool_input = arguments["tool_input"]
         text = tool_input["input"] if isinstance(tool_input, dict) else ""
@@ -1768,7 +1792,6 @@ class _ChildReportingManager(SecurityManager):
                 if failing
                 else None
             ),
-            stdout="",
             stderr="",
             truncated=frozenset(),
             isolation=required,
@@ -1789,9 +1812,17 @@ def test_an_untyped_failure_reported_by_the_child_fails_the_typed_failure_check(
 def test_a_typed_failure_reported_by_the_child_passes_the_typed_failure_check():
     manager = _ChildReportingManager("ToolInvocationError", kind="unknown")
     report = _report(_case(_IsolatedEchoTool(), security_manager=manager))
-    assert report.ok, report.render()
-    assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
-        report.render()
+    assert not report.failures, report.render()
+    # The stand-in answers without its workspace, so no run is seen to pair
+    # with an event, and the child's context is the worker's.
+    assert {f.check for f in report.not_observed} == {
+        "each_workspace_run_emits_one_event"
+    }, report.render()
+    assert "started no run on the case's workspace" in _detail(
+        report, "each_workspace_run_emits_one_event"
+    )
+    assert _status(report, "context_holds_a_managed_workspace") is (
+        CheckStatus.NOT_APPLICABLE
     )
     detail = _detail(report, "typed_failure")
     assert detail == "ToolInvocationError kind=unknown, raised in the tool's child"
@@ -1812,13 +1843,13 @@ class _ChildAnsweringManager(SecurityManager):
         bounds: Optional[ComputeBounds] = None,
         required: IsolationLevel = IsolationLevel.BOUNDED,
         tool_name: Optional[str] = None,
+        events: Optional[AgentEventBus] = None,
     ) -> BoundedResult:
         self.calls.append(entry_point)
         await asyncio.sleep(0.06)
         return BoundedResult(
             value=f"child read {arguments['text']}",
             raised=None,
-            stdout="",
             stderr="",
             truncated=frozenset(),
             isolation=required,
@@ -2915,3 +2946,558 @@ def test_an_executor_that_never_sets_the_field_fails_the_row_on_a_clean_tool(
     assert "reads untrusted" in detail and "declares clean" in detail, detail
     route_words = "child route" if route == "bounded" else "in_process route"
     assert route_words in detail, detail
+
+
+# The sandbox route: every context acall gets holds the driver, and every run
+# on the case's workspace emits one event. A tool that execs runs on
+# MinimalWorkspace at the bounded level on any Linux, and on LocalWorkspace at
+# the isolated level where the host confines.
+
+_CONTEXT_ROW = "context_holds_a_managed_workspace"
+_EVENT_ROW = "each_workspace_run_emits_one_event"
+
+
+class _CommandEchoTool(EchoTool):
+    """Echoes by running echo through its call's workspace, at the bounded level."""
+
+    name = "command_echo"
+    exec_isolation = IsolationLevel.BOUNDED
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        result = await context.workspace.exec(
+            ["echo", f"echo: {tool_input.input} " * 4]
+        )
+        return TextResult(result=result.stdout.decode())
+
+
+class _IsolatedCommandEchoTool(_CommandEchoTool):
+    exec_isolation = IsolationLevel.ISOLATED
+    executables = ("echo",)
+
+
+class _RunsNoCommand(_CommandEchoTool):
+    """Declares a level for its commands, and its example runs none."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        return self._reply(tool_input)
+
+
+class _GoesAroundItsDriver(_CommandEchoTool):
+    """Runs its command on the manager's own workspace, past the driver its call holds."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        security = context.security
+        if security is None:
+            raise ToolInvocationError("no security manager", tool_name=self.name)
+        result = await security.workspace.exec(
+            ("echo", f"echo: {tool_input.input} " * 4),
+            cwd=None,
+            stdin=None,
+            limits=ComputeBounds(),
+            required=IsolationLevel.BOUNDED,
+            confinement=ExecConfinement(),
+            label=self.name,
+        )
+        return TextResult(result=result.stdout.decode())
+
+
+def _minimal() -> SecurityManager:
+    return SecurityManager(MinimalWorkspace())
+
+
+def _minimal_by_name(name: str = "echo") -> SecurityManager:
+    """A manager on MinimalWorkspace that runs the tool named name in a child."""
+    return SecurityManager(
+        MinimalWorkspace(),
+        bounded_tools={name: ComputeBounds(wall_seconds=_NAME_BOUND_WALL_SECONDS)},
+    )
+
+
+def _failing(report) -> set:
+    return {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+
+
+def test_an_exec_tool_on_a_minimal_workspace_passes_both_rows():
+    report = _report_within(_case(_CommandEchoTool(), security_manager=_minimal()), 300)
+    assert report.ok, report.render()
+    assert _status(report, _CONTEXT_ROW) is CheckStatus.PASSED
+    assert _status(report, _EVENT_ROW) is CheckStatus.PASSED
+    detail = _detail(report, _EVENT_ROW)
+    assert "1 run" in detail and "exec route" in detail, detail
+
+
+@_isolating_host_only
+def test_an_isolated_exec_tool_on_a_local_workspace_passes_both_rows():
+    manager = SecurityManager(LocalWorkspace())
+    report = _report_within(
+        _case(_IsolatedCommandEchoTool(), security_manager=manager), 600
+    )
+    assert report.ok, report.render()
+    assert _status(report, _CONTEXT_ROW) is CheckStatus.PASSED
+    assert "exec route" in _detail(report, _EVENT_ROW)
+
+
+def test_a_manager_holding_its_own_bus_passes_and_keeps_it():
+    own = AgentEventBus()
+    heard: list = []
+    own.subscribe(BoundedRunEvent, heard.append)
+    manager = SecurityManager(MinimalWorkspace(), events=own)
+    report = _report_within(_case(_CommandEchoTool(), security_manager=manager), 300)
+    assert report.ok, report.render()
+    assert _status(report, _EVENT_ROW) is CheckStatus.PASSED
+    before = len(heard)
+    registry = ToolRegistry()
+    registry.register_tool(_CommandEchoTool())
+    executor = executor_module.ToolExecutor(registry, manager)
+
+    async def in_a_run():
+        async with executor.run():
+            return await executor.aexecute("command_echo", {"input": "again"})
+
+    assert "echo: again" in asyncio.run(asyncio.wait_for(in_a_run(), 60))
+    assert len(heard) == before + 1
+
+
+def test_a_tool_its_manager_runs_in_a_child_passes_the_event_row():
+    report = _report_within(_case(EchoTool(), security_manager=_minimal_by_name()), 600)
+    assert report.ok, report.render()
+    assert "child route" in _detail(report, _EVENT_ROW)
+    assert _status(report, _CONTEXT_ROW) is CheckStatus.NOT_APPLICABLE
+    assert "worker" in _detail(report, _CONTEXT_ROW)
+
+
+def test_an_exec_tool_whose_example_runs_no_command_is_not_observed():
+    report = _report_within(_case(_RunsNoCommand(), security_manager=_minimal()), 300)
+    assert not report.failures, report.render()
+    assert {f.check for f in report.not_observed} == {_EVENT_ROW}, report.render()
+    assert "ran no command through its workspace" in _detail(report, _EVENT_ROW)
+
+
+def test_a_tool_in_the_agents_process_reads_the_event_row_not_applicable():
+    report = _report_within(_case(EchoTool(), security_manager=_minimal()), 300)
+    assert report.ok, report.render()
+    assert _status(report, _EVENT_ROW) is CheckStatus.NOT_APPLICABLE
+    assert "exec_isolation" in _detail(report, _EVENT_ROW)
+
+
+def test_a_run_past_the_driver_fails_the_event_row_alone():
+    report = _report_within(
+        _case(_GoesAroundItsDriver(), security_manager=_minimal()), 300
+    )
+    assert _failing(report) == {_EVENT_ROW}, report.render()
+    detail = _detail(report, _EVENT_ROW)
+    assert "1 run" in detail and "left no event" in detail, detail
+
+
+def _emitting_twice(monkeypatch) -> None:
+    """A driver breach: every run writes its record and emits its event twice."""
+    close = ManagedWorkspace._close
+
+    def twice(self, *args, **kwargs):
+        close(self, *args, **kwargs)
+        close(self, *args, **kwargs)
+
+    monkeypatch.setattr(ManagedWorkspace, "_close", twice)
+
+
+def _emitting_nothing(monkeypatch) -> None:
+    """A driver breach: no run writes its record or emits its event."""
+    monkeypatch.setattr(ManagedWorkspace, "_close", lambda self, *a, **k: None)
+
+
+def _route_case(route: str) -> ToolCase:
+    if route == "exec":
+        return _case(_CommandEchoTool(), security_manager=_minimal())
+    return _case(EchoTool(), security_manager=_minimal_by_name())
+
+
+@pytest.mark.parametrize("route", ["exec", "child"])
+def test_a_driver_emitting_twice_fails_the_event_row_alone(monkeypatch, route):
+    _emitting_twice(monkeypatch)
+    report = _report_within(_route_case(route), 600)
+    assert _failing(report) == {_EVENT_ROW}, report.render()
+    assert "paid for no run" in _detail(report, _EVENT_ROW)
+
+
+@pytest.mark.parametrize("route", ["exec", "child"])
+def test_a_driver_emitting_nothing_fails_the_event_row_alone(monkeypatch, route):
+    _emitting_nothing(monkeypatch)
+    report = _report_within(_route_case(route), 600)
+    assert _failing(report) == {_EVENT_ROW}, report.render()
+    assert "left no event" in _detail(report, _EVENT_ROW)
+
+
+class _HandsOutItsBackend(SecurityManager):
+    """A manager that gives a call its backend in place of a driver."""
+
+    def workspace_for(self, tool, *, tool_name=None, events=None):
+        return self.workspace
+
+
+def test_a_manager_handing_out_its_backend_fails_the_context_row_alone():
+    report = _report_within(
+        _case(EchoTool(), security_manager=_HandsOutItsBackend(MinimalWorkspace())),
+        300,
+    )
+    assert _failing(report) == {_CONTEXT_ROW}, report.render()
+    assert "MinimalWorkspace" in _detail(report, _CONTEXT_ROW)
+
+
+def test_an_executor_building_another_driver_fails_the_context_row_alone(
+    monkeypatch,
+):
+    class _AnotherDriver(ManagedWorkspace):
+        pass
+
+    monkeypatch.setattr(executor_module, "ManagedWorkspace", _AnotherDriver)
+    report = _report(_case(EchoTool()))
+    assert _failing(report) == {_CONTEXT_ROW}, report.render()
+    assert "_AnotherDriver" in _detail(report, _CONTEXT_ROW)
+
+
+def _event_row_alone(case: ToolCase, seconds: float):
+    row = next(check for check in SUITE.checks if check.name == _EVENT_ROW)
+    return asyncio.run(asyncio.wait_for(row.run(case, case.make()), seconds))
+
+
+def test_a_workspace_whose_exec_is_already_shadowed_is_not_observed_and_kept():
+    backend = MinimalWorkspace()
+
+    async def own_exec(*args, **kwargs):
+        return await MinimalWorkspace.exec(backend, *args, **kwargs)
+
+    backend.exec = own_exec
+    case = _case(_CommandEchoTool(), security_manager=SecurityManager(backend))
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.NOT_OBSERVED, finding.detail
+    assert "already" in finding.detail, finding.detail
+    assert vars(backend)["exec"] is own_exec
+
+
+class _RefusesAnAttribute(MinimalWorkspace):
+    def __setattr__(self, name, value):
+        raise AttributeError(f"{name} cannot be set")
+
+
+def test_a_workspace_refusing_the_watch_is_not_observed():
+    case = _case(
+        _CommandEchoTool(), security_manager=SecurityManager(_RefusesAnAttribute())
+    )
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.NOT_OBSERVED, finding.detail
+    assert "cannot be counted" in finding.detail, finding.detail
+
+
+def test_the_watch_on_the_workspace_ends_with_the_row():
+    backend = MinimalWorkspace()
+    finding = _event_row_alone(
+        _case(_CommandEchoTool(), security_manager=SecurityManager(backend)), 120
+    )
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "exec" not in vars(backend)
+
+
+def test_the_watch_on_the_workspace_ends_when_the_row_is_cancelled():
+    started: list = []
+
+    class SlowCommand(_CommandEchoTool):
+        """Runs a command that outlasts the test, and says when it has started it."""
+
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
+            started.append(tool_input.input)
+            await context.workspace.exec(["sleep", "30"])
+            return self._reply(tool_input)
+
+    backend = MinimalWorkspace()
+    case = _case(SlowCommand(), security_manager=SecurityManager(backend))
+    row = next(check for check in SUITE.checks if check.name == _EVENT_ROW)
+
+    async def cancelled_mid_run() -> bool:
+        task = asyncio.ensure_future(row.run(case, case.make()))
+        for _ in range(1200):
+            if started:
+                break
+            await asyncio.sleep(0.05)
+        watched = "exec" in vars(backend)
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 60)
+        return watched
+
+    assert asyncio.run(asyncio.wait_for(cancelled_mid_run(), 120))
+    assert "exec" not in vars(backend)
+
+
+def test_the_case_manager_is_never_rebound():
+    bound: list = []
+
+    class BindRecording(SecurityManager):
+        """Records every manager bind_event_bus is called on."""
+
+        def bind_event_bus(self, events):
+            bound.append(self)
+            super().bind_event_bus(events)
+
+    manager = BindRecording(MinimalWorkspace(), events=AgentEventBus())
+    finding = _event_row_alone(_case(_CommandEchoTool(), security_manager=manager), 120)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert bound, "the row counts on a derived manager it binds"
+    assert all(each is not manager for each in bound)
+
+
+def _observation_of(tool: AbstractTool, manager: SecurityManager) -> str:
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    executor = executor_module.ToolExecutor(registry, manager)
+    assert executor.route_for(tool.name).kind.value == "child"
+
+    async def in_a_run():
+        async with executor.run():
+            return await executor.aexecute(tool.name, {"input": "hello"})
+
+    return asyncio.run(asyncio.wait_for(in_a_run(), 300))
+
+
+def test_a_tool_printing_in_its_bounded_child_conforms_and_shows_no_print():
+    """What the tool prints stays out of its observation.
+
+    That the prints land on the run's stderr is pinned on the tool route by
+    test_progress_printed_before_a_trip_reaches_the_observation in
+    tests/modules/action/test_executor_bounded.py.
+    """
+    manager = _minimal_by_name("printing_echo")
+    report = _report_within(_case(PrintingEchoTool(), security_manager=manager), 600)
+    assert report.ok, report.render()
+    observation = _observation_of(PrintingEchoTool(), manager)
+    assert "echo: hello" in observation and PRINTED not in observation
+
+
+@_isolating_host_only
+def test_a_tool_printing_in_its_isolated_child_conforms_and_shows_no_print():
+    """What the tool prints stays out of its observation.
+
+    That the prints land on the run's stderr is pinned on the tool route by
+    test_progress_printed_before_a_trip_reaches_the_observation in
+    tests/modules/action/test_executor_bounded.py.
+    """
+    manager = SecurityManager(LocalWorkspace())
+    report = _report_within(
+        _case(IsolatedPrintingEchoTool(), security_manager=manager), 600
+    )
+    assert report.ok, report.render()
+    observation = _observation_of(IsolatedPrintingEchoTool(), manager)
+    assert "echo: hello" in observation and PRINTED not in observation
+
+
+def test_runs_others_start_on_a_shared_workspace_are_not_counted():
+    """A run on the case's workspace from outside the row's dispatch passes uncounted."""
+    backend = MinimalWorkspace()
+    seen: list = []
+
+    async def foreign_runs(stop: asyncio.Event, counted: asyncio.Event) -> None:
+        while not stop.is_set():
+            watched = "exec" in vars(backend)
+            await backend.exec(
+                ("true",),
+                cwd=None,
+                stdin=None,
+                limits=ComputeBounds(),
+                required=IsolationLevel.BOUNDED,
+                confinement=ExecConfinement(),
+                label="foreign",
+            )
+            if watched:
+                counted.set()
+
+    class WaitsForAForeignRun(_CommandEchoTool):
+        """Runs its command, then waits until another caller has run one watched."""
+
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
+            reply = await super().acall(tool_input, context)
+            await asyncio.wait_for(seen[0].wait(), 30)
+            return reply
+
+    case = _case(WaitsForAForeignRun(), security_manager=SecurityManager(backend))
+    row = next(check for check in SUITE.checks if check.name == _EVENT_ROW)
+
+    async def beside_foreign_runs():
+        stop, counted = asyncio.Event(), asyncio.Event()
+        seen.append(counted)
+        foreign = asyncio.ensure_future(foreign_runs(stop, counted))
+        try:
+            return await row.run(case, case.make())
+        finally:
+            stop.set()
+            await asyncio.wait_for(foreign, 30)
+
+    finding = asyncio.run(asyncio.wait_for(beside_foreign_runs(), 120))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("1 run(s)"), finding.detail
+
+
+class _CallsItsOwnExec(MinimalWorkspace):
+    """Answers a run by calling its own exec once more, as a retrying backend may."""
+
+    def __init__(self) -> None:
+        self.inner = False
+
+    async def exec(self, command, **kwargs):
+        if self.inner:
+            return await super().exec(command, **kwargs)
+        self.inner = True
+        try:
+            return await self.exec(command, **kwargs)
+        finally:
+            self.inner = False
+
+
+def test_a_backend_calling_its_own_exec_counts_one_run():
+    case = _case(
+        _CommandEchoTool(), security_manager=SecurityManager(_CallsItsOwnExec())
+    )
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("1 run(s)"), finding.detail
+
+
+class _TwoCommandsAtOnceThenOne(_CommandEchoTool):
+    """Runs two commands at once in tasks of its own, then one more, and echoes."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        first, _ = await asyncio.gather(
+            context.workspace.exec(["echo", f"echo: {tool_input.input} " * 4]),
+            context.workspace.exec(["true"]),
+        )
+        await context.workspace.exec(["true"])
+        return TextResult(result=first.stdout.decode())
+
+
+def test_runs_in_tasks_the_dispatch_starts_and_after_them_are_each_counted():
+    case = _case(_TwoCommandsAtOnceThenOne(), security_manager=_minimal())
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("3 run(s)"), finding.detail
+
+
+class _RaisingWorkspace(MinimalWorkspace):
+    """Raises from every exec, before anything runs."""
+
+    async def exec(self, command, **kwargs):
+        raise OSError("the backend could not start the run")
+
+
+class _SwallowsItsRunsFailure(_CommandEchoTool):
+    """Runs a command, ignores its failure and echoes."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        try:
+            await context.workspace.exec(["echo", "x"])
+        except Exception:
+            pass
+        return self._reply(tool_input)
+
+
+def test_a_run_whose_backend_raises_is_paired_with_its_event():
+    case = _case(
+        _SwallowsItsRunsFailure(), security_manager=SecurityManager(_RaisingWorkspace())
+    )
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("1 run(s)"), finding.detail
+
+
+def test_the_watch_counts_each_outermost_exec_its_dispatch_makes_in_turn():
+    from fairlib.conformance.tools import _DISPATCH_TALLY, _RunTally, _watch_runs
+
+    backend = _CallsItsOwnExec()
+    tally = _RunTally()
+    undo = _watch_runs(backend, tally)
+    assert undo is not None
+
+    async def run(label: str) -> None:
+        await backend.exec(
+            ("true",),
+            cwd=None,
+            stdin=None,
+            limits=ComputeBounds(),
+            required=IsolationLevel.BOUNDED,
+            confinement=ExecConfinement(),
+            label=label,
+        )
+
+    async def outside_then_inside() -> None:
+        await run("outside the dispatch")
+        _DISPATCH_TALLY.set(tally)
+        await run("first")
+        await run("second")
+
+    try:
+        asyncio.run(asyncio.wait_for(outside_then_inside(), 60))
+    finally:
+        undo()
+    assert tally.owed == 2
+
+
+class _RunsInAFreshContext(_CommandEchoTool):
+    """Runs its command in a context that does not inherit its dispatch's."""
+
+    def __init__(self, how: str) -> None:
+        super().__init__()
+        self.how = how
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        workspace = context.workspace
+        argv = ["echo", f"echo: {tool_input.input} " * 4]
+        loop = asyncio.get_running_loop()
+        if self.how == "thread":
+            box: list = []
+            thread = threading.Thread(
+                target=lambda: box.append(asyncio.run(workspace.exec(argv)))
+            )
+            thread.start()
+            await asyncio.to_thread(thread.join, 60)
+            result = box[0]
+        elif self.how == "executor":
+            result = await asyncio.wait_for(
+                loop.run_in_executor(None, lambda: asyncio.run(workspace.exec(argv))),
+                60,
+            )
+        else:
+            result = await asyncio.to_thread(
+                lambda: contextvars.Context().run(asyncio.run, workspace.exec(argv))
+            )
+        return TextResult(result=result.stdout.decode())
+
+
+@pytest.mark.parametrize("how", ["thread", "executor", "fresh_context"])
+def test_a_run_started_in_a_fresh_context_is_not_observed(how):
+    case = _case(_RunsInAFreshContext(how), security_manager=_minimal())
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.NOT_OBSERVED, finding.detail
+    assert "ran no command through its workspace" in finding.detail, finding.detail
+    assert "dispatch's context" in finding.detail, finding.detail

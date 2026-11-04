@@ -796,7 +796,9 @@ class ResourceBoundExceededError(FairlibError):
             wall-clock bounds, bytes for the memory, output and file size
             bounds.
         stdout: What the run wrote to its standard output before the bound
-            stopped it, or None when it was not captured.
+            stopped it, or None when it was not captured. A named run, a
+            code tool's or a tool's run in fairlib's child, has one output
+            stream: its stdout is empty and what it printed is in stderr.
         stderr: The same for its standard error.
 
     The partial output is never part of the message. Each stream is cut
@@ -1099,7 +1101,9 @@ class ResourceExhaustedError(ToolInvocationError):
         stdout: What the run wrote to its standard output before the bound
             stopped it, carried from the ResourceBoundExceededError the
             boundary classified (already bounded there), or None when it
-            was not captured. Never part of the message.
+            was not captured. Never part of the message. For a tool run in
+            fairlib's child it is empty and what the run printed is in
+            stderr.
         stderr: The same for its standard error.
 
     Args:

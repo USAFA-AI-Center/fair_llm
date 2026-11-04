@@ -93,7 +93,6 @@ def _result(
     return BoundedResult(
         value=value,
         raised=raised,
-        stdout="",
         stderr=stderr,
         truncated=frozenset(),
         isolation=isolation,
@@ -460,11 +459,11 @@ def test_a_raise_in_the_child_has_no_exit_code_and_carries_its_text(case):
 def test_a_wall_trip_is_timed_out(case):
     (case / "main.py").write_text("print(1)\n")
     error = ResourceBoundExceededError(
-        "wall", bound=Bound.WALL, limit=3.0, stdout="partial", stderr="warn"
+        "wall", bound=Bound.WALL, limit=3.0, stdout="", stderr="warn"
     )
     result = _call(_FakeDriver(error=error), case)
     assert (result.exit_code, result.timed_out) == (None, True)
-    assert result.stdout == "partial"
+    assert result.stdout == ""
     assert result.stderr.startswith("warn\n")
     assert "3.0 seconds" in result.stderr
     assert result.render().startswith("Python run (timed out):")
@@ -627,6 +626,27 @@ class TestInTheIsolatedChild:
         status, text = _run(case, wall_seconds=3)
         assert status == "timed out"
         assert "3.0 seconds" in text
+
+    def test_a_run_stopped_at_the_wall_keeps_only_what_it_wrote_to_its_descriptors(
+        self, case
+    ):
+        (case / "main.py").write_text(
+            "import os, sys\n"
+            "print('printed')\n"
+            "sys.stdout.flush()\n"
+            "print('warned', file=sys.stderr)\n"
+            "sys.stderr.flush()\n"
+            "os.write(1, b'descriptor one\\n')\n"
+            "os.write(2, b'descriptor two\\n')\n"
+            "while True:\n"
+            "    pass\n"
+        )
+        status, text = _run(case, wall_seconds=3)
+        assert status == "timed out"
+        assert "STDOUT:\n\n\nSTDERR:\ndescriptor one\ndescriptor two\n\n" in text
+        assert text.endswith("the code may contain an infinite loop.")
+        assert "printed" not in text
+        assert "warned" not in text
 
     def test_the_run_cannot_change_the_files_of_the_root(self, case):
         original = case / "data.txt"

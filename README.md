@@ -397,7 +397,10 @@ Landlock and seccomp and promises more of its own, which its own tests hold:
 it grants the fairlib packages but never `fairlib/config/`, and its child
 uses no System V IPC and changes the limits, priority or scheduling of no
 process but itself. Its settings are a key-free file the parent writes, so no
-API key reaches it.
+API key reaches it. A tool whose body runs in an isolated child is rebuilt
+there from its own module, which on `LocalWorkspace` may import the standard
+library, installed libraries and fairlib's `core`, `modules` and `utils`, so a
+tool's `check_conformance` call lives in another module.
 
 ```python
 import asyncio
@@ -521,6 +524,11 @@ answer = result.value if result.completed else result.raised.text
   as `python <file>` would from `root`, in an isolated child and returns its
   exit code, its output and whether it timed out. The script can import the
   modules beside it and read the files of `root`.
+- A code tool's run stopped at its wall returns `timed_out` with an empty
+  `stdout`, and a `stderr` holding a note naming the bound after what reached
+  the child's descriptors directly (a script's `os.write`, not pytest's
+  captured output): what the script printed through `sys.stdout` and
+  `sys.stderr`, and the report pytest was building, are lost with the child.
 - Both code tools read every file of `root` in the agent's process and send
   their contents to the child, which is never granted `root`: the run works on
   copies and cannot change the files there. `wall_seconds` is required and

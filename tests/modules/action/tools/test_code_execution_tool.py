@@ -135,7 +135,6 @@ def _result(
     return BoundedResult(
         value=value,
         raised=raised,
-        stdout="",
         stderr=stderr,
         truncated=frozenset(),
         isolation=isolation,
@@ -683,12 +682,12 @@ def test_a_raise_in_the_child_is_not_passed_and_carries_its_text():
 
 def test_a_wall_trip_is_timed_out():
     error = ResourceBoundExceededError(
-        "wall", bound=Bound.WALL, limit=3.0, stdout="collected 2 items", stderr="warn"
+        "wall", bound=Bound.WALL, limit=3.0, stdout="", stderr="warn"
     )
     report = _call(_FakeDriver(error=error), "while True: pass\n")
     assert (report.exit_code, report.passed, report.timed_out) == (-1, False, True)
     assert "3.0 seconds" in report.stderr
-    assert report.stdout == "collected 2 items"
+    assert report.stdout == ""
     assert report.stderr.startswith("warn\n")
     assert "(timed out)" in report.render()
 
@@ -834,6 +833,28 @@ class TestInTheIsolatedChild:
         status, text = _grade(case, "while True:\n    pass\n", wall_seconds=3)
         assert status == "timed out"
         assert "3.0 seconds" in text
+
+    def test_a_run_stopped_at_the_wall_keeps_none_of_its_output(self, case):
+        student = (
+            "import os, sys\n"
+            "print('printed')\n"
+            "sys.stdout.flush()\n"
+            "print('warned', file=sys.stderr)\n"
+            "sys.stderr.flush()\n"
+            "os.write(1, b'descriptor one\\n')\n"
+            "os.write(2, b'descriptor two\\n')\n"
+            "while True:\n"
+            "    pass\n"
+        )
+        status, text = _grade(case, student, wall_seconds=3)
+        assert status == "timed out"
+        assert "STDOUT:\n\n\nSTDERR:\n" in text
+        assert text.endswith(
+            "The run was stopped at the wall-clock bound of 3.0 seconds; the code "
+            "may contain an infinite loop."
+        )
+        for printed in ("printed", "warned", "descriptor one", "descriptor two"):
+            assert printed not in text
 
     def test_sys_exit_in_the_submission_is_not_passed(self, case):
         status, _ = _grade(case, "import sys\nsys.exit(0)\n")

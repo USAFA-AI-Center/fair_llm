@@ -1368,7 +1368,6 @@ class _AnswersWeaker(SecurityManager):
         return BoundedResult(
             value=None,
             raised=None,
-            stdout="",
             stderr="",
             truncated=frozenset(),
             isolation=IsolationLevel.BOUNDED,

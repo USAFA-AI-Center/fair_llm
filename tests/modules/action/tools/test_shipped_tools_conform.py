@@ -19,7 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import fairlib.core.config as config_mod
-from fairlib.conformance import ToolCase, check_conformance
+from fairlib.conformance import CheckStatus, ToolCase, check_conformance
 from fairlib.conformance.authorizers import _Delegates, _Echo, _Write
 from fairlib.conformance.partners import MinimalTool
 from fairlib.conformance.workspaces import (
@@ -580,6 +580,19 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
     assert not report.failures, report.render()
     unobserved = {f.check for f in report.not_observed}
     assert unobserved == CANNOT_SHOW.get(key, set()), report.render()
+    # A tool whose runs go to a workspace has each one paired with its event;
+    # one in the agent's process runs nothing there.
+    tool = case.make()
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    route = ToolExecutor(registry, case.security_manager).route_for(tool.name)
+    row = "each_workspace_run_emits_one_event"
+    finding = next(f for f in report.findings if f.check == row)
+    if route.kind in (ToolRouteKind.EXEC, ToolRouteKind.CHILD):
+        assert finding.status is CheckStatus.PASSED, report.render()
+        assert f"on the {route.kind.value} route" in finding.detail, finding.detail
+    else:
+        assert finding.status is CheckStatus.NOT_APPLICABLE, report.render()
 
 
 def _shipped_tool_classes():

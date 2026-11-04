@@ -72,7 +72,10 @@ class CodeTestReport(ToolOutput):
     passed is true only when the driver ran to its end, pytest exited 0, at
     least one test was collected, every collected test passed, and none
     failed, errored, was skipped or was marked as an expected failure. A
-    run the wall bound ended has timed_out true and exit_code -1. A run
+    run the wall bound ended has timed_out true and exit_code -1, an empty
+    stdout, and a stderr holding a note naming the bound after anything
+    that reached the child's descriptors past pytest's capture; the report
+    pytest was building is lost with the child. A run
     that produced no pytest exit code (a raise in the child, or a result
     the driver did not leave) has exit_code -1, passed false and timed_out
     false. The counts are zero for a run that produced none.
@@ -341,7 +344,7 @@ class CodeExecutionTool(RootedCodeTool):
             return CodeTestReport(
                 exit_code=-1,
                 passed=False,
-                stdout=exc.stdout or "",
+                stdout="",
                 stderr=wall_stop_text(exc),
                 timed_out=True,
             )

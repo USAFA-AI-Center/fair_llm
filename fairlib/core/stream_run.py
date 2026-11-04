@@ -450,7 +450,6 @@ class StreamRun:
         return BoundedResult(
             value=value,
             raised=raised,
-            stdout="",
             stderr=_text(answer.stderr),
             truncated=answer.truncated & {_STDERR},
             isolation=answer.level,

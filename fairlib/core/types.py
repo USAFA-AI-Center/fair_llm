@@ -235,7 +235,8 @@ class ToolCallContext:
             no manager bound and in a bounded child. A tool that learns a host
             while running holds it to the manager with
             security.check_egress(host, port), and one that may run where
-            this is None checks for it.
+            this is None checks for it. It is never a way to a workspace: a
+            tool runs a program through workspace, not through the manager's.
         taint: How far the text the run's context holds can be trusted, the
             stronger of what the loop passed and what an enclosing run holds;
             UNKNOWN in a bounded child, which the taint does not cross.

@@ -124,7 +124,15 @@ class AbstractTool(ABC):
     # egress allowlist, so a tool that reaches the network
     # cannot declare an isolation level. An instance may raise its class's
     # level, never lower it: the executor refuses an instance whose level
-    # does not satisfy the class declaration.
+    # does not satisfy the class declaration. At ISOLATED fairlib rebuilds the
+    # tool in the child from its own module, so that module imports only what
+    # the backend grants the child to read; on LocalWorkspace that is the
+    # standard library, installed libraries and fairlib's core, modules and
+    # utils, so keep a tool's check_conformance call in another module.
+    # What acall prints in a child, through print, sys.stdout or descriptor 1,
+    # lands on the run's stderr, which no observation shows unless a bound
+    # stops the run; return what the model should read in the output_schema
+    # value.
     isolation: Optional[IsolationLevel] = None
     # Declare on the class the isolation the commands of this tool need when acall
     # stays in the agent's process and runs them through context.workspace.exec.
@@ -228,9 +236,14 @@ class AbstractTool(ABC):
                 Action holds none, to name this call. A tool that runs a
                 program awaits context.workspace.exec, which reads what the
                 tool declares and refuses, typed, where nothing can run, so
-                the tool writes no check. A tool keeps none of it past
-                the call. In a bounded child the two ids are the dispatch's and
-                the workspace is one that always refuses.
+                the tool writes no check. Reach a workspace only through
+                context.workspace, never through context.security or a
+                backend of the tool's own: a run reached any other way is held
+                to none of the tool's declarations and leaves no
+                BoundedRunEvent, which the tool conformance suite fails. A
+                tool keeps none of it past the call. In a bounded child the
+                two ids are the dispatch's and the workspace is one that
+                always refuses.
 
         Returns:
             An instance of this tool's output_schema (or of a subclass of

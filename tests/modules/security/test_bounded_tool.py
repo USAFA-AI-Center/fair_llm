@@ -224,7 +224,14 @@ class _RecordingManager(SecurityManager):
         self.required: list[Optional[IsolationLevel]] = []
 
     async def arun_bounded(
-        self, entry_point, arguments, *, bounds=None, required=None, tool_name=None
+        self,
+        entry_point,
+        arguments,
+        *,
+        bounds=None,
+        required=None,
+        tool_name=None,
+        events=None,
     ):
         self.tool_names.append(tool_name)
         self.required.append(required)
@@ -238,7 +245,6 @@ def _result(**overrides: Any) -> BoundedResult:
     fields: dict[str, Any] = dict(
         value={"result": "ok"},
         raised=None,
-        stdout="",
         stderr="",
         truncated=frozenset(),
         isolation=IsolationLevel.BOUNDED,

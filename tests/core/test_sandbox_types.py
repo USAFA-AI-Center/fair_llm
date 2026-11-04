@@ -390,7 +390,6 @@ def _result(**overrides: Any) -> BoundedResult:
     fields: dict[str, Any] = {
         "value": None,
         "raised": None,
-        "stdout": "",
         "stderr": "",
         "truncated": frozenset(),
         "isolation": IsolationLevel.BOUNDED,
@@ -402,6 +401,11 @@ def _result(**overrides: Any) -> BoundedResult:
 
 
 class TestBoundedResult:
+    def test_a_run_has_one_output_stream(self) -> None:
+        names = {f.name for f in dataclasses.fields(BoundedResult)}
+        assert "stderr" in names
+        assert "stdout" not in names
+
     def test_a_completed_run_carries_its_value(self) -> None:
         result = _result(value={"answer": [1, 2.5, "x", None, True]})
         assert result.completed is True
@@ -439,17 +443,15 @@ class TestBoundedResult:
         with pytest.raises(dataclasses.FrozenInstanceError):
             result.value = 2
 
-    def test_carries_streams_truncation_level_status_and_duration(self) -> None:
+    def test_carries_its_stream_truncation_level_status_and_duration(self) -> None:
         result = _result(
             value=1,
-            stdout="out",
             stderr="err",
-            truncated=frozenset({"stdout"}),
+            truncated=frozenset({"stderr"}),
             exit_status=None,
         )
-        assert result.stdout == "out"
         assert result.stderr == "err"
-        assert result.truncated == frozenset({"stdout"})
+        assert result.truncated == frozenset({"stderr"})
         assert result.isolation is IsolationLevel.BOUNDED
         assert result.exit_status is None
         assert result.duration_seconds == 0.25

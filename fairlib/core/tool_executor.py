@@ -1271,7 +1271,12 @@ class ToolExecutor:
                 state.dispatched = True
                 try:
                     result = await cast(SecurityManager, manager).arun_tool_bounded(
-                        tool, model, dispatch, context, tool_name=tool_name
+                        tool,
+                        model,
+                        dispatch,
+                        context,
+                        tool_name=tool_name,
+                        events=self._events,
                     )
                 except FairlibError as exc:
                     if _raised_before_any_child(exc):

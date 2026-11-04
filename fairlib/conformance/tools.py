@@ -16,19 +16,28 @@ A check that runs the tool needs the case's example_input, and is not
 observed without it, so a tool that needs a live service still gets its
 declaration checked. Every read of the tool's own code runs off the loop
 under the case's bound.
+
+On the sandbox route the suite holds what it can see, since a tool reaching
+a workspace only through its context cannot be proved: every context acall
+gets holds a ManagedWorkspace, and every run on the case's workspace emits
+one BoundedRunEvent. What a tool's body prints in fairlib's child lands on
+the run's stderr, and no check reads a separate stdout there.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import json
 import os
 import sys
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
+    Any,
     Awaitable,
     Callable,
     FrozenSet,
@@ -71,7 +80,10 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import BoundedRunEvent
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -93,7 +105,10 @@ from fairlib.core.sandbox import (
     ToolRouteKind,
     is_json_value,
 )
-from fairlib.core.security_context import security_manager_scope
+from fairlib.core.security_context import (
+    current_security_manager,
+    security_manager_scope,
+)
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_declarations import (
     declaration_refusal,
@@ -162,6 +177,10 @@ class ToolCase(ConformanceCase[AbstractTool]):
         security_manager: The manager the executor that dispatches the tool
             holds, so its route, its bounds and its driver are this
             manager's; None for the one bound where the suite runs, or none.
+            For one dispatch the suite watches this manager's workspace,
+            shadowing its exec on the instance and restoring it after, and
+            counts the events on a copy of the manager that publishes on the
+            suite's own bus; the manager itself is never rebound.
         parallel_inputs: Two or more inputs, each safe to repeat, whose
             observations differ from one another. A READ_ONLY or
             EXTERNAL_READ tool, which the executor runs at once with the
@@ -335,12 +354,14 @@ async def _batch(
     *,
     cap: int = 0,
     through_source: bool = False,
+    manager: Optional[SecurityManager] = None,
 ) -> List[ToolCallResult]:
     """One batch of calls of the tool in a run of its own, through an executor holding only it.
 
     The registry holds the tool itself, or a source that lists it when
     through_source is True; cap 0 leaves the observation uncapped. The
     executor runs the calls of a READ_ONLY or EXTERNAL_READ tool all at once.
+    The executor holds manager when one is given, and the case's otherwise.
     """
 
     def built() -> Tuple[ToolExecutor, str]:
@@ -351,7 +372,7 @@ async def _batch(
             registry.register_tool(tool)
         executor = ToolExecutor(
             registry,
-            case.security_manager,
+            case.security_manager if manager is None else manager,
             max_observation_chars=cap,
             parallel_read_only=True,
             max_parallel_tools=max(1, len(inputs)),
@@ -375,10 +396,16 @@ async def _dispatched(
     *,
     cap: int = 0,
     through_source: bool = False,
+    manager: Optional[SecurityManager] = None,
 ) -> ToolCallResult:
     """One dispatch of the tool in a run of its own (_batch)."""
     (result,) = await _batch(
-        case, tool, (tool_input,), cap=cap, through_source=through_source
+        case,
+        tool,
+        (tool_input,),
+        cap=cap,
+        through_source=through_source,
+        manager=manager,
     )
     return result
 
@@ -1483,6 +1510,292 @@ async def _check_observation_backstop(
     )
 
 
+# The sandbox route. A tool reaching a workspace only through its context
+# cannot be proved, so the suite holds what it can see: the context each call
+# of acall gets, and one event for each run on the case's workspace.
+
+
+async def _check_context_workspace(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    """Every context the tool's acall gets holds a ManagedWorkspace, exactly.
+
+    The executor builds that context, the driver from the case's manager
+    (workspace_for) or on its own with no manager, so this row holds the
+    manager and the executor; the tool cannot fail it. The example is
+    dispatched once with acall watched on the instance. A tool the executor
+    runs in fairlib's child gets the context fairlib's worker builds there,
+    which this row does not see.
+    """
+    check = "context_holds_a_managed_workspace"
+    blocked = await _blocked(case, tool)
+    if blocked:
+        return not_observed(check, blocked)
+    given = case.example_input
+    if given is None:
+        return not_observed(check, "no example_input")
+    route = await _route(case, tool)
+    reason = _unreached(route)
+    if reason:
+        return not_observed(check, reason)
+    if route.kind is ToolRouteKind.CHILD:
+        return not_applicable(
+            check,
+            "it runs in fairlib's child, where fairlib's worker builds the context "
+            "acall gets",
+        )
+    contexts: List[object] = []
+
+    def watched() -> None:
+        original = tool.acall
+
+        async def recording(tool_input: BaseModel, context: ToolCallContext) -> object:
+            contexts.append(context)
+            return await original(tool_input, context)
+
+        setattr(tool, "acall", recording)
+
+    try:
+        await touch(case, watched)
+    except Exception as exc:
+        return not_observed(
+            check,
+            f"the contexts it gets cannot be seen: wrapping acall raised "
+            f"{failure_words(exc)}",
+        )
+    await _reset(case)
+    await _dispatched(case, tool, given)
+    if not contexts:
+        return not_observed(
+            check,
+            "the example_input call reached no acall; the returns_output_schema "
+            "row says why",
+        )
+    for context in contexts:
+        if not exact_isinstance(context, ToolCallContext):
+            return failed(
+                check, f"acall got a {type_name(context)} as its ToolCallContext"
+            )
+        held = context.workspace
+        if type(held) is not ManagedWorkspace:
+            return failed(
+                check,
+                f"acall's context held a {type_name(held)} where a ManagedWorkspace "
+                "belongs; the case's manager (workspace_for) or the executor built "
+                "it, and a tool reaches a workspace only through that driver",
+            )
+    return passed(
+        check,
+        f"{len(contexts)} call(s) on the {route.kind.value} route each held a "
+        "ManagedWorkspace",
+    )
+
+
+class _RunTally:
+    """The runs the case's workspace ended and the events the suite's bus heard.
+
+    Each run that returns or raises owes one BoundedRunEvent, and each event
+    pays one; an event with nothing owed is the driver's refusal before the
+    backend when it reads REFUSED, and an extra event otherwise. An event is
+    taken only in a context whose _DISPATCH_TALLY holds this tally, as a run
+    is counted only there, so a run started in a fresh context is neither
+    owed nor paid.
+    """
+
+    def __init__(self) -> None:
+        self.owed = 0
+        self.paired = 0
+        self.extra: List[str] = []
+
+    def ran(self) -> None:
+        self.owed += 1
+
+    def heard(self, event: BoundedRunEvent) -> None:
+        if _DISPATCH_TALLY.get() is not self:
+            return
+        if self.owed:
+            self.owed -= 1
+            self.paired += 1
+        elif event.outcome is not BoundedRunEvent.Outcome.REFUSED:
+            self.extra.append(event.outcome.value)
+
+
+# The tally of the dispatch the event row is watching, set in that dispatch's
+# context alone, so the tasks it starts and asyncio.to_thread calls it makes
+# see it, and runs others start on a shared workspace do not. The bus calls
+# its subscribers in the context that emits, and the driver emits in the
+# context that ran, so a run and its event are seen in the same contexts.
+_DISPATCH_TALLY: ContextVar[Optional[_RunTally]] = ContextVar(
+    "_DISPATCH_TALLY", default=None
+)
+
+
+def _counting(
+    manager: SecurityManager, bus: AgentEventBus
+) -> Tuple[SecurityManager, AbstractWorkspace]:
+    """A copy of manager publishing on bus, and the workspace both hold.
+
+    copy.copy keeps the subclass, the bag, the authorizers, the bounds and
+    the EXTERNAL run budget, which the copy still owns, so a run of the copy
+    starts that budget as the manager's own run does. manager is never rebound.
+    """
+    derived = copy.copy(manager)
+    derived.bind_event_bus(bus)
+    return derived, derived.workspace
+
+
+def _watch_runs(
+    backend: AbstractWorkspace, tally: _RunTally
+) -> Optional[Callable[[], None]]:
+    """Shadow backend's exec on the instance to count each run it ends.
+
+    A call counts only in a context whose _DISPATCH_TALLY holds tally, and
+    only the outermost one: the var reads None while it runs, so an exec the
+    backend calls on itself passes through uncounted, as does a run another
+    caller starts on the same instance. Returns the undo, or None when the
+    instance holds an exec of its own already, which is then left as it is.
+    """
+    if "exec" in vars(backend):
+        return None
+    original = backend.exec
+
+    async def counted(*args: Any, **kwargs: Any) -> Any:
+        if _DISPATCH_TALLY.get() is not tally:
+            return await original(*args, **kwargs)
+        outermost = _DISPATCH_TALLY.set(None)
+        try:
+            return await original(*args, **kwargs)
+        finally:
+            _DISPATCH_TALLY.reset(outermost)
+            tally.ran()
+
+    setattr(backend, "exec", counted)
+    return lambda: delattr(backend, "exec")
+
+
+async def _check_each_run_emits_one_event(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    """Each run on the case's workspace in one dispatch of the example emits one event.
+
+    The suite copies the case's manager, or the one bound where it runs,
+    binds its own bus on the copy, watches the workspace's exec for the one
+    dispatch and pairs every run it ends with a BoundedRunEvent. It counts
+    the outermost exec of each run the dispatch starts, so an exec a backend
+    calls on itself, and a run another caller starts on a shared workspace,
+    are not counted. A run started in a fresh context, as a thread with its
+    own loop or a new contextvars.Context, is not observed by the row. A run
+    that left no event went around the call's driver, as a tool reaching the
+    workspace through context.security does; an extra event is a driver
+    emitting twice. A tool that builds a backend of its own is not seen.
+    """
+    check = "each_workspace_run_emits_one_event"
+    blocked = await _blocked(case, tool)
+    if blocked:
+        return not_observed(check, blocked)
+    given = case.example_input
+    if given is None:
+        return not_observed(check, "no example_input")
+    route = await _route(case, tool)
+    reason = _unreached(route)
+    if reason:
+        return not_observed(check, reason)
+    if route.kind is ToolRouteKind.REFUSED:
+        return not_observed(
+            check, f"the executor refuses the tool: {exact_str(route.reason)}"
+        )
+    case_manager = case.security_manager
+    manager = current_security_manager() if case_manager is None else case_manager
+    if manager is None:
+        return not_applicable(
+            check,
+            "it declares no exec_isolation and runs in the agent's process, with no "
+            "security manager to hold a workspace",
+        )
+    tally = _RunTally()
+    bus = AgentEventBus()
+    bus.subscribe(BoundedRunEvent, tally.heard)
+    try:
+        derived, backend = await touch(case, lambda: _counting(manager, bus))
+    except Exception as exc:
+        return not_observed(
+            check,
+            f"its runs cannot be counted: copying the manager raised "
+            f"{failure_words(exc)}",
+        )
+    try:
+        undo = _watch_runs(backend, tally)
+    except Exception as exc:
+        return not_observed(
+            check,
+            f"its runs cannot be counted: watching {type_name(backend)}.exec raised "
+            f"{failure_words(exc)}",
+        )
+    if undo is None:
+        return not_observed(
+            check,
+            f"its runs cannot be counted: the {type_name(backend)} instance already "
+            "holds an exec of its own",
+        )
+    # The pairing rests on there being no await between a backend's exec
+    # returning or raising and the driver's emit: the driver closes its record
+    # on the same step, so each event follows the run it pays for. A REFUSED
+    # event with nothing owed is taken for the driver's refusal before the
+    # backend, so a driver emitting a second REFUSED event for one run is not
+    # seen here; the workspace suite's one_bounded_run_event_names_each_outcome
+    # row and the driver's own tests hold one event per outcome.
+    try:
+        await _reset(case)
+        dispatching = _DISPATCH_TALLY.set(tally)
+        try:
+            result = await _dispatched(case, tool, given, manager=derived)
+        finally:
+            _DISPATCH_TALLY.reset(dispatching)
+    finally:
+        undo()
+    if tally.owed:
+        return failed(
+            check,
+            f"{tally.owed} run(s) on the case's workspace left no event: a run "
+            "outside context.workspace, or a manager running without fairlib's "
+            "driver",
+        )
+    if tally.extra:
+        return failed(
+            check,
+            f"{len(tally.extra)} BoundedRunEvent(s) ({', '.join(tally.extra)}) "
+            "paid for no run on the case's workspace: a run emitted more than one",
+        )
+    if not tally.paired:
+        if route.kind is ToolRouteKind.IN_PROCESS:
+            return not_applicable(
+                check,
+                "it declares no exec_isolation and runs in the agent's process, and "
+                "its example ran nothing on the case's workspace",
+            )
+        why = (
+            ""
+            if result.error is None
+            else f"; the dispatch raised {await failure_text(case, result.error)}"
+        )
+        if route.kind is ToolRouteKind.EXEC:
+            return not_observed(
+                check,
+                "the example ran no command through its workspace in its "
+                f"dispatch's context{why}",
+            )
+        return not_observed(
+            check,
+            "the dispatch started no run on the case's workspace in its "
+            f"own context{why}",
+        )
+    return passed(
+        check,
+        f"{tally.paired} run(s) on the case's workspace, each with one "
+        f"BoundedRunEvent, on the {route.kind.value} route",
+    )
+
+
 def _static(
     name: str, duty: str, check: Callable[[ToolCase, AbstractTool], ConformanceFinding]
 ) -> Check[ToolCase, AbstractTool]:
@@ -1543,6 +1856,12 @@ SUITE: Suite[ToolCase, AbstractTool] = Suite(
         _runs("acall_cooperates_with_the_loop", "acall", _check_cooperates_with_loop),
         _runs("observation_backstop", "acall", _check_observation_backstop),
         _runs("result_carries_output_taint", "output_taint", _check_result_taint),
+        _runs("context_holds_a_managed_workspace", "acall", _check_context_workspace),
+        _runs(
+            "each_workspace_run_emits_one_event",
+            "exec_isolation",
+            _check_each_run_emits_one_event,
+        ),
     ),
     subject_type=AbstractTool,
 )

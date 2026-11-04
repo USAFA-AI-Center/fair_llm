@@ -276,7 +276,6 @@ class TestRoundTrip:
 
     def test_the_two_output_streams_land_on_stderr(self):
         result = _run("write_both", {"out_text": "to out", "err_text": "to err"})
-        assert result.stdout == ""
         assert result.stderr == "to outto err"
         assert result.value is None and result.completed
 

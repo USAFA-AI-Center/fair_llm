@@ -731,7 +731,9 @@ class BoundedRunEvent(FairlibEvent):
 
     A security manager that holds a bus emits exactly one of these per
     bounded run it accepted, on the caller's side of the process boundary,
-    whatever asked for the run; a manager with no bus bound emits nothing.
+    whatever asked for the run. A manager with no bus bound emits on the bus
+    its caller passes as events, as the executor passes its own for a
+    dispatch run in a child, and emits nothing with neither.
     A request the manager refuses to accept at all, because
     its bounds cannot be computed or an argument has the wrong type, raises
     ConfigurationError before a run exists and emits nothing. A
