@@ -9,19 +9,19 @@ import inspect
 import threading
 import time
 from dataclasses import FrozenInstanceError, dataclass, fields, replace
-from typing import Any, Awaitable, Callable, List, Tuple
+from typing import Any, Awaitable, Callable, List, Set, Tuple
 
 import pytest
 
 import fairlib
 import fairlib.conformance
 from fairlib.conformance import (
+    AuthorizerCase,
     CheckStatus,
     ConformanceCase,
     ConformanceFinding,
     ConformanceReport,
     EmbedderCase,
-    SecurityManagerCase,
     VectorStoreCase,
     check_conformance,
 )
@@ -34,11 +34,9 @@ from fairlib.conformance._bounded import (
 )
 from fairlib.conformance._runner import Check, Suite, run_suite, touch
 from fairlib.conformance.partners import MinimalEmbedder, MinimalVectorStore
-from fairlib.conformance.security_managers import SUITE as SECURITY_SUITE
 from fairlib.conformance.vector_stores import SUITE as VECTOR_SUITE
+from fairlib.conformance.workspaces import SUITE as WORKSPACE_SUITE
 from fairlib.core.errors import ConfigurationError, FairlibError
-from fairlib.core.interfaces.memory import AbstractVectorStore
-from fairlib.core.security_manager import SecurityManager
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 
 
@@ -222,7 +220,6 @@ def test_the_entry_is_one_async_function_with_no_sync_twin() -> None:
     assert inspect.iscoroutinefunction(check_conformance)
     assert fairlib.check_conformance is check_conformance
     assert fairlib.VectorStoreCase is VectorStoreCase
-    assert fairlib.SecurityManagerCase is SecurityManagerCase
     assert fairlib.ConformanceCase is ConformanceCase
     for retired in (
         "check_vector_store_conformance",
@@ -546,25 +543,38 @@ async def test_a_case_whose_make_fails_still_names_a_subject() -> None:
     assert report.subject == "AbstractThing"
 
 
-def _members(suite: Suite) -> Tuple[Tuple[str, str, type], ...]:
-    owners = {
-        "AbstractVectorStore": AbstractVectorStore,
-        "SecurityManager": SecurityManager,
-    }
-    rows = []
-    for check in suite.checks:
-        owner, member = check.duty.split(".")
-        rows.append((check.name, member, owners[owner]))
-    return tuple(rows)
+def _declared(contract: object) -> Set[str]:
+    """Every name a contract declares, annotated attributes included."""
+    names = set(dir(contract))
+    for klass in getattr(contract, "__mro__", ()):
+        names.update(getattr(klass, "__annotations__", {}))
+    return names
 
 
-@pytest.mark.parametrize(
-    "suite", [VECTOR_SUITE, SECURITY_SUITE], ids=lambda s: s.interface
-)
+# Every suite whose duties name its own contract: the whole contract, or one of
+# its members. The authorizer suite's chain rows name the executor that drives
+# an authorizer, so it is not one of them.
+_NAMED_DUTIES = [
+    suite for kind, suite in entry._SUITES.items() if kind is not AuthorizerCase
+]
+
+
+@pytest.mark.parametrize("suite", _NAMED_DUTIES, ids=lambda s: s.interface)
 def test_every_check_names_a_real_contract_member_as_its_duty(suite: Suite) -> None:
-    for name, member, owner in _members(suite):
-        assert hasattr(owner, member), f"{name}: {owner.__name__}.{member}"
-        assert owner.__name__ == suite.interface
+    contract = suite.subject_type or getattr(fairlib, suite.interface)
+    if suite.subject_type is not None:
+        assert contract.__name__ == suite.interface
+    for check in suite.checks:
+        owner, _, member = check.duty.partition(".")
+        assert owner == suite.interface, f"{check.name}: {check.duty}"
+        assert not member or member in _declared(contract), (
+            f"{check.name}: {check.duty}"
+        )
+
+
+def test_the_workspace_suite_is_one_whose_duties_are_named() -> None:
+    assert WORKSPACE_SUITE in _NAMED_DUTIES
+    assert VECTOR_SUITE in _NAMED_DUTIES
 
 
 def test_a_check_holds_only_what_is_read() -> None:

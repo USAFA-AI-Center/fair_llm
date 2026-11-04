@@ -19,17 +19,12 @@ explicitly; the default is not a compatibility accident.
 | `SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())` | On; every tool, path, host, and model is denied |
 | `SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag.from_grants(...))` | On; only explicitly granted resources are allowed |
 
-The abstract interface enforces the bag a manager stores: its
+`SecurityManager`, a concrete class, enforces the bag it stores: its
 `check_tool_capability`, `check_path_capability`, `check_host_capability` and
 `check_model_capability` read `get_capability_bag()`, permit everything when it
 is `None` and deny anything a bag does not grant, and its
-`check_egress` asks `check_host_capability`. The base class stores
-no bag: its `set_capability_bag` refuses one with `ConfigurationError`, so a
-manager that holds bags implements `get_capability_bag`, `set_capability_bag`
-and `with_capability_bag` and inherits the checks. The security-manager
-conformance suite (`fairlib.conformance.check_conformance` with a
-`SecurityManagerCase`)
-checks a manager against this contract. An empty bag is an enforcement policy,
+`check_egress` asks `check_host_capability`. The class's own unit tests
+check it against this rule. An empty bag is an enforcement policy,
 never shorthand for `None`.
 Other configured controls, such as the egress allowlist and input validation,
 still apply independently when capability enforcement is off.

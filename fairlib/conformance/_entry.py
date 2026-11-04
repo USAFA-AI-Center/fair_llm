@@ -44,8 +44,6 @@ from fairlib.conformance.model_adapters import ModelAdapterCase
 from fairlib.conformance.retrievers import RETRIEVER_SUITE as _RETRIEVERS
 from fairlib.conformance.retrievers import SCORER_SUITE as _SCORERS
 from fairlib.conformance.retrievers import CrossEncoderScorerCase, RetrieverCase
-from fairlib.conformance.security_managers import SUITE as _SECURITY_MANAGERS
-from fairlib.conformance.security_managers import SecurityManagerCase
 from fairlib.conformance.tool_sources import SUITE as _TOOL_SOURCES
 from fairlib.conformance.tool_sources import ToolSourceCase
 from fairlib.conformance.tools import SUITE as _TOOLS
@@ -54,6 +52,8 @@ from fairlib.conformance.vector_stores import SUITE as _VECTOR_STORES
 from fairlib.conformance.vector_stores import VectorStoreCase
 from fairlib.conformance.work_queues import SUITE as _WORK_QUEUES
 from fairlib.conformance.work_queues import WorkQueueCase
+from fairlib.conformance.workspaces import SUITE as _WORKSPACES
+from fairlib.conformance.workspaces import WorkspaceCase
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import type_name
 
@@ -72,7 +72,6 @@ _SUITES: Dict[type, Suite] = {
     ModelAdapterCase: _MODEL_ADAPTERS,
     PricingCase: _PRICINGS,
     RetrieverCase: _RETRIEVERS,
-    SecurityManagerCase: _SECURITY_MANAGERS,
     SourceLookupCase: _SOURCE_LOOKUPS,
     TextExtractorCase: _TEXT_EXTRACTORS,
     ToolCase: _TOOLS,
@@ -80,6 +79,7 @@ _SUITES: Dict[type, Suite] = {
     ValidatorCase: _VALIDATORS,
     VectorStoreCase: _VECTOR_STORES,
     WorkQueueCase: _WORK_QUEUES,
+    WorkspaceCase: _WORKSPACES,
 }
 
 

@@ -2073,7 +2073,16 @@ class TestTheChildsManager:
     def test_a_run_through_it_is_refused_typed_with_nothing_started(self) -> None:
         manager = self._manager()
         with pytest.raises(SandboxUnavailableError) as info:
-            asyncio.run(asyncio.wait_for(manager.asandbox_code_execution("pass"), 30))
+            asyncio.run(
+                asyncio.wait_for(
+                    manager.arun_bounded(
+                        "fairlib.modules.security.sandbox_selftest:echo",
+                        {"value": 1},
+                        required=IsolationLevel.ISOLATED,
+                    ),
+                    30,
+                )
+            )
         assert info.value.required is IsolationLevel.ISOLATED
         assert info.value.available == frozenset()
 

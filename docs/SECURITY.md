@@ -91,15 +91,16 @@ The agent binds its executor's security manager while planning and executing.
 The executor checks tool grants and declared network targets; rooted file tools
 check resolved paths; model adapters check model grants before provider calls.
 
-A `SecurityManager` subclass that keeps its bag elsewhere overrides
-`get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
-inherited `check_tool_capability`, `check_path_capability`,
+`SecurityManager` is a concrete class. It stores the bag it is given
+(`capability_bag=` or `set_capability_bag`, which `None` clears), and
+`with_capability_bag` returns a new manager holding another bag, the parent's
+unchanged. Its `check_tool_capability`, `check_path_capability`,
 `check_host_capability` and `check_model_capability` enforce the bag
-`get_capability_bag` returns, and the inherited `check_egress` asks
-`check_host_capability`, so an override that adds an allowlist keeps that
-call. The base class refuses a bag it cannot store with `ConfigurationError`.
-`fairlib.conformance.check_conformance` with a `SecurityManagerCase` checks a
-manager against this contract.
+`get_capability_bag` returns, and its `check_egress` asks
+`check_host_capability`; the class's own unit tests hold it to these rules. A
+policy of your own is passed in, not subclassed: `authorizers=`,
+`input_screen=`, the capability bag, the `allowed_egress=` allowlist and the
+compute bounds.
 
 The security manager raises the typed `CapabilityDeniedError` with `grant_kind`
 (`"tool"`, `"path"`, `"host"`, or `"model"`) and `resource`.
@@ -189,25 +190,25 @@ plain top-level module exposes only its own file.
 The grant checks authorize resources at cooperating framework call sites.
 In-process they do not isolate arbitrary Python or intercept every network
 connection. fairlib runs model-written code only in a child at
-`IsolationLevel.ISOLATED`: `asandbox_code_execution` runs it there,
-and `CodeExecutionTool` runs a pytest test file against the code beside it
-and `RunPythonTool` a script, each through a driver of fairlib's own that
-the tool runs with `context.workspace.run_entry_point` at
-`IsolationLevel.ISOLATED`, on the workspace of the manager the executor holds;
-each works on copies of the files of its root (the child is never granted
-the root). Each driver reads `current_isolation()` and refuses below that level,
-as `asandbox_code_execution`'s entry point does, so both tools need fairlib's
-isolated worker, which alone binds that level. `ShellTool` declares
-`exec_isolation` as `IsolationLevel.ISOLATED` and runs every command as
-`sh -c` by `context.workspace.exec`, with its root as the working directory;
-each stream keeps its first 1 MiB, clamped by `limits.compute.output_bytes`,
-and a wall returns the partial output marked timed out. See the [threat model](THREAT_MODEL.md) for
-boundaries and deployment responsibilities.
+`IsolationLevel.ISOLATED`: `CodeExecutionTool` runs a pytest test file
+against the code beside it and `RunPythonTool` a script, each through a
+driver of fairlib's own that the tool runs with
+`context.workspace.run_entry_point` at `IsolationLevel.ISOLATED`, on the
+workspace of the manager the executor holds; each works on copies of the
+files of its root (the child is never granted the root). Each driver reads
+`current_isolation()` and refuses below that level, so both tools need
+fairlib's isolated worker, which alone binds that level. `ShellTool`
+declares `exec_isolation` as `IsolationLevel.ISOLATED` and runs every
+command as `sh -c` by `context.workspace.exec`, with its root as the working
+directory; each stream keeps its first 1 MiB, clamped by
+`limits.compute.output_bytes`, and a wall returns the partial output marked
+timed out. See the [threat model](THREAT_MODEL.md) for boundaries and
+deployment responsibilities.
 
 A bounded run reaches its child through one seam. `SecurityManager(workspace)`
 takes an `AbstractWorkspace`, the contract of where a run executes, as its first
 required argument, and builds none. `ManagedWorkspace` is the driver above it:
-`arun_bounded`, `arun_tool_bounded` and `asandbox_code_execution` go through its
+`arun_bounded` (compute that is not a tool) and `arun_tool_bounded` go through its
 `run_entry_point`, which holds the bounds, the frames, the walk and the event, so a
 backend writes only `isolation` and `exec`, and `available_levels` is what the
 backend declares. A tool's call holds a driver the manager builds over its workspace,
@@ -227,9 +228,16 @@ visible in a run, a tool a source adds at a later step included: one declaring b
 `path_grants`. The refusal is `ConfigurationError`, raised to the caller, and no
 model reads it, a manager's model around a worker included. `LocalWorkspace`'s launcher proves its own confinement from the
 kernel after it confines itself and before anything runs, at `ISOLATED`, and a
-check that fails refuses the run; another backend holds its level by the
-conformance suite's escape rows, since a backend that lies cannot be caught at run
-time.
+check that fails refuses the run. A backend that lies cannot be caught at run
+time, so what holds any backend to the isolated level is the workspace suite,
+`check_conformance(WorkspaceCase(make=...))`: its escape rows, one for each clause
+of the level's promise, run fairlib's escape attempts through the backend and fail
+on any that gets through. An adopter's backend implements `isolation` and `exec`,
+passes that suite (`MinimalWorkspace`, in `fairlib.conformance.partners`, is a
+starting copy that declares `BOUNDED` alone), and is passed as
+`SecurityManager(MyWorkspace())`. What the level does not promise, such as System V
+IPC and another process's limits and priority, `LocalWorkspace` holds by its own
+tests.
 
 A tool's `executables` names the host programs its isolated child may
 execute beyond the interpreter. It is a read and execute grant of each

@@ -186,6 +186,8 @@ def test_every_seam_refuses_anything_but_a_security_manager(
     with pytest.raises(ConfigurationError) as caught:
         seam.passes(value)
     assert f"{seam.owner} takes a SecurityManager; got {shown}" in str(caught.value)
+    assert "authorizers=, input_screen=" in str(caught.value)
+    assert "subclass" not in str(caught.value)
 
 
 def test_every_seam_takes_a_security_manager(seam: _Seam) -> None:

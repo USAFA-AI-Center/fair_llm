@@ -1,8 +1,10 @@
 # <NOT_REVIEWED>
+import asyncio
 import inspect
 
 import pytest
 
+from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import ConfigurationError, EgressPolicyDeniedError
 from fairlib.core.events import Verdict
 from fairlib.core.security_manager import (
@@ -35,6 +37,16 @@ def test_a_passed_input_screen_is_held_read_only():
 def test_an_input_screen_that_is_not_callable_is_refused_typed(screen):
     with pytest.raises(ConfigurationError, match=type(screen).__name__):
         SecurityManager(LocalWorkspace(), input_screen=screen)
+
+
+def test_a_manager_stores_returns_and_clears_its_bag():
+    mgr = SecurityManager(LocalWorkspace())
+    assert mgr.get_capability_bag() is None
+    bag = CapabilityBag()
+    mgr.set_capability_bag(bag)
+    assert mgr.get_capability_bag() is bag
+    mgr.set_capability_bag(None)
+    assert mgr.get_capability_bag() is None
 
 
 def test_the_manager_takes_its_input_screen_by_keyword():
@@ -99,14 +111,6 @@ def test_the_manager_runs_no_code_in_its_own_process():
     assert "exec(" not in source
 
 
-def test_an_unsupported_language_is_refused_before_any_run():
-    from fairlib.core.errors import ConfigurationError
-
-    mgr = SecurityManager(LocalWorkspace())
-    with pytest.raises(ConfigurationError, match="python only"):
-        asyncio.run(mgr.asandbox_code_execution("some code", language="javascript"))
-
-
 def test_check_egress_permits_all_when_no_allowlist():
     mgr = SecurityManager(LocalWorkspace())
     mgr.check_egress("any.host", 443)
@@ -125,7 +129,7 @@ def test_allowed_egress_accepts_yaml_list_shape():
 # process a test starts leads its own group and is force-killed when the test
 # ends. Nothing here limits, signals or confines the pytest process.
 
-import asyncio
+import contextvars
 import subprocess
 import threading
 import time
@@ -150,6 +154,7 @@ from fairlib.core.sandbox import (
     Isolation,
     IsolationLevel,
 )
+from fairlib.core.security_context import _bind_isolation
 from fairlib.core.types import SideEffect, StringInput, TextResult
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.modules.conftest import (
@@ -187,10 +192,6 @@ async def _wait_for_spawn(spawned: list[subprocess.Popen], count: int) -> None:
     while len(spawned) < count and time.monotonic() < deadline:
         await asyncio.sleep(0.02)
     assert len(spawned) >= count
-
-
-class _MinimalManager(SecurityManager):
-    """A subclass that adds nothing of its own."""
 
 
 @linux_only
@@ -765,6 +766,14 @@ class TestBindEventBus:
         assert len(events) == 1
         assert events[0].outcome is Outcome.COMPLETED
 
+    def test_a_bus_bound_and_then_detached_with_none_receives_nothing(self, spawned):
+        manager = SecurityManager(LocalWorkspace())
+        bus, events = _bus()
+        manager.bind_event_bus(bus)
+        manager.bind_event_bus(None)
+        asyncio.run(manager.arun_bounded(_entry("echo"), {"value": 1}))
+        assert events == []
+
 
 class _DeclaringTool(AbstractTool):
     """A tool declaring a name and an isolation, the two members the policy keys on."""
@@ -1044,6 +1053,18 @@ class TestTheWorkspaceItRunsOn:
             assert info.value.required is required
             assert info.value.available == frozenset()
 
+    def test_a_run_asked_for_inside_a_bounded_child_never_reaches_the_backend(self):
+        backend = _Passing(frozenset({IsolationLevel.BOUNDED}))
+        manager = SecurityManager(backend)
+
+        def in_child() -> None:
+            _bind_isolation(IsolationLevel.BOUNDED)
+            with pytest.raises(SandboxUnavailableError, match="bounded child"):
+                asyncio.run(manager.arun_bounded(_entry("echo"), {"value": 1}))
+
+        contextvars.copy_context().run(in_child)
+        assert backend.calls == []
+
     def test_available_levels_is_what_the_backend_declares(self):
         only = frozenset({IsolationLevel.ISOLATED})
         manager = SecurityManager(_Passing(only))
@@ -1059,14 +1080,6 @@ class TestTheWorkspaceItRunsOn:
         )
         assert len(backend.calls) == 1
         assert [event.outcome for event in events] == [Outcome.COMPLETED]
-
-    @supported_host_only
-    def test_a_code_run_goes_to_the_backends_exec(self, spawned):
-        backend = _Passing()
-        manager = SecurityManager(backend)
-        ran = asyncio.run(manager.asandbox_code_execution("result = 4"))
-        assert ran.value == 4
-        assert len(backend.calls) == 1
 
     @linux_only
     def test_a_tool_dispatch_goes_to_the_backends_exec(self, spawned):

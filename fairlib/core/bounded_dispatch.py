@@ -66,7 +66,7 @@ def require_reached_level(
     The check after a run of arun_bounded. A manager's override of it can
     answer at a weaker level than it was asked for, so every caller that runs
     compute of its own through it passes the result here, as
-    asandbox_code_execution and arun_tool_bounded do: a weaker run is never
+    arun_tool_bounded does: a weaker run is never
     passed off as the one required. manager is the one that ran it; the
     refusal carries the levels it reaches.
 

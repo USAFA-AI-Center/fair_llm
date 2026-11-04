@@ -23,11 +23,12 @@ from fairlib.core.errors import (
     CapabilityAttenuationError,
     CapabilityDeniedError,
     ConfigurationError,
+    SandboxUnavailableError,
 )
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, IsolationLevel
+from fairlib.core.sandbox import IsolationLevel
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
@@ -310,12 +311,12 @@ class _BoundedProbeTool(AbstractTool):
         assert manager is not None
         try:
             await manager.arun_bounded(
-                CODE_RUN_ENTRY_POINT,
-                {"code": "pass"},
-                required=IsolationLevel.BOUNDED,
+                "fairlib.modules.security.sandbox_selftest:echo",
+                {"value": 1},
+                required=IsolationLevel.ISOLATED,
                 tool_name=self.name,
             )
-        except ConfigurationError:
+        except SandboxUnavailableError:
             return TextResult(result="refused")
         return TextResult(result="ran")
 
@@ -358,7 +359,9 @@ def _worker_with(llm: ChatModel, tool: AbstractTool) -> SimpleAgent:
     )
 
 
-def test_a_worker_bounded_run_event_reaches_the_manager_bus() -> None:
+def test_a_worker_bounded_run_event_reaches_the_manager_bus(
+    isolation_unsupported,
+) -> None:
     """A bounded run a worker's tool asks for is reported on the manager's bus."""
     llm = _scripted_model(
         [
@@ -371,7 +374,9 @@ def test_a_worker_bounded_run_event_reaches_the_manager_bus() -> None:
     worker = _worker_with(llm, _BoundedProbeTool())
     tool = WorkerAgentTool(worker, name="helper", description="Probes.")
     manager = build_worker_manager(
-        llm, [tool], security_manager=SecurityManager(LocalWorkspace())
+        llm,
+        [tool],
+        security_manager=SecurityManager(isolation_unsupported.workspace()),
     )
     seen: List[BoundedRunEvent] = []
     manager.events.subscribe(BoundedRunEvent, seen.append)

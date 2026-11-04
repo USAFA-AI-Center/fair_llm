@@ -231,6 +231,17 @@ def test_with_capability_bag_preserves_egress_and_the_input_screen():
         derived.check_egress("evil.example", 443)
 
 
+def test_with_capability_bag_returns_a_new_manager_and_leaves_the_parent_bag():
+    parent_bag = CapabilityBag.from_grants(tools=["echo"])
+    parent = SecurityManager(LocalWorkspace(), capability_bag=parent_bag)
+    child_bag = CapabilityBag.from_grants(tools=["other"])
+    derived = parent.with_capability_bag(child_bag)
+    assert derived is not parent
+    assert type(derived) is SecurityManager
+    assert derived.get_capability_bag() is child_bag
+    assert parent.get_capability_bag() is parent_bag
+
+
 def test_capability_denied_event_on_tool_deny():
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import CapabilityDeniedEvent

@@ -1,8 +1,7 @@
 # <NOT_REVIEWED>
-"""What crosses to a bounded child: the arguments of a code run or of a tool's dispatch.
+"""What crosses to a bounded child for a tool's dispatch.
 
-Everything the child needs crosses as JSON. A code run sends its code and bindings.
-A tool's dispatch sends the tool's class path, what rebuilds it, the validated
+Everything the child needs crosses as JSON. A tool's dispatch sends the tool's class path, what rebuilds it, the validated
 input's wire form, the run's ids, the manager's capability bag and the host
 programs and paths the tool declares. What cannot cross is refused here, before
 any child starts.
@@ -42,55 +41,6 @@ if TYPE_CHECKING:
 
 
 _MAIN_MODULE = "__main__"
-
-
-_CODE_LANGUAGES = ("python",)
-
-
-def code_run_arguments(
-    code: object, *, language: object = "python", bindings: object = None
-) -> dict[str, JsonValue]:
-    """Return the arguments the code-run entry point takes, or refuse before any spawn.
-
-    The one check of what asandbox_code_execution accepts: code is a str,
-    the language is python, and the bindings are a mapping of identifiers
-    that do not start with two underscores to plain JSON values.
-    """
-    if type(language) is not str:
-        raise ConfigurationError(
-            f"The language must be a str, not a {type_name(language)}."
-        )
-    if language not in _CODE_LANGUAGES:
-        raise ConfigurationError(
-            f"asandbox_code_execution runs python only, not {bounded(repr(language), 80)}."
-        )
-    if type(code) is not str:
-        raise ConfigurationError(
-            f"The code to run must be a str, not a {type_name(code)}."
-        )
-    names: dict[str, JsonValue] = {}
-    if bindings is not None:
-        if not isinstance(bindings, Mapping):
-            raise ConfigurationError(
-                "bindings must be a mapping of names to JSON values, not a "
-                f"{type_name(bindings)}."
-            )
-        for name, value in bindings.items():
-            if type(name) is not str:
-                raise ConfigurationError(
-                    f"A binding name must be a str, not a {type_name(name)}."
-                )
-            if not name.isidentifier() or name.startswith("__"):
-                raise ConfigurationError(
-                    f"The binding name {bounded(repr(name), 80)} is not an identifier "
-                    "the code can read as a global."
-                )
-            if not is_json_value(value):
-                raise ConfigurationError(
-                    f"The binding {bounded(repr(name), 80)} is not plain JSON data."
-                )
-            names[name] = value
-    return {"code": code, "bindings": names}
 
 
 def bounded_tool_request(

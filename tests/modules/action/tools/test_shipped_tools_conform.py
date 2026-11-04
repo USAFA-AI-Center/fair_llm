@@ -22,6 +22,11 @@ import fairlib.core.config as config_mod
 from fairlib.conformance import ToolCase, check_conformance
 from fairlib.conformance.authorizers import _Delegates, _Echo, _Write
 from fairlib.conformance.partners import MinimalTool
+from fairlib.conformance.workspaces import (
+    _BoundedSuiteTool,
+    _DumpableProbe,
+    _SuiteTool,
+)
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.agent import AbstractAgent
@@ -469,6 +474,23 @@ CASES: Dict[str, Callable] = {
         failing_input={"text": ""},
         parallel_inputs=({"text": "a"}, {"text": "b"}, {"text": "c"}),
     ),
+    "workspace_suite_tool": lambda tmp: ToolCase(
+        make=lambda: _SuiteTool(
+            lambda workspace: workspace.exec(["true"]), executables=("true",)
+        ),
+        example_input={"input": ""},
+        expected_fragment="called",
+        failing_input={"input": "any text"},
+        security_manager=SecurityManager(LocalWorkspace()),
+    ),
+    "workspace_suite_bounded_tool": lambda tmp: ToolCase(
+        make=lambda: _BoundedSuiteTool(lambda workspace: workspace.exec(["true"])),
+        example_input={"input": ""},
+        expected_fragment="called",
+        failing_input={"input": "any text"},
+        security_manager=SecurityManager(LocalWorkspace()),
+    ),
+    "workspace_suite_dumpable_probe": lambda tmp: _dumpable_probe_case(tmp),
     "authorizer_suite_write": lambda tmp: ToolCase(
         make=_Write,
         example_input={"text": "conformance suite output " * 3},
@@ -476,6 +498,27 @@ CASES: Dict[str, Callable] = {
         failing_input={"text": ""},
     ),
 }
+
+
+def _dumpable_probe_case(tmp: Path) -> ToolCase:
+    """The workspace suite's probe, in a directory whose release file is already there.
+
+    So a call returns as soon as the probe has written its report. A directory
+    that is missing is the failing input: the probe cannot write its report.
+    """
+    room = tmp / "probe-room"
+    room.mkdir(exist_ok=True)
+    (room / "release").touch()
+    bag = CapabilityBag(
+        tools=frozenset({_DumpableProbe.name}), path_prefixes=frozenset({str(tmp)})
+    )
+    return ToolCase(
+        make=_DumpableProbe,
+        example_input={"input": str(room)},
+        expected_fragment='"flag"',
+        failing_input={"input": str(tmp / "missing")},
+        security_manager=SecurityManager(LocalWorkspace(), capability_bag=bag),
+    )
 
 
 def _with_sample_from_schema(case: ToolCase, text: str, failing_text: str) -> ToolCase:
@@ -492,15 +535,24 @@ def _with_sample_from_schema(case: ToolCase, text: str, failing_text: str) -> To
 
 
 # Tools that run in the parent and hand model text to an isolated run
-# through the call's workspace: on a host that cannot confine a child they refuse,
+# through the call's workspace, and the workspace suite's probe, which runs in
+# an isolated child itself: on a host that cannot confine a child they refuse,
 # typed, and their case has nothing to check.
-ISOLATED_CHILD_CALLERS = {"code_execution", "run_python", "shell"}
+ISOLATED_CHILD_CALLERS = {
+    "code_execution",
+    "run_python",
+    "shell",
+    "workspace_suite_dumpable_probe",
+}
 
 
 # What a sample cannot show: its observation can be too short to cut with a
 # marker.
 CANNOT_SHOW = {
     "sandbox_selftest": {"observation_backstop"},
+    # The workspace suite's tool says only that it was called.
+    "workspace_suite_bounded_tool": {"observation_backstop"},
+    "workspace_suite_tool": {"observation_backstop"},
 }
 
 
@@ -587,6 +639,9 @@ _OUTPUT_TAINT = {
     "authorizer_suite_delegate": Taint.UNTRUSTED,
     "authorizer_suite_echo": Taint.UNTRUSTED,
     "authorizer_suite_write": Taint.UNTRUSTED,
+    "workspace_suite_bounded_tool": Taint.UNTRUSTED,
+    "workspace_suite_dumpable_probe": Taint.UNTRUSTED,
+    "workspace_suite_tool": Taint.UNTRUSTED,
     "code_execution": Taint.UNTRUSTED,
     "edit_file": Taint.UNTRUSTED,
     "glob": Taint.UNTRUSTED,

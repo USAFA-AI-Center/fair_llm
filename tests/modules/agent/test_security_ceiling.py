@@ -776,16 +776,13 @@ def test_the_bag_read_guard_sees_a_call_an_alias_and_a_getattr() -> None:
 
 
 def test_every_bag_read_in_fairlib_goes_through_the_typed_reader() -> None:
-    """Only the reader itself, and the conformance suite that inspects raw answers, name get_capability_bag."""
+    """Only the reader itself names get_capability_bag."""
     from pathlib import Path
 
     import fairlib
 
     root = Path(fairlib.__file__).parent
-    allowed = {
-        "core/security_context.py",
-        "conformance/security_managers.py",
-    }
+    allowed = {"core/security_context.py"}
     readers = [
         f"{relative}:{line}"
         for path in sorted(root.rglob("*.py"))
@@ -1378,11 +1375,6 @@ _NOT_A_MANAGER_READ: dict = {}
 # String constants naming a manager method that are not a read of one, keyed
 # by file, enclosing function and the string, each with the reason.
 _NOT_A_MANAGER_NAME_READ = {
-    f"conformance/security_managers.py:_check_nested_bounded_run_refused:{entry}": (
-        "the label the nested-run check reports for an entry it calls directly"
-    )
-    for entry in ("arun_bounded", "asandbox_code_execution")
-} | {
     "conformance/callables.py:_one_planted_run:workspace": (
         "the name of a scratch directory"
     ),

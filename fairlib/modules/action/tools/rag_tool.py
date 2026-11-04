@@ -7,12 +7,14 @@ behind an AbstractRetriever). It takes a natural language query, retrieves
 the most similar passages, hands them to its grounder, which writes the
 observation's block and gives each passage a marker, and reports the markers on
 its bus, so a CitationVerifier can check the answer afterwards. The numbering is
-run-scoped: on_run_start, which the executor awaits under each new run id,
-restarts it at the first source.
+run-scoped: a passage the run retrieved before reads with the marker it was
+first given, so the same search reads the same, and a new passage takes the next
+marker. on_run_start, which the executor awaits under each new run id, restarts
+it at the first source.
 """
 
 import threading
-from typing import Optional
+from typing import Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -29,6 +31,7 @@ from fairlib.core.interfaces.grounding import GroundedContextBuilder
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
+    exact_str,
     exception_text,
     exception_type_name,
     limit,
@@ -48,6 +51,42 @@ from fairlib.modules.memory.grounding import numbered_sources
 
 # Configure a logger for this specific module
 logger = get_logger(__name__)
+
+# What names a passage within a run: its text and its metadata items.
+_PassageKey = tuple[str, tuple[tuple[str, str, Union[str, int, float, None]], ...]]
+_SCALAR_TYPES = (str, int, float, bool, type(None))
+
+
+def _passage_key(document: Document) -> Optional[_PassageKey]:
+    """The name of a retrieved passage within a run, or None when it has none.
+
+    A store answers a passage's text and the metadata that names its source,
+    and no id of its own, so two hits with equal text and equal metadata are
+    one passage, and equal text from another source is another. Metadata
+    holding anything but str keys and str, int, float, bool or None values
+    names nothing, and that hit is numbered as a new passage.
+    """
+    metadata = document.metadata
+    if type(metadata) is not dict:
+        return None
+    items: list[tuple[str, str, Union[str, int, float, None]]] = []
+    for key, value in metadata.items():
+        if type(key) is not str or type(value) not in _SCALAR_TYPES:
+            return None
+        items.append((key, type(value).__name__, value))
+    items.sort(key=lambda item: item[0])
+    return (document.page_content, tuple(items))
+
+
+def _numbered_runs(numbered: dict[int, Document]) -> list[tuple[int, list[Document]]]:
+    """The documents in marker order, split where the numbering skips a number."""
+    runs: list[tuple[int, list[Document]]] = []
+    for index in sorted(numbered):
+        if runs and index == runs[-1][0] + len(runs[-1][1]):
+            runs[-1][1].append(numbered[index])
+        else:
+            runs.append((index, [numbered[index]]))
+    return runs
 
 
 class RAGQueryInput(BaseModel):
@@ -106,6 +145,8 @@ class RAGQueryTool(AbstractTool):
         self._event_bus = event_bus
         self._session_sources: list[GroundedSource] = []
         self._next_index = 1
+        self._passage_indexes: dict[_PassageKey, int] = {}
+        self._marker_indexes: dict[str, int] = {}
         self._session_lock = threading.Lock()
 
     @property
@@ -124,7 +165,7 @@ class RAGQueryTool(AbstractTool):
         )
 
     async def on_run_start(self, context: ToolRunContext) -> None:
-        """Clear the sources of the previous run, so this run's first retrieval is [S1].
+        """Forget the previous run's sources and markers, so this run starts at [S1].
 
         A stateful agent's memory still holds the markers earlier runs
         wrote, so an answer is verified against grounded_context read after
@@ -133,6 +174,8 @@ class RAGQueryTool(AbstractTool):
         """
         with self._session_lock:
             self._session_sources.clear()
+            self._passage_indexes.clear()
+            self._marker_indexes.clear()
             self._next_index = 1
 
     def _clean_body(self, text: str) -> str:
@@ -207,18 +250,70 @@ class RAGQueryTool(AbstractTool):
                     metadata=hit.metadata,
                 )
             )
-        # Reserve the numbers before the build: ToolExecutor may run READ_ONLY tools
-        # in parallel on this shared instance, and a builder can suspend. A grounder
-        # that raises leaves a gap in the numbers, and markers stay unique.
-        with self._session_lock:
-            start = self._next_index
-            self._next_index += len(cleaned)
-        grounded = await self._grounded(cleaned, start)
-        with self._session_lock:
-            self._session_sources.extend(grounded.sources)
+        grounded = await self._numbered(cleaned)
         self._emit(grounded)
         return TextResult(
             result="The following information was found:\n" + grounded.prompt_block
+        )
+
+    async def _numbered(self, documents: list[Document]) -> GroundedContext:
+        """Ground documents at run numbers: a passage seen before keeps its number.
+
+        The numbers are reserved before the build: ToolExecutor may run READ_ONLY
+        tools in parallel on this shared instance, and a builder can suspend. A
+        passage keeps the number it was first given even when that build raised,
+        and a passage repeated within one retrieval is shown once. The grounder
+        takes one start_index, so the documents are grounded in marker order,
+        one build per unbroken run of numbers, and the blocks are joined. A
+        marker the grounder gives a passage stays that passage's for the run:
+        the same marker on another passage is refused before anything of the
+        retrieval is kept.
+        """
+        numbered: dict[int, Document] = {}
+        with self._session_lock:
+            for document in documents:
+                key = _passage_key(document)
+                index = None if key is None else self._passage_indexes.get(key)
+                if index is None:
+                    index = self._next_index
+                    self._next_index += 1
+                    if key is not None:
+                        self._passage_indexes[key] = index
+                numbered.setdefault(index, document)
+        sources: list[GroundedSource] = []
+        indexes: list[int] = []
+        blocks: list[str] = []
+        for start, run in _numbered_runs(numbered):
+            grounded = await self._grounded(run, start)
+            sources.extend(grounded.sources)
+            indexes.extend(range(start, start + len(run)))
+            blocks.append(grounded.prompt_block)
+        with self._session_lock:
+            added: dict[str, tuple[int, GroundedSource]] = {}
+            for source, index in zip(sources, indexes):
+                held = self._marker_indexes.get(source.marker)
+                if held is None and source.marker in added:
+                    held = added[source.marker][0]
+                if held is None:
+                    added[source.marker] = (index, source)
+                elif held != index:
+                    raise self._marker_taken(source.marker)
+            for marker, (index, source) in added.items():
+                self._marker_indexes[marker] = index
+                self._session_sources.append(source)
+        return GroundedContext(sources=tuple(sources), prompt_block="\n".join(blocks))
+
+    def _marker_taken(self, marker: str) -> ToolInvocationError:
+        """The refusal of a marker this run holds for another passage."""
+        try:
+            grounder = exact_str(self.grounder.__qualname__)
+        except Exception:  # a callable without a name reads as its type
+            grounder = type_name(self.grounder)
+        return ToolInvocationError(
+            f"Tool '{self.name}': the grounder {grounder} gave the marker "
+            f"{exact_str(marker)!r} to a passage other than the one this run "
+            f"holds under it; a marker names one passage of a run.",
+            tool_name=self.name,
         )
 
     async def _grounded(self, documents: list[Document], start: int) -> GroundedContext:

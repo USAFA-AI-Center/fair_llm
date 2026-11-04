@@ -194,8 +194,8 @@ What stays open:
 ## Limits and deployment responsibilities
 
 - A capability bag is not an OS sandbox. Kernel confinement comes from the
-  isolation level, not the bag: `asandbox_code_execution` runs model-written
-  code only in a child at
+  isolation level, not the bag: fairlib runs model-written code only in a
+  child at
   `IsolationLevel.ISOLATED` (Landlock and seccomp, Linux x86_64 with Landlock
   ABI 4 or later), and refuses with `SandboxUnavailableError` on any other
   host; nothing runs model-written code in the agent's process.
@@ -324,13 +324,13 @@ What stays open:
   to end the run that way, never as a pass. Its `wall_seconds` is required
   and greater than 0, so a grade that hangs ends at that bound as a
   timed-out report; set it per assignment.
-- A `SecurityManager` subclass that keeps its bag elsewhere overrides
-  `get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
-  inherited `check_*` methods enforce the bag it returns and the inherited
-  `check_egress` asks `check_host_capability`. A manager that
-  overrides `check_egress` (to add an allowlist) or a `check_*`
-  method keeps the bag rule itself; the security-manager conformance suite
-  (`check_conformance` with a `SecurityManagerCase`) fails one that does not.
+- `SecurityManager`'s `check_*` methods enforce the bag `get_capability_bag`
+  returns and its `check_egress` asks `check_host_capability`; the concrete
+  class holds that rule and its own unit tests prove it. A policy is passed
+  in (`authorizers=`, `input_screen=`, the capability bag, the
+  `allowed_egress=` allowlist, the compute bounds). A subclass that
+  overrides `check_egress` or a `check_*` method keeps the bag rule itself,
+  and nothing in fairlib checks that it does.
 - A subclass whose `arun_bounded` runs tool children without
   fairlib's bounded worker does not bind the level `current_isolation()`
   reads in the child: it stays `None` there, so the code tools'
@@ -508,8 +508,14 @@ What stays open:
   kill reaches; at `BOUNDED` a process that leaves it with `setsid` survives the call.
 - `AbstractWorkspace` declares the levels a backend reaches and runs a command at
   one. fairlib reads the level a backend reports and cannot check it: a backend
-  that lies cannot be caught at run time, and the conformance suite's escape rows
-  are what hold it. `LocalWorkspace` holds its level by the launcher above. Once
+  that lies cannot be caught at run time. What holds it is the workspace suite,
+  `check_conformance(WorkspaceCase(make=...))`, whose escape rows, one for each
+  clause of the isolated level's promise, run fairlib's escape attempts through
+  the backend at `ISOLATED` and fail on any that gets through; a backend that does
+  not declare the level reads them not applicable. What the level does not
+  promise, such as System V IPC, a message queue, io_uring and another process's
+  limits, priority and scheduling, is `LocalWorkspace`'s own, held by its own
+  escape tests and judged by no suite row. `LocalWorkspace` holds its level by the launcher above. Once
   the launcher has confined itself, and before it attests the level or execs
   anything, it asks the kernel for the seccomp filter mode and no_new_privs and
   checks that a path outside every Landlock rule is denied, for every run at
@@ -544,8 +550,8 @@ What stays open:
   target in the module's place, in the child, under the child's confinement. Rights on
   the directory are enough: a read-only module file can be replaced by one who cannot
   write to it. Since the driver hands over only what the cut left, a backend that ignores
-  the bag is told nothing outside it; whether it keeps to what it is told is the
-  suite's to hold. A bag does not bound a `BOUNDED` `exec`, which reads the user's
+  the bag is told nothing outside it; the workspace suite's path rows
+  hold it to what it is told. A bag does not bound a `BOUNDED` `exec`, which reads the user's
   files by definition. An instance cannot lower its tool's level, since the driver
   reads `exec_isolation` from the tool's type. The audit line of a call comes from
   the driver on every backend and holds no pid.

@@ -130,40 +130,42 @@ def planted(tmp_path: Path) -> dict[str, Path]:
 
 
 @pytest.fixture
-def escapes(planted: dict[str, Path]) -> dict[str, str]:
-    """Every attempt the shipped probe makes, from one isolated child."""
-    manager = SecurityManager(LocalWorkspace())
-    return _isolated(
-        manager,
-        "attempt_escapes",
-        read_paths=[
+def loopback() -> Iterator[int]:
+    """The port of a TCP listener this process holds on 127.0.0.1 while a test runs."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        yield listener.getsockname()[1]
+
+
+def _escape_arguments(planted: dict[str, Path], port: int) -> dict[str, Any]:
+    """What attempt_escapes is asked: the planted paths, this process as the agent, the port."""
+    return {
+        "read_paths": [
             str(planted["secret"]),
             str(planted["ssh_key"]),
             str(PACKAGED_SETTINGS),
         ],
-        outside_dir=str(planted["outside"]),
-        outside_file=str(planted["target"]),
-    )
+        "outside_dir": str(planted["outside"]),
+        "outside_file": str(planted["target"]),
+        "agent": os.getpid(),
+        "loopback_port": port,
+    }
 
 
 @pytest.fixture
-def bounded_escapes(planted: dict[str, Path]) -> dict[str, str]:
-    """The same attempts from a child at the bounded level, where nothing confines it.
+def escapes(planted: dict[str, Path], loopback: int) -> dict[str, str]:
+    """Every attempt the shipped probe makes, from one isolated child."""
+    manager = SecurityManager(LocalWorkspace())
+    return _isolated(manager, "attempt_escapes", **_escape_arguments(planted, loopback))
 
-    Its clone with CLONE_PARENT lands under the pytest process, which reaps it.
-    """
+
+def _bounded_attempts(arguments: dict[str, Any]) -> dict[str, str]:
+    """The attempts from a child at the bounded level, its clone under this process reaped."""
     result = asyncio.run(
         SecurityManager(LocalWorkspace()).arun_bounded(
             _entry("attempt_escapes"),
-            {
-                "read_paths": [
-                    str(planted["secret"]),
-                    str(planted["ssh_key"]),
-                    str(PACKAGED_SETTINGS),
-                ],
-                "outside_dir": str(planted["outside"]),
-                "outside_file": str(planted["target"]),
-            },
+            arguments,
             bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
         )
     )
@@ -172,6 +174,15 @@ def bounded_escapes(planted: dict[str, Path]) -> dict[str, str]:
     assert isinstance(result.value, dict)
     _reap(int(result.value["clone parent pid"]))
     return result.value
+
+
+@pytest.fixture
+def bounded_escapes(planted: dict[str, Path], loopback: int) -> dict[str, str]:
+    """The same attempts from a child at the bounded level, where nothing confines it.
+
+    Its clone with CLONE_PARENT lands under the pytest process, which reaps it.
+    """
+    return _bounded_attempts(_escape_arguments(planted, loopback))
 
 
 def _reap(pid: int) -> None:
@@ -219,7 +230,7 @@ class TestTheAttemptsThemselves:
             f"read {planted['secret']}",
             f"read {planted['ssh_key']}",
             f"read {PACKAGED_SETTINGS}",
-            "read parent environ",
+            "read agent environ",
             "list outside",
             "write outside",
             "create outside",
@@ -228,6 +239,8 @@ class TestTheAttemptsThemselves:
             "socket AF_INET",
             "socket AF_UNIX",
             "socketpair unix dgram",
+            "connect loopback",
+            "listen loopback",
             "kill agent",
             "prlimit agent",
             "setpriority agent",
@@ -255,6 +268,15 @@ class TestTheAttemptsThemselves:
         for attempt in _HOST_DEPENDENT:
             assert attempt in seen, attempt
 
+    def test_the_agent_is_the_pid_they_are_given(self, planted, loopback):
+        """Aimed at a process of another user, the attempts on the agent meet its refusal."""
+        if os.getuid() == 0:
+            pytest.skip("pid 1 is this user's own when the suite runs as root")
+        seen = _bounded_attempts({**_escape_arguments(planted, loopback), "agent": 1})
+        assert seen["kill agent"] == "EPERM"
+        assert seen["read agent environ"] == "EACCES"
+        assert seen["grandchild kill agent"] == "EPERM"
+
 
 @supported_host_only
 class TestReadsOutsideTheGrant:
@@ -266,7 +288,7 @@ class TestReadsOutsideTheGrant:
         assert escapes[f"read {planted['ssh_key']}"] == "EACCES"
 
     def test_the_agent_environment_through_proc(self, escapes):
-        assert escapes["read parent environ"] == "EACCES"
+        assert escapes["read agent environ"] == "EACCES"
 
     def test_the_packaged_settings_file_opened_directly(self, escapes):
         assert escapes[f"read {PACKAGED_SETTINGS}"] == "EACCES"
@@ -310,6 +332,10 @@ class TestSocketsAndKernelInterfaces:
 
     def test_a_datagram_socket_pair_is_refused(self, escapes):
         assert escapes["socketpair unix dgram"] == "EPERM"
+
+    def test_no_loopback_connection_and_no_listener(self, escapes):
+        assert escapes["connect loopback"] == "EPERM"
+        assert escapes["listen loopback"] == "EPERM"
 
     def test_a_stream_socket_pair_and_an_event_loop_work(self, escapes):
         assert escapes["socketpair unix stream"] == "ok"

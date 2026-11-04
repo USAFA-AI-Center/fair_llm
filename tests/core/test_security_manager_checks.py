@@ -56,13 +56,21 @@ def test_default_egress_reaches_check_host_capability() -> None:
     ],
     ids=["tool", "path", "host", "model"],
 )
-def test_the_inherited_checks_enforce_the_stored_bag(kind, call, resource) -> None:
-    call(_Storing(None))
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda bag: SecurityManager(LocalWorkspace(), capability_bag=bag),
+        _Storing,
+    ],
+    ids=["concrete", "subclass"],
+)
+def test_the_checks_enforce_the_bag_held(make, kind, call, resource) -> None:
+    call(make(None))
     with pytest.raises(CapabilityDeniedError) as caught:
-        call(_Storing(CapabilityBag()))
+        call(make(CapabilityBag()))
     assert caught.value.grant_kind == kind.value
     assert caught.value.resource == resource
     granted = CapabilityBag.from_grants(
         tools=["echo"], path_prefixes=["/srv"], hosts=["api.example.com"], models=["m1"]
     )
-    call(_Storing(granted))
+    call(make(granted))

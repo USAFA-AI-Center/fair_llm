@@ -1796,13 +1796,13 @@ class TestTheSharedPrctl:
 
         The worker runs at every level with no confinement module to lean on,
         so it makes those two calls itself, through one function; the launcher
-        and the code-run module import no ctypes, and the launcher's prctl is
-        the confinement module's.
+        imports no ctypes, and its prctl is the confinement module's.
         """
-        for name in ("code_run.py", "sandbox_launcher.py"):
-            source = (MODULE_PATH.parent / name).read_text(encoding="utf-8")
-            roots = {root for _, root in _imported_roots(ast.parse(source))}
-            assert "ctypes" not in roots, name
+        source = (MODULE_PATH.parent / "sandbox_launcher.py").read_text(
+            encoding="utf-8"
+        )
+        roots = {root for _, root in _imported_roots(ast.parse(source))}
+        assert "ctypes" not in roots
         assert "module.prctl(" in (
             MODULE_PATH.parent / "sandbox_launcher.py"
         ).read_text(encoding="utf-8")

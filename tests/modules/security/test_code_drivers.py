@@ -23,7 +23,7 @@ import pytest
 from fairlib.core.errors import SandboxUnavailableError
 from fairlib.core.sandbox import ComputeBounds, IsolationLevel, is_bounded_entry_point
 from fairlib.core.security_context import _bind_isolation
-from fairlib.modules.security import code_drivers, code_run
+from fairlib.modules.security import code_drivers
 from fairlib.modules.security.code_drivers import (
     REPORT_CAP_CHARS,
     TRUNCATED,
@@ -160,11 +160,10 @@ class TestADriverReadsItsLevel:
             contextvars.copy_context().run(below)
         assert list(tmp_path.iterdir()) == []
 
-    def test_neither_code_module_holds_a_kernel_check(self) -> None:
-        for module in (code_drivers, code_run):
-            assert not hasattr(module, "confinement_gap")
-            assert not hasattr(module, "prctl")
-            assert "security.confinement" not in Path(module.__file__).read_text()
+    def test_the_driver_module_holds_no_kernel_check(self) -> None:
+        assert not hasattr(code_drivers, "confinement_gap")
+        assert not hasattr(code_drivers, "prctl")
+        assert "security.confinement" not in Path(code_drivers.__file__).read_text()
 
 
 @pytest.fixture

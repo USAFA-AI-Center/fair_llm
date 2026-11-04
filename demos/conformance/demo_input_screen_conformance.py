@@ -9,9 +9,8 @@ Overview:
     input_screen. Everything else, the capability bag and the checks that
     enforce it included, is the manager's own, and bounded runs go to the
     LocalWorkspace it is given. The demo proves refuse_ssn with the input
-    screen suite and the manager with the security-manager suite, prints
-    both reports, then gives the manager to a ToolExecutor and asks a help
-    desk agent to file two tickets.
+    screen suite, prints its report, then gives the manager to a
+    ToolExecutor and asks a help desk agent to file two tickets.
     A screen passed to the manager judges each user turn before its run
     starts, each tool input before dispatch and each tool result before the
     model reads it. So the request for the second ticket, which quotes a
@@ -27,9 +26,6 @@ Teaches:
         text it must approve and one it must reject, and declares with
         never_fails that no text makes it fail; the suite checks the screen
         against the InputScreen contract
-    - SecurityManagerCase and check_conformance: the case gives a factory for
-        a fresh manager, and the suite runs every check on its own manager and
-        never raises
     - ConformanceReport, ConformanceFinding and CheckStatus: the report is
         typed data; the demo walks its findings and branches on each
         finding's CheckStatus member
@@ -47,9 +43,6 @@ You will see:
     failed: it approves the clean text and rejects the flagged one with a str
     reason, and the failure row is not applicable, since the case declares
     that the screen never fails.
-    Then the manager suite's report, eight checks with none failed, each with
-    its detail: one is not applicable, since this workspace reaches every
-    isolation level and leaves no refusal to prove, and the rest passed.
     Then for the first ticket request, the line the tool body prints when it
     runs, the input the model wrote, the tool's result and the agent's
     answer. The request carrying the Social Security number never reaches
@@ -65,7 +58,7 @@ Prerequisites:
     - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
-    python demos/conformance/demo_security_manager_conformance.py
+    python demos/conformance/demo_input_screen_conformance.py
 """
 
 from __future__ import annotations
@@ -88,7 +81,6 @@ from fairlib import (
     LocalWorkspace,
     ReActPlanner,
     SecurityManager,
-    SecurityManagerCase,
     SideEffect,
     SimpleAgent,
     TextResult,
@@ -124,12 +116,6 @@ async def refuse_ssn(text: str) -> Verdict:
     return Verdict.approve()
 
 
-def make_manager() -> SecurityManager:
-    """A fresh manager, for the suite to build one per check."""
-    # The manager runs bounded and isolated work on the workspace it is given, here this host.
-    return SecurityManager(LocalWorkspace(), input_screen=refuse_ssn)
-
-
 class Ticket(BaseModel):
     summary: str = Field(description="What the user needs, in their own words")
 
@@ -161,7 +147,7 @@ def print_report(report: ConformanceReport) -> None:
         if finding.status is CheckStatus.FAILED:
             print(f"  FAILED  {finding.check}: {finding.detail}")
         elif finding.status is CheckStatus.NOT_OBSERVED:
-            # A check the suite could not see on this manager; it is never a
+            # A check the suite could not see on this screen; it is never a
             # pass, and the report is not proven while one stands.
             print(f"  not observed {finding.check}: {finding.detail}")
         else:
@@ -186,12 +172,6 @@ async def main() -> None:
     )
     print_report(screen_report)
 
-    print("\n--- The conformance suite over a manager screening with refuse_ssn ---")
-    # The suite builds a fresh manager for each check, so no check sees
-    # another check's bag.
-    report = await check_conformance(SecurityManagerCase(make=make_manager))
-    print_report(report)
-
     print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
     llm = ChatModel(
         HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
@@ -199,7 +179,8 @@ async def main() -> None:
     help_desk = OpenTicketTool()
     registry = ToolRegistry()
     registry.register_tool(help_desk)
-    security = make_manager()
+    # The manager runs bounded and isolated work on the workspace it is given, here this host.
+    security = SecurityManager(LocalWorkspace(), input_screen=refuse_ssn)
 
     for request in REQUESTS:
         # A fresh agent per request, so each answer rests on its own tool call.

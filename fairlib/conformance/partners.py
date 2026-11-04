@@ -14,8 +14,15 @@ does as a courtesy. They are public, so an adopter's own test can use them too.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
+import math
+import os
 import re
+import sys
+import tempfile
 import threading
+import time
 import uuid
 from collections import deque
 from collections.abc import Sequence as SequenceABC
@@ -44,6 +51,9 @@ from fairlib.core.errors import (
     DocumentProcessingError,
     DuplicateJobError,
     LeaseLostError,
+    ResourceBoundExceededError,
+    SandboxUnavailableError,
+    SandboxWorkerError,
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
@@ -74,7 +84,8 @@ from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStor
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
-from fairlib.core.limits import exact_isinstance
+from fairlib.core.interfaces.workspace import AbstractWorkspace
+from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.metadata_filter import (
     checked_document_metadata,
@@ -93,6 +104,14 @@ from fairlib.core.model_events import (
     UsageDelta,
 )
 from fairlib.core.persistence import strict_json_data
+from fairlib.core.sandbox import (
+    Bound,
+    ComputeBounds,
+    ExecConfinement,
+    ExecResult,
+    Isolation,
+    IsolationLevel,
+)
 from fairlib.core.session_records import InputRequest, InputResponse
 from fairlib.core.types import (
     CheckContext,
@@ -707,6 +726,274 @@ class MinimalToolSource(ToolSource):
         return self._tools if context.step >= self._from_step else ()
 
 
+_HEAD_BYTES = 64 << 20
+_SEARCH_PATH = "/usr/local/bin:/usr/bin:/bin"
+_GRACE_SECONDS = 1.0
+
+
+class _Stream:
+    """One output stream of a run: its kept head, what it wrote, and its bound."""
+
+    def __init__(self, name: str, cap: int) -> None:
+        self.name = name
+        self.cap = cap
+        self.head = bytearray()
+        self.written = 0
+
+    def over(self) -> bool:
+        return bool(self.cap) and self.written > self.cap
+
+
+async def _drain(fd: int, stream: _Stream, tripped: asyncio.Future[None]) -> None:
+    """Read fd to its end, keeping the head; a byte past the bound sets tripped."""
+    reader = asyncio.StreamReader()
+    transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(reader), open(fd, "rb", buffering=0)
+    )
+    keep = min(stream.cap, _HEAD_BYTES) if stream.cap else _HEAD_BYTES
+    try:
+        while chunk := await reader.read(1 << 16):
+            stream.written += len(chunk)
+            stream.head += chunk[: keep - len(stream.head)]
+            if stream.over() and not tripped.done():
+                tripped.set_result(None)
+    finally:
+        transport.close()
+
+
+class MinimalWorkspace(AbstractWorkspace):
+    """The least a workspace can be, and the copy an adopter starts from.
+
+    It runs each command on this host as the agent's user, at
+    IsolationLevel.BOUNDED alone. It refuses IsolationLevel.ISOLATED and a task
+    bound with SandboxUnavailableError, since it holds neither, and a cwd that is
+    not a directory with ConfigurationError. Every other duty of
+    AbstractWorkspace it holds through a watcher it starts for each run.
+    """
+
+    # The program each command runs under, written with the standard library
+    # alone. It runs the command in a session of its own and exits as the
+    # command's leader did, once that whole group is dead.
+    _watcher = r"""
+import json, os, resource, select, signal, sys, time
+spec = json.loads(sys.argv[1])
+# A command that cannot start says why on this descriptor, which the agent reads.
+failed = int(sys.argv[2])
+os.set_inheritable(failed, False)
+# The group dies with the agent: watch the agent, unless it is gone already.
+agent = os.pidfd_open(spec["agent"])
+if os.getppid() != spec["agent"]:
+    sys.exit("The agent ended before its watcher began.")
+# Only the agent stops a run, so a Ctrl-C meant for it leaves this alone, and a
+# SIGTERM waits until kill knows the command's pid.
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+pid = os.fork()
+if pid == 0:
+    # The command: a session of its own, the run's rlimits, descriptors 0 to 2.
+    try:
+        os.setsid()
+        for name in ("SIGINT", "SIGPIPE", "SIGXFSZ"):
+            signal.signal(getattr(signal, name), signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+        for name, value in spec["rlimits"]:
+            resource.setrlimit(getattr(resource, name), (value, value))
+        os.execvp(spec["argv"][0], spec["argv"])
+    except BaseException as exc:
+        os.write(failed, f"{type(exc).__name__}: {exc}".encode()[:4096])
+    os._exit(127)
+
+
+def kill(*_):
+    # The group, and the leader in case it has not made its group yet.
+    for send in (os.killpg, os.kill):
+        try:
+            send(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def group_lives():
+    for entry in os.listdir("/proc"):
+        try:
+            with open(f"/proc/{entry}/stat") as stat:
+                state, _, group = stat.read().rsplit(")", 1)[1].split()[:3]
+        except (OSError, ValueError):
+            continue
+        if state not in ("Z", "X") and int(group) == pid:
+            return True
+    return False
+
+
+# The agent sends SIGTERM at a cancel, the wall or an output bound.
+signal.signal(signal.SIGTERM, kill)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+select.select([os.pidfd_open(pid), agent], [], [])
+# The whole group is dead when exec returns: a killed process takes a moment.
+while group_lives():
+    kill()
+    time.sleep(0.01)
+# Exit as the leader did, dying of its signal, so the agent reads its status.
+code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+if code < 0:
+    if -code != signal.SIGKILL:
+        signal.signal(-code, signal.SIG_DFL)
+    os.kill(os.getpid(), -code)
+sys.exit(code)
+"""
+
+    @property
+    def isolation(self) -> Isolation:
+        """The bounded level alone, on this host's filesystem."""
+        return Isolation(
+            levels=frozenset({IsolationLevel.BOUNDED}),
+            fairlib_inside=True,
+            unavailable_reason="MinimalWorkspace confines nothing.",
+        )
+
+    async def exec(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        limits: ComputeBounds,
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        label: str,
+    ) -> ExecResult:
+        """Run command under a watcher of its own; see AbstractWorkspace.exec."""
+        if required is not IsolationLevel.BOUNDED:
+            raise SandboxUnavailableError(
+                f"The run of {label} asks for {required}, and MinimalWorkspace "
+                "confines nothing: it reaches the bounded level alone.",
+                required=required,
+                available=frozenset({IsolationLevel.BOUNDED}),
+            )
+        if limits.max_tasks:
+            raise SandboxUnavailableError(
+                f"The run of {label} has a task bound, which MinimalWorkspace "
+                "cannot hold.",
+                required=required,
+                available=frozenset(),
+            )
+        if cwd is not None and not (os.path.isabs(cwd) and os.path.isdir(cwd)):
+            raise ConfigurationError(
+                f"The cwd of {label}, {cwd!r}, is not an absolute path to a directory."
+            )
+        # Each stream keeps its head, and a stream past its bound ends the run.
+        cap = limits.output_bytes
+        out = _Stream(
+            "stdout", cap if confinement.stdout_cap is None else confinement.stdout_cap
+        )
+        err = _Stream("stderr", cap)
+        failure = _Stream("failure", 0)
+        # The CPU, memory and file bounds are the command's rlimits.
+        rlimits = [
+            [name, value]
+            for name, value in (
+                ("RLIMIT_CPU", math.ceil(limits.cpu_seconds)),
+                ("RLIMIT_AS", limits.memory_bytes),
+                ("RLIMIT_FSIZE", limits.file_bytes),
+            )
+            if value
+        ]
+        spec = json.dumps(
+            {"agent": os.getpid(), "argv": list(command), "rlimits": rlimits}
+        )
+        # Pipes made here, not asyncio's: before Python 3.14 a process holding one
+        # of asyncio's pipes holds Process.wait, and with it the call.
+        pipes = [os.pipe() for _ in (out, err, failure)]
+        tripped: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        reading = [
+            asyncio.ensure_future(_drain(read, stream, tripped))
+            for (read, _), stream in zip(pipes, (out, err, failure))
+        ]
+        started = time.monotonic()
+        # cwd None is a fresh directory, removed after the call; stdin comes whole
+        # from a file.
+        place = (
+            tempfile.TemporaryDirectory(
+                prefix="fairlib-run-", ignore_cleanup_errors=True
+            )
+            if cwd is None
+            else contextlib.nullcontext(cwd)
+        )
+        with place as where, tempfile.TemporaryFile() as given:
+            given.write(stdin or b"")
+            given.seek(0)
+            try:
+                watcher = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    self._watcher,
+                    spec,
+                    str(pipes[2][1]),
+                    stdin=asyncio.subprocess.DEVNULL if stdin is None else given,
+                    stdout=pipes[0][1],
+                    stderr=pipes[1][1],
+                    cwd=where,
+                    env={"PATH": _SEARCH_PATH},
+                    pass_fds=(pipes[2][1],),
+                )
+            except Exception as exc:
+                raise SandboxWorkerError(
+                    f"The watcher of {label} could not start: {exception_text(exc)}",
+                    kind=SandboxWorkerError.Kind.START,
+                ) from exc
+            finally:
+                for _, write in pipes:
+                    os.close(write)
+            ended = asyncio.ensure_future(watcher.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    {ended, tripped},
+                    timeout=limits.wall_seconds or None,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                # A cancelled exec returns once the run has stopped.
+                if watcher.returncode is None:
+                    watcher.terminate()
+                await ended
+                # A process holding a pipe never holds the call.
+                await asyncio.wait(reading, timeout=_GRACE_SECONDS)
+                for task in reading:
+                    task.cancel()
+                await asyncio.gather(*reading, return_exceptions=True)
+        for stream in (out, err):
+            if stream.over():
+                raise ResourceBoundExceededError(
+                    f"The {stream.name} of {label} passed its bound of {stream.cap} bytes.",
+                    bound=Bound.OUTPUT,
+                    limit=stream.cap,
+                    stdout=out.head.decode("utf-8", "replace"),
+                    stderr=err.head.decode("utf-8", "replace"),
+                    output_bytes=cap,
+                )
+        if failure.head:
+            raise SandboxWorkerError(
+                f"The command of {label} could not start: "
+                + failure.head.decode("utf-8", "replace"),
+                kind=SandboxWorkerError.Kind.START,
+            )
+        return ExecResult(
+            exit_code=watcher.returncode if ended in done else None,
+            stdout=bytes(out.head),
+            stderr=bytes(err.head),
+            timed_out=not done,
+            level=IsolationLevel.BOUNDED,
+            truncated=frozenset(
+                stream.name
+                for stream in (out, err)
+                if stream.written > len(stream.head)
+            ),
+            duration_seconds=time.monotonic() - started,
+        )
+
+
 async def minimal_action_verifier(context: VerificationContext) -> VerificationResult:
     """Passes a tool outcome with an observation, and rejects one with none."""
     if context.observation:
@@ -813,6 +1100,7 @@ __all__ = [
     "MinimalToolSource",
     "MinimalVectorStore",
     "MinimalWorkQueue",
+    "MinimalWorkspace",
     "ScriptedAdapter",
     "minimal_action_verifier",
     "minimal_agent_builder",

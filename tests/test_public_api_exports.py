@@ -237,17 +237,17 @@ def test_conformance_suite_importable_from_fairlib() -> None:
         ConformanceCase,
         ConformanceFinding,
         ConformanceReport,
-        SecurityManagerCase,
         ToolCase,
         VectorStoreCase,
+        WorkspaceCase,
         check_conformance,
     )
 
     assert CheckStatus.NOT_OBSERVED.value == "not_observed"
     assert callable(check_conformance)
     assert ConformanceCase is not None
-    assert SecurityManagerCase is not None
     assert VectorStoreCase is not None
+    assert WorkspaceCase is not None
     assert ToolCase is not None
     assert ConformanceFinding is not None
     assert ConformanceReport is not None

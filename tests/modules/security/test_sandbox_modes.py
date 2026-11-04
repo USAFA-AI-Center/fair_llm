@@ -45,7 +45,6 @@ from tests.modules.security.sandbox_helpers import (
 pytestmark = linux_only
 
 LAUNCHER = Path(confinement.__file__).with_name("sandbox_launcher.py").resolve()
-CODE_RUN = "fairlib.modules.security.code_run:run_code"
 PATH = "/usr/local/bin:/usr/bin:/bin"
 
 

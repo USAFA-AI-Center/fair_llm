@@ -22,7 +22,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) by passing `MCPToolSource([MCPServerConfig(...)])` to `ToolRegistry.add_source`, beside any tools registered locally. fairlib connects at the start of each run and closes at its end. MCP connections are configured in code through `MCPServerConfig`.
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (a key-value filter for the text path of a `reply_format=KEY_VALUE` planner, a JSON filter for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/events/demo_streaming_agent.py`.
-  * **Secure by Design**: The `SecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, runs the `Authorizer` policies an application gives it (`SecurityManager(authorizers=)`, or `agent.arun(..., authorizers=)` for one run and its workers) before those checks, where any `Deny` is final, frames a refused call to the model as a refusal rather than a failure, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, at the isolated level through the call's workspace. See [Security](#security).
+  * **Secure by Design**: The `SecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, runs the `Authorizer` policies an application gives it (`SecurityManager(authorizers=)`, or `agent.arun(..., authorizers=)` for one run and its workers) before those checks, where any `Deny` is final, frames a refused call to the model as a refusal rather than a failure, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `arun_bounded` runs an application's own compute that is not a tool at the level it asks for. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, at the isolated level through the call's workspace. See [Security](#security).
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_arun_validator.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
   * **Agent Evaluation**: Measure your own agent on your own tasks. Write an async `AgentBuilder` of `(task, workspace)`, declare each task as a `TaskSpec` with an async `Checker` that reads a `CheckContext` after the run and answers a `CheckResult`, and `arun_cell` runs them as one cell: a new agent for every run, every count read from the typed events on the agent's own bus, and the evidence written per task and per call. `write_report` turns the cells into a `SUMMARY.md` table with one row per label. See [Evaluate Your Agent](#evaluate-your-agent).
   * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
@@ -384,38 +384,57 @@ size, and the task count) once some `limits.compute` bound is set; with every
 bound 0, the default, it runs in-process. That child runs as the same user and
 is a resource bound, not isolation: it is for fairlib's own compute, never
 model-written code.
-`isolation = IsolationLevel.ISOLATED` runs the tool in a child confined by
-Landlock and seccomp: it reads only the interpreter, its libraries, the fairlib
-packages (never `fairlib/config/`), the module it runs and the programs the
-tool declares in `executables`, writes only its own working directory, opens no network or listening socket (only a connected Unix
-stream pair), reads no `/proc`, uses no System V IPC, signals nothing outside
-its own process group, and changes the limits, priority or scheduling of no
+`isolation = IsolationLevel.ISOLATED` runs the tool in a confined child. What
+the level promises, on every backend that declares it: the child reads only the
+interpreter, its libraries, the code it runs and the programs the tool declares
+in `executables`, writes only its own working directory, changes no file's
+mode, owner, times or extended attributes, opens no network or listening socket
+(only a connected Unix stream pair), reads no `/proc`, signals nothing outside
+its own process group, leaves no process alive once its run has returned, and
+cannot raise its dumpable flag. The workspace suite's escape rows, one for each
+of those clauses, hold a backend to them. `LocalWorkspace` confines with
+Landlock and seccomp and promises more of its own, which its own tests hold:
+it grants the fairlib packages but never `fairlib/config/`, and its child
+uses no System V IPC and changes the limits, priority or scheduling of no
 process but itself. Its settings are a key-free file the parent writes, so no
 API key reaches it.
 
 ```python
 import asyncio
 
-from fairlib import LocalWorkspace, SecurityManager, settings
+from fairlib import IsolationLevel, LocalWorkspace, SecurityManager, settings
 
 manager = SecurityManager.from_settings(settings, LocalWorkspace())
 print(manager.available_levels())  # the levels this host reaches
 result = asyncio.run(
-    manager.asandbox_code_execution("result = sum(rows)", bindings={"rows": [1, 2, 3]})
+    manager.arun_bounded(
+        "my_app.compute:total",  # a function registered with bounded_entry_point
+        {"rows": [1, 2, 3]},
+        required=IsolationLevel.ISOLATED,
+    )
 )
 answer = result.value if result.completed else result.raised.text
 ```
 
-- `asandbox_code_execution` runs model-written code only at `ISOLATED`, and the code runs only where it reads
-  that level; `LocalWorkspace`'s child proves from the kernel that it is confined
-  before anything runs. Data reaches the code through
-  `bindings`, never by formatting it into the source; the JSON value the code
-  leaves in `result` is `result.value`, and files it writes in its working
-  directory come back as `result.artifacts`.
+- Compute that is not a tool is `SecurityManager.arun_bounded`: it runs a
+  function registered with `bounded_entry_point`, named `package.module:function`,
+  in a child at the level `required` names, and refuses rather than run at a
+  weaker one. Its arguments cross as plain JSON data; the JSON value it returns
+  is `result.value`, and files it writes at the top of its working directory
+  come back as `result.artifacts`.
+- Model-written code runs only at `ISOLATED`, through a code tool
+  (`RunPythonTool`, `CodeExecutionTool`): its driver reads that level in the
+  child and refuses below it, and `LocalWorkspace`'s child proves from the
+  kernel that it is confined before anything runs.
 - `SecurityManager(workspace)` takes an `AbstractWorkspace`, where a bounded
   run executes, as its first required argument; `LocalWorkspace` is this host's. A backend
   implements `isolation` and `exec`, and fairlib's `ManagedWorkspace` drives it.
-  Its levels are what `available_levels` answers.
+  Its levels are what `available_levels` answers. Prove a backend of your own
+  with `await check_conformance(WorkspaceCase(make=MyWorkspace))` and pass it
+  as `SecurityManager(MyWorkspace())`; `MinimalWorkspace`, in
+  `fairlib.conformance.partners`, is the least a backend can be (`BOUNDED` alone)
+  and a starting copy, and the suite's rows for the isolated level read not
+  applicable on a backend that does not declare it.
 - A tool that runs a program declares `exec_isolation` and awaits
   `context.workspace.exec(argv)`: the executor hands it a driver over its manager's
   workspace, bus, bag and bounds, and with no manager one that refuses. A tool
@@ -662,7 +681,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### conformance
 
   * `demos/conformance/demo_chat_model_conformance.py`: Prove a local adapter with the model adapter suite, then probe its real model.
-  * `demos/conformance/demo_security_manager_conformance.py`: Give a `SecurityManager` an input screen of your own (an SSN screen), prove the screen with `InputScreenCase` and the manager with `SecurityManagerCase` through `check_conformance`, and run an agent under it through `ToolExecutor`; the request quoting a number is refused before the run starts.
+  * `demos/conformance/demo_input_screen_conformance.py`: Give a `SecurityManager` an input screen of your own (an SSN screen), prove the screen with `InputScreenCase` through `check_conformance`, and run an agent under it through `ToolExecutor`; the request quoting a number is refused before the run starts.
   * `demos/conformance/demo_tool_conformance.py`: Check a tool you wrote with the tool conformance suite, then use it in an agent.
   * `demos/conformance/demo_vector_store_conformance.py`: Write your own vector store, prove it with `check_conformance`, then search it from an agent through `RAGQueryTool(SimpleRetriever(store))`.
 
@@ -696,7 +715,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `action/`: The `ToolExecutor`, `ToolRegistry` (fed by any `ToolSource`, such as MCP, tool search or per-step filtering), and the tool library - built-in tools (`SafeCalculatorTool`, the rooted file tools `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`, `WriteFileTool` (creates a new file), `EditFileTool` (replaces one exact, unique substring of an existing file) and `ReplaceFileTool` (replaces an existing file's whole text), and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and fed to its registry by an `MCPToolSource`.
       * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
-      * `security/`: `LocalWorkspace`, the backend a `SecurityManager` is given to run on this host, with the bounded and isolated child runner behind it (the runner, the launcher a child starts on, Landlock and seccomp confinement, and the code-run entry point; the child worker is `core/sandbox_worker.py`, and the driver over any backend is `core/managed_workspace.py` with `core/stream_run.py`).
+      * `security/`: `LocalWorkspace`, the backend a `SecurityManager` is given to run on this host, with the bounded and isolated child runner behind it (the runner, the launcher a child starts on, Landlock and seccomp confinement, and the code tools' drivers; the child worker is `core/sandbox_worker.py`, and the driver over any backend is `core/managed_workspace.py` with `core/stream_run.py`).
   * `config/`: Centralized YAML configuration (`settings.yml`).
   * `utils/`: Utility code - `document_processor`, `chunking` and `response_pool`.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
@@ -785,7 +804,6 @@ fair_llm/
 |   |   |   `-- streaming.py               (final-answer stream filters)
 |   |   `-- security/
 |   |       |-- bounded_runner.py        (starts and bounds the child)
-|   |       |-- code_run.py              (runs model-written code, isolated)
 |   |       |-- confinement.py           (Landlock + seccomp)
 |   |       |-- local_workspace.py       (LocalWorkspace: runs a command on this host)
 |   |       `-- sandbox_launcher.py      (what the child starts on: confines, then serves)
@@ -843,8 +861,8 @@ policy.
 
 Contributions are welcome. CONTRIBUTING.md in the source distribution says how a
 change is designed (interface first), the per-PR design checklist, the
-conformance suites a new adapter, tool, vector store or security manager
-passes, the checks you run (`make qa-fast`, `make qa`) and the ones the
+conformance suites a new adapter, tool, vector store, work queue, authorizer
+or workspace passes, the checks you run (`make qa-fast`, `make qa`) and the ones the
 maintainer runs, and how to sign off your commits. Everyone taking part
 follows the code of conduct (CODE_OF_CONDUCT.md, Contributor Covenant 2.1).
 docs/QA_AND_DEPENDENCIES.md describes the

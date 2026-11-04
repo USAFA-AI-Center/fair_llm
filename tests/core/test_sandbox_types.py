@@ -1116,16 +1116,6 @@ class TestArtifacts:
             _result(artifacts=[("plot.png", b"x")])
 
 
-class TestCodeRunEntryPoint:
-    def test_the_constant_names_the_shipped_registered_function(self) -> None:
-        from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, is_bounded_entry_point
-        from fairlib.modules.security import code_run
-
-        module, _, function = CODE_RUN_ENTRY_POINT.partition(":")
-        assert module == code_run.__name__
-        assert is_bounded_entry_point(getattr(code_run, function))
-
-
 class TestTheTaskBoundFloor:
     @pytest.mark.parametrize("value", [1, 2])
     def test_the_floor_and_its_words_are_one_name_both_refusals_read(self, value: int):

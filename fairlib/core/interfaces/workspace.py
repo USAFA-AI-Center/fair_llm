@@ -18,15 +18,15 @@ from fairlib.core.sandbox import (
 class AbstractWorkspace(abc.ABC):
     """Where a bounded run executes: a declared isolation and one exec.
 
-    At every level a run gets a clean environment and only descriptors 0, 1 and 2.
-    Its stdout stays byte-exact and apart from its stderr, and what is kept of each
-    is a bounded head. A process holding a pipe never holds the call. The whole
-    process group is dead when exec returns, whatever ended it, and dead when the
-    agent dies. At IsolationLevel.ISOLATED a run gets all that level promises:
-    programs is an allowlist, not enforced below it, and each of paths is granted.
-    A Python run, one whose code_modules is not empty, may also read the
-    interpreter, sys.prefix, the fairlib package, /etc/ld.so.cache and each named
-    module's files, execute the ELF loader and write /dev/null.
+    At every level a run gets a clean environment and only descriptors 0, 1 and 2. Its
+    stdin arrives whole, its stdout stays byte-exact and apart from its stderr, and what
+    is kept of each is its head, at most 64 MiB. A process holding a pipe never holds
+    the call. The whole process group is dead when exec returns, whatever ended it, and
+    dead when the agent dies. At IsolationLevel.ISOLATED a run gets all that level
+    promises: programs is an allowlist, not enforced below it, and each of paths is
+    granted. A Python run, one whose code_modules is not empty, may also read the
+    interpreter and the files it starts from, the fairlib package, /etc/ld.so.cache and
+    each named module's files, execute the ELF loader and write /dev/null.
 
     A backend that lies cannot be caught at run time, so the suite's escape rows
     are what hold it.
@@ -40,7 +40,7 @@ class AbstractWorkspace(abc.ABC):
         Implement it as a property that returns an Isolation. A class attribute
         also runs, but a type checker in standard mode refuses it. Where a level is
         missing you may say why in unavailable_reason, a short sentence a refusal
-        quotes on one line; leave it empty to say nothing.
+        quotes on one line; leave it empty when every level is reached.
         """
 
     @abc.abstractmethod

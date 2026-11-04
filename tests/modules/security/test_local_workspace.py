@@ -37,8 +37,6 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
-    CODE_RUN_STDOUT,
-    CODE_RUN_VALUE,
     Bound,
     ComputeBounds,
     ExecConfinement,
@@ -60,13 +58,22 @@ from fairlib.modules.security.bounded_runner import (
 )
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.modules.conftest import (
+    _LANDLOCK_STEP,
+    _NO_NEW_PRIVS_STEP,
+    _SECCOMP_STEP,
+    _THE_CHECK,
+    _THE_CHECK_IS_GONE,
+    _THE_STEP_IS_A_NO_OP,
     PATIENCE_SECONDS,
     RunnerWorkspace,
     _pid_alive,
+    forged_launcher,
     linux_only,
     run_named,
 )
 from tests.modules.security.sandbox_helpers import (
+    RUN_SCRIPT,
+    SCRIPT_MODULE,
     SELFTEST_MODULE,
     SHORT_WAIT,
     WORKER,
@@ -75,6 +82,7 @@ from tests.modules.security.sandbox_helpers import (
     isolation_supported,
     named_run_frame,
     result_of,
+    script_arguments,
     wait_for,
 )
 
@@ -84,8 +92,6 @@ BOUNDED = IsolationLevel.BOUNDED
 ISOLATED = IsolationLevel.ISOLATED
 WALL = ComputeBounds(wall_seconds=PATIENCE_SECONDS)
 PLAIN = ExecConfinement()
-CODE_RUN_MODULE = "fairlib.modules.security.code_run"
-CODE_RUN = f"{CODE_RUN_MODULE}:run_code"
 SHELL_PROGRAMS = ("sh", "cat", "sleep", "echo", "ls", "pwd", "env", "mv", "rm", "kill")
 PYTHON = (sys.executable, "-I", "-c")
 SLOW_TO_DIE_BYTES = 128 << 20
@@ -1516,25 +1522,7 @@ def _forged_workspace(
 
     Each edit's text is in exactly one of the three files.
     """
-    source = Path(protocol.__file__).resolve().parents[1]
-    edited = {edit: 0 for edit in ((old, new), *more)}
-    for name in (
-        "modules/security/sandbox_launcher.py",
-        "modules/security/confinement.py",
-        "core/sandbox_worker.py",
-    ):
-        target = home / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        text = (source / name).read_text()
-        for edit in edited:
-            if edit[0] in text:
-                text = text.replace(*edit)
-                edited[edit] += 1
-        target.write_text(text)
-    assert set(edited.values()) == {1}
-    return RunnerWorkspace(
-        BoundedRunner(str(home / "modules/security/sandbox_launcher.py"))
-    )
+    return RunnerWorkspace(BoundedRunner(forged_launcher(home, (old, new), *more)))
 
 
 class TestAChildThatCannotBeBelieved:
@@ -2283,9 +2271,9 @@ class TestANamedPythonRunAtTheIsolatedLevel:
     ):
         code = (
             "import os, time\n"
-            "with open('pid.tmp', 'w') as file:\n"
+            f"with open({str(real_tmp / 'pid.tmp')!r}, 'w') as file:\n"
             "    file.write(str(os.getpid()) + chr(10))\n"
-            "os.rename('pid.tmp', 'pid')\n"
+            f"os.rename({str(real_tmp / 'pid.tmp')!r}, {str(real_tmp / 'pid')!r})\n"
             "time.sleep(300)\n"
         )
 
@@ -2295,12 +2283,12 @@ class TestANamedPythonRunAtTheIsolatedLevel:
                     WORKER_COMMAND,
                     cwd=str(real_tmp),
                     stdin=named_run_frame(
-                        CODE_RUN, {"code": code, "bindings": {}}, required=ISOLATED
+                        RUN_SCRIPT, script_arguments(code), required=ISOLATED
                     ),
                     limits=WALL,
                     required=ISOLATED,
                     confinement=ExecConfinement(
-                        code_modules=(CODE_RUN_MODULE,),
+                        code_modules=(SCRIPT_MODULE,),
                         paths=PathGrants(write=(str(real_tmp),)),
                     ),
                     label="the run read from outside",
@@ -2339,16 +2327,19 @@ class TestANamedPythonRunAtTheIsolatedLevel:
             "refused = libc.prctl(4, 1, 0, 0, 0) == -1\n"
             "number = ctypes.get_errno()\n"
             "cleared = libc.prctl(4, 0, 0, 0, 0) == 0\n"
-            "result = [refused, number, cleared, libc.prctl(3, 0, 0, 0, 0)]\n"
+            "import json\n"
+            "print(json.dumps([refused, number, cleared, libc.prctl(3, 0, 0, 0, 0)]))\n"
         )
         result, frames = _named_run(
             workspace,
-            CODE_RUN,
-            {"code": code, "bindings": {}},
+            RUN_SCRIPT,
+            script_arguments(code),
             level=ISOLATED,
-            modules=(CODE_RUN_MODULE,),
+            modules=(SCRIPT_MODULE,),
         )
-        assert result_of(frames)[protocol.FIELD_VALUE][CODE_RUN_VALUE] == [
+        ran = result_of(frames)[protocol.FIELD_VALUE]
+        assert ran["exit_code"] == 0, ran
+        assert json.loads(ran["stdout"]) == [
             True,
             errno.EPERM,
             True,
@@ -2356,35 +2347,33 @@ class TestANamedPythonRunAtTheIsolatedLevel:
         ], result.stderr
 
     @isolation_supported
-    def test_code_run_returns_its_print_with_its_value_and_stderr_apart(
-        self, workspace
-    ):
+    def test_a_script_run_returns_its_exit_code_and_its_streams_apart(self, workspace):
         code = (
             "import sys\n"
             "print('printed')\n"
             "print('warned', file=sys.stderr)\n"
-            "result = 42\n"
+            "sys.exit(3)\n"
         )
         result, frames = _named_run(
             workspace,
-            CODE_RUN,
-            {"code": code, "bindings": {}},
+            RUN_SCRIPT,
+            script_arguments(code),
             level=ISOLATED,
-            modules=(CODE_RUN_MODULE,),
+            modules=(SCRIPT_MODULE,),
         )
         assert result_of(frames)[protocol.FIELD_VALUE] == {
-            CODE_RUN_VALUE: 42,
-            CODE_RUN_STDOUT: "printed\n",
+            "exit_code": 3,
+            "stdout": "printed\n",
+            "stderr": "warned\n",
         }, result.stderr
-        assert result.stderr == b"warned\n"
 
-    def test_code_run_at_the_bounded_level_is_refused_by_the_child(self, workspace):
+    def test_a_script_run_at_the_bounded_level_is_refused_by_the_child(self, workspace):
         result, frames = _named_run(
             workspace,
-            CODE_RUN,
-            {"code": "result = 1", "bindings": {}},
+            RUN_SCRIPT,
+            script_arguments("print(1)"),
             level=BOUNDED,
-            modules=(CODE_RUN_MODULE,),
+            modules=(SCRIPT_MODULE,),
         )
         reply = result_of(frames)
         assert reply[protocol.FIELD_STATUS] == protocol.STATUS_RAISED, result.stderr
@@ -2394,12 +2383,6 @@ class TestANamedPythonRunAtTheIsolatedLevel:
         )
 
 
-_NO_NEW_PRIVS_STEP = "lambda: module.set_no_new_privs(table),"
-_LANDLOCK_STEP = "lambda: module.apply_landlock(table, rules, support.landlock_abi),"
-_SECCOMP_STEP = "lambda: module.apply_seccomp(table, program),"
-_THE_STEP_IS_A_NO_OP = "lambda: None,"
-_THE_CHECK = "gap = _confinement_gap(module)"
-_THE_CHECK_IS_GONE = "gap = None"
 _OPENS_A_SOCKET = (
     "import socket\nsocket.socket(socket.AF_INET, socket.SOCK_STREAM)\nprint('opened')"
 )
@@ -2435,7 +2418,7 @@ class TestWhatALauncherHandsItsLoaderReasonTo:
                     _PRINTS_THE_ENVIRONMENT,
                     protocol.BACKEND_HOLDS_LEVEL_ARGUMENT,
                 ],
-                ExecConfinement(code_modules=(CODE_RUN_MODULE,)),
+                ExecConfinement(code_modules=(SCRIPT_MODULE,)),
                 id="python-with-the-argument",
             ),
             pytest.param(
@@ -2447,7 +2430,7 @@ class TestWhatALauncherHandsItsLoaderReasonTo:
                     _PRINTS_THE_ENVIRONMENT,
                     protocol.BACKEND_HOLDS_LEVEL_ARGUMENT,
                 ],
-                ExecConfinement(code_modules=(CODE_RUN_MODULE,)),
+                ExecConfinement(code_modules=(SCRIPT_MODULE,)),
                 id="python-with-the-workers-flags",
             ),
         ],
@@ -2526,10 +2509,10 @@ class TestTheLauncherChecksItsConfinement:
         with pytest.raises(SandboxUnavailableError, match=gap):
             _named_run(
                 forged,
-                CODE_RUN,
-                {"code": f"open({str(marker)!r}, 'w').close()", "bindings": {}},
+                RUN_SCRIPT,
+                script_arguments(f"open({str(marker)!r}, 'w').close()"),
                 level=ISOLATED,
-                modules=(CODE_RUN_MODULE,),
+                modules=(SCRIPT_MODULE,),
             )
         assert not marker.exists()
 
@@ -2620,7 +2603,7 @@ class TestTheLauncherChecksItsConfinement:
         self, workspace, real_tmp
     ):
         command = _python_command(_OPENS_A_SOCKET)
-        confined = ExecConfinement(code_modules=(CODE_RUN_MODULE,))
+        confined = ExecConfinement(code_modules=(SCRIPT_MODULE,))
         held = _run(workspace, command, required=ISOLATED, confinement_value=confined)
         assert held.exit_code != 0 and held.stdout == b""
         forged = _forged_workspace(

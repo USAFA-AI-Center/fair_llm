@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
     List,
-    Literal,
     Mapping,
     Optional,
     Pattern,
@@ -25,7 +24,7 @@ from fairlib.core.bounded_dispatch import (
     require_reached_level,
     tool_name_of,
 )
-from fairlib.core.bounded_request import bounded_tool_request, code_run_arguments
+from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -52,13 +51,11 @@ from fairlib.core.log import get_logger
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
-    CODE_RUN_ENTRY_POINT,
     BoundedDispatch,
     BoundedResult,
     ComputeBounds,
     IsolationLevel,
     JsonValue,
-    code_run_result,
 )
 from fairlib.core.security_context import _bag_of
 from fairlib.core.tool_declarations import validate_tool_declarations
@@ -227,8 +224,9 @@ def checked_security_manager(value: object, owner: str) -> "SecurityManager":
         return value
     raise ConfigurationError(
         f"{owner} takes a SecurityManager; got {type_name(value)}. Build one over "
-        "a workspace, as SecurityManager(LocalWorkspace()), and subclass it for a "
-        "policy of your own."
+        "a workspace, as SecurityManager(LocalWorkspace()), and pass it a policy "
+        "of your own: authorizers=, input_screen=, capability_bag=, "
+        "allowed_egress= and the compute bounds."
     )
 
 
@@ -242,27 +240,26 @@ class SecurityManager:
 
     A manager gives two guarantees. The first is bounded compute for fairlib's
     own code: arun_bounded runs a registered entry point in a child process
-    under a ComputeBounds. That is a resource bound, not
-    isolation. A BOUNDED child runs as the same user with no isolation; it can
-    read the user's files, SSH keys and .env; read the parent's environment
-    through /proc/<ppid>/environ; open any socket, including a reachable
-    docker.sock; signal or kill the agent; and escape the group kill by leaving
-    the process group, with setpgid() or setsid(). RLIMIT_CPU is per process,
-    not per tree; the number of processes and threads the child's tree holds is
-    bounded only by the max_tasks bound, where a user systemd session can hold
-    it; disk is bounded only per file, by the file_bytes bound when it is set,
-    never as a total, and the removal of the child's work directory after the
-    kill is not time-bounded either. BOUNDED is for fairlib's own compute,
-    never for model-written code. The second is execution of model-written code
-    only in a child at IsolationLevel.ISOLATED, never in this process, through
-    asandbox_code_execution or a code tool's driver: the child reads only the
-    interpreter, its libraries and the code it runs, writes only its own working
-    directory, opens no network or listening socket (only a connected Unix
-    stream pair) and signals nothing outside its own process group. A host that
-    cannot give that level refuses the run. Code that needs the
-    level reads it from current_isolation in the child and refuses below it, and
-    fairlib's bounded worker alone binds it there, so a run goes through that
-    worker.
+    under a ComputeBounds. That is a resource bound, not isolation. A BOUNDED
+    child runs as the same user with no isolation; it can read the user's files,
+    SSH keys and .env; read the parent's environment through
+    /proc/<ppid>/environ; open any socket, including a reachable docker.sock;
+    signal or kill the agent; and escape the group kill by leaving the process
+    group, with setpgid() or setsid(). RLIMIT_CPU is per process, not per tree;
+    the number of processes and threads the child's tree holds is bounded only
+    by the max_tasks bound, where a user systemd session can hold it; disk is
+    bounded only per file, by the file_bytes bound when it is set, never as a
+    total, and the removal of the child's work directory after the kill is not
+    time-bounded either. BOUNDED is for fairlib's own compute, never for
+    model-written code. The second is execution of model-written code only in a
+    child at IsolationLevel.ISOLATED, never in this process, through a code
+    tool's driver: the child reads only the interpreter, its libraries and the
+    code it runs, writes only its own working directory, opens no network or
+    listening socket (only a connected Unix stream pair) and signals nothing
+    outside its own process group. A host that cannot give that level refuses
+    the run. Code that needs the level reads it from current_isolation in the
+    child and refuses below it, and fairlib's bounded worker alone binds it
+    there, so a run goes through that worker.
 
     Alongside both, an input screen judges each tool call's input before the
     tool runs: the InputScreen passed as input_screen, or default_input_screen,
@@ -277,8 +274,10 @@ class SecurityManager:
     check_egress asks the same check, so a bag governs declared egress
     too. Changing this default requires a major-version release.
 
-    A policy of your own subclasses this class and overrides what it decides; every
-    seam that takes a manager takes a subclass.
+    A policy of your own is passed in: the authorizers each tool call passes
+    (authorizers=), the InputScreen (input_screen=), the capability bag, the
+    egress allowlist (allowed_egress=) and the compute bounds (compute_bounds=,
+    bounded_tools=).
     """
 
     def __init__(
@@ -444,20 +443,18 @@ class SecurityManager:
     def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
         """Attach the bus this manager emits on, replacing any bus bound before; None detaches it.
 
-        It carries BudgetExceededEvent when the EXTERNAL call ceiling is
-        crossed and one BoundedRunEvent for each bounded or isolated run,
-        including the runs of asandbox_code_execution and of the code tools'
-        drivers. from_settings binds no bus, and a manager without a bus
-        emits nothing. A copy from
-        with_capability_bag starts with the bus this manager holds when the
-        copy is made; a later bind on either one does not reach the other.
-        A SimpleAgent whose executor holds this manager binds it to the
-        agent's own bus when the agent is built, so the runs of that agent's
-        tools are seen by subscribing on the agent's events; a manager
-        shared by two agents emits on the bus of the agent built last.
-        build_worker_manager binds the team's bus before it derives the
-        workers' managers, so every derived manager publishes where the team's
-        subscribers listen.
+        It carries BudgetExceededEvent when the EXTERNAL call ceiling is crossed
+        and one BoundedRunEvent for each bounded or isolated run, including the
+        runs of the code tools' drivers. from_settings binds no bus, and a
+        manager without a bus emits nothing. A copy from with_capability_bag
+        starts with the bus this manager holds when the copy is made; a later
+        bind on either one does not reach the other. A SimpleAgent whose
+        executor holds this manager binds it to the agent's own bus when the
+        agent is built, so the runs of that agent's tools are seen by
+        subscribing on the agent's events; a manager shared by two agents emits
+        on the bus of the agent built last. build_worker_manager binds the
+        team's bus before it derives the workers' managers, so every derived
+        manager publishes where the team's subscribers listen.
         """
         self._events = events
 
@@ -708,10 +705,9 @@ class SecurityManager:
         Every accepted run, whatever its outcome, emits one BoundedRunEvent on
         this loop to the bus this manager holds when the call starts (events= at
         construction, or bind_event_bus); a manager with no bus emits nothing. A
-        request accepted and then refused before any child starts - the code-run
-        entry point asked for below IsolationLevel.ISOLATED, a capability bag
-        grant that does not exist, a level or a task scope the workspace does not
-        reach - raises its error with a REFUSED event.
+        request accepted and then refused before any child starts - a capability
+        bag grant that does not exist, a level or a task scope the workspace does
+        not reach - raises its error with a REFUSED event.
 
         A cancelled await stops the child and returns once the whole process group
         is dead, as AbstractWorkspace.exec states, and the run's one event, a
@@ -721,15 +717,13 @@ class SecurityManager:
         thread does.
 
         A bounded child does not start another: a run requested where
-        current_isolation() is not None (inside a bounded child) is refused
-        with SandboxUnavailableError. A subclass that overrides this method or
-        asandbox_code_execution keeps that rule itself (security-manager
-        conformance check nested_bounded_run_refused). The level is a context
-        variable: the entry point's own thread and the asyncio.to_thread and
-        copy_context().run calls fairlib makes carry it, but a plain thread,
-        a ThreadPoolExecutor.submit or a loop.run_in_executor that the entry
-        point's own code starts does not, so a run requested from one of
-        those is not refused.
+        current_isolation() is not None (inside a bounded child) is refused with
+        SandboxUnavailableError. The level is a context variable: the entry
+        point's own thread and the asyncio.to_thread and copy_context().run
+        calls fairlib makes carry it, but a plain thread, a
+        ThreadPoolExecutor.submit or a loop.run_in_executor that the entry
+        point's own code starts does not, so a run requested from one of those
+        is not refused.
 
         Args:
             entry_point: A caller constant of the form package.module:function
@@ -786,43 +780,6 @@ class SecurityManager:
             _mark_before_any_child(exc)
             raise
         return await driver.run_entry_point(entry_point, arguments, limits=bounds)
-
-    async def asandbox_code_execution(
-        self,
-        code: str,
-        *,
-        language: Literal["python"] = "python",
-        bindings: Optional[Mapping[str, JsonValue]] = None,
-        bounds: Optional[ComputeBounds] = None,
-    ) -> BoundedResult:
-        """Run model-written code in an isolated child and return what it produced.
-
-        Runs fairlib's code-run entry point through arun_bounded at
-        IsolationLevel.ISOLATED, which no caller can lower, as a module body
-        whose globals are bindings (plain JSON, by name); bounds and errors are as
-        arun_bounded states. The result's value is the JSON value of a global named
-        result (None when it sets none), raised what the code raised, stdout and
-        stderr its output, artifacts the files at the top of its working directory.
-        A language other than python, code that is not a str or bindings that are
-        not identifiers to JSON values are ConfigurationError, before any child
-        starts. A result that reports a level short of isolated is
-        SandboxUnavailableError. A result global that is not plain JSON data is the
-        code's own failure: it comes back in raised, as a ConfigurationError.
-        """
-        try:
-            arguments = code_run_arguments(code, language=language, bindings=bindings)
-        except FairlibError as exc:
-            _mark_before_any_child(exc)
-            raise
-        result = await self.arun_bounded(
-            CODE_RUN_ENTRY_POINT,
-            arguments,
-            bounds=bounds,
-            required=IsolationLevel.ISOLATED,
-        )
-        return code_run_result(
-            require_reached_level(self, result, IsolationLevel.ISOLATED)
-        )
 
     async def arun_tool_bounded(
         self,

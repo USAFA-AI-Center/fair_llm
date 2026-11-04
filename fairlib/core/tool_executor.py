@@ -524,6 +524,41 @@ def _refused(refusal: BaseException) -> ToolRoute:
     )
 
 
+def _unavailable(
+    tool_name: str, refusal: SandboxUnavailableError, dispatched: bool
+) -> ToolInvocationError:
+    """What a call whose run was refused with refusal reads, logged once as a warning.
+
+    dispatched is whether the call reached its tool or the manager's bounded run.
+    A refusal from before that, or one its driver marked as raised before its
+    backend was asked to run, is a refusal: no child ran. Any other came after a
+    backend was asked to run, so the tool may have run and any change it made
+    stands, and the call fails saying so. The refusal's own text, which tells
+    the developer what to bind or declare, goes to the log, and the error stays
+    the cause.
+    """
+    if not dispatched or _raised_before_any_child(refusal):
+        logger.warning(
+            "Tool '%s' was refused before any child ran: %s",
+            tool_name,
+            exception_text(refusal),
+        )
+        return ToolInvocationError.wrap(tool_name, refusal)
+    logger.warning(
+        "Tool '%s' may have run in a child whose run was refused after the backend "
+        "was asked to run it: %s",
+        tool_name,
+        exception_text(refusal),
+    )
+    return ToolInvocationError(
+        "The run this call was sent to did not reach the level the tool needs, so "
+        "its result is not used. The tool may have run, and any change it made "
+        "stands.",
+        tool_name=tool_name,
+        retryable=False,
+    )
+
+
 def _child_without_a_manager(
     tool_name: str, dispatch: BoundedDispatch
 ) -> SandboxUnavailableError:
@@ -1312,13 +1347,7 @@ class ToolExecutor:
                     exc_info=exc,
                 )
             elif exact_isinstance(exc, SandboxUnavailableError):
-                # The model reads that the call was refused; what to bind or
-                # declare is the developer's, kept here and in the cause.
-                logger.warning(
-                    "Tool '%s' was refused before any child ran: %s",
-                    tool_name,
-                    exception_text(exc),
-                )
+                raise _unavailable(tool_name, exc, state.dispatched) from exc
             raise ToolInvocationError.wrap(tool_name, exc) from exc
         finally:
             _AMBIENT.reset(ambient_token)
@@ -1669,13 +1698,10 @@ class ToolExecutor:
                     exception_type_name(exc),
                     exc_info=exc,
                 )
-            elif exact_isinstance(exc, SandboxUnavailableError):
-                logger.warning(
-                    "Tool '%s' was refused before any child ran: %s",
-                    action.tool_name,
-                    exception_text(exc),
-                )
-            wrapped = ToolInvocationError.wrap(action.tool_name, exc)
+            if exact_isinstance(exc, SandboxUnavailableError):
+                wrapped = _unavailable(action.tool_name, exc, state.dispatched)
+            else:
+                wrapped = ToolInvocationError.wrap(action.tool_name, exc)
             wrapped.__cause__ = exc
             return self._settled(
                 action, side_effect, state, wrapped.render_observation(), error=wrapped

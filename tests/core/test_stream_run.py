@@ -40,7 +40,12 @@ from fairlib.core.sandbox import (
 )
 from fairlib.core.stream_run import child_settings_text, worker_command
 from tests.modules.conftest import supported_host_only
-from tests.modules.security.sandbox_helpers import SELFTEST_MODULE, isolation_supported
+from tests.modules.security.sandbox_helpers import (
+    RUN_SCRIPT,
+    SELFTEST_MODULE,
+    isolation_supported,
+    script_arguments,
+)
 
 BOUNDED = IsolationLevel.BOUNDED
 ISOLATED = IsolationLevel.ISOLATED
@@ -1012,8 +1017,8 @@ class TestOnARealWorkspace:
         with pytest.raises(ResourceBoundExceededError) as caught:
             _run(
                 workspace,
-                entry="fairlib.modules.security.code_run:run_code",
-                payload={"code": code, "bindings": {}},
+                entry=RUN_SCRIPT,
+                payload=script_arguments(code),
                 limits=ComputeBounds(memory_bytes=1 << 30, wall_seconds=_PATIENCE),
                 required=ISOLATED,
             )

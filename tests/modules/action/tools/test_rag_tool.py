@@ -16,6 +16,7 @@ from fairlib.modules.action.tools.rag_tool import (
     RAGQueryTool,
 )
 from fairlib.modules.memory.citation_verifier import CitationVerifier
+from fairlib.modules.memory.grounding import numbered_sources
 from tests.conftest import marked_block
 from tests.tool_context import call_context
 
@@ -205,6 +206,93 @@ class TestRAGQueryToolSessionGrounding:
         assert [event.source_count for event in seen] == [2]
 
 
+class TestAPassageKeepsItsMarker:
+    """A passage the run retrieved before reads with the marker it was first given."""
+
+    def test_the_same_search_twice_reads_byte_identically(self):
+        tool = RAGQueryTool(_FakeRetriever(), top_k=2)
+        first = _use(tool, "q")
+        second = _use(tool, "q")
+        assert second == first
+        context = tool.grounded_context
+        assert context is not None
+        assert [s.marker for s in context.sources] == ["[S1]", "[S2]"]
+
+    def test_a_new_passage_takes_the_next_marker_beside_a_seen_one(self):
+        answers = iter(
+            [
+                [Document("alpha"), Document("beta")],
+                [Document("gamma"), Document("beta")],
+            ]
+        )
+        tool = RAGQueryTool(_FakeRetriever(answer=lambda query: next(answers)))
+        _use(tool, "q1")
+        second = _use(tool, "q2")
+        body = second.split("BEGIN_GROUNDED_SOURCES", 1)[1]
+        assert "[S2]\nbeta" in body
+        assert "[S3]\ngamma" in body
+        assert "[S1]" not in body
+        context = tool.grounded_context
+        assert context is not None
+        assert [(s.marker, s.content) for s in context.sources] == [
+            ("[S1]", "alpha"),
+            ("[S2]", "beta"),
+            ("[S3]", "gamma"),
+        ]
+        verified = asyncio.run(
+            CitationVerifier().verify("Beta [S2], gamma [S3].", context)
+        )
+        assert [(c.status, c.source_marker) for c in verified.checks] == [
+            (CitationCheckStatus.VERIFIED, "[S2]"),
+            (CitationCheckStatus.VERIFIED, "[S3]"),
+        ]
+
+    def test_the_same_text_from_another_source_is_another_passage(self):
+        answers = iter(
+            [
+                [Document("shared", {"source": "a.md"})],
+                [Document("shared", {"source": "b.md"})],
+            ]
+        )
+        tool = RAGQueryTool(_FakeRetriever(answer=lambda query: next(answers)), top_k=1)
+        _use(tool, "q1")
+        assert "[S2]" in _use(tool, "q2")
+        context = tool.grounded_context
+        assert context is not None
+        assert [(s.marker, s.metadata["source"]) for s in context.sources] == [
+            ("[S1]", "a.md"),
+            ("[S2]", "b.md"),
+        ]
+
+    def test_a_passage_repeated_in_one_retrieval_is_shown_once(self):
+        tool = RAGQueryTool(
+            _FakeRetriever(docs=[Document("twice"), Document("twice")]), top_k=2
+        )
+        rendered = _use(tool, "q")
+        assert rendered.count("twice") == 1
+        context = tool.grounded_context
+        assert context is not None
+        assert [s.marker for s in context.sources] == ["[S1]"]
+
+    def test_a_passage_whose_metadata_is_not_scalar_is_numbered_anew(self):
+        tool = RAGQueryTool(
+            _FakeRetriever(docs=[Document("listed", {"pages": [1, 2]})]), top_k=1
+        )
+        assert "[S1]" in _use(tool, "q")
+        assert "[S2]" in _use(tool, "q")
+
+    def test_a_run_start_forgets_the_markers(self):
+        tool = RAGQueryTool(
+            _FakeRetriever(answer=lambda query: [Document(f"{query}-only")]),
+            top_k=1,
+        )
+        _use(tool, "first")
+        _use(tool, "second")
+        asyncio.run(tool.on_run_start(_run_context()))
+        assert "[S1]\nsecond-only" in _use(tool, "second")
+        assert "[S2]\nfirst-only" in _use(tool, "first")
+
+
 class TestRAGQueryToolHardening:
     """Injection defenses preserved from the pre-grounding tool: the query
     log line is newline-safe, and each retrieved body is invisible-stripped
@@ -271,38 +359,40 @@ async def _angle_marked(documents, start_index):
     return marked_block(documents, lambda number: f"<<{number}>>", start_index)
 
 
+async def _always_from_one(documents, start_index):
+    """A builder that numbers every retrieval from [S1], whatever start it is given."""
+    return await numbered_sources(documents, 1)
+
+
 class TestACustomGrounder:
     """The seam: one async function passed to the tool, read back by the verifier."""
 
     def test_markers_of_its_form_reach_the_verifier_end_to_end(self):
-        retriever = _FakeRetriever(
-            docs=[
-                Document("Rivers flow.", {"url": "https://example.edu/rivers"}),
-                Document("Lakes rest."),
-            ]
-        )
+        rivers = Document("Rivers flow.", {"url": "https://example.edu/rivers"})
+        answers = {
+            "first": [rivers, Document("Lakes rest.")],
+            "second": [Document("Seas move."), rivers],
+        }
+        retriever = _FakeRetriever(answer=lambda query: answers[query])
         tool = RAGQueryTool(retriever, grounder=_angle_marked)
         rendered = _use(tool, "first")
         assert "<<1>> Rivers flow." in rendered
         second = _use(tool, "second")
-        assert "<<3>> Rivers flow." in second
+        assert "<<1>> Rivers flow." in second
+        assert "<<3>> Seas move." in second
 
         context = tool.grounded_context
         assert context is not None
-        assert [s.marker for s in context.sources] == [
-            "<<1>>",
-            "<<2>>",
-            "<<3>>",
-            "<<4>>",
-        ]
-        answer = "Rivers flow <<1>>, lakes rest <<4>>, and seas [S9]."
+        assert [s.marker for s in context.sources] == ["<<1>>", "<<2>>", "<<3>>"]
+        answer = "Rivers flow <<1>>, seas move <<3>>, and lakes freeze [S9]."
         report = asyncio.run(CitationVerifier().verify(answer, context))
         assert [(c.citation, c.status) for c in report.checks] == [
             ("<<1>>", CitationCheckStatus.VERIFIED),
-            ("<<4>>", CitationCheckStatus.VERIFIED),
+            ("<<3>>", CitationCheckStatus.VERIFIED),
             ("[S9]", CitationCheckStatus.NOT_FOUND),
         ]
         assert report.checks[0].source_marker == "<<1>>"
+        assert report.checks[1].source_marker == "<<3>>"
 
     def test_the_tool_emits_for_a_builder_that_never_names_the_event(self):
         bus = AgentEventBus()
@@ -343,7 +433,7 @@ class TestACustomGrounder:
             _use(tool, "q")
         assert caught.value.tool_name == tool.name
 
-    def test_a_failed_build_leaves_a_gap_and_the_markers_stay_unique(self):
+    def test_a_failed_build_keeps_its_numbers_and_the_markers_stay_unique(self):
         calls = []
 
         async def fails_once(documents, start_index):
@@ -352,14 +442,19 @@ class TestACustomGrounder:
                 raise ConfigurationError("not yet")
             return await _angle_marked(documents, start_index)
 
-        tool = RAGQueryTool(_FakeRetriever(), grounder=fails_once)
+        answers = {"q": [Document("chunk A"), Document("chunk B")]}
+        answers["other"] = [Document("chunk C")]
+        retriever = _FakeRetriever(answer=lambda query: answers[query])
+        tool = RAGQueryTool(retriever, grounder=fails_once)
         with pytest.raises(ToolInvocationError):
             _use(tool, "q")
-        assert "<<3>>" in _use(tool, "q")
-        assert calls == [1, 3]
+        assert tool.grounded_context is None
+        assert "<<3>> chunk C" in _use(tool, "other")
+        assert "<<1>> chunk A" in _use(tool, "q")
+        assert calls == [1, 3, 1]
         context = tool.grounded_context
         assert context is not None
-        assert [s.marker for s in context.sources] == ["<<3>>", "<<4>>"]
+        assert [s.marker for s in context.sources] == ["<<3>>", "<<1>>", "<<2>>"]
 
     @pytest.mark.parametrize(
         "answered_for",
@@ -381,6 +476,39 @@ class TestACustomGrounder:
         assert caught.value.tool_name == tool.name
         assert tool.grounded_context is None
 
+    def test_a_marker_the_run_holds_for_another_passage_is_refused(self):
+        retriever = _FakeRetriever(answer=lambda query: [Document(query)])
+        tool = RAGQueryTool(retriever, top_k=1, grounder=_always_from_one)
+        _use(tool, "x")
+        with pytest.raises(ToolInvocationError) as caught:
+            _use(tool, "y")
+        assert caught.value.tool_name == tool.name
+        message = str(caught.value)
+        assert "_always_from_one" in message
+        assert "'[S1]'" in message
+        context = tool.grounded_context
+        assert context is not None
+        assert [(s.marker, s.content) for s in context.sources] == [("[S1]", "x")]
+
+    def test_one_marker_for_two_passages_of_one_retrieval_is_refused(self):
+        async def one_marker(documents, start_index):
+            return marked_block(documents, lambda number: "<<only>>", start_index)
+
+        tool = RAGQueryTool(_FakeRetriever(), grounder=one_marker)
+        with pytest.raises(ToolInvocationError, match="'<<only>>'") as caught:
+            _use(tool, "q")
+        assert caught.value.tool_name == tool.name
+        assert tool.grounded_context is None
+
+    def test_the_same_marker_for_the_same_passage_stays_quiet(self):
+        retriever = _FakeRetriever(answer=lambda query: [Document(query)])
+        tool = RAGQueryTool(retriever, top_k=1, grounder=_always_from_one)
+        first = _use(tool, "x")
+        assert _use(tool, "x") == first
+        context = tool.grounded_context
+        assert context is not None
+        assert [(s.marker, s.content) for s in context.sources] == [("[S1]", "x")]
+
 
 class TestParallelCallsShareTheNumbering:
     """A builder that suspends must not let two parallel calls share a number."""
@@ -390,14 +518,19 @@ class TestParallelCallsShareTheNumbering:
         await asyncio.sleep(0)
         return await _angle_marked(documents, start_index)
 
+    @staticmethod
+    def _per_query(query: str) -> list[Document]:
+        return [Document(f"{query}-a"), Document(f"{query}-b")]
+
     def test_parallel_calls_get_distinct_markers(self):
-        tool = RAGQueryTool(_FakeRetriever(), grounder=self._suspending)
+        retriever = _FakeRetriever(answer=self._per_query)
+        tool = RAGQueryTool(retriever, grounder=self._suspending)
 
         async def parallel():
             await asyncio.gather(
                 *(
-                    tool.acall(RAGQueryInput(query="q"), call_context(tool))
-                    for _ in range(4)
+                    tool.acall(RAGQueryInput(query=f"q{n}"), call_context(tool))
+                    for n in range(4)
                 )
             )
 
@@ -405,6 +538,27 @@ class TestParallelCallsShareTheNumbering:
         context = tool.grounded_context
         assert context is not None
         assert [s.marker for s in context.sources] == [f"<<{n}>>" for n in range(1, 9)]
+        by_marker = {s.marker: s.content for s in context.sources}
+        assert by_marker == {f"<<{2 * n + 1}>>": f"q{n}-a" for n in range(4)} | {
+            f"<<{2 * n + 2}>>": f"q{n}-b" for n in range(4)
+        }
+
+    def test_parallel_calls_of_one_search_share_its_markers(self):
+        tool = RAGQueryTool(_FakeRetriever(), grounder=self._suspending)
+
+        async def parallel():
+            return await asyncio.gather(
+                *(
+                    tool.acall(RAGQueryInput(query="q"), call_context(tool))
+                    for _ in range(4)
+                )
+            )
+
+        outputs = asyncio.run(parallel())
+        assert len({output.render() for output in outputs}) == 1
+        context = tool.grounded_context
+        assert context is not None
+        assert [s.marker for s in context.sources] == ["<<1>>", "<<2>>"]
 
     def test_builds_in_flight_together_get_disjoint_markers(self):
         """Each build waits for the other to start, so they overlap for certain."""
@@ -420,11 +574,12 @@ class TestParallelCallsShareTheNumbering:
                 await asyncio.wait_for(both_started.wait(), timeout=5.0)
                 return await _angle_marked(documents, start_index)
 
-            tool = RAGQueryTool(_FakeRetriever(), grounder=waits_for_the_other)
+            retriever = _FakeRetriever(answer=self._per_query)
+            tool = RAGQueryTool(retriever, grounder=waits_for_the_other)
             await asyncio.gather(
                 *(
-                    tool.acall(RAGQueryInput(query="q"), call_context(tool))
-                    for _ in range(2)
+                    tool.acall(RAGQueryInput(query=query), call_context(tool))
+                    for query in ("a", "b")
                 )
             )
             return tool.grounded_context
@@ -440,14 +595,15 @@ class TestParallelCallsShareTheNumbering:
         ]
 
     def test_contended_calls_work_on_each_of_several_event_loops(self):
-        tool = RAGQueryTool(_FakeRetriever(), grounder=self._suspending)
+        retriever = _FakeRetriever(answer=self._per_query)
+        tool = RAGQueryTool(retriever, grounder=self._suspending)
 
         async def parallel():
             await tool.on_run_start(_run_context())
             await asyncio.gather(
                 *(
-                    tool.acall(RAGQueryInput(query="q"), call_context(tool))
-                    for _ in range(3)
+                    tool.acall(RAGQueryInput(query=f"q{n}"), call_context(tool))
+                    for n in range(3)
                 )
             )
 

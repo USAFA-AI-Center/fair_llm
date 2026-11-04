@@ -1,17 +1,15 @@
 # <NOT_REVIEWED>
 """No shipped path runs code it was handed as text in the agent's process.
 
-An AST scan of fairlib/: the only reference to exec, eval or compile - by
+An AST scan of fairlib/: no file references exec, eval or compile - by
 bare name (called or bound to another name), as an attribute or item of
 builtins however the module is reached (an import alias, a name it is
 assigned to, sys.modules, an import by a constant name, vars or __dict__),
 imported from builtins under any name, or through getattr on builtins with
-any name, a computed one included - is in modules/security/code_run.py,
-whose entry point refuses to run unless its process is confined. code is
-never imported in fairlib/, and runpy and pytest only in
-modules/security/code_drivers.py, inside a driver and after its confinement
-check: each driver refuses to run unless its process is confined, as
-run_code does. pickle and marshal are never imported in the security package
+any name, a computed one included. code is never imported in fairlib/, and
+runpy and pytest only in modules/security/code_drivers.py, inside a driver
+and after its confinement check: each driver refuses to run unless its
+process is confined. pickle and marshal are never imported in the security package
 or core's sandbox, sandbox_worker and bounded_io modules, the code that reads
 what a child sends back, nor in the
 memory package, whose stores read index files from disk. A module is loaded
@@ -21,8 +19,11 @@ by the script driver's run_path, which runs the model's file after that same
 check.
 
 Starting a process is held to a fixed set of files: the bounded runner that
-spawns every child, its launcher, and the selftest tool that proves a
-child's confinement. The shipped tools that run model-written text reach it
+spawns every child, its launcher, the selftest tool that proves a child's
+confinement, the conformance partners, whose minimal workspace starts the
+watcher of each command it runs, and the workspace suite, whose agent death row
+spawns the agent it then kills and whose Python run row executes the ELF loader
+inside the backend's child. The shipped tools that run model-written text reach it
 only through their call's workspace: the shell runs its command by exec, the
 run-Python tool and the code execution tool run their drivers by
 run_entry_point, and none starts anything itself.
@@ -41,7 +42,6 @@ FAIRLIB = Path(fairlib.__file__).resolve().parent
 
 EXEC_NAMES = frozenset({"exec", "eval", "compile"})
 BUILTINS_NAMES = frozenset({"builtins", "__builtins__"})
-ALLOWED_EXEC_FILES = frozenset({Path("modules/security/code_run.py")})
 BANNED_EVERYWHERE = frozenset({"runpy", "code", "pytest", "_pytest"})
 FILE_LOAD_NAMES = frozenset({"spec_from_file_location", "exec_module", "run_path"})
 ALLOWED_FILE_LOAD_FILES = frozenset({Path("modules/security/sandbox_launcher.py")})
@@ -90,6 +90,8 @@ ALLOWED_PROCESS_FILES = frozenset(
         Path("modules/security/bounded_runner.py"),
         Path("modules/security/sandbox_launcher.py"),
         Path("modules/security/sandbox_selftest.py"),
+        Path("conformance/partners.py"),
+        Path("conformance/workspaces.py"),
     }
 )
 
@@ -269,25 +271,17 @@ def _file_loads(tree: ast.AST) -> list[tuple[int, str]]:
 
 def test_the_scan_sees_the_whole_package() -> None:
     names = {path.relative_to(FAIRLIB) for path in _sources()}
-    assert ALLOWED_EXEC_FILES <= names
+    assert DRIVER_FILE in names
     assert len(names) > 100
 
 
-def test_code_run_is_the_only_exec_site() -> None:
+def test_no_shipped_file_runs_text_by_exec_eval_or_compile() -> None:
     offenders: list[str] = []
     for path in _sources():
         relative = path.relative_to(FAIRLIB)
-        if relative in ALLOWED_EXEC_FILES:
-            continue
         for line, spelling in _exec_calls(ast.parse(path.read_text(), str(path))):
             offenders.append(f"{relative}:{line}: {spelling}")
     assert offenders == []
-
-
-def test_code_run_calls_exec_on_compiled_source_once() -> None:
-    path = FAIRLIB / "modules/security/code_run.py"
-    calls = sorted(name for _, name in _exec_calls(ast.parse(path.read_text())))
-    assert calls == ["compile", "exec"]
 
 
 @pytest.mark.parametrize(
@@ -504,6 +498,45 @@ def test_the_launcher_starts_a_process_only_at_its_two_forks_and_its_exec() -> N
     launcher = FAIRLIB / "modules/security/sandbox_launcher.py"
     sites = [name for _, name in _process_sites(ast.parse(launcher.read_text()))]
     assert sorted(sites) == [".execvpe", ".fork", ".fork"]
+
+
+def test_the_partners_start_a_process_only_at_the_minimal_workspace_watcher() -> None:
+    partners = FAIRLIB / "conformance/partners.py"
+    sites = [name for _, name in _process_sites(ast.parse(partners.read_text()))]
+    assert sites == [".create_subprocess_exec"]
+
+
+def test_the_workspace_suite_starts_a_process_only_from_a_spawn_context() -> None:
+    """The agent death row starts the agent it kills by spawn, never by a fork.
+
+    The one other start is the Python run row's, inside the backend's child: its
+    entry point executes the ELF loader, which the run is held to reach.
+    """
+    suite = FAIRLIB / "conformance/workspaces.py"
+    tree = ast.parse(suite.read_text())
+    assert sorted(name for _, name in _process_sites(tree)) == [
+        "import multiprocessing",
+        "import subprocess",
+    ]
+    (entry,) = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+        and any(
+            isinstance(inner, ast.Import)
+            and any(alias.name == "subprocess" for alias in inner.names)
+            for inner in ast.walk(node)
+        )
+    ]
+    assert entry.name == "_reach_what_it_starts_from"
+    contexts = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get_context"
+    ]
+    assert [ast.literal_eval(call.args[0]) for call in contexts] == ["spawn"]
 
 
 def test_the_worker_in_core_starts_no_process() -> None:

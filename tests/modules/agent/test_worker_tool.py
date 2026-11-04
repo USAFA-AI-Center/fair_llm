@@ -1066,12 +1066,22 @@ def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type()
     assert dict(worker_adapter.requests[-1].options) == {"seed": 11}
 
 
-def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
+def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus(
+    monkeypatch, isolation_unsupported
+):
     """With no manager to copy, the delegation's child manager emits on the worker's bus."""
     from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import SandboxUnavailableError
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import BoundedRunEvent
-    from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, IsolationLevel
+    from fairlib.core.sandbox import IsolationLevel
+    from fairlib.modules.agent import worker_tool
+
+    # The fresh manager stands on the host's workspace; this one reaches no
+    # isolated level, so the probe's isolated run is refused before any child.
+    monkeypatch.setattr(
+        worker_tool, "_HOST_WORKSPACE", isolation_unsupported.workspace()
+    )
 
     bus = AgentEventBus()
     seen = []
@@ -1084,11 +1094,11 @@ def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
         async def arun(self, user_input):
             manager = self.tool_executor.security_manager
             assert manager is not None
-            with pytest.raises(ConfigurationError):
+            with pytest.raises(SandboxUnavailableError):
                 await manager.arun_bounded(
-                    CODE_RUN_ENTRY_POINT,
-                    {"code": "pass"},
-                    required=IsolationLevel.BOUNDED,
+                    "fairlib.modules.security.sandbox_selftest:echo",
+                    {"value": 1},
+                    required=IsolationLevel.ISOLATED,
                 )
             return "probed"
 

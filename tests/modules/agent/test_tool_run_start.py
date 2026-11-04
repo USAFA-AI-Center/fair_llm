@@ -11,10 +11,12 @@ from pydantic import BaseModel
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.events import LoopGuardTrippedEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
 from fairlib.core.model_events import ModelRequest
 from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_observations import repeated_call_note
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     Document,
@@ -108,6 +110,41 @@ def test_two_runs_on_one_rag_tool_each_start_at_s1():
         assert context is not None
         markers.append([source.marker for source in context.sources])
     assert markers == [["[S1]"], ["[S1]"]]
+
+
+def test_the_same_search_repeated_in_a_run_trips_the_loop_guard_and_the_model_reads_the_note():
+    class _Retriever:
+        async def aretrieve(self, query: str, top_k: int = 2, **kwargs):
+            return [Document("snow falls"), Document("ice melts")]
+
+    script = [_call("search_knowledge_base", {"query": "frost"})] * 2
+    script.append(_final("Frost [S1]."))
+    requests: List[ModelRequest] = []
+
+    def reply(request: ModelRequest) -> str:
+        requests.append(request)
+        return script[len(requests) - 1]
+
+    model = ChatModel(
+        FakeAdapter(reply, capabilities=fake_capabilities(streaming=False))
+    )
+    registry = ToolRegistry()
+    registry.register_tool(RAGQueryTool(_Retriever()))
+    agent = SimpleAgent(
+        model,
+        ReActPlanner(llm=model, tool_registry=registry, stream=False),
+        WorkingMemory(),
+        tool_executor=ToolExecutor(registry),
+        stateless=True,
+        repeated_call_threshold=2,
+    )
+    trips: List[LoopGuardTrippedEvent] = []
+    agent.events.subscribe(LoopGuardTrippedEvent, trips.append)
+
+    assert asyncio.run(agent.arun("what about frost?")) == "Frost [S1]."
+    assert [trip.count for trip in trips] == [2]
+    last = "\n".join(message.text for message in requests[-1].messages)
+    assert repeated_call_note(["search_knowledge_base"]) in last
 
 
 def test_every_registered_tool_starts_once_per_run_before_the_first_model_call():

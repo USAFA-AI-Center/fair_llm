@@ -14,7 +14,6 @@ from fairlib.core.bounded_dispatch import (
     require_reached_level,
     tool_name_of,
 )
-from fairlib.core.bounded_request import code_run_arguments
 from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import BoundedResult, IsolationLevel
@@ -251,38 +250,6 @@ def test_a_declared_member_whose_read_raises_is_refused_naming_it(
     assert f"_Tool {member} must be " in str(info.value)
     assert "reading it raised: the tool's own read failed" in str(info.value)
     assert type(info.value.__cause__) is error
-
-
-def test_a_code_run_takes_its_code_and_its_bindings() -> None:
-    arguments = code_run_arguments("x = y", bindings={"y": 2})
-    assert arguments == {"code": "x = y", "bindings": {"y": 2}}
-
-
-@pytest.mark.parametrize(
-    "keywords, match",
-    [
-        ({"language": "ruby"}, "runs python only"),
-        ({"bindings": {"__y": 2}}, "not an identifier"),
-        ({"bindings": {"y": object()}}, "not plain JSON data"),
-    ],
-)
-def test_a_code_run_is_refused_before_any_spawn(keywords, match) -> None:
-    with pytest.raises(ConfigurationError, match=match):
-        code_run_arguments("x = 1", **keywords)
-
-
-def test_a_code_run_refused_before_any_spawn_reached_no_child() -> None:
-    """The code-run arguments' refusal is marked as raised before any child started."""
-    from fairlib.core.bounded_dispatch import _raised_before_any_child
-
-    manager = SecurityManager(LocalWorkspace())
-    with pytest.raises(ConfigurationError, match="runs python only") as info:
-        asyncio.run(
-            asyncio.wait_for(
-                manager.asandbox_code_execution("x = 1", language="ruby"), 5
-            )
-        )
-    assert _raised_before_any_child(info.value)
 
 
 class _UnnamedEntry:

@@ -4,17 +4,30 @@
 from __future__ import annotations
 
 import asyncio
-from typing import List, Optional, Sequence
+import logging
+from typing import Any, List, Optional, Sequence
 
 import pytest
 from pydantic import BaseModel
 
 from fairlib.core.authorization import AuthorizationRequest, Decision, Deny
-from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.errors import (
+    ConfigurationError,
+    SandboxUnavailableError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.message import Action
-from fairlib.core.sandbox import ComputeBounds, ToolRouteKind
+from fairlib.core.sandbox import (
+    ComputeBounds,
+    ExecConfinement,
+    ExecResult,
+    Isolation,
+    IsolationLevel,
+    ToolRouteKind,
+)
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -226,3 +239,148 @@ def test_effective_taint_refuses_a_value_that_is_not_a_taint() -> None:
     executor = ToolExecutor(ToolRegistry())
     with pytest.raises(ConfigurationError, match="taint"):
         executor.effective_taint("clean")  # type: ignore[arg-type]
+
+
+# A bounded run whose backend answers below the level it was asked for
+
+
+class _AnswersBelow(AbstractWorkspace):
+    """Declares both levels, runs nothing and answers at the level it is given.
+
+    answer is the level every exec reports.
+    """
+
+    def __init__(self, answer: IsolationLevel) -> None:
+        self.answer = answer
+        self.commands: List[Sequence[str]] = []
+
+    @property
+    def isolation(self) -> Isolation:
+        return Isolation(
+            levels=frozenset({IsolationLevel.BOUNDED, IsolationLevel.ISOLATED}),
+            fairlib_inside=True,
+        )
+
+    async def exec(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        limits: ComputeBounds,
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        label: str,
+    ) -> ExecResult:
+        self.commands.append(tuple(command))
+        return ExecResult(
+            exit_code=0,
+            stdout=b"",
+            stderr=b"",
+            timed_out=False,
+            level=self.answer,
+            truncated=frozenset(),
+            duration_seconds=0.0,
+        )
+
+
+class _IsolatedSilent(_Silent):
+    """Runs in an isolated child, rebuilt there from its class."""
+
+    name = "isolated"
+    isolation = IsolationLevel.ISOLATED
+
+
+class _RunsACommand(_Silent):
+    """Runs one command through its workspace at the isolated level, in this process."""
+
+    name = "runs_a_command"
+    exec_isolation = IsolationLevel.ISOLATED
+    executables = ("true",)
+
+    async def acall(self, tool_input: _Input, context: ToolCallContext) -> ToolOutput:
+        await context.workspace.exec(["true"])
+        return TextResult(result=tool_input.text)
+
+
+_BEFORE_ANY_CHILD = "before any child ran"
+_BELOW_ITS_LEVEL = (
+    "The run this call was sent to did not reach the level the tool needs, so "
+    "its result is not used. The tool may have run, and any change it made stands."
+)
+
+
+@pytest.mark.parametrize(
+    "tool", [_IsolatedSilent(), _RunsACommand()], ids=["dispatch", "exec"]
+)
+def test_a_run_answered_below_its_level_after_the_backend_ran_reads_that_it_ran(
+    tool: AbstractTool, caplog: pytest.LogCaptureFixture
+) -> None:
+    backend = _AnswersBelow(IsolationLevel.BOUNDED)
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.tool_executor"):
+        [result] = _results(tool, [_call(tool.name)], manager=SecurityManager(backend))
+    assert len(backend.commands) == 1
+    assert not result.succeeded and result.dispatched
+    assert result.taint is Taint.UNTRUSTED
+    assert result.error is not None and not result.error.refused
+    assert _BELOW_ITS_LEVEL in result.observation
+    assert "separate process" not in result.observation
+    assert "none can be started" not in result.observation
+    lines = [r.getMessage() for r in caplog.records]
+    assert any(tool.name in line and "may have run" in line for line in lines)
+    assert not any(_BEFORE_ANY_CHILD in line for line in lines)
+
+
+class _OnlyBounded(_AnswersBelow):
+    """Declares the bounded level alone, so the driver refuses an isolated run itself."""
+
+    @property
+    def isolation(self) -> Isolation:
+        return Isolation(
+            levels=frozenset({IsolationLevel.BOUNDED}), fairlib_inside=True
+        )
+
+
+def test_an_exec_the_driver_refuses_before_its_backend_reads_that_no_child_ran(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    backend = _OnlyBounded(IsolationLevel.ISOLATED)
+    tool = _RunsACommand()
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.tool_executor"):
+        [result] = _results(tool, [_call(tool.name)], manager=SecurityManager(backend))
+    assert backend.commands == []
+    assert not result.succeeded and result.error is not None
+    assert result.error.refused
+    lines = [r.getMessage() for r in caplog.records]
+    assert any(_BEFORE_ANY_CHILD in line for line in lines), lines
+
+
+class _RefusesInExec(_AnswersBelow):
+    """Refuses every exec typed, as the contract lets a backend refuse, with nothing run."""
+
+    async def exec(self, command: Sequence[str], **fields: Any) -> ExecResult:
+        self.commands.append(tuple(command))
+        raise SandboxUnavailableError(
+            "this host cannot confine the run", required=IsolationLevel.ISOLATED
+        )
+
+
+@pytest.mark.parametrize(
+    ("tool", "dispatched"),
+    [(_IsolatedSilent(), False), (_RunsACommand(), True)],
+    ids=["dispatch", "exec"],
+)
+def test_a_backends_typed_refusal_reads_that_no_child_ran(
+    tool: AbstractTool, dispatched: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    backend = _RefusesInExec(IsolationLevel.ISOLATED)
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.tool_executor"):
+        [result] = _results(tool, [_call(tool.name)], manager=SecurityManager(backend))
+    assert len(backend.commands) == 1
+    assert not result.succeeded and result.error is not None
+    assert result.error.refused
+    # An exec tool's own body ran in this process; a dispatch reached no tool.
+    assert result.dispatched is dispatched
+    assert result.taint is (Taint.UNTRUSTED if dispatched else Taint.CLEAN)
+    lines = [r.getMessage() for r in caplog.records]
+    assert any(_BEFORE_ANY_CHILD in line for line in lines), lines

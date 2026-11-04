@@ -42,7 +42,6 @@ from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
-    CODE_RUN_STDOUT,
     Bound,
     ComputeBounds,
     ExecConfinement,
@@ -55,7 +54,11 @@ from fairlib.core.security_context import _bind_isolation
 from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.types import SideEffect, ToolCallContext, ToolOutput
 from tests.modules.conftest import _pid_alive, linux_only, supported_host_only
-from tests.modules.security.sandbox_helpers import isolation_supported
+from tests.modules.security.sandbox_helpers import (
+    RUN_SCRIPT,
+    isolation_supported,
+    script_arguments,
+)
 
 BOUNDED = IsolationLevel.BOUNDED
 ISOLATED = IsolationLevel.ISOLATED
@@ -1530,7 +1533,6 @@ class TestTheWalkHasOneHome:
 
 _SELFTEST = "fairlib.modules.security.sandbox_selftest"
 _ECHO = f"{_SELFTEST}:echo"
-_CODE_RUN = "fairlib.modules.security.code_run:run_code"
 
 
 def _frame_of(**fields: Any) -> bytes:
@@ -1598,11 +1600,6 @@ class _IsolationTool(_Tool):
 
     exec_isolation = None
     isolation = BOUNDED
-    executables = ()
-
-
-class _ExecBoundedTool(_Tool):
-    exec_isolation = BOUNDED
     executables = ()
 
 
@@ -1821,36 +1818,6 @@ class TestANamedRunWithNoBackend:
 
         contextvars.copy_context().run(in_child)
         assert backend.calls == []
-
-
-class TestTheCodeRunBelowIsolated:
-    def test_it_is_refused_with_one_refused_event_and_nothing_runs(self) -> None:
-        bus, seen = _events()
-        backend = _Backend()
-        driver = _no_tool(backend, BOUNDED, events=bus)
-        with pytest.raises(ConfigurationError, match="runs only at"):
-            _run(driver.run_entry_point(_CODE_RUN, {"code": "1", "bindings": {}}))
-        assert backend.calls == []
-        assert [event.outcome for event in seen] == [Outcome.REFUSED]
-
-    def test_a_tool_declaring_bounded_is_refused_too(self) -> None:
-        backend = _Backend()
-        with pytest.raises(ConfigurationError, match="runs only at"):
-            _run(
-                ManagedWorkspace(backend, _ExecBoundedTool()).run_entry_point(
-                    _CODE_RUN, {"code": "1", "bindings": {}}
-                )
-            )
-        assert backend.calls == []
-
-    def test_it_runs_at_the_isolated_level(self) -> None:
-        backend = _replied(ISOLATED)
-        _run(
-            _no_tool(backend, ISOLATED).run_entry_point(
-                _CODE_RUN, {"code": "1", "bindings": {}}
-            )
-        )
-        assert backend.calls[0]["required"] is ISOLATED
 
 
 class TestTheCodeModules:
@@ -2730,7 +2697,7 @@ class TestACancelOfANamedRun:
                 LocalWorkspace(), _Tool(PathGrants(write=(str(base),))), events=bus
             )
             task = asyncio.create_task(
-                driver.run_entry_point(_CODE_RUN, {"code": code, "bindings": {}})
+                driver.run_entry_point(RUN_SCRIPT, script_arguments(code))
             )
             deadline = time.monotonic() + _PATIENCE
             while not pid_file.exists():
@@ -3121,10 +3088,10 @@ class TestANamedRunOnARealWorkspace:
         driver = ManagedWorkspace(
             LocalWorkspace(), _Tool(PathGrants(read=(str(inside),)))
         )
-        result = _run(driver.run_entry_point(_CODE_RUN, {"code": code, "bindings": {}}))
+        result = _run(driver.run_entry_point(RUN_SCRIPT, script_arguments(code)))
         assert result.completed, result.stderr
         assert isinstance(result.value, dict)
-        assert result.value[CODE_RUN_STDOUT].split() == ["in", "PermissionError"]
+        assert result.value["stdout"].split() == ["in", "PermissionError"]
 
 
 class TestExecInsideABoundedChild:

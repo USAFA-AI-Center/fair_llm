@@ -13,7 +13,7 @@ import it.
 
 import math
 import os
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, fields
 from enum import Enum
 from types import FunctionType, MappingProxyType
 from typing import (
@@ -33,7 +33,6 @@ from weakref import WeakSet
 from fairlib.core.errors import (
     ConfigurationError,
     GrantKind,
-    SandboxWorkerError,
     ToolInvocationError,
 )
 from fairlib.core.limits import (
@@ -66,7 +65,6 @@ __all__ = [
     "ToolRoute",
     "ToolRouteKind",
     "bounded_entry_point",
-    "code_run_result",
     "is_bounded_entry_point",
     "isolation_satisfies",
     "task_bound_refusal",
@@ -210,18 +208,6 @@ BOUNDED_TOOL_ENTRY_POINT = "fairlib.modules.security.bounded_tool:run_tool"
 
 A string, so the layer that names it never imports the module that
 implements it; the child imports it by this name."""
-
-
-CODE_RUN_VALUE = "value"
-CODE_RUN_STDOUT = "stdout"
-CODE_RUN_ENTRY_POINT = "fairlib.modules.security.code_run:run_code"
-"""The entry point that runs model-written code inside an isolated child.
-
-SecurityManager.asandbox_code_execution runs it, always at
-IsolationLevel.ISOLATED. Model-written code runs only in a child at that level:
-through this entry point, or through a code tool's driver, such as the run_tests
-CodeExecutionTool runs or the run_script RunPythonTool runs. Each reads the level
-from current_isolation and refuses below it."""
 
 
 _SECONDS = "seconds"
@@ -987,36 +973,6 @@ class BoundedResult:
     def completed(self) -> bool:
         """True when the entry point returned, False when it raised."""
         return self.raised is None
-
-
-def code_run_result(result: BoundedResult) -> BoundedResult:
-    """The result of a code run with what the code printed moved to stdout.
-
-    The code-run entry point returns the code's value and what it printed
-    together, so this is the one place the two part: value holds the code's
-    value, and stdout what it printed, then whatever reached the child's own
-    standard output. A raise returned nothing and passes through. A reply of
-    any other shape did not come from the entry point and is refused.
-
-    Raises:
-        SandboxWorkerError: The value is not the entry point's two fields.
-    """
-    if result.raised is not None:
-        return result
-    reply = result.value
-    if type(reply) is not dict or set(reply) != {CODE_RUN_VALUE, CODE_RUN_STDOUT}:
-        raise SandboxWorkerError(
-            "The code run's reply does not hold the value and stdout its entry "
-            "point returns.",
-            kind=SandboxWorkerError.Kind.BAD_REPLY,
-        )
-    printed = reply[CODE_RUN_STDOUT]
-    if type(printed) is not str:
-        raise SandboxWorkerError(
-            "The code run's reply holds a stdout that is not text.",
-            kind=SandboxWorkerError.Kind.BAD_REPLY,
-        )
-    return replace(result, value=reply[CODE_RUN_VALUE], stdout=printed + result.stdout)
 
 
 def is_plain_name(name: object) -> bool:

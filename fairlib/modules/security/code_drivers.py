@@ -4,7 +4,7 @@
 RunPythonTool runs run_script, and CodeExecutionTool runs run_tests, through
 the run_entry_point of its call's workspace at IsolationLevel.ISOLATED. A driver is
 fairlib's own code, registered with bounded_entry_point; the files it runs
-are the model's. Before it writes anything it reads, as run_code does, the level
+are the model's. Before it writes anything it reads the level
 it runs at (current_isolation), and refuses below IsolationLevel.ISOLATED, so
 anywhere but in a child at that level it runs nothing.
 

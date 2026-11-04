@@ -397,14 +397,10 @@ component of the agent's design.
   process but itself. Its settings come from a key-free file the parent
   writes, so no API key reaches it.
 \item
-  \textbf{Model-written code:} The security manager's
-  sandbox\_code\_execution (and its asynchronous twin
-  asandbox\_code\_execution) runs code a model wrote only in an isolated
-  child, and the child proves from the kernel that it is confined before
-  the code runs. Data reaches the code as JSON bindings, never by
-  formatting it into the source; the value the code leaves in a global
-  named result, and the files it writes, come back to the agent. The
-  CodeExecutionTool runs a pytest test file the same way, in an isolated
+  \textbf{Model-written code:} Code a model wrote runs only in an
+  isolated child, through a code tool, and the child proves from the
+  kernel that it is confined before the code runs. The
+  CodeExecutionTool runs a pytest test file in an isolated
   child, against the code beside it, which the test imports by its module
   name, and returns a \texttt{CodeTestReport} (exit code, passed, output,
   timed out); RunPythonTool runs a script and returns its exit code and

@@ -140,7 +140,8 @@ def test_contributing_carries_the_design_checklist_and_the_conformance_rules() -
         "ToolCase",
         "check_conformance",
         "VectorStoreCase",
-        "SecurityManagerCase",
+        "WorkspaceCase",
+        "MinimalWorkspace",
         "tests/modules/mal/conformance/",
     ):
         assert name in conformance, name

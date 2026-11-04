@@ -135,9 +135,9 @@ it ships:
 | Model adapters | `check_conformance` with a `ModelAdapterCase`; `probe_live_adapter` tries one on its real transport, apart from the suite | `tests/conformance/test_model_adapter_conformance.py`, `tests/modules/mal/conformance/` (every shipped adapter, on a recording fake transport) |
 | Tools | `check_conformance` with a `ToolCase` | `tests/conformance/test_tool_conformance.py`, `tests/modules/action/tools/test_shipped_tools_conform.py` |
 | Vector stores | `check_conformance` with a `VectorStoreCase` | `tests/modules/memory/conformance/` |
-| Security managers | `check_conformance` with a `SecurityManagerCase` | `tests/conformance/test_security_manager_conformance.py` |
 | Work queues | `check_conformance` with a `WorkQueueCase` | `tests/conformance/test_work_queue_conformance.py` (`MinimalWorkQueue` and `FileWorkQueue`) |
 | Authorizers | `check_conformance` with an `AuthorizerCase` | `tests/conformance/test_authorizer_conformance.py` (`MinimalAuthorizer`) |
+| Workspaces | `check_conformance` with a `WorkspaceCase` | `tests/conformance/test_workspace_conformance.py` (`MinimalWorkspace` and `LocalWorkspace`; marked `serial`) |
 
 - An adapter implements `AbstractModelAdapter` from
   `fairlib/core/interfaces/model_adapter.py`, runs under `ChatModel(adapter)`,
@@ -150,7 +150,13 @@ it ships:
 - A new tool implements `AbstractTool` from `fairlib/core/interfaces/tools.py`
   and passes `check_conformance(ToolCase(make=...))`. Its description for the model is
   generated from its schemas, never written by hand.
-- A new vector store or security manager passes its suite the same way.
+- A new vector store, work queue or authorizer passes its suite the same way.
+- A workspace backend implements `AbstractWorkspace` from
+  `fairlib/core/interfaces/workspace.py` (`MinimalWorkspace`, in
+  `fairlib.conformance.partners`, is a starting copy), passes
+  `check_conformance(WorkspaceCase(make=...))`, and runs bounded and isolated
+  work as `SecurityManager(MyWorkspace())`. The rows for the isolated level read
+  not applicable on a backend that does not declare it.
 - A new interface member comes with a conformance check for it.
 
 ## Coding rules

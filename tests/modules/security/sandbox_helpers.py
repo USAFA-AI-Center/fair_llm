@@ -7,6 +7,7 @@ backend's parent would write and read the frames it would read back.
 
 from __future__ import annotations
 
+import base64
 import time
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
@@ -28,6 +29,8 @@ from tests.modules.conftest import PATIENCE_SECONDS, _group_members
 
 WORKER = Path(protocol.__file__).resolve()
 SELFTEST_MODULE = "fairlib.modules.security.sandbox_selftest"
+SCRIPT_MODULE = "fairlib.modules.security.code_drivers"
+RUN_SCRIPT = f"{SCRIPT_MODULE}:run_script"
 SHORT_WAIT = 20.0
 
 _SUPPORT = confinement.probe_support()
@@ -130,6 +133,12 @@ def named_request(
     """A worker's request for a function of the selftest module, or a full entry point."""
     entry = function if ":" in function else f"{SELFTEST_MODULE}:{function}"
     return worker_request(entry, arguments or {}, **fields)
+
+
+def script_arguments(source: str) -> dict[str, Any]:
+    """The arguments of RUN_SCRIPT that run source as main.py, Python in an isolated child."""
+    encoded = base64.b64encode(source.encode("utf-8")).decode("ascii")
+    return {"files": {"main.py": encoded}, "entry": "main.py"}
 
 
 def named_run_frame(

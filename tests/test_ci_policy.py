@@ -214,7 +214,7 @@ def test_semgrep_avoid_eval_does_not_exclude_safe_calculator() -> None:
     )
     # Load-bearing excludes remain on sister rules.
     exec_ex = by_id["fairlib.avoid-exec"]["paths"]["exclude"]
-    assert "fairlib/modules/security/code_run.py" in exec_ex
+    assert [path for path in exec_ex if path.startswith("fairlib/")] == []
     assert "tests/modules/security/test_secure_configuration.py" in exec_ex
 
 

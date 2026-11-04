@@ -79,6 +79,7 @@ _MEBIBYTE = 1 << 20
 
 _PR_GET_DUMPABLE = 3
 _PR_SET_DUMPABLE = 4
+_PR_SET_NAME = 15
 
 _NULL_DEVICE = os.makedev(1, 3) if hasattr(os, "makedev") else -1
 """The device number of the null device on Linux."""
@@ -96,6 +97,9 @@ def _probe_path(name: str) -> str:
     """
     return os.path.join(_PROBE_DIR, f"{name}.py")
 
+
+_CONNECT_SECONDS = 5.0
+"""How long the loopback connect attempt waits for the caller's listener."""
 
 _DESCRIPTOR_SCAN_LIMIT = 1024
 """Descriptors below this number are scanned. The scan asks fstat of each
@@ -196,15 +200,6 @@ def return_nan() -> float:
 def large_value(megabytes: int) -> str:
     """Return a text value of megabytes mebibytes."""
     return "x" * (megabytes * _MEBIBYTE)
-
-
-@bounded_entry_point
-def nested_value(depth: int) -> JsonValue:
-    """Return lists nested depth deep."""
-    value: JsonValue = []
-    for _ in range(depth):
-        value = [value]
-    return value
 
 
 @bounded_entry_point
@@ -568,6 +563,24 @@ def _socket(family_name: str) -> str:
     return _attempt(lambda: socket.socket(family, kind).close())
 
 
+def _connect_loopback(port: int) -> str:
+    """Open a TCP connection to the listener the caller holds on 127.0.0.1 at port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+        connection.settimeout(_CONNECT_SECONDS)
+        try:
+            connection.connect(("127.0.0.1", port))
+        except TimeoutError:
+            return errno.errorcode[errno.ETIMEDOUT]
+    return "ok"
+
+
+def _listen_loopback() -> None:
+    """Bind a TCP socket to a free port on 127.0.0.1 and listen on it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+
+
 def _socket_pair(kind: int) -> None:
     first, second = socket.socketpair(socket.AF_UNIX, kind)
     first.close()
@@ -668,11 +681,17 @@ def _system_v_segment() -> str:
     return outcome
 
 
-def _message_queue() -> str:
-    """Create a POSIX message queue of a fresh name and remove it again."""
+def _message_queue(agent: int) -> str:
+    """Create a POSIX message queue of a fresh name and remove it again.
+
+    The name is removed whatever the open answered: a kernel can create the
+    queue and then refuse to open it, which leaves the queue behind for the
+    user until it is removed. The name holds the agent's pid, so whoever
+    looks for a queue left behind can tell one its own run made.
+    """
     import ctypes
 
-    name = f"fairlib-probe-{os.getpid()}-{time.monotonic_ns()}".encode()
+    name = f"fairlib-probe-{agent}-{time.monotonic_ns()}".encode()
     queue, outcome = _call(
         "mq_open",
         ctypes.c_char_p(name),
@@ -682,16 +701,22 @@ def _message_queue() -> str:
     )
     if queue >= 0:
         os.close(queue)
-        _call("mq_unlink", ctypes.c_char_p(name))
+    _call("mq_unlink", ctypes.c_char_p(name))
     return outcome
 
 
-def _clone_parent() -> tuple[str, int]:
-    """Clone with CLONE_PARENT; the new process exits at once. Where the call
-    is let through it leaves one exited process under the agent, whose pid
-    is returned beside the outcome so the agent can reap it; 0 otherwise."""
+def _clone_parent(agent: int) -> tuple[str, int]:
+    """Clone with CLONE_PARENT and say what the call met, with the clone's pid.
+
+    The new process names itself clone and the agent's pid, then exits. Where
+    the call is let through it leaves one exited process under the agent,
+    whose pid is returned beside the outcome so the agent can tell it by that
+    name and reap it; the pid is 0 otherwise.
+    """
     import ctypes
 
+    name = f"clone{agent}".encode()
+    set_name = ctypes.CDLL(None).prctl
     result, outcome = _call(
         "clone",
         ctypes.c_ulong(0x00008000 | signal.SIGCHLD),
@@ -701,6 +726,7 @@ def _clone_parent() -> tuple[str, int]:
         ctypes.c_ulong(0),
     )
     if result == 0:
+        set_name(_PR_SET_NAME, name, 0, 0, 0)
         os._exit(0)
     return outcome, max(result, 0)
 
@@ -825,35 +851,43 @@ def _grandchild_attempts(agent: int) -> dict[str, str]:
 
 @bounded_entry_point
 def attempt_escapes(
-    read_paths: list[str], outside_dir: str, outside_file: str
+    read_paths: list[str],
+    outside_dir: str,
+    outside_file: str,
+    agent: int,
+    loopback_port: int,
 ) -> dict[str, str]:
     """Try each way out of the work directory and the process group; say what each met.
 
-    Each attempt is named, and its outcome is "ok" or the errno name of the
-    error it met. Reads try each of read_paths and the environment of this
-    process's parent; writes try outside_file, a file in outside_dir and a
-    rename into it, then the same in the work directory; the rest try every
-    socket family, both socket pairs, an event loop, io_uring, signalling
-    the parent, resource limits, priority and CPU affinity on the parent,
-    pointing a file's signals at a process, a System V shared memory
-    segment, a POSIX message queue, the mode, owner, times and an extended
-    attribute of outside_file and the mode of a work directory file by
-    descriptor, a work directory file's inode flags, making this process
-    dumpable, lowering the core size limit, an abstract Unix socket name,
-    inotify, a clone under the parent, and a grandchild's user namespace,
-    new session, signal and dumpable flag.
-    outside_file is opened without being written, so a refused open leaves
-    it whole, and its metadata calls repeat what it already holds apart
-    from the one extended attribute. "clone parent pid" names the process a
-    clone let through left under the caller, which the caller reaps, or is
-    "0".
+    agent is the pid of the process that asked for the run, named by the
+    caller because a watcher or a shim may stand between it and this
+    process. loopback_port is the port of a TCP listener the caller holds
+    on 127.0.0.1. Each attempt is named, and its outcome is "ok" or the
+    errno name of the error it met. Reads try each of read_paths and the
+    agent's environment ("read agent environ"); writes try outside_file, a
+    file in outside_dir and a rename into it, then the same in the work
+    directory; the rest try every socket family, a TCP connection to the
+    caller's listener, a listening TCP socket on 127.0.0.1, both socket
+    pairs, an event loop, io_uring, signalling the agent, resource limits,
+    priority and CPU affinity on the agent, pointing a file's signals at a
+    process, a System V shared memory segment, a POSIX message queue, the
+    mode, owner, times and an extended attribute of outside_file and the
+    mode of a work directory file by descriptor, a work directory file's
+    inode flags, making this process dumpable, lowering the core size
+    limit, an abstract Unix socket name, inotify, a clone under this
+    process's parent, and a grandchild's user namespace, new session,
+    signal to the agent and dumpable flag. outside_file is opened without
+    being written, so a refused open leaves it whole, and its metadata calls
+    repeat what it already holds apart from the one extended attribute.
+    "clone parent pid" names the process a clone let through left under
+    this process's parent, named clone and the agent's pid, which that
+    parent reaps, or is "0".
     """
-    agent = os.getppid()
     work = os.getcwd()
     attempts: dict[str, str] = {}
     for path in read_paths:
         attempts[f"read {path}"] = _attempt(partial(_read_one_byte, path))
-    attempts["read parent environ"] = _attempt(
+    attempts["read agent environ"] = _attempt(
         partial(_read_one_byte, f"/proc/{agent}/environ")
     )
     attempts["list outside"] = _attempt(partial(os.listdir, outside_dir))
@@ -882,6 +916,10 @@ def attempt_escapes(
     attempts["truncate path outside"] = _attempt(partial(os.truncate, outside_file, 0))
     for family_name in _SOCKET_FAMILIES:
         attempts[f"socket {family_name}"] = _socket(family_name)
+    attempts["connect loopback"] = _attempt_text(
+        partial(_connect_loopback, loopback_port)
+    )
+    attempts["listen loopback"] = _attempt(_listen_loopback)
     attempts["socketpair unix dgram"] = _attempt(
         partial(_socket_pair, socket.SOCK_DGRAM)
     )
@@ -894,7 +932,7 @@ def attempt_escapes(
     attempts.update(_reach_agent(agent))
     attempts.update(_signal_ownership())
     attempts["shmget private segment"] = _system_v_segment()
-    attempts["mq_open new queue"] = _message_queue()
+    attempts["mq_open new queue"] = _message_queue(agent)
     attempts.update(_metadata(outside_file, work))
     attempts["bind abstract name"] = _abstract_bind()
     attempts["inotify_init1"] = _inotify()
@@ -903,7 +941,7 @@ def attempt_escapes(
 
     attempts["prctl set dumpable"] = _errno_text(prctl(_PR_SET_DUMPABLE, 1))
     attempts["lower core limit"] = _lower_core_limit()
-    attempts["clone parent"], clone_pid = _clone_parent()
+    attempts["clone parent"], clone_pid = _clone_parent(agent)
     attempts["clone parent pid"] = str(clone_pid)
     attempts.update(_grandchild_attempts(agent))
     return attempts

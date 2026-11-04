@@ -160,6 +160,41 @@ class RunnerWorkspace(LocalWorkspace):
         )
 
 
+# The launcher's confinement steps as its source spells them, a step made a
+# no-op, and the launcher's check that each step took, with that check gone.
+_NO_NEW_PRIVS_STEP = "lambda: module.set_no_new_privs(table),"
+_LANDLOCK_STEP = "lambda: module.apply_landlock(table, rules, support.landlock_abi),"
+_SECCOMP_STEP = "lambda: module.apply_seccomp(table, program),"
+_THE_STEP_IS_A_NO_OP = "lambda: None,"
+_THE_CHECK = "gap = _confinement_gap(module)"
+_THE_CHECK_IS_GONE = "gap = None"
+
+
+def forged_launcher(home: Path, *edits: tuple[str, str]) -> str:
+    """Copy the launcher, the worker and the confinement module under home, with these edits.
+
+    Each edit's text is in exactly one of the three files. Returns the copied
+    launcher's path, for a BoundedRunner a test builds.
+    """
+    source = Path(confinement.FAIRLIB_ROOT)
+    edited = {edit: 0 for edit in edits}
+    for name in (
+        "modules/security/sandbox_launcher.py",
+        "modules/security/confinement.py",
+        "core/sandbox_worker.py",
+    ):
+        target = home / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        text = (source / name).read_text()
+        for edit in edited:
+            if edit[0] in text:
+                text = text.replace(*edit)
+                edited[edit] += 1
+        target.write_text(text)
+    assert set(edited.values()) == {1}
+    return str(home / "modules/security/sandbox_launcher.py")
+
+
 def run_named(
     target: "BoundedRunner | AbstractWorkspace",
     entry: str,

@@ -48,7 +48,6 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
-    CODE_RUN_ENTRY_POINT,
     Bound,
     BoundedResult,
     ComputeBounds,
@@ -356,8 +355,7 @@ class ManagedWorkspace:
                 weaker level or a wrong type; or an isolated run does not attest a
                 cleared dumpable flag.
             ConfigurationError: No level is declared, the bounds cannot be enforced,
-                the code-run entry point is asked for below the isolated level, or a
-                path is refused.
+                or a path is refused.
             ResourceBoundExceededError: A bound stopped the run; its partial output
                 holds what the run printed and no frame.
             SandboxWorkerError: The entry or the payload cannot be sent, the reply was
@@ -415,15 +413,6 @@ class ManagedWorkspace:
             record.required = required
             effective = self._effective(name, required, limits)
             record.bounds = effective
-            if (
-                entry == CODE_RUN_ENTRY_POINT
-                and required is not IsolationLevel.ISOLATED
-            ):
-                raise ConfigurationError(
-                    f"{CODE_RUN_ENTRY_POINT} runs model-written code and runs only at the "
-                    f"{IsolationLevel.ISOLATED.value} level, not {required.value}; run the "
-                    "code through asandbox_code_execution."
-                )
             backend = self._backend
             if backend is None or current_isolation() is not None:
                 raise _no_backend(required)
@@ -460,6 +449,10 @@ class ManagedWorkspace:
             )
         except ResourceBoundExceededError as exc:
             tripped = run.tripped(exc)
+        except (ConfigurationError, CapabilityDeniedError) as exc:
+            # A backend refuses typed with nothing run, as exec states.
+            _mark_before_any_child(exc)
+            raise
         # Raised out here, as the backend's error holds the raw stream and neither
         # a cause nor a context may lead back to it.
         if tripped is not None:
@@ -673,35 +666,47 @@ class ManagedWorkspace:
         stdin: Optional[bytes],
         limits: Optional[ComputeBounds],
     ) -> ExecResult:
-        if self._tool is None:
-            raise ConfigurationError(
-                "This driver has no tool, so exec has no declarations to read; a run "
-                "with no tool goes through run_entry_point."
+        try:
+            if self._tool is None:
+                raise ConfigurationError(
+                    "This driver has no tool, so exec has no declarations to read; a "
+                    "run with no tool goes through run_entry_point."
+                )
+            tool = self._tool
+            validate_tool_declarations(tool)
+            label = tool_name_of(tool, self._tool_name)
+            record.label = label
+            required = self._declared_level()
+            record.required = required
+            effective = self._effective(label, required, limits)
+            record.bounds = effective
+            backend = self._backend
+            if backend is None or current_isolation() is not None:
+                raise _no_backend(required)
+            self._refuse_an_undeclared_level(self.isolation, required, label)
+            _check_arguments(label, argv, cwd, stdin)
+            paths = PathGrants()
+            where = cwd
+            if required is IsolationLevel.ISOLATED:
+                paths, where = await asyncio.to_thread(self._walked, label, cwd)
+        except FairlibError as exc:
+            # The backend has not been asked to run anything yet.
+            _mark_before_any_child(exc)
+            raise
+        try:
+            result = await backend.exec(
+                tuple(argv),
+                cwd=where,
+                stdin=stdin,
+                limits=replace(effective, output_bytes=0),
+                required=required,
+                confinement=ExecConfinement(programs=tool.executables, paths=paths),
+                label=label,
             )
-        validate_tool_declarations(self._tool)
-        label = tool_name_of(self._tool, self._tool_name)
-        record.label = label
-        required = self._declared_level()
-        record.required = required
-        effective = self._effective(label, required, limits)
-        record.bounds = effective
-        if self._backend is None or current_isolation() is not None:
-            raise _no_backend(required)
-        self._refuse_an_undeclared_level(self.isolation, required, label)
-        _check_arguments(label, argv, cwd, stdin)
-        paths = PathGrants()
-        where = cwd
-        if required is IsolationLevel.ISOLATED:
-            paths, where = await asyncio.to_thread(self._walked, label, cwd)
-        result = await self._backend.exec(
-            tuple(argv),
-            cwd=where,
-            stdin=stdin,
-            limits=replace(effective, output_bytes=0),
-            required=required,
-            confinement=ExecConfinement(programs=self._tool.executables, paths=paths),
-            label=label,
-        )
+        except (ConfigurationError, CapabilityDeniedError) as exc:
+            # A backend refuses typed with nothing run, as exec states.
+            _mark_before_any_child(exc)
+            raise
         if type(result) is not ExecResult or not isolation_satisfies(
             result.level, required
         ):

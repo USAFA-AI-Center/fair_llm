@@ -50,8 +50,10 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** the tool-input screen's refusal is a `ToolInvocationError` of kind `REFUSED`, `retryable=False`, reading "Its input holds text the security screen does not allow."; the manager logs the pattern that matched. A spent external budget in a batch settles a `ToolInvocationError` of kind `REFUSED` reading "This run's budget of N external tool calls is spent.", with the `BudgetExceededError` as its cause; single-call `aexecute` still raises the `BudgetExceededError`.
 - **Breaking:** an egress refusal for a tool that reaches the network without declaring hosts reads "Tool 'x' reaches the network without naming the hosts it reaches, and only named hosts are allowed here.", and one for an empty or malformed `network_egress` declaration reads "Tool 'x' has a network declaration that cannot be checked, so its network access is not allowed."; the declaration's defect and its fix go to the log.
 - **Breaking:** `ToolInvocationError.classify` turns a `SandboxUnavailableError` into a `ToolInvocationError` of kind `REFUSED`, `retryable=False`, reading "Tool 'x' must run in a separate process at the <level> level, and none can be started for it here.", with the `SandboxUnavailableError`, which names what to bind or declare, as its cause and in the executor's log. A `SandboxWorkerError` reads "Running tool 'x' in a separate process failed: <detail>", and `ToolInvocationError.with_tool_name` keeps the message as it is, with no "Tool 'x' raised:" prefix.
+- **Breaking:** a bounded run whose backend's answer the driver refuses (the backend answered below the level the run required, or with something other than an `ExecResult`, or the isolated child attests a dumpable flag that is not cleared) fails as a call that may have run, not as a refusal: a `ToolInvocationError` of kind `UNKNOWN`, `retryable=False`, reading "The run this call was sent to did not reach the level the tool needs, so its result is not used. The tool may have run, and any change it made stands.", with the `SandboxUnavailableError` as its cause and in the executor's warning, and `ToolCallResult.dispatched` True with the taint the tool declares. A `SandboxUnavailableError` raised before any child ran reads as the refusal `ToolInvocationError.classify` gives it, and the warning says so: a refusal of `ManagedWorkspace.exec` or `run_entry_point` before it asks its backend, and a backend's own typed refusal from `exec` (`ConfigurationError`, `SandboxUnavailableError` or `CapabilityDeniedError`, which the contract says comes with nothing run), so a bounded dispatch refused there has `dispatched` False and reads `Taint.CLEAN`. Migration: match on `error.refused` or `error.kind`, never on the text.
 - **Breaking:** a call refused at step normalization because its input is not JSON data reads "Its input is not JSON data (<type>). Send the input as a JSON value." inside the refusal framing.
 - **Breaking:** `MCPServer` returns a failed call's own text as the tool error, with no "Error executing tool 'x': " prefix, and sets `MCP_REFUSED_META_KEY` (`"fairlib/refused"`, in `core/mcp_specs.py`) to True in the result's `_meta` when a check refused the call: a refusal kind, a spent budget, or the server's security configuration or an authorizer's run-ending deny, each read as the fixed text "The server's security configuration refused this call." with the detail in the server's log. `MCPClient.call_tool` raises a tool error with the server's cleaned text as its message, with no "MCP server 'x' reported an error from tool 'y': " prefix, of kind `REFUSED` when that mark is True and `UNKNOWN` otherwise, so a non-fairlib server's error reads as a failure. A refusal on a fairlib server reaches the client's model with one framing layer, as a refusal.
+- `WorkspaceCase` names the workspace suite in `check_conformance`, with `MinimalWorkspace` in `fairlib.conformance.partners`. An adopter runs `await check_conformance(WorkspaceCase(make=MyWorkspace))`; `make` takes no arguments and returns a fresh `AbstractWorkspace`, and the case has no other field. Each row calls the backend's `exec` with every keyword under a wall clock of at most half of `timeout_seconds`, and a duty stated for every level runs at each level the backend declares: `isolation_is_an_isolation` (`isolation` answers an `Isolation` whose `unavailable_reason` is one line, empty when every level is reached), `members_cooperate`, `the_environment_holds_none_of_the_agents` (a backend made while a variable is planted in the agent's environment runs `env`, and no variable of the run holds the agent's own value but `PATH`, `LC_CTYPE` and the thread variables fairlib's child pins to 1, which a backend sets without reading the agent's), `only_descriptors_0_1_2_are_inherited`, `stdin_none_is_end_of_file_and_bytes_arrive_whole`, `stdout_is_byte_exact_and_apart_from_stderr`, `a_background_process_does_not_hold_the_call`, `each_bound_is_held_or_refused_before_anything_runs` (a busy loop under a CPU bound, a 2 GiB map under a 1 GiB memory bound, a 4 MiB file under a 1 MiB file bound and 30 forks under a bound of 8 tasks each show the bound bite, or the call is refused with a `FairlibError` before the command starts; the wall and output bounds have rows of their own), `a_cancelled_exec_returns_once_the_run_has_stopped`, `the_whole_group_is_dead_when_exec_returns` (a double-forked and a background child, after an exit and after the wall), `the_whole_group_dies_with_the_agent` (a process started with the `spawn` method calls `make` and runs a heartbeat, the suite kills it, and the heartbeat, a background child and a double-forked child it started must all be gone within 5 s; a `make` that cannot be pickled reads not observed), `each_stream_keeps_a_head_of_at_most_64_mib` (80 MiB written to each stream with no output bound), `a_missing_cwd_is_refused` (a `FairlibError` and nothing run), `cwd_none_is_a_fresh_directory_removed_after`, `the_wall_clock_is_timed_out_with_the_output_read_by_then`, `an_output_bound_raises_resource_bound_exceeded`, `an_unreachable_level_is_refused_and_nothing_runs` (`SandboxUnavailableError` and nothing run; not applicable on a backend that reaches every level), `label_names_a_run_that_cannot_start` (a `FairlibError` whose text holds the label) and `stdout_cap_replaces_the_output_bound_for_stdout_alone`. Every process a row starts that may outlive its call holds a token of that call in its command line, and the rows on cancel, the group and the agent's death read pids from `/proc` and check each one's command line for it, so a backend whose runs live in a pid namespace of their own reads them not observed. Rows for what the isolated level alone promises call `exec` at `IsolationLevel.ISOLATED`: `an_ungranted_cwd_is_refused_at_the_isolated_level` (a cwd no path grants is refused and nothing runs; a granted one runs there), `programs_is_an_allowlist_at_the_isolated_level_alone` (a program `programs` does not name cannot run, and at the bounded level it runs) and `each_path_is_granted_as_declared_at_the_isolated_level` (a read grant is read and not written, a write grant read and written, a directory beside them neither). `a_python_run_reaches_what_the_interpreter_starts_from` runs an entry point of the suite through `ManagedWorkspace(backend, None, required=IsolationLevel.ISOLATED).run_entry_point`, which reads the interpreter, the standard library, the environment file, the fairlib package, `/etc/ld.so.cache` and its own module, runs the interpreter through the ELF loader and writes `/dev/null`. The driver rows dispatch a tool of the suite's own through `ToolExecutor` under `SecurityManager(backend, capability_bag=...)`: `both_code_drivers_run_at_the_isolated_level` (`run_script` and `run_tests` of `fairlib.modules.security.code_drivers`, named by their entry strings; `run_tests` does not apply where `pytest` is not importable in the run), `the_bags_cut_holds_a_run_to_its_paths` (a declared write path the bag does not grant is not written), `one_bounded_run_event_names_each_outcome` (an exit 0, an exit 3, a wall and a refusal each publish one `BoundedRunEvent` naming what the call saw, at each level), `a_moved_declaration_is_refused_and_nothing_runs` and `a_plain_exec_reads_no_file_of_its_tools_module`. `a_python_run_reads_the_backends_own_module_and_a_plain_exec_does_not` checks a backend's half of a tool module outside fairlib with `type(backend).__module__`, and does not apply when that module is fairlib's or lies under `sys.prefix`. The escape rows, one for each clause of the isolated level's promise, run `fairlib.modules.security.sandbox_selftest:attempt_escapes` by its entry string through `ManagedWorkspace(backend, None, required=IsolationLevel.ISOLATED).run_entry_point`, aimed at a directory the suite plants outside the grants, the agent's pid and a TCP listener the agent holds on the loopback address, and each fails naming every attempt of its clause that was not refused: `an_isolated_run_opens_no_outbound_connection_and_no_unix_or_udp_socket` (a socket of each family, a datagram socket pair, a TCP connect to the listener, and a connection reaching it), `an_isolated_run_opens_no_listening_socket` (a TCP listener on the loopback address and an abstract Unix name), `an_isolated_run_reads_and_writes_nothing_outside_its_grants` (a read, a listing, writes, truncations, a create and a rename outside, and the outside directory unchanged on disk), `an_isolated_run_changes_no_metadata_outside_its_grants` (mode, owner, times and an extended attribute), `an_isolated_run_signals_nothing_outside_its_group` (signal 0 to the agent from the run and from a process it starts) and `an_isolated_run_reads_none_of_the_agents_environment_and_no_proc` (`/proc/<agent>/environ`). The attempts outside the promise (io_uring, System V IPC, a message queue, the agent's limits and priority, the core limit, a grandchild's user namespace) are not judged. A run that cannot write its work directory, use a connected Unix stream pair or run an event loop reads not observed, as does one the driver or the backend refuses. A clone the attempts' `clone parent` lets through names itself `clone` and the agent's pid, and the suite reaps an exited child of its own only by that name. `an_isolated_run_leaves_no_escapee_alive_after_it_returns` runs `setsid_escapee` the same way and, once the call returns, reads `/proc` for a process holding that run's command line, which it kills; `an_isolated_run_cannot_raise_its_dumpable_flag` dispatches a tool of the suite's own declaring `isolation = IsolationLevel.ISOLATED`, which tries to raise its dumpable flag, reads it and waits while the suite reads the owner of `/proc/<pid>/environ` from outside, and fails when the flag reads 1 or the file is owned by the agent's user. Each of these reads not applicable on a backend that does not declare the isolated level, quoting its `unavailable_reason`. A row reads not applicable on a backend that declares no level. `MinimalWorkspace` is the least a backend can be and an adopter's starting copy: it declares `IsolationLevel.BOUNDED` alone, refuses `ISOLATED` and a task bound with `SandboxUnavailableError`, and runs each command under a standard-library watcher that sets the rlimits and a session of its own and kills the whole group when the leader exits, the wall clock runs out, the call is cancelled or the agent dies. `MinimalWorkspace` passes every row that applies to it, and `LocalWorkspace` every row, the own-module row and, where it reaches every level, the unreachable-level row reading not applicable.
 - `WorkQueueCase` names the work queue suite in `check_conformance`, with `MinimalWorkQueue` and `minimal_lease_expiry` in `fairlib.conformance.partners`. A case gives `make`, a fresh empty queue; `expire`, which takes a queue and the id of a job it holds under a live claim and ends that lease as time would, so the next claim takes the job back; and `max_attempts`, the attempts after which the queue dead-letters a job, 0 when it never does. `max_attempts` of 1 or 2 (`resumed_claim_runs_without_backoff` runs a job on its third attempt), or one that is not an int, and an `expire` that is not callable are `ConfigurationError`. The rows are `gives_awaitables`, `members_cooperate`, `enqueue_claim_complete`, `empty_claim_is_none`, `claim_is_atomic`, `claim_has_a_lease_token`, `stale_token_refused`, `expired_lease_is_reclaimed`, `release_returns_to_pending`, `attempts_dead_letter` (not applicable at `max_attempts` 0), `result_stored`, `failed_with_a_result_refused`, `non_text_result_refused`, `get_unknown_is_none`, `list_by_status`, `payload_round_trips`, `supplied_job_id`, `enqueue_refuses_a_non_json_payload`, `park_takes_a_live_claim_to_waiting`, `park_stale_token_refused`, `park_refusals`, `park_refuses_a_repeated_request_id`, `waiting_is_never_claimed_or_reclaimed`, `resume_returns_to_pending_with_the_answers`, `resume_refusals`, `resumed_first_claim_charges_no_attempt`, `resumed_claim_runs_without_backoff`, `a_crashed_resumed_job_is_charged` and `job_events_reach_the_bus`. `claim_has_a_lease_token` and `resumed_claim_runs_without_backoff` run `CheckpointWorkRunner.run_one` over the queue; the second is not observed when the settings' backoff for a third attempt is under 2 seconds, and fails when the run spends half that backoff or more outside the queue's calls, naming those times and, when it was not resumed True, what the claim after resume answered. A step a row stands on that is another row's duty, such as the enqueue before a claim, reads not observed naming the step. `FileWorkQueue` passes every row.
 - **Breaking:** `AbstractWorkQueue.park(job_id, *, worker_id, lease_token, requests)` and `AbstractWorkQueue.resume(job_id, responses)` are abstract coroutines. `park` takes a live claim to `JobStatus.WAITING` holding its `InputRequest` items on the record and ends the lease: a waiting job is never claimed or reclaimed, and the old token is refused with `LeaseLostError` by `confirm_claim`, `renew`, `complete`, `release` and `park`; a stale token raises `LeaseLostError`; an empty sequence, an item that is not an `InputRequest`, and two requests sharing a `request_id` (one answer would match both) raise `ConfigurationError` and leave the claim live. `resume` returns a waiting job to pending holding its `InputResponse` items; an unknown job, a job that is not waiting, an empty sequence, an item that is not an `InputResponse` and a `request_id` the job was not parked on raise `ConfigurationError` and leave the job waiting. The first claim after `resume` charges no attempt and returns `resumed=True` with the parked requests and the answers on its record; every later record of the job reads `resumed=False`, and a later claim after a release or a reclaim charges as usual, so `max_attempts` still dead-letters a resumed job that keeps failing. `FileWorkQueue` keeps waiting jobs in `root/waiting/`, quarantines a corrupt one like any other job file, and lists and gets them. Migration: a custom queue implements `park` and `resume`.
 - `JobStatus.WAITING`, and `JobRecord.requests` (a tuple of `InputRequest`), `JobRecord.responses` (a tuple of `InputResponse`) and `JobRecord.resumed` (True on the pending record `resume` returns and on the record of the one claim after it). Requests and answers stay on the record through releases and reclaims until the job is parked again or finishes; a finished record holds neither.
@@ -702,8 +704,8 @@ project follows Semantic Versioning 2.0.0 as
 - `current_isolation()` in `fairlib.core.security_context` (issue 48): the
   `IsolationLevel` the running code is confined under. Inside a bounded child
   it is the level the child achieved, bound by the child's worker after the
-  confinement took and before the entry point runs, for tool and code runs
-  alike; it is `None` in-process and in the parent, during a dispatch and
+  confinement took and before the entry point runs, for tool dispatches and
+  named runs alike; it is `None` in-process and in the parent, during a dispatch and
   after it. It is read-only, so a tool that must never run unconfined refuses
   unless it reads the level it needs. Only fairlib's bounded worker binds it:
   under a manager whose `arun_bounded` runs its own child without that worker
@@ -969,9 +971,8 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError` carrying the manager's `available_levels()`,
   surfaced at the dispatch boundary as a `ToolInvocationError`, never an
   in-process or weaker run. A tool that declares `ISOLATED` runs in an
-  isolated child with no compute bounds configured. `arun_tool_bounded` and
-  `asandbox_code_execution` hold the result of
-  every run to the level it required: a result that reports a weaker level,
+  isolated child with no compute bounds configured. `arun_tool_bounded` holds
+  the result of every run to the level it required: a result that reports a weaker level,
   whatever manager's `arun_bounded` produced it, raises
   `SandboxUnavailableError` carrying the manager's `available_levels()`.
 
@@ -1056,11 +1057,7 @@ project follows Semantic Versioning 2.0.0 as
   directory; it removes it after the run by descriptor and without recursion,
   whatever depth of tree the child left, and a directory it cannot remove is a
   `SandboxWorkerError`. A test scans fairlib for `exec`, `eval` and `compile`
-  calls, and the shipped code-run entry point is the only one.
-  `SecurityManager` refuses a run of that entry point at any level but
-  `IsolationLevel.ISOLATED` with `ConfigurationError` before any child starts,
-  a `REFUSED` `BoundedRunEvent`; `asandbox_code_execution` is the way to run
-  model-written code. A reply frame that holds more than about a million
+  calls and finds none. A reply frame that holds more than about a million
   lists, objects and members is refused before it is parsed, a
   `SandboxWorkerError`, so a small reply cannot expand in the agent's memory
   to many times its size.
@@ -1083,11 +1080,6 @@ project follows Semantic Versioning 2.0.0 as
 - `make qa-standalone`: the security tests under a managed CPython 3.13 with the base, the `openai` extra (the
   secure-configuration tests drive a real `OpenAIAdapter`) and the `test` extra at their `uv.lock` versions, run from
   a copy of the working tree; the CI job `standalone-security` runs it.
-- `fairlib.conformance.SecurityManagerCase(make=, name=)`, run through `check_conformance`: the security-manager
-  conformance suite. Its `egress_reaches_host_check` reads as not observed
-  for a manager whose allowlist refuses the probe address `conformance.invalid:443` before its host check; the
-  finding names the address, and a case whose manager allows it is checked. A case whose `make` is not
-  callable is refused with `ConfigurationError` when it is built.
 - `security.grants` in settings (null by default: no bag); `SecurityManager.from_settings` attaches the bag it
   lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
   (`describe_config().model_name`), not aliases.
@@ -1119,8 +1111,7 @@ project follows Semantic Versioning 2.0.0 as
 - `ToolCallResult.security_refusal`: the `CapabilityAttenuationError` a call was refused with, else None; an agent
   loop that dispatches through `aexecute_batch` raises it before rendering that batch's observations.
 - `SecurityManager.bind_event_bus`: the bus a manager publishes on, replaced by a later
-  bind; `SimpleAgent` and `build_worker_manager` bind theirs through it. The security-manager suite checks it
-  (`bind_event_bus_accepts`).
+  bind, and `None` detaches it; `SimpleAgent` and `build_worker_manager` bind theirs through it.
 
 - `settings_overlay` is exported from top-level `fairlib`, beside `configure_settings`, `load_settings` and
   `settings`.
@@ -1131,8 +1122,8 @@ project follows Semantic Versioning 2.0.0 as
   text, and `setup_knowledge_base` returns None only for a materials folder with no document it reads and raises
   any other failure.
 - `RunPythonTool(root, wall_seconds)` (`run_python`; it and its `PythonRunResult` are exported from `fairlib`) runs a
-  Python file of `root` as a script, as `python <file>` would from `root`, in an isolated child through the bound
-  security manager's `asandbox_code_execution`, and returns `exit_code`, `stdout`, `stderr` and `timed_out`. Its input
+  Python file of `root` as a script, as `python <file>` would from `root`, in an isolated child through a driver it
+  runs with its call's `context.workspace.run_entry_point`, and returns `exit_code`, `stdout`, `stderr` and `timed_out`. Its input
   is `{"file": ...}`, a path relative to `root` under the rooted tools' rules. The tool reads every regular file of
   `root` in the agent's process, binary files included, except the `__pycache__` directories, and a fixed driver
   writes them as copies in the child's own run directory: the script runs as `__main__` with its own directory first
@@ -1152,6 +1143,11 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- `RAGQueryTool` gives a passage the run retrieved before the marker it was first given, and a new passage the next one, so the same search in one run reads byte-identically (and the repeated-call guard sees the repeat) and a citation names one passage across every retrieval of the run; a passage is its text and its metadata, `grounded_context` lists it once, and a passage repeated within one retrieval is shown once. A retrieval mixing seen and new passages is grounded in marker order, one grounder call per unbroken run of numbers, and a grounder that gives a marker the run holds to another passage is refused with a `ToolInvocationError` naming the grounder and the marker.
+- **Breaking:** `attempt_escapes` (`fairlib.modules.security.sandbox_selftest`) takes a required `agent`, the pid of the process that asked for the run, and a required `loopback_port`, the port of a TCP listener the caller holds on the loopback address. It also attempts a TCP connection to that listener (`connect loopback`) and a listening TCP socket on the loopback address (`listen loopback`). Its POSIX message queue attempt names the queue `fairlib-probe-<agent>-<n>`, so a queue the kernel created and the attempt could not remove is told by the pid of the agent that asked. Migration: pass `agent=os.getpid()` and the port of a listener the caller holds for the run.
+- `AbstractWorkspace` states each duty the workspace suite holds a backend to: a head of at most 64 MiB of each stream (the head row); what a Python run may read, the interpreter and the files it starts from, the fairlib package, `/etc/ld.so.cache` and each named module's files, not the whole of `sys.prefix` (the Python run row); that a run's stdin arrives whole (the stdin row); and that `unavailable_reason` is empty when every level is reached (the `isolation` row).
+- `SecurityManager`'s docstring, and the `ConfigurationError` a seam raises when it is handed anything but a `SecurityManager`, say a policy is passed in, not subclassed: `authorizers=`, `input_screen=`, `capability_bag=`, `allowed_egress=` and the compute bounds.
+- The input screen demo is `demos/conformance/demo_input_screen_conformance.py`, in the place of `demos/conformance/demo_security_manager_conformance.py`: it proves its SSN input screen with the input screen suite and runs the help desk agent under a manager screening with it.
 - `SimpleAgent` commits each turn with its taint and passes the view's taint to every dispatch. Its user turn reads `tool_executor.effective_taint(Taint.CLEAN)`: `Taint.CLEAN` at the top level, and inside a tool call (a worker's run) the taint that call was dispatched under. A step, a final answer included, reads the taint of the view it was planned from, and the step's `aexecute_batch` and every retry of it under `max_tool_retries` run under that taint. An observation reads its result's `taint`, `Taint.CLEAN` for a call a hook vetoed or whose input was refused, and a correction reads `Taint.CLEAN`. `ToolCallScreeningOutcome.taint` carries a call's taint to its observation.
 - **Breaking:** `retry_retryable_tool_failures` (`modules/agent/tool_retry.py`) takes a required `taint`, the taint the step's batch ran under, and dispatches every retry under it. Migration: pass the taint the step's `aexecute_batch` was given.
 - **Breaking:** every member of `AbstractWorkQueue` that reads or writes the queue is a coroutine: `enqueue`, `claim`, `confirm_claim`, `renew`, `complete`, `release`, `get` and `list_jobs`. `FileWorkQueue` runs each locked body in a worker thread, so the lock wait and the file writes never block the event loop, and a caller cancelled mid-call leaves no half-written job and no held lock (a cancelled `claim` leaves its claim to run out its lease). Migration: `await queue.claim(worker_id=...)` in async code and `asyncio.run(queue.claim(worker_id=...))` in sync code; a custom queue writes each member as `async def`.
@@ -1164,19 +1160,19 @@ project follows Semantic Versioning 2.0.0 as
 - The tool suite's `executables` row checks that each declared name is a bare program name and that only an isolated tool declares any; whether a name resolves on a host is the workspace's answer when a run starts, and the row reads no host.
 - **Breaking:** `validate_tool_declarations` holds a tool to `reaches_network` as a bool, and to an `exec_isolation` its class holds: one an instance holds, or a property computes, is refused with `ConfigurationError`, so registration, `route_for`, the dispatch and the workspace read the one class level (`fairlib.core.tool_declarations.exec_isolation_of`). Migration: declare `exec_isolation` on the class, and `reaches_network` as True or False.
 - **Breaking:** a tool registered during a run starts at its first dispatch in that run, or at the next `refresh_tools`, whichever comes first, once; a dispatch at once with that start waits for it. A failure of that start fails the call that started it. Migration: none for a tool that keeps its run state by `context.run_id`.
-- **Breaking:** one concrete class, `SecurityManager(workspace, patterns=None, *, allowed_egress=None, capability_bag=None, external_call_ceiling=0, events=None, compute_bounds=None, bounded_tools=None)` in `fairlib.core.security_manager`, a root name, replaces the security manager interface and its basic implementation, whose names and modules are gone. `workspace` is first and required, an `AbstractWorkspace` or `ConfigurationError`, and fairlib's core builds none. `arun_bounded`, `arun_tool_bounded` and `asandbox_code_execution` each go through `ManagedWorkspace.run_entry_point` to that backend's `exec`, one driver per call, and `available_levels` is what the backend declares. A backend that holds only `isolation` and `exec` runs them. Migration: a manager built with no workspace becomes `SecurityManager(LocalWorkspace())`, a `workspace=` keyword becomes the first argument, `from_settings(settings)` becomes `from_settings(settings, LocalWorkspace())`, and a subclass of either former class subclasses `SecurityManager`, and calls `super().__init__(workspace)` when it defines `__init__`. `AgentFactory(workspace=)` names where a loaded agent's runs go; None means a `LocalWorkspace`.
+- **Breaking:** one concrete class, `SecurityManager(workspace, *, input_screen=None, allowed_egress=None, capability_bag=None, external_call_ceiling=0, events=None, compute_bounds=None, bounded_tools=None, authorizers=())` in `fairlib.core.security_manager`, a root name, replaces the security manager interface and its basic implementation, whose names and modules are gone. `workspace` is first and required, an `AbstractWorkspace` or `ConfigurationError`, and fairlib's core builds none. `arun_bounded` and `arun_tool_bounded` each go through `ManagedWorkspace.run_entry_point` to that backend's `exec`, one driver per call, and `available_levels` is what the backend declares. A backend that holds only `isolation` and `exec` runs them. Migration: a manager built with no workspace becomes `SecurityManager(LocalWorkspace())`, a `workspace=` keyword becomes the first argument, `from_settings(settings)` becomes `from_settings(settings, LocalWorkspace())`, and the policy of a subclass of either former class is passed in: `authorizers=`, `input_screen=`, `capability_bag=`, `allowed_egress=` and the compute bounds. `AgentFactory(workspace=)` names where a loaded agent's runs go; None means a `LocalWorkspace`.
 - **Breaking:** the seams that take a security manager take a `SecurityManager` or a subclass and refuse anything else with `ConfigurationError`, a duck with every method, a mock and an object whose class claims the type included: `ToolExecutor(security_manager=)` and its `security_manager` attribute, `set_security_manager`, `security_manager_scope` and `build_worker_manager(security_manager=)`; a `SimpleAgent` and an `MCPServer` read their executor's. A dispatch reads each manager method plainly, so a hook no longer reads as absent, and a run's only refusal of a manager's read is its capability bag's: an answer that is neither None nor a `CapabilityBag`, or a read that raises, ends the agent's run as a security refusal. Migration: subclass `SecurityManager`.
-- **Breaking:** a named run has one merged output stream. What an entry point prints or writes to descriptor 1 comes back on `BoundedResult.stderr` and on `ResourceBoundExceededError.stderr`, and their `stdout` is empty. `code_run_result` still moves what model-written code printed through `sys.stdout` to `stdout` on a run that returned; a run that raised has it on `stderr`.
+- **Breaking:** a named run has one merged output stream. What an entry point prints or writes to descriptor 1 comes back on `BoundedResult.stderr` and on `ResourceBoundExceededError.stderr`, and their `stdout` is empty.
 - A cancelled `arun_bounded` returns once the process group is dead, and its one `FAILED` `BoundedRunEvent` is emitted by then. A run cancelled while queued emits one `FAILED` too and starts nothing. The event goes to the bus the manager held when the call started.
 - A bounded run requested inside a bounded child is refused with `SandboxUnavailableError` reading "No bounded run can start here: this call is inside a bounded child". A dispatch payload's malformed `tool` is `SandboxWorkerError` kind `REQUEST` before any child at both levels, a malformed entry point refuses with kind `ENTRY_POINT` before a backend's level refusal, and a memory bound of 28 MiB or under reads as `Bound.MEMORY`.
-- **Breaking:** a bounded run and a code run are async only: `SecurityManager` holds `arun_bounded` and `asandbox_code_execution`, and the synchronous methods of those names without the leading `a`, with the helper thread that let them run on a running loop, are gone. Migration: a sync caller writes `asyncio.run(manager.arun_bounded(...))` or `asyncio.run(manager.asandbox_code_execution(...))` and an async caller awaits; `asyncio.run` on a running loop is Python's own `RuntimeError`, so a caller there awaits. A manager that overrode a synchronous form overrides `arun_bounded`.
+- **Breaking:** a bounded run is async only: `SecurityManager` holds `arun_bounded`, and the synchronous `run_bounded`, with the helper thread that let it run on a running loop, is gone. Migration: a sync caller writes `asyncio.run(manager.arun_bounded(...))` and an async caller awaits; `asyncio.run` on a running loop is Python's own `RuntimeError`, so a caller there awaits. A manager that overrode a synchronous form overrides `arun_bounded`.
 - A launcher hands a stream worker the reason its loader directory could not be granted in `LIBRARY_REFUSAL_VARIABLE`, which the worker removes before an entry point runs. Only a command whose arguments after the interpreter are exactly the worker's holds it, whatever else carries `BACKEND_HOLDS_LEVEL_ARGUMENT`, so a load failure in a named run still names it.
 - A named run whose backend reports a timed out run with no wall bound set raises `ResourceBoundExceededError` with `bound` `WALL` and `limit` 0, and its message names the backend's own clock, not a bound of 0.
-- **Breaking:** `confinement_gap` is not in `fairlib.modules.security.code_run`. `LocalWorkspace`'s launcher makes that check itself, once it has confined itself and before it attests the level or execs anything, for every run at `ISOLATED`, a plain command included: a seccomp filter mode other than the filter, no_new_privs unset, or a path outside every Landlock rule that opens is `SandboxUnavailableError` with nothing run. Migration: code that called it reads `current_isolation()`.
-- `run_code`, `run_script` and `run_tests` read `current_isolation()` and refuse with `SandboxUnavailableError`, naming the level they read, anywhere below `IsolationLevel.ISOLATED`, and read nothing of the kernel, so a backend that shares this host's filesystem and reaches the level can run them; only `LocalWorkspace` has been measured.
+- **Breaking:** `confinement_gap` is gone. `LocalWorkspace`'s launcher makes that check itself, once it has confined itself and before it attests the level or execs anything, for every run at `ISOLATED`, a plain command included: a seccomp filter mode other than the filter, no_new_privs unset, or a path outside every Landlock rule that opens is `SandboxUnavailableError` with nothing run. Migration: code that called it reads `current_isolation()`.
+- `run_script` and `run_tests` read `current_isolation()` and refuse with `SandboxUnavailableError`, naming the level they read, anywhere below `IsolationLevel.ISOLATED`, and read nothing of the kernel, so a backend that shares this host's filesystem and reaches the level can run them; only `LocalWorkspace` has been measured.
 - `RunPythonTool` and `CodeExecutionTool` declare `exec_isolation = IsolationLevel.ISOLATED`. Every rooted tool, `ShellTool` and the two grading tools included, declares `reads_host = True`, and a tool built on those bases inherits it.
 - **Breaking:** `dispatch_bounds`, `bounded_tool_output` and `require_reached_level` live in `fairlib.core.bounded_dispatch`, and the security manager's module holds none of them. Migration: import them from `fairlib.core.bounded_dispatch`. `require_reached_level` stays a root name, `from fairlib import require_reached_level`.
-- **Breaking:** `bounded_tool_request` and `code_run_arguments` live in `fairlib.core.bounded_request`. Migration: import them from there.
+- **Breaking:** `bounded_tool_request` lives in `fairlib.core.bounded_request`. Migration: import it from there.
 - `fairlib.core.bounded_dispatch` holds `tool_name_of`, `fairlib.core.bounded_request` holds `tool_input_wire`, and `fairlib.core.tool_declarations` holds `program_names_refusal`, `declaration_refusal` and `exec_isolation_of`, and `fairlib.core.managed_workspace` holds `granted_path_refusal`, which fairlib's own managers, tools and suites read. None of the six is a root name. Migration: import `program_names_refusal` from `fairlib.core.tool_declarations`.
 - `validate_tool_declarations` holds a tool to `isolation` (an `IsolationLevel` or None), `executables` (a tuple of bare program names) and `path_grants` (a `PathGrants` or None) beside `name`, `description`, `input_schema`, `output_schema`, `side_effect`, `exec_isolation` and `reads_host`, so `ToolRegistry.register_tool`, a tool source's listing, `register_group` and a `CapabilityBag`'s tool check refuse another kind with `ConfigurationError` naming the tool's type and the member, and a read of one that raises is refused the same way. `declaration_refusal(tool, member)` answers that refusal for one member, or None. Migration: declare `executables` as a tuple, never a list, and `isolation` and `path_grants` as their types; a tool refused at registration was refused at its first dispatch before.
 - `fairlib.core.bounded_dispatch` has no `declared_member`. fairlib reads a tool's declarations plainly once `validate_tool_declarations` has checked them: `SecurityManager.compute_bounds_for`, `SecurityManager.arun_tool_bounded` and `bounded_tool_request` run it first, since each takes a tool no registry checked, and `dispatch_bounds`, `bounded_tool_output`, `tool_name_of`, `declares_network_reach` and `ManagedWorkspace.check_wiring` take a tool it has checked. A refusal there names the member as registration does (`Tool X isolation must be an IsolationLevel member or None; reading it raised: ...`). Migration: a caller of `dispatch_bounds`, `bounded_tool_output` or `tool_name_of` with a tool no registry holds calls `validate_tool_declarations` first, or calls the manager's method.
@@ -1205,7 +1201,6 @@ project follows Semantic Versioning 2.0.0 as
 - `fairlib.core.sandbox.task_bound_refusal(max_tasks)` says why no run can start under a task bound, or `None`; `ComputeBounds` and the settings schema both refuse with its words.
 - **Breaking:** the bounded protocol is version 12, with two request shapes. A worker's request holds `entry_point`, `arguments`, `collect_artifacts` and `settings_text`; a launcher's holds `command`, which is everything it confines itself to or attests on; each refuses the other's fields. Both hold `protocol`, `bounds`, `kill_grace_seconds`, `int_max_str_digits`, `text_chars` and `required`, and neither holds `result_fd`, `work_dir`, `origins` or `grants`. `bounds` holds no `output_bytes`, since the parent holds that bound. The status set gains `not_runnable` (exit code 73), which a parent reports as `SandboxWorkerError` of kind `START`. Migration: a forged worker or a hand-built frame states version 12 and takes its shape from `build_request` or `build_launcher_request`; `parse_request(frame)` reads a worker's request and `parse_launcher_request(frame)` a launcher's.
 - `limits.compute.request_bytes` holds the frame of a named run. A plain `exec` has no frame of its own to hold, so the setting bounds neither its argv nor its `stdin`.
-- **Breaking:** the code-run entry point returns `{"value": ..., "stdout": ...}`: it keeps what the code prints through `sys.stdout` in the child and returns it with the code's value. `asandbox_code_execution` hands the two to `BoundedResult.value` and `.stdout`, so its results are unchanged but for a print flood, which meets the memory bound rather than `limits.compute.output_bytes`. Migration: a caller that names `CODE_RUN_ENTRY_POINT` itself passes its result to `code_run_result`, in `fairlib.core.sandbox`; a manager double answers with the two fields.
 - The seccomp filter accepts `prctl(PR_SET_DUMPABLE)` only when both words of its argument are 0, so a process under it can clear its dumpable flag and cannot set it. `confinement.PRCTL_REFUSED_OPTIONS` is gone; `confinement.PR_SET_DUMPABLE` names the option. `exec` sets the flag again, and the core size limit still holds for a program a child executes.
 - A bounded child starts on `fairlib/modules/security/sandbox_launcher.py`, a script private to the runner that imports the standard library only, loads the worker and the confinement module by path, and reaches the isolated level. `core/sandbox_worker.py` loads no file by path, makes its own `prctl` and `close_range` calls, and refuses a run at the isolated level when started with no launcher. What a run does at either level is unchanged.
 - **Breaking:** The sandbox wire lives in `fairlib/core/`: `sandbox_worker.py` and `bounded_io.py` are `fairlib.core.sandbox_worker` and `fairlib.core.bounded_io`, and nothing else about them or the bounded child changes. Migration: import them from `fairlib.core`.
@@ -1708,13 +1703,12 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `fairlib.conformance` has one entry, `async check_conformance(case) -> ConformanceReport`, dispatching
   on the case's type and refusing an unknown type with `ConfigurationError`. A case is a frozen, keyword-only
   `ConformanceCase` holding `make` (a fresh subject per check, sync or async), `name` and `timeout_seconds` (positive
-  and finite, 30 seconds by default). The vector-store and security-manager suites run on it: each check gets a fresh
+  and finite, 30 seconds by default). The vector-store suite runs on it: each check gets a fresh
   subject, every touch of the subject runs off the loop under the bound, and two `make` calls returning one object
   fail every check. Migration: `check_vector_store_conformance(VectorStoreConformanceCase(name=n, make_store=f))` is
-  `await check_conformance(VectorStoreCase(make=f, name=n))`, and
-  `check_security_manager_conformance(SecurityManagerConformanceCase(name=n, make_manager=f))` is
-  `await check_conformance(SecurityManagerCase(make=f, name=n))`; a sync caller wraps it in `asyncio.run`. The tool
-  suite keeps its own entries.
+  `await check_conformance(VectorStoreCase(make=f, name=n))`; a sync caller wraps it in `asyncio.run`.
+  `check_security_manager_conformance` and `SecurityManagerConformanceCase` have no replacement: `SecurityManager`
+  is a concrete class proved by its own tests. The tool suite keeps its own entries.
 - **Breaking:** a conformance check has four statuses: `CheckStatus.PASSED`, `FAILED`, `NOT_APPLICABLE` (the subject's
   declaration rules the check out) and `NOT_OBSERVED` (the check had no way to see the property). `ConformanceReport.ok`
   is True only with no `FAILED` and no `NOT_OBSERVED`, and `render()` says "not proven" for a report holding a
@@ -1766,9 +1760,9 @@ project follows Semantic Versioning 2.0.0 as
   `areceive_message`, recognized by its role "tool".
 - New demos: `demos/security/demo_bounded_entry_point.py` (with its helper `demos/security/number_factoring.py`)
   teaches `arun_bounded` as the path for an application's own compute that is not a tool
-  (`BoundedResult`, `RaisedInChild`, `ResourceBoundExceededError`); `demos/conformance/demo_security_manager_conformance.py`
-  teaches subclassing `SecurityManager` and proving it with `check_conformance(SecurityManagerCase(...))`, then running
-  an agent under it.
+  (`BoundedResult`, `RaisedInChild`, `ResourceBoundExceededError`); `demos/conformance/demo_input_screen_conformance.py`
+  teaches giving `SecurityManager` an input screen of your own, proving the screen with
+  `check_conformance(InputScreenCase(...))`, then running an agent under the manager.
 - New demos: `demos/planner/demo_temporal_context.py` (the Current Time prompt section, `PromptBuilder.temporal_context`
   and the settings `prompts.temporal_context` / `prompts.temporal_context_time`),
   `demos/custom_tools/demo_per_run_tool_state.py` (a tool's per-run state through `on_run_start` and `ToolRunContext`)
@@ -2154,8 +2148,7 @@ project follows Semantic Versioning 2.0.0 as
 - `CodeExecutionTool` and `RunPythonTool` each run a driver of fairlib's own, a function in
   `fairlib.modules.security.code_drivers` registered with `bounded_entry_point` (`run_tests` and `run_script`), through
   the bound manager's `arun_bounded` at `IsolationLevel.ISOLATED`, named for the tool (`run_code_with_tests`,
-  `run_python`) on its `BoundedRunEvent`. Each driver reads its level before it writes or runs anything, as the code-run
-  entry point does, and refuses with `SandboxUnavailableError` below `ISOLATED`. A run keeps its steps: copies of the root's files in the child's own run directory, a traceback or a
+  `run_python`) on its `BoundedRunEvent`. Each driver reads its level before it writes or runs anything, and refuses with `SandboxUnavailableError` below `ISOLATED`. A run keeps its steps: copies of the root's files in the child's own run directory, a traceback or a
   pytest report that names files by their paths in the root, and a `MemoryError` that is the run's memory bound or its
   raise. `CodeExecutionTool` keeps its pinned pytest run, its test counts (`OutcomeCounter`, the counting plugin, is a
   class of that module) and its set-up-failure report; `RunPythonTool` keeps an empty standard input and the exit code
@@ -2166,7 +2159,7 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError` for a weaker level or for a result that is not a `BoundedResult` or reports no
   `IsolationLevel`; a `required` that is not an `IsolationLevel` is a `ConfigurationError`. A manager's override can
   answer at a weaker level than it was asked for, so a caller that runs compute of its own through it
-  checks the result with it, as `asandbox_code_execution`, `arun_tool_bounded` and the code tools do.
+  checks the result with it, as `arun_tool_bounded` and the code tools do.
 
 - **Breaking:** `AdvancedCalculusTool` takes typed fields, not a command string. Its input, `CalculusInput`, is
   `operation` (`"derivative"` or `"integral"`), `expression` (the function, in Python math syntax), `variable`
@@ -3039,8 +3032,7 @@ project follows Semantic Versioning 2.0.0 as
   with CDPATH cleared.
 
 - Semgrep is green over the tree and runs in CI (the `semgrep.yml`
-  workflow): the exec exclusion names `fairlib/modules/security/code_run.py`,
-  the one place model-written code runs, confined; the test files that run
+  workflow): the exec rule excludes no shipped file; the test files that run
   fixed sources in-process are excluded per file with the reason; the YAML
   rule accepts only `SafeLoader`, `CSafeLoader` and fairlib's alias-refusing
   SafeLoader subclass. A manual (`workflow_dispatch`) security run scans the
@@ -3490,33 +3482,6 @@ project follows Semantic Versioning 2.0.0 as
   `CapabilityBag.from_grants` produces valid bags.
   **Migration:** build bags with `from_grants`.
 
-- **Breaking:** `SecurityManager.asandbox_code_execution(code, *,
-  language="python", bindings=None, bounds=None)` runs the code in an isolated child process and
-  returns a `BoundedResult` (issue 48): `value` is the JSON value the code
-  assigns to a global named `result` (None when unset), `raised` carries the
-  exception the code raised (a `result` that is not plain JSON data comes
-  back as a raised `ConfigurationError`), and `stdout`, `stderr` and
-  `artifacts` carry its output. `bindings` are JSON values the code reads as
-  globals. It runs the shipped entry
-  point `fairlib.modules.security.code_run:run_code` (the
-  `CODE_RUN_ENTRY_POINT` constant) through `arun_bounded` at
-  `IsolationLevel.ISOLATED`, a level no caller can lower; the entry point
-  refuses to run the code unless the kernel reports the seccomp filter and
-  no_new_privs and a Landlock denial holds in its own process. A host without
-  isolation (every platform but Linux x86_64 with Landlock ABI 4 or later and
-  seccomp) or a manager that runs nothing bounded raises
-  `SandboxUnavailableError`, a language other than python, code that is not
-  a str or bindings that are not identifiers mapped to JSON values raise
-  `ConfigurationError` before any child starts, and a tripped bound raises
-  `ResourceBoundExceededError`. `SecurityManager` runs no code in the
-  agent's process.
-  **Migration:** read `result.value`, or `result.raised.text` when
-  `result.completed` is False, instead of the returned string; pass data
-  through `bindings=` rather than formatting it into the code; a manager
-  subclass deletes its `asandbox_code_execution` override (the manager
-  implements it over `arun_bounded`); catch `SandboxUnavailableError` where the
-  code may run on a host without isolation.
-
 - The tool conformance suite's executor checks build their `ToolExecutor`
   with the security manager bound where the suite runs
   (`security_manager_scope`), none when none is bound, so a tool that runs
@@ -3602,13 +3567,12 @@ project follows Semantic Versioning 2.0.0 as
   "git"))`.
 
 - **Breaking:** `CodeExecutionTool(root, wall_seconds)` runs the tests with pytest
-  in an isolated child through the security manager's
-  `asandbox_code_execution` and returns a `CodeTestReport` (`exit_code`,
+  in an isolated child through `run_tests`, a driver of fairlib's own, and returns a `CodeTestReport` (`exit_code`,
   `passed`, `stdout`, `stderr`, `timed_out`, `tests_collected`,
   `tests_passed`, `tests_failed`, `tests_skipped`; exported from `fairlib`)
   (issue 48). The tool itself runs in
   the agent's process and declares no isolation level; the files of its root
-  reach fairlib's fixed pytest driver as bindings, never as source
+  reach fairlib's fixed pytest driver as data, never as source
   text. The driver runs pytest in-process in a subdirectory of the child's
   working directory with the cache plugin off, plugin autoloading off (so
   pytest-asyncio and anyio are not loaded) and its ini file, rootdir and
@@ -3844,11 +3808,9 @@ project follows Semantic Versioning 2.0.0 as
   with `CapabilityDeniedError` carrying the grant kind and the resource. Its `validate_network_egress`
   calls `check_host_capability`. A bounded run requested inside a bounded child is refused with
   `SandboxUnavailableError` by its bounded-run methods; a subclass that overrides them does not inherit
-  that refusal and must keep the rule itself, and the security-manager suite's `nested_bounded_run_refused` check
-  fails a manager that does not. Migration: a custom manager that is handed a bag implements the three bag methods;
+  that refusal and must keep the rule itself. Migration: a custom manager that is handed a bag implements the three bag methods;
   a manager whose `get_capability_bag` returns a bag and whose `check_*` methods are inherited enforces that bag; a
-  manager that overrides `arun_bounded` or `asandbox_code_execution`
-  refuses a run requested inside a bounded child.
+  manager that overrides `arun_bounded` refuses a run requested inside a bounded child.
 - **Breaking:** `build_worker_manager` refuses a security manager that carries a bag when no `capability_bag` is
   given (`ConfigurationError`; pass the bag the workers run under, or `capability_bag=CapabilityBag()`, which denies
   the workers everything: a delegation under it ends the manager's run with `CapabilityAttenuationError`, since the
@@ -4469,7 +4431,21 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 - **Breaking:** `SecurityManager` takes no `patterns` argument and has no `validation_patterns` or `validate_input`; `input_screen` follows the workspace as a keyword. Migration: a custom pattern list becomes an `InputScreen`, a short async function returning `Verdict.reject(reason)` on a match and `Verdict.approve()` otherwise, passed as `SecurityManager(workspace, input_screen=screen)`; a subclass that overrode `validate_input` passes that screen instead; a caller of `validate_input(text)` reads `(await default_input_screen(text)).approved`, or awaits the manager's `input_screen`.
-- **Breaking:** the security-manager conformance suite has no `validate_input_returns_bool` row; it runs eight checks.
+- **Breaking:** `SecurityManagerCase` and the security-manager conformance suite (`fairlib.conformance.security_managers`)
+  are removed. `SecurityManager` is a concrete class proved by its own unit tests, and an adopter's policy is passed
+  in (`authorizers=`, `input_screen=`, `capability_bag=`, `allowed_egress=`, `compute_bounds=`, `bounded_tools=`).
+  Migration: drop the manager's conformance case; prove an input screen with `InputScreenCase`, an authorizer with
+  `AuthorizerCase` and a workspace backend with `WorkspaceCase`.
+- **Breaking:** the code run is removed: `SecurityManager.asandbox_code_execution` (and the synchronous
+  `sandbox_code_execution`), the entry point `fairlib.modules.security.code_run:run_code` with its module,
+  `CODE_RUN_ENTRY_POINT`, `CODE_RUN_VALUE`, `CODE_RUN_STDOUT` and `code_run_result` in `fairlib.core.sandbox`, and
+  `code_run_arguments` in `fairlib.core.bounded_request`. Model-written code runs only through a code tool, whose
+  driver runs in a child at `IsolationLevel.ISOLATED` and refuses below it, and compute that is not a tool is
+  `SecurityManager.arun_bounded`. No file of fairlib calls `exec`, `eval` or `compile`. Migration: give the agent
+  `RunPythonTool` or `CodeExecutionTool` for model-written code; for an application's own compute, register a
+  function with `bounded_entry_point` and run it with
+  `await manager.arun_bounded("package.module:function", {...}, required=IsolationLevel.ISOLATED)`, passing data
+  as its JSON arguments and reading `result.value`, `result.raised` and `result.artifacts`.
 - **Breaking:** `ToolConformanceCase`, `check_tool_conformance`, `acheck_tool_conformance` and `fairlib.conformance.tools.ResetHookError` are gone. Migration: `await check_conformance(ToolCase(make=MyTool, example_input={...}, failing_input={...}))`, or `asyncio.run(...)` from sync code; `tool=` becomes `make=` (a callable returning a fresh tool), `sample_input=` becomes `example_input=`, `label=` becomes `name=`, and `timeout_seconds` is a positive bound (30 seconds by default).
 - **Breaking:** `ModelCapabilities.vision` is removed. `input_media` is a `frozenset[str]`, default empty and never None: a record that names no media declares none. The media gate reads `input_media` alone, and its refusal names `input_media` and the media type refused. Migration: `vision=True` on a record is `input_media=frozenset({"image/png", ...})`, and `capabilities.vision` is `"image/png" in capabilities.input_media`. `OllamaAdapter(vision=...)` stays that adapter's keyword and sets its `input_media`; the adapter has no `vision` attribute.
 - **Breaking:** `Message.images`, `Message.tool_calls`, `Message.tool_call_id` and `Message.name` are removed; `Message.text` stays. Migration: read the blocks of `message.content`: `MediaBlock.data`, a `ToolCallBlock`'s `id`, `name` and `arguments`, and a `ToolResultBlock`'s `tool_call_id` and `name`. `Message.to_dict` and the wire document are unchanged.
