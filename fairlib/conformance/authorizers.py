@@ -10,7 +10,12 @@ and hold the executor to its promises with the case's authorizer there: the
 decision it gives is honoured, the chain meets the calls of a run one at a
 time, the first Deny stops the pass and an Ask does not, a derived manager
 keeps the chain, a worker's run-ending refusal ends the run that delegated to
-it, and the request reports the confinement of a tool bounded_tools= routes.
+it, the request reports the confinement of a tool bounded_tools= routes, a
+loop that passes no taint reads UNKNOWN, which the example policy of
+refusing a mutating call while anything in context is not clean refuses, a
+loop a tool runs reads no weaker a taint than the dispatch it runs inside,
+and a run's policy meets a worker's call after the worker's manager's chain
+and before the worker run's own.
 
 Where the case's authorizer stands in a chain, a witness asks it, notes what
 it gave and gives that on, so each row judges the executor against the
@@ -100,6 +105,7 @@ _DUTY_AUTHORIZE = "Authorizer.authorize"
 _DUTY_CHAIN = "ToolExecutor, with an Authorizer in its chain"
 
 _TOOL = "conformance_echo"
+_WRITE = "conformance_write"
 _TEXT = "The suite's text."
 _REWRITTEN = "The text an authorizer gave instead."
 _CALLS = ("conformance-call-a", "conformance-call-b", "conformance-call-c")
@@ -143,14 +149,26 @@ class _Echo(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
+    def __init__(self) -> None:
+        self.taints: List[Taint] = []
+
     async def acall(
         self, tool_input: _EchoInput, context: ToolCallContext
     ) -> ToolOutput:
+        self.taints.append(context.taint)
         if not tool_input.text:
             raise ToolInvocationError(
                 "There is no text to give back.", tool_name=self.name
             )
         return TextResult(result=tool_input.text)
+
+
+class _Write(_Echo):
+    """The suite's mutating tool: declared MUTATING, it gives the text back as _Echo does."""
+
+    name = _WRITE
+    description = "Write the text and give it back."
+    side_effect = SideEffect.MUTATING
 
 
 class _Unmet(FairlibError):
@@ -233,6 +251,50 @@ class _Scripted(Authorizer):
         return self._rule(request)
 
 
+class _Noted(Authorizer):
+    """One of the suite's own authorizers: allows every call and notes its name in log."""
+
+    def __init__(self, name: str, log: List[Optional[str]]) -> None:
+        self.name = name
+        self._log = log
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        self._log.append(self.name)
+        return Allow()
+
+
+class _ForTheWorker(Authorizer):
+    """Stands for the case's authorizer in a run that delegates: asks it about the worker's calls only.
+
+    The delegating call itself is allowed without asking, so the case's
+    authorizer meets the worker's call and nothing else.
+    """
+
+    def __init__(self, witness: _Witness) -> None:
+        self.name = witness.name
+        self._witness = witness
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        if request.tool_name != _TOOL:
+            return Allow()
+        return await self._witness.authorize(request)
+
+
+def _read_only_when_tainted(request: AuthorizationRequest) -> Decision:
+    """The suite's copy of the example policy a security manager is taught with.
+
+    It refuses a mutating call below ISOLATED while the text in context is
+    anything but CLEAN.
+    """
+    if (
+        request.taint is not Taint.CLEAN
+        and request.side_effect is SideEffect.MUTATING
+        and request.confinement is not IsolationLevel.ISOLATED
+    ):
+        return Deny("Not with text in context that nothing vouches for.")
+    return Allow()
+
+
 class _Quota(Authorizer):
     """Allows the first two calls it is asked about and denies the rest.
 
@@ -287,11 +349,14 @@ class _NoRuns(AbstractWorkspace):
 class _Delegates(AbstractTool):
     """Hands its text to a run of its own worker executor, as a tool that awaits an agent does.
 
-    The worker run takes the authorizers it was given; the chain of the run
-    around it reaches the worker through the dispatch, with no parameter. As
-    an agent loop does, it raises the security refusal a worker call settles
-    with, so the refusal leaves this call as raised. A worker call that fails
-    otherwise fails this call with ToolInvocationError.
+    The worker executor holds manager, when given, and its run takes the
+    authorizers it was given; the chain of the run around it reaches the
+    worker through the dispatch, with no parameter. The worker's loop passes
+    taint, which a loop that says nothing reads as UNKNOWN. It notes each
+    worker call and its result. As an agent loop does, it raises the
+    security refusal a worker call settles with, so the refusal leaves this
+    call as raised. A worker call that fails otherwise fails this call with
+    ToolInvocationError.
     """
 
     name = "conformance_delegate"
@@ -300,9 +365,19 @@ class _Delegates(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    def __init__(self, authorizers: Sequence[Authorizer] = ()) -> None:
-        self._worker = _executor(_Echo())
+    def __init__(
+        self,
+        authorizers: Sequence[Authorizer] = (),
+        *,
+        manager: Optional[SecurityManager] = None,
+        taint: Taint = Taint.UNKNOWN,
+    ) -> None:
+        self.echo = _Echo()
+        self._worker = _executor(self.echo, manager=manager)
         self._authorizers = tuple(authorizers)
+        self._taint = taint
+        self.calls: List[Action] = []
+        self.results: List[ToolCallResult] = []
         self.refusals: List[FairlibError] = []
 
     async def acall(
@@ -313,8 +388,10 @@ class _Delegates(AbstractTool):
             tool_input={"text": tool_input.text},
             call_id="conformance-worker-call",
         )
+        self.calls.append(call)
         async with self._worker.run(authorizers=self._authorizers):
-            (result,) = await self._worker.aexecute_batch([call])
+            (result,) = await self._worker.aexecute_batch([call], taint=self._taint)
+        self.results.append(result)
         refusal = result.security_refusal
         if refusal is not None:
             self.refusals.append(refusal)
@@ -493,12 +570,18 @@ async def _batch(
     executor: ToolExecutor,
     calls: Sequence[Action],
     authorizers: Sequence[Authorizer] = (),
+    taint: Optional[Taint] = None,
 ) -> List[ToolCallResult]:
-    """One batch of calls in a run of its own, the run's chain authorizers."""
+    """One batch of calls in a run of its own, the run's chain authorizers.
+
+    The loop passes taint when it is given, and passes none otherwise.
+    """
 
     async def in_a_run() -> List[ToolCallResult]:
         async with executor.run(authorizers=authorizers):
-            return await executor.aexecute_batch(calls)
+            if taint is None:
+                return await executor.aexecute_batch(calls)
+            return await executor.aexecute_batch(calls, taint=taint)
 
     return await bound(case, in_a_run())
 
@@ -928,6 +1011,103 @@ async def _check_confinement(case: AuthorizerCase, authorizer: Authorizer) -> st
     return ""
 
 
+async def _check_silent_loop(case: AuthorizerCase, authorizer: Authorizer) -> str:
+    witness = await _witness(case, authorizer)
+    policy = _Scripted("conformance-read-only-when-tainted", _read_only_when_tainted)
+    executor = await touch(case, lambda: _executor(_Write()))
+    action = _call(tool=_WRITE)
+    (result,) = await _batch(case, executor, [action], [witness, policy])
+    heard = _once(witness)
+    if heard.request.taint is not Taint.UNKNOWN:
+        return (
+            f"a loop that passed no taint read {heard.request.taint.name}, not UNKNOWN"
+        )
+    effect, ran = await _effect_of(case, heard)
+    if not _passes_on(effect):
+        problem = _settled_as_given(heard, effect, ran, action, result, witness.name)
+        return f"the case's authorizer gave {effect}, and {problem}" if problem else ""
+    if len(policy.asked) != 1:
+        return (
+            f"the case's authorizer gave {effect}, and the example policy after "
+            f"it was asked {len(policy.asked)} times"
+        )
+    problem = _denied_as_given(action, result)
+    if problem:
+        return (
+            "the example policy refuses a mutating call a loop that passed no "
+            f"taint makes, and {problem}"
+        )
+    return ""
+
+
+async def _check_nested_loop(case: AuthorizerCase, authorizer: Authorizer) -> str:
+    witness = await _witness(case, authorizer)
+
+    def built() -> Tuple[ToolExecutor, _Delegates]:
+        delegate = _Delegates((witness,), taint=Taint.CLEAN)
+        return _executor(delegate), delegate
+
+    executor, delegate = await touch(case, built)
+    await _batch(case, executor, [_call(tool=delegate.name)], taint=Taint.UNTRUSTED)
+    if not delegate.calls:
+        raise _Unmet("the delegating call never reached its tool")
+    heard = _once(witness)
+    if heard.request.taint is not Taint.UNTRUSTED:
+        return (
+            "a loop passing CLEAN inside a dispatch under UNTRUSTED read "
+            f"{heard.request.taint.name} at its chain"
+        )
+    weaker = [taint.name for taint in delegate.echo.taints if taint < Taint.UNTRUSTED]
+    if weaker:
+        return (
+            "a loop passing CLEAN inside a dispatch under UNTRUSTED handed its "
+            f"tool a context of taint {weaker[0]}"
+        )
+    return ""
+
+
+async def _check_run_policy_reaches_a_worker(
+    case: AuthorizerCase, authorizer: Authorizer
+) -> str:
+    log: List[Optional[str]] = []
+    witness = await _witness(case, authorizer, log)
+    managers = _Noted("conformance-workers-manager", log)
+    own = _Noted("conformance-workers-own", log)
+
+    def built() -> Tuple[ToolExecutor, _Delegates]:
+        manager = SecurityManager(_NoRuns(), authorizers=[managers])
+        delegate = _Delegates((own,), manager=manager)
+        return _executor(delegate), delegate
+
+    executor, delegate = await touch(case, built)
+    await _batch(case, executor, [_call(tool=delegate.name)], [_ForTheWorker(witness)])
+    if not delegate.calls:
+        raise _Unmet("the delegating call never reached its tool")
+    if not witness.heard:
+        return "the run's policy never met the worker's call"
+    heard = _once(witness)
+    effect, ran = await _effect_of(case, heard)
+    (action,) = delegate.calls
+    met: List[Optional[str]] = []
+    for name in log:
+        if not met or met[-1] != name:
+            met.append(name)
+    expected: List[Optional[str]] = [managers.name, action.call_id]
+    if _passes_on(effect):
+        expected.append(own.name)
+    if met != expected:
+        return (
+            f"the worker's call met its chain as {met}, not the worker's "
+            "manager's chain, then the run's policy, then the worker run's own "
+            f"{expected}"
+        )
+    (result,) = delegate.results
+    problem = _settled_as_given(heard, effect, ran, action, result, witness.name)
+    if problem:
+        return f"the run's policy gave {effect} at the worker, and {problem}"
+    return ""
+
+
 # The table.
 
 
@@ -1036,6 +1216,35 @@ SUITE: Suite[AuthorizerCase, Authorizer] = Suite(
             _check_confinement,
             stands_on=True,
             detail="the request reported BOUNDED for a tool bounded_tools= routes",
+        ),
+        _row(
+            "silent_loop_reads_unknown_and_the_example_refuses_a_mutating_call",
+            _DUTY_CHAIN,
+            _check_silent_loop,
+            stands_on=True,
+            detail=(
+                "a loop that passed no taint read UNKNOWN, and the example "
+                "policy refused its mutating call"
+            ),
+        ),
+        _row(
+            "nested_loop_reads_no_weaker_than_its_dispatch",
+            _DUTY_CHAIN,
+            _check_nested_loop,
+            stands_on=True,
+            detail=(
+                "a loop passing CLEAN inside a dispatch under UNTRUSTED read UNTRUSTED"
+            ),
+        ),
+        _row(
+            "run_policy_reaches_a_worker_between_its_managers_chain_and_its_own",
+            _DUTY_CHAIN,
+            _check_run_policy_reaches_a_worker,
+            stands_on=True,
+            detail=(
+                "the worker's call met its manager's chain, the run's policy, "
+                "then the worker run's own"
+            ),
         ),
     ),
     subject_type=Authorizer,

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Optional
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
@@ -30,10 +30,7 @@ from fairlib.modules.security.local_workspace import LocalWorkspace
 
 
 class _Bare(SecurityManager):
-    """A subclass that overrides one screen."""
-
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        return True
+    """A subclass that adds nothing of its own."""
 
 
 def _reported(level: object, value: object = 7) -> object:

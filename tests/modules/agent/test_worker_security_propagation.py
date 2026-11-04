@@ -677,8 +677,7 @@ def test_a_worker_tool_reached_twice_under_one_ceiling_builds() -> None:
 class _DuckSecurityManager:
     """A security manager that is not a SecurityManager."""
 
-    def validate_input(self, value: object, schema: object = None) -> bool:
-        return True
+    input_screen = None
 
     def bind_event_bus(self, bus: object) -> None:
         self.bus = bus

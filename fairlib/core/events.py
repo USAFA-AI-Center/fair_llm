@@ -63,6 +63,7 @@ __all__ = [
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
     "AuthorizationEvent",
+    "ObservationWithheldEvent",
     "BudgetExceededEvent",
     "BoundedRunEvent",
     "JobClaimedEvent",
@@ -187,11 +188,12 @@ class MemorySummarizedEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class Verdict:
-    """The return type of a validator handed to SimpleAgent.arun(validator=).
+    """The return type of a Validator and of an InputScreen.
 
     Construct with Verdict.approve() or Verdict.reject(feedback). Feedback is
-    empty when approved; on reject it is fed back to the model on retry, so
-    actionable feedback is recommended.
+    empty when approved. A Validator's rejection feedback is fed back to the
+    model on retry, so actionable feedback is recommended; an InputScreen's is
+    a reason for the log, never shown to the model.
     """
 
     approved: bool
@@ -675,6 +677,34 @@ class AuthorizationEvent(FairlibEvent):
     tool_input: object
     reason: str
     taint: Taint
+
+
+@dataclass(frozen=True)
+class ObservationWithheldEvent(FairlibEvent):
+    """Fired when the input screen withholds a tool result from the model.
+
+    SimpleAgent hands each dispatched result's observation text, the text the
+    model would read, to the input screen the run's security manager was
+    passed, before the post-tool hook and the action verifier read it. On a
+    rejection the model reads, in the result's place, the text of
+    withheld_tool_observation: the call ran, but its result is withheld. The
+    call is not a refusal, since its tool was reached. Neither the hook, the
+    verifier nor the memory sees the text. The event carries the screen's
+    reason and never the text; the observation the tool gave is on the call's
+    ToolCallPostEvent. A call that never reached its tool is not screened, so
+    none is fired for it, and a run with no screen passed fires none.
+
+    Attributes:
+        step: The agent step the call was dispatched in.
+        tool_name: The tool whose result was withheld.
+        call_id: The id of the Action, or None.
+        reason: The screen's reason, as its Verdict gave it.
+    """
+
+    step: int
+    tool_name: str
+    call_id: Optional[str]
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -1246,7 +1276,8 @@ class UnverifiedCompletionEvent(FairlibEvent):
     """Fired when the agent returns a FinalAnswer after every tool attempt failed.
 
     Detection only: the answer is still returned, so a consumer can flag or
-    discard a result no tool ever produced.
+    discard a result no tool ever produced. A call whose result the input
+    screen withheld counts as a failed one, since the model got no result.
 
     Attributes:
         tool_attempts: How many tool calls the run dispatched.

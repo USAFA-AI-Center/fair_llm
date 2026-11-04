@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exception_text
-from fairlib.core.types import SideEffect, ToolCallContext, ToolOutput
+from fairlib.core.types import SideEffect, Taint, ToolCallContext, ToolOutput
 
 
 class CalculatorInput(BaseModel):
@@ -48,6 +48,8 @@ class SafeCalculatorTool(AbstractTool):
     input_schema = CalculatorInput
     output_schema = CalculatorResult
     side_effect = SideEffect.READ_ONLY
+    # Its results hold only the model's expression and the value computed.
+    output_taint = Taint.CLEAN
 
     def __init__(self):
         self._operators = {

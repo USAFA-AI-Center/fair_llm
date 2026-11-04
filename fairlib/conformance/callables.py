@@ -402,6 +402,50 @@ VALIDATOR_SUITE = callable_suite(
 )
 
 
+# InputScreen
+
+
+@dataclass(frozen=True, kw_only=True)
+class InputScreenCase(CallableCase):
+    """An InputScreen to check.
+
+    clean is a text it approves and flagged one it rejects; a row whose sample
+    is missing is not observed. make takes no arguments.
+    """
+
+    clean: Optional[str] = None
+    flagged: Optional[str] = None
+
+
+_INPUT_SCREEN = "InputScreen"
+
+INPUT_SCREEN_SUITE = callable_suite(
+    CallableContract(
+        name=_INPUT_SCREEN,
+        arguments=lambda case, scratch: (
+            ("A sample text." if case.clean is None else case.clean),
+        ),
+        returns=Verdict,
+    ),
+    (
+        _sample_row(
+            "approves_the_clean_text",
+            _INPUT_SCREEN,
+            "clean",
+            lambda case: case.clean,
+            _outcome_with_feedback(Verdict, lambda answer: answer.approved, True),
+        ),
+        _sample_row(
+            "rejects_the_flagged_text_with_a_str_reason",
+            _INPUT_SCREEN,
+            "flagged",
+            lambda case: case.flagged,
+            _outcome_with_feedback(Verdict, lambda answer: answer.approved, False),
+        ),
+    ),
+)
+
+
 # Checker
 
 
@@ -1294,6 +1338,7 @@ __all__ = [
     "CHECKER_SUITE",
     "CHUNKER_SUITE",
     "GROUNDED_CONTEXT_BUILDER_SUITE",
+    "INPUT_SCREEN_SUITE",
     "PRICING_SUITE",
     "SOURCE_LOOKUP_SUITE",
     "TEXT_EXTRACTOR_SUITE",
@@ -1305,6 +1350,7 @@ __all__ = [
     "CheckerCase",
     "ChunkerCase",
     "GroundedContextBuilderCase",
+    "InputScreenCase",
     "PricingCase",
     "SourceLookupCase",
     "TextExtractorCase",

@@ -119,6 +119,7 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
     NetworkEgressDeniedEvent,
     AuthorizationEvent,
+    ObservationWithheldEvent,
     CapabilityDeniedEvent,
     BudgetExceededEvent,
     BoundedRunEvent,
@@ -165,6 +166,7 @@ _LAZY_LOAD_MAP = {
     "AuthorizationRequest": "fairlib.core.authorization",
     "Taint": "fairlib.core.types",
     "Validator": "fairlib.core.interfaces.validator",
+    "InputScreen": "fairlib.core.interfaces.input_screen",
     "VerificationContext": "fairlib.core.types",
     "VerificationResult": "fairlib.core.types",
     # Two-sided RAG grounding
@@ -375,6 +377,7 @@ _LAZY_LOAD_MAP = {
     "PythonRunResult": "fairlib.modules.action.tools.run_python_tool",
     # Security
     "SecurityManager": "fairlib.core.security_manager",
+    "default_input_screen": "fairlib.core.security_manager",
     # MCP (Model Context Protocol) Components
     "MCPToolSource": "fairlib.modules.mcp.client.mcp_tool_source",
     "MCPServer": "fairlib.modules.mcp.server.mcp_server",
@@ -401,6 +404,7 @@ _LAZY_LOAD_MAP = {
     "SecurityManagerCase": "fairlib.conformance",
     "ActionVerifierCase": "fairlib.conformance",
     "ValidatorCase": "fairlib.conformance",
+    "InputScreenCase": "fairlib.conformance",
     "CheckerCase": "fairlib.conformance",
     "ChunkerCase": "fairlib.conformance",
     "TextExtractorCase": "fairlib.conformance",
@@ -540,6 +544,7 @@ __all__ = [
     "ToolCallPostEvent",
     "NetworkEgressDeniedEvent",
     "AuthorizationEvent",
+    "ObservationWithheldEvent",
     "CapabilityDeniedEvent",
     "BudgetExceededEvent",
     "BoundedRunEvent",
@@ -559,6 +564,7 @@ __all__ = [
     "UnverifiedCompletionEvent",
     "BreakerStateChangeEvent",
     "Validator",
+    "InputScreen",
     "Verdict",
     "ActionVerifier",
     "Authorizer",
@@ -773,6 +779,7 @@ __all__ = [
     "PythonRunResult",
     # Security
     "SecurityManager",
+    "default_input_screen",
     # MCP (Model Context Protocol) Components
     "MCPToolSource",
     "MCPServer",
@@ -799,6 +806,7 @@ __all__ = [
     "SecurityManagerCase",
     "ActionVerifierCase",
     "ValidatorCase",
+    "InputScreenCase",
     "CheckerCase",
     "ChunkerCase",
     "TextExtractorCase",
@@ -972,6 +980,7 @@ if TYPE_CHECKING:
     )
     from fairlib.core.types import Taint
     from fairlib.core.interfaces.validator import Validator
+    from fairlib.core.interfaces.input_screen import InputScreen
     from fairlib.core.types import VerificationContext, VerificationResult
     from fairlib.core.interfaces.grounding import (
         GroundedContextBuilder,
@@ -1128,7 +1137,7 @@ if TYPE_CHECKING:
     )
 
     # Security
-    from fairlib.core.security_manager import SecurityManager
+    from fairlib.core.security_manager import SecurityManager, default_input_screen
 
     # MCP (Model Context Protocol) Components
     from fairlib.modules.mcp.client.mcp_tool_source import MCPToolSource
@@ -1163,6 +1172,7 @@ if TYPE_CHECKING:
         SecurityManagerCase,
         ActionVerifierCase,
         ValidatorCase,
+        InputScreenCase,
         CheckerCase,
         ChunkerCase,
         TextExtractorCase,

@@ -17,7 +17,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import Action
 from fairlib.core.tool_executor import ToolExecutor
-from fairlib.core.types import SideEffect, ToolCallResult
+from fairlib.core.types import SideEffect, Taint, ToolCallResult
 
 __all__ = ["clamp_tool_retry_after", "retry_retryable_tool_failures"]
 
@@ -55,13 +55,15 @@ async def retry_retryable_tool_failures(
     results: List[ToolCallResult],
     step: int,
     original_batch_size: int,
+    taint: Taint,
 ) -> List[ToolCallResult]:
     """Re-dispatch retryable failures up to max_tool_retries times.
 
     Each retry emits ToolCallRetryEvent per call, sleeps for the longest
-    clamped retry_after among them, and re-enters aexecute_batch so the
-    executor's own pre and post events stay observable. Once any result of
-    the turn carries a security refusal, no further attempt is dispatched.
+    clamped retry_after among them, and re-enters aexecute_batch under taint,
+    the taint of the step's own dispatch, so the executor's own pre and post
+    events stay observable. Once any result of the turn carries a security
+    refusal, no further attempt is dispatched.
     """
     updated = list(results)
     for retry_attempt in range(1, max_tool_retries + 1):
@@ -122,6 +124,7 @@ async def retry_retryable_tool_failures(
                 step=step,
                 call_indices=retry_call_indices,
                 original_batch_size=original_batch_size,
+                taint=taint,
             )
         except Exception as exc:
             if exact_isinstance(exc, FairlibError):

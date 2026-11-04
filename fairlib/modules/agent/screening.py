@@ -6,7 +6,7 @@ from typing import NamedTuple, Optional
 
 from fairlib.core.events import defensive_copy
 from fairlib.core.limits import bounded, exact_isinstance, limit
-from fairlib.core.types import ToolOutput
+from fairlib.core.types import Taint, ToolOutput
 
 __all__ = [
     "ToolCallScreeningOutcome",
@@ -24,7 +24,9 @@ class ToolCallScreeningOutcome(NamedTuple):
     the post-tool hook, verification, observation build, loop guard, tallies,
     and memory commit are written once. output is the ToolOutput the call
     returned when it succeeded, and None for a call that failed, never ran,
-    or a post-tool hook vetoed.
+    or a post-tool hook vetoed. taint is how far its observation can be
+    trusted: the result's taint for a dispatched call, CLEAN for one a hook
+    vetoed.
     """
 
     tool_name: str
@@ -35,6 +37,7 @@ class ToolCallScreeningOutcome(NamedTuple):
     dispatched: bool = True
     batch_index: Optional[int] = None
     output: Optional[ToolOutput] = None
+    taint: Taint = Taint.UNTRUSTED
 
 
 def feedback_cap() -> int:

@@ -214,6 +214,9 @@ def _make_components():
         executor._bound_event_bus = bus
 
     executor.bind_event_bus = MagicMock(side_effect=_capture_bus)
+    # No dispatch surrounds a test's run, so the taint a loop passes is the
+    # taint it reads, as the real executor answers outside any dispatch.
+    executor.effective_taint = MagicMock(side_effect=lambda taint: taint)
     executor.aexecute_batch = AsyncMock(side_effect=_bridge_aexecute_to_batch(executor))
     return components
 

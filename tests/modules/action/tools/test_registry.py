@@ -24,11 +24,15 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
 from fairlib.core.sandbox import IsolationLevel, PathGrants
-from fairlib.core.tool_declarations import validate_tool_declarations
+from fairlib.core.tool_declarations import (
+    output_taint_of,
+    validate_tool_declarations,
+)
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     StringInput,
+    Taint,
     TextResult,
     ToolCallContext,
     ToolOutput,
@@ -487,6 +491,78 @@ def test_register_tool_refuses_an_exec_isolation_an_instance_holds(value):
     with pytest.raises(ConfigurationError, match="exec_isolation") as caught:
         ToolRegistry().register_tool(tool)
     assert "this instance holds its own" in str(caught.value)
+
+
+class _CleanOutputClass(_DeclaresEverything):
+    output_taint = Taint.CLEAN
+
+
+class _StringOutputTaintClass(_DeclaresEverything):
+    output_taint = "clean"  # type: ignore[assignment]
+
+
+class _ClaimsATaint:
+    """A value whose __class__ claims Taint; its real type is its own."""
+
+    __class__ = Taint  # type: ignore[assignment]
+
+
+class _ClaimedOutputTaintClass(_DeclaresEverything):
+    output_taint = _ClaimsATaint()  # type: ignore[assignment]
+
+
+class _PropertyOutputTaint(_DeclaresEverything):
+    @property
+    def output_taint(self) -> Taint:  # type: ignore[override]
+        return Taint.CLEAN
+
+
+def test_a_tool_that_declares_no_output_taint_reads_untrusted():
+    tool = _DeclaresEverything()
+    ToolRegistry().register_tool(tool)
+    assert output_taint_of(tool) is Taint.UNTRUSTED
+
+
+def test_register_tool_keeps_an_output_taint_its_class_declares():
+    tool = _CleanOutputClass()
+    ToolRegistry().register_tool(tool)
+    assert output_taint_of(tool) is Taint.CLEAN
+
+
+@pytest.mark.parametrize(
+    ("tool", "fragment"),
+    [
+        (_StringOutputTaintClass(), "a Taint member, got str"),
+        (_ClaimedOutputTaintClass(), "a Taint member, got _ClaimsATaint"),
+        (_PropertyOutputTaint(), "a Taint member, got property"),
+    ],
+    ids=["str", "claimed", "property"],
+)
+def test_register_tool_refuses_an_output_taint_its_class_holds_of_another_kind(
+    tool, fragment
+):
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match="output_taint") as caught:
+        registry.register_tool(tool)
+    assert fragment in str(caught.value)
+    assert registry.get_all_tools() == {}
+    with pytest.raises(ConfigurationError, match="output_taint"):
+        output_taint_of(tool)
+
+
+@pytest.mark.parametrize("value", [Taint.CLEAN, Taint.UNTRUSTED], ids=str)
+def test_register_tool_refuses_an_output_taint_an_instance_holds(value):
+    tool = _DeclaresEverything()
+    tool.output_taint = value
+    with pytest.raises(ConfigurationError, match="output_taint") as caught:
+        ToolRegistry().register_tool(tool)
+    assert "this instance holds its own" in str(caught.value)
+
+
+def test_output_taint_of_reads_the_class_never_the_instance():
+    tool = _DeclaresEverything()
+    tool.output_taint = Taint.CLEAN
+    assert output_taint_of(tool) is Taint.UNTRUSTED
 
 
 class _IsolationReadRaises(_DeclaresEverything):

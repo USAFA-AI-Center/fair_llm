@@ -96,9 +96,6 @@ class _RecordingManager(SecurityManager):
         self.tool_names: list[Optional[str]] = []
         self.required: list[Optional[IsolationLevel]] = []
 
-    def validate_input(self, text: str) -> bool:
-        return True
-
     async def arun_bounded(
         self, entry_point, arguments, *, bounds=None, required=None, tool_name=None
     ):

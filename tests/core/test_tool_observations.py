@@ -51,3 +51,12 @@ def test_the_repeated_call_note_quotes_a_tool_name_as_an_observation_does():
     assert not any(char in quoted for char in '"<>')
     assert len(quoted) < len(name)
     assert observation_text(name, "ok").startswith(f'<observation tool="{quoted}">')
+
+
+def test_a_withheld_result_says_the_call_ran_and_its_result_is_withheld():
+    from fairlib.core.tool_observations import withheld_tool_observation
+
+    assert withheld_tool_observation("read_file") == (
+        "The call to tool 'read_file' ran, but its result is withheld: it holds "
+        "text the security screen does not allow."
+    )

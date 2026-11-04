@@ -54,6 +54,7 @@ from fairlib.core.events import (
     DegradedResponseEvent,
     LifecycleHookPoint,
     LoopGuardTrippedEvent,
+    ObservationWithheldEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     StreamSource,
@@ -118,9 +119,10 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import (
     repeated_call_note,
     synthetic_tool_observation,
+    withheld_tool_observation,
 )
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SessionStatus, ToolCallResult
+from fairlib.core.types import SessionStatus, Taint, ToolCallResult
 from fairlib.modules.agent.hooks import (
     apply_post_tool_hook,
     run_pre_model_hook,
@@ -168,11 +170,15 @@ def _checked_memory(memory: object) -> Union[WorkingMemory, SummarizingMemory]:
 
 
 class _TurnEnd(NamedTuple):
-    """How a run's loop ended: the answer text, its memory message, and its step."""
+    """How a run's loop ended: the answer text, its memory message, its step and its taint.
+
+    taint is the taint of the view the answer was planned from.
+    """
 
     text: str
     message: Message
     step: int
+    taint: Taint
 
 
 def _validator_rewrite_request(feedback: str) -> str:
@@ -894,7 +900,9 @@ class SimpleAgent(AbstractAgent):
             InvalidAgentInputError: when user_input is a ResumeInput or a
                 Message whose role is not "user", or when validator is set and
                 max_retries < 0. max_retries is not validated when
-                validator is None.
+                validator is None. Also when the security manager's input
+                screen rejects the user turn, before any run starts and
+                before anything is written.
             PlannerParseError: when the planner fails to produce a
                 parsable response on two consecutive attempts during
                 the first ReAct cycle. Not raised from validator
@@ -936,6 +944,11 @@ class SimpleAgent(AbstractAgent):
                 of a call is; when the executor's own manager holds
                 begin_run as something not callable, or reading it raises,
                 raised before any model call.
+            FairlibError: the input screen's own, as it raised it, when it
+                cannot judge the user turn or a tool result's text; at the
+                user turn no run starts. A screen that raises anything else,
+                answers anything but a Verdict, or an input_screen that cannot
+                be read ends the run the same way with ConfigurationError.
             AuthorizationDeniedError: when an authorizer denied a call of
                 the run, or of a run it delegated to, with ends_run True. An
                 authorizer that raised a FairlibError ends the run with that
@@ -986,6 +999,13 @@ class SimpleAgent(AbstractAgent):
                 # source opened and no on_run_start for a call that never got to run.
                 generation_options = checked_generation_options(generation_options)
                 user_msg, current_request = normalize_user_input(user_input)
+                # A screen passed to the run's security manager judges the
+                # user turn here, before the run starts, so a refused turn
+                # starts no run, reaches no log and publishes no event. A
+                # resume that continues a recorded turn commits no user turn,
+                # so it screens nothing new.
+                if not (resume and self.session_log.last_request is not None):
+                    await self._screen_user_turn(current_request)
                 # The executor owns the run's duties: its id, the security
                 # binding, begin_run, the tool sources and every tool's on_run_start.
                 async with self.tool_executor.run(authorizers=authorizers):
@@ -1065,12 +1085,19 @@ class SimpleAgent(AbstractAgent):
         own. resume=True continues the turn in the log, so it reads none of this
         and commits no user turn, unless the scope holds no user turn to
         continue: then the run is a plain one.
+
+        The user turn is the caller's own, CLEAN, at the top level, and inside a
+        tool call it reads the taint that call was dispatched under. A
+        correction is fairlib's text, CLEAN.
         """
         last_request = self.session_log.last_request
         if resume and last_request is not None:
             return [Status(SessionStatus.RUNNING)]
+        user_turn = Commit(
+            "user", user_msg, taint=self.tool_executor.effective_taint(Taint.CLEAN)
+        )
         if self.stateless:
-            return [Reset(), Status(SessionStatus.RUNNING), Commit("user", user_msg)]
+            return [Reset(), Status(SessionStatus.RUNNING), user_turn]
         records: List[LogRecord] = []
         rewind_to, unanswered = last_request or (None, False)
         if rewind_to is not None:
@@ -1080,8 +1107,8 @@ class SimpleAgent(AbstractAgent):
             note = Message.user(
                 _UNANSWERED_REQUEST_NOTE, provenance=Provenance.CORRECTION
             )
-            records.append(Commit("correction", note))
-        records.append(Commit("user", user_msg))
+            records.append(Commit("correction", note, taint=Taint.CLEAN))
+        records.append(user_turn)
         return records
 
     async def _run_turns(
@@ -1121,7 +1148,10 @@ class SimpleAgent(AbstractAgent):
         verdict = await self._safe_validate(validator, response, attempt=1)
         if verdict.approved:
             await self._commit(
-                [Commit("step", ended.message), Status(SessionStatus.COMPLETED)]
+                [
+                    Commit("step", ended.message, taint=ended.taint),
+                    Status(SessionStatus.COMPLETED),
+                ]
             )
             return response
 
@@ -1156,8 +1186,13 @@ class SimpleAgent(AbstractAgent):
                 # next turn's planner sees a history shape consistent
                 # with what its parser expects.
                 approved_msg = self.planner.format_turn_for_memory(approved)
+                # The rewrite reads the view the rejected answer was planned
+                # from, which no turn has changed since.
                 await self._commit(
-                    [Commit("step", approved_msg), Status(SessionStatus.COMPLETED)]
+                    [
+                        Commit("step", approved_msg, taint=ended.taint),
+                        Status(SessionStatus.COMPLETED),
+                    ]
                 )
                 return retry_response
 
@@ -1232,6 +1267,9 @@ class SimpleAgent(AbstractAgent):
             logger.info(f"--- Step {step + 1}/{self.max_steps} ---")
 
             history = await self.memory.aget_history()
+            # The taint of the view this step plans from: its step, its
+            # dispatch and any retry of it run under it.
+            view_taint = self.transcript.taint
 
             self.events.emit(
                 AgentStepEvent(
@@ -1259,6 +1297,7 @@ class SimpleAgent(AbstractAgent):
                 return await self._finalize_answer(
                     final_answer=blocked_answer,
                     step=step,
+                    taint=view_taint,
                     tool_attempts=_tool_attempts,
                     tool_successes=_tool_successes,
                     commit_final_answer=commit_final_answer,
@@ -1353,7 +1392,9 @@ class SimpleAgent(AbstractAgent):
                     # The retry runs as a continuation step. The correction is
                     # a user turn in position with a provenance, so it is never
                     # read as the conversation's own request.
-                    await self._commit([Commit("correction", retry_msg)])
+                    await self._commit(
+                        [Commit("correction", retry_msg, taint=Taint.CLEAN)]
+                    )
                     current_request = None
                     continue
                 logger.error(
@@ -1368,6 +1409,7 @@ class SimpleAgent(AbstractAgent):
                 return await self._finalize_answer(
                     final_answer=turn_outcome,
                     step=step,
+                    taint=view_taint,
                     tool_attempts=_tool_attempts,
                     tool_successes=_tool_successes,
                     commit_final_answer=commit_final_answer,
@@ -1393,7 +1435,9 @@ class SimpleAgent(AbstractAgent):
             stored_step = step_to_store(batch, refusals)
             step_turn = self.planner.format_turn_for_memory(stored_step)
             # The step's records, appended together when the step commits.
-            turn_records: List[Commit] = [Commit("step", step_turn, call_ids=call_ids)]
+            turn_records: List[Commit] = [
+                Commit("step", step_turn, call_ids=call_ids, taint=view_taint)
+            ]
 
             # Pre-tool hooks run over the whole turn before dispatch; a veto
             # becomes a synthetic failed outcome without dispatch, as does a
@@ -1441,6 +1485,7 @@ class SimpleAgent(AbstractAgent):
                     step=step,
                     call_indices=(dispatch_indices if veto_by_index else None),
                     original_batch_size=(len(actions) if veto_by_index else None),
+                    taint=view_taint,
                 )
             self._raise_security_refusal(results)
             if self.max_tool_retries > 0 and dispatch_actions:
@@ -1453,6 +1498,7 @@ class SimpleAgent(AbstractAgent):
                     results=results,
                     step=step,
                     original_batch_size=len(actions),
+                    taint=view_taint,
                 )
                 self._raise_security_refusal(results)
             # One ToolCallScreeningOutcome per call in turn order: a vetoed
@@ -1471,6 +1517,7 @@ class SimpleAgent(AbstractAgent):
                             call_id=act.call_id,
                             dispatched=False,
                             batch_index=idx,
+                            taint=Taint.CLEAN,
                         )
                     )
                     continue
@@ -1507,8 +1554,16 @@ class SimpleAgent(AbstractAgent):
                         dispatched=result.dispatched,
                         batch_index=idx,
                         output=result.output,
+                        taint=result.taint,
                     )
                 )
+            # A screen passed to the run's security manager judges each
+            # dispatched result's text, the text the model would read, before
+            # the post-tool hook and the verifier: a hit withholds it, so the
+            # hook, the verifier, the memory and the model read that the call
+            # ran and its result is withheld. A call that never reached its tool holds fairlib's
+            # or a policy's text and is not screened.
+            outcomes = [await self._screened(outcome, step) for outcome in outcomes]
 
             # One observation per outcome, in call order, formatted by the
             # planner. A verification rejection counts as a failure for the
@@ -1556,6 +1611,7 @@ class SimpleAgent(AbstractAgent):
                             ),
                         ),
                         call_ids=(call_ids[index],),
+                        taint=outcome.taint,
                     )
                 )
 
@@ -1605,6 +1661,7 @@ class SimpleAgent(AbstractAgent):
                             repeated_call_note(repeated_tool_names),
                             provenance=Provenance.CORRECTION,
                         ),
+                        taint=Taint.CLEAN,
                     )
                 )
 
@@ -1636,6 +1693,7 @@ class SimpleAgent(AbstractAgent):
         *,
         final_answer: FinalAnswer,
         step: int,
+        taint: Taint,
         tool_attempts: int,
         tool_successes: int,
         commit_final_answer: bool,
@@ -1646,8 +1704,9 @@ class SimpleAgent(AbstractAgent):
         Both the pre-model lifecycle-hook veto and the planner's own
         FinalAnswer converge here: emit the unverified-completion event when
         the run attempted tools and none succeeded, serialize the answer
-        through the planner's memory format, and return the text, the message
-        and the step (_TurnEnd). commit_final_answer decides whether the final
+        through the planner's memory format, and return the text, the message,
+        the step and taint, the taint of the view it was planned from
+        (_TurnEnd). commit_final_answer decides whether the final
         message is committed here, with Status completed, or left for the
         validator path to commit on approval; it is returned either way. veto
         only changes the log line; the completion sequence is identical.
@@ -1673,11 +1732,14 @@ class SimpleAgent(AbstractAgent):
         final_msg = self.planner.format_turn_for_memory(final_answer)
         if commit_final_answer:
             await self._commit(
-                [Commit("step", final_msg), Status(SessionStatus.COMPLETED)]
+                [
+                    Commit("step", final_msg, taint=taint),
+                    Status(SessionStatus.COMPLETED),
+                ]
             )
         # Otherwise the final answer is handed back for the caller to commit on
         # approval.
-        return _TurnEnd(final_answer_text, final_msg, step)
+        return _TurnEnd(final_answer_text, final_msg, step, taint)
 
     # Final-answer validation and corrective retry
 
@@ -2095,6 +2157,75 @@ class SimpleAgent(AbstractAgent):
                 error=refusal,
                 output=None,
             )
+        )
+
+    async def _screen_user_turn(self, text: str) -> None:
+        """Refuse the user turn when the passed input screen rejects it.
+
+        The screen's reason goes to the log; the error names the refusal and
+        holds neither the reason nor the text, since a delegating run's model
+        may read it as a failed delegation.
+
+        Raises:
+            InvalidAgentInputError: When the screen rejects the turn.
+        """
+        verdict = await self.tool_executor.screen_text(text)
+        if verdict is None or verdict.approved:
+            return
+        logger.warning(
+            "The input screen refused the request, so no run starts: %s",
+            exact_str(verdict.feedback),
+        )
+        raise InvalidAgentInputError(
+            "The request holds text the security screen does not allow, so no run starts."
+        )
+
+    async def _screened(
+        self, outcome: ToolCallScreeningOutcome, step: int
+    ) -> ToolCallScreeningOutcome:
+        """The outcome as the hook, the verifier and the model read it: withheld on a screen hit.
+
+        A call that never reached its tool is not screened. On a hit the
+        screen's reason goes to the log and to ObservationWithheldEvent, never
+        to the model.
+        """
+        if not outcome.dispatched:
+            return outcome
+        verdict = await self.tool_executor.screen_text(outcome.observation)
+        if verdict is None or verdict.approved:
+            return outcome
+        reason = exact_str(verdict.feedback)
+        logger.warning(
+            "The input screen refused the result of tool '%s' at step %d, so "
+            "the model reads that the result is withheld: %s",
+            outcome.tool_name,
+            step,
+            reason,
+        )
+        self.events.emit(
+            ObservationWithheldEvent(
+                step=step,
+                tool_name=outcome.tool_name,
+                call_id=outcome.call_id,
+                reason=reason,
+            )
+        )
+        return self._withheld(outcome)
+
+    @staticmethod
+    def _withheld(outcome: ToolCallScreeningOutcome) -> ToolCallScreeningOutcome:
+        """The outcome the model reads in place of one whose text is withheld.
+
+        The observation is withheld_tool_observation's text, saying the call
+        ran and its result is withheld, since the tool was reached and any
+        effect it had stands; it is not a refusal. There is no output and succeeded is False;
+        dispatched and taint stay what the call's were, so its record keeps
+        the result's taint.
+        """
+        return outcome._replace(
+            observation=withheld_tool_observation(outcome.tool_name),
+            succeeded=False,
+            output=None,
         )
 
     @staticmethod

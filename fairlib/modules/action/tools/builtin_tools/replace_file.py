@@ -20,7 +20,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.types import ToolCallContext, ToolOutput
+from fairlib.core.types import Taint, ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedWriteTool,
     checked_relative_path,
@@ -63,6 +63,8 @@ class ReplaceFileTool(RootedWriteTool):
     )
     input_schema = ReplaceFileInput
     output_schema = ReplaceResult
+    # Its results show only the model's path and the text the model wrote.
+    output_taint = Taint.CLEAN
 
     async def acall(
         self, tool_input: ReplaceFileInput, context: ToolCallContext

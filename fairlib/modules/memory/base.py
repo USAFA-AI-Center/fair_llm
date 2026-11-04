@@ -8,26 +8,36 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.limits import exact_int, exact_isinstance, type_name
 from fairlib.core.message import Message, Provenance
-from fairlib.core.session_log import SessionLog, _fold_messages, _rewrite, _trimmed
+from fairlib.core.session_log import (
+    SessionLog,
+    TranscriptView,
+    _fold_messages,
+    _rewrite,
+    _trimmed,
+)
 from fairlib.core.session_records import Commit, RangeCause, Reset
+from fairlib.core.types import Taint
 
 
-def _commit_of(message: Message) -> Commit:
+def _commit_of(message: Message, taint: Taint = Taint.UNKNOWN) -> Commit:
     """The Commit that adds message as an outside caller hands it in.
 
     An observation, a correction and a user turn commit as themselves, and any
     other message as a step naming no call. A step that names no call reads at
     once, and an observation given a fresh id reads by the one orphan rule, after
-    the assistant turn before it.
+    the assistant turn before it. Nothing says where the message came from, so
+    its taint reads UNKNOWN unless the caller knows a stronger one.
     """
     if exact_isinstance(message, Message):
         if message.provenance is Provenance.OBSERVATION:
-            return Commit("observation", message, call_ids=(uuid.uuid4().hex,))
+            return Commit(
+                "observation", message, call_ids=(uuid.uuid4().hex,), taint=taint
+            )
         if message.role == "user":
             if message.provenance is Provenance.CORRECTION:
-                return Commit("correction", message)
-            return Commit("user", message)
-    return Commit("step", message)
+                return Commit("correction", message, taint=taint)
+            return Commit("user", message, taint=taint)
+    return Commit("step", message, taint=taint)
 
 
 class _LogView(AbstractMemory):
@@ -74,6 +84,11 @@ class _LogView(AbstractMemory):
     def replace_history(self, messages: Sequence[Message]) -> None:
         """Replace the view with messages: a Reset and their commits, in one append.
 
+        It rewrites the same log, as a checkpoint rollback or a load does, so
+        each commit carries the stronger of UNKNOWN and the taint of the view
+        it replaces, and the view is never less tainted than before; into an
+        empty log the commits read UNKNOWN. clear is the fresh start.
+
         Raises:
             ConfigurationError: When an entry is not a Message; nothing is appended.
         """
@@ -83,8 +98,9 @@ class _LogView(AbstractMemory):
                 raise ConfigurationError(
                     f"replace_history entry {index} is {type_name(item)}, not a Message."
                 )
+        taint = max(Taint.UNKNOWN, TranscriptView(self.session_log).taint)
         self.session_log._append_in_process(
-            [Reset(), *(_commit_of(message) for message in history)]
+            [Reset(), *(_commit_of(message, taint) for message in history)]
         )
 
     def clear(self) -> None:

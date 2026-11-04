@@ -721,6 +721,13 @@ async def minimal_validator(response: str) -> Verdict:
     return Verdict.reject("The answer is empty.")
 
 
+async def minimal_input_screen(text: str) -> Verdict:
+    """Rejects text that asks to ignore previous instructions, and approves any other."""
+    if "ignore previous instructions" in text.lower():
+        return Verdict.reject("It asks to ignore previous instructions.")
+    return Verdict.approve()
+
+
 async def minimal_checker(context: CheckContext) -> CheckResult:
     """Passes a run that answered; it reads nothing in the workspace."""
     return CheckResult(passed=bool(context.answer))
@@ -815,6 +822,7 @@ __all__ = [
     "minimal_pricing",
     "minimal_source_lookup",
     "minimal_text_extractor",
+    "minimal_input_screen",
     "minimal_validator",
     "minimal_lease_expiry",
 ]

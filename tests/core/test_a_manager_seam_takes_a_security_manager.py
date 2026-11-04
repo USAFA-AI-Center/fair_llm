@@ -145,8 +145,7 @@ def seam(request: pytest.FixtureRequest) -> _Seam:
 class _Duck:
     """Holds every hook a dispatch reads, and is not a SecurityManager."""
 
-    def validate_input(self, input_data: object, schema: object = None) -> bool:
-        return True
+    input_screen = None
 
     def get_capability_bag(self) -> None:
         return None

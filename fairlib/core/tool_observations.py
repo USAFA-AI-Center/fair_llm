@@ -1,8 +1,9 @@
 # <NOT_REVIEWED>
 """Fixed text the agent gives the model about tool calls.
 
-The text for a call whose result the model cannot use, and the note for a
-call that repeats an earlier call of the task with the same result.
+The text for a call whose result the model cannot use, the text for a call
+whose result the input screen withheld, and the note for a call that repeats
+an earlier call of the task with the same result.
 """
 
 from typing import Sequence
@@ -25,6 +26,21 @@ def synthetic_tool_observation(tool_name: str, reason: str, *, dispatched: bool)
     else:
         head = f"Tool '{tool_name}' did not run: {reason}."
     return f"{head} There is no result from it; do not state or guess one."
+
+
+def withheld_tool_observation(tool_name: str) -> str:
+    """Return the observation for a tool call whose result the input screen withheld.
+
+    The call reached its tool, so the text says it ran and any effect it had
+    stands; it is not a refusal, and the same call is not refused again. The
+    result itself is not shown, and neither is the screen's reason. A loop
+    that screens an observation through ToolExecutor.screen_text gives the
+    model this text on a rejection.
+    """
+    return (
+        f"The call to tool '{tool_name}' ran, but its result is withheld: it holds "
+        "text the security screen does not allow."
+    )
 
 
 def rejected_tool_observation(tool_name: str, observation: str, feedback: str) -> str:

@@ -9,7 +9,7 @@ input's serialized form, so every input shape is checked before the tool runs.
 
 import asyncio
 import json
-from typing import Any, Optional
+from typing import Optional
 
 import pytest
 from pydantic import BaseModel
@@ -19,6 +19,7 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
+from fairlib.core.events import Verdict
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
@@ -33,19 +34,21 @@ from fairlib.core.types import (
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_batch, dispatch_one
 
+_SENTINEL = "INJECT"
+
+
+async def _refuses_the_sentinel(text: str) -> Verdict:
+    """Rejects any text holding the sentinel, wherever in the input's JSON text it sits."""
+    if _SENTINEL in text:
+        return Verdict.reject("It holds the sentinel.")
+    return Verdict.approve()
+
 
 class _StringOnlyManager(SecurityManager):
-    """Mirrors SecurityManager: scans only strings, rejecting any that contain the sentinel.
+    """A manager whose input screen rejects any input holding the sentinel."""
 
-    Non-string input is considered safe - which is exactly why the executor must hand it a string.
-    """
-
-    SENTINEL = "INJECT"
-
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        if not isinstance(input_data, str):
-            return True
-        return self.SENTINEL not in input_data
+    def __init__(self, workspace: LocalWorkspace) -> None:
+        super().__init__(workspace, input_screen=_refuses_the_sentinel)
 
 
 class _PairInput(BaseModel):
@@ -474,8 +477,10 @@ def test_a_rendering_that_is_not_text_is_refused_like_none(value, caplog) -> Non
 
 
 class _RaisingManager(_StringOnlyManager):
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        raise RuntimeError("security manager blew up mid-scan")
+    def check_tool_capability(
+        self, tool_name: str, required_capability: Optional[str] = None
+    ) -> None:
+        raise RuntimeError("security manager blew up mid-check")
 
 
 def test_single_call_path_wraps_a_raising_security_manager() -> None:
@@ -522,7 +527,9 @@ def test_typed_error_with_a_hostile_message_renders_on_both_paths() -> None:
 
 
 class _TypedRaisingManager(_StringOnlyManager):
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+    def check_tool_capability(
+        self, tool_name: str, required_capability: Optional[str] = None
+    ) -> None:
         raise ConfigurationError("security manager is not configured")
 
 

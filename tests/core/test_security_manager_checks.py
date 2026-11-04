@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 import pytest
 
@@ -14,10 +14,7 @@ from fairlib.modules.security.local_workspace import LocalWorkspace
 
 
 class _Bare(SecurityManager):
-    """A subclass that overrides one screen."""
-
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        return True
+    """A subclass that adds nothing of its own."""
 
 
 class _Storing(_Bare):

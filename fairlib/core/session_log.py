@@ -35,6 +35,7 @@ from fairlib.core.session_records import (
     Rewound,
     Status,
 )
+from fairlib.core.types import Taint
 
 CallStateName = Literal[
     "settled", "paused", "answered", "not_dispatched", "may_have_started"
@@ -69,24 +70,35 @@ def _in_scope(records: Sequence[LogRecord]) -> Tuple[LogRecord, ...]:
     return tuple(scope)
 
 
+_Item = Tuple[int, Union[Commit, Message], Taint]
+
+
 def _items_after_ranges(
     scope: Sequence[LogRecord],
-) -> List[Tuple[int, Union[Commit, Message]]]:
-    """Return the commits and literal messages left once each Range has replaced its span."""
-    items: List[Tuple[int, Union[Commit, Message]]] = []
+) -> Tuple[List[_Item], List[Tuple[int, Taint]]]:
+    """Return what is left once each Range has replaced its span, and the Ranges in effect.
+
+    Each item is a commit or a Range's literal message, with its position and
+    taint; a literal message reads the taint of its Range. Each Range in effect
+    is its from_position and taint, so one whose span no later Range covers
+    still counts when it left no message.
+    """
+    items: List[_Item] = []
+    ranges: List[Tuple[int, Taint]] = []
     for record in scope:
         if isinstance(record, Commit):
-            items.append((record.position, record))
+            items.append((record.position, record, record.taint))
         elif isinstance(record, Range):
-            kept = [
-                item
-                for item in items
-                if not record.from_position <= item[0] < record.to_position
+            low, high = record.from_position, record.to_position
+            kept = [item for item in items if not low <= item[0] < high]
+            ranges = [effect for effect in ranges if not low <= effect[0] < high]
+            ranges.append((low, record.taint))
+            place = sum(1 for item in kept if item[0] < low)
+            literal: List[_Item] = [
+                (low, message, record.taint) for message in record.messages
             ]
-            place = sum(1 for item in kept if item[0] < record.from_position)
-            literal = [(record.from_position, message) for message in record.messages]
             items = kept[:place] + literal + kept[place:]
-    return items
+    return items, ranges
 
 
 def _answered_call_id(message: Message) -> Optional[str]:
@@ -103,12 +115,14 @@ class _Group:
 
     A group is a step with its observations, a summary exchange, or one other
     turn. positions holds the log position each message reads from; a Range's
-    literal messages read from its from_position.
+    literal messages read from its from_position. taint is the strongest taint
+    of the records its messages read from.
     """
 
     messages: List[Message]
     positions: List[int]
     summary: bool = False
+    taint: Taint = Taint.CLEAN
 
 
 def _answers(group: _Group, observation: Message) -> bool:
@@ -132,24 +146,32 @@ def _answers(group: _Group, observation: Message) -> bool:
     return False
 
 
-def _place(groups: List[_Group], position: int, message: Message) -> None:
+def _place(
+    groups: List[_Group],
+    position: int,
+    message: Message,
+    taint: Taint = Taint.CLEAN,
+) -> None:
     """Place one message the records do not pair, under the one orphan rule.
 
     An observation joins the group whose call it answers and is left out when
     there is none. A summary exchange reads as one group. Any other message is a
-    group of its own.
+    group of its own. A group takes the taint of a message it takes when that
+    is stronger.
     """
     if message.provenance is Provenance.OBSERVATION:
         if groups and _answers(groups[-1], message):
             groups[-1].messages.append(message)
             groups[-1].positions.append(position)
+            groups[-1].taint = max(groups[-1].taint, taint)
         return
     summary = message.provenance is Provenance.SUMMARY
     if summary and groups and groups[-1].summary:
         groups[-1].messages.append(message)
         groups[-1].positions.append(position)
+        groups[-1].taint = max(groups[-1].taint, taint)
         return
-    groups.append(_Group([message], [position], summary))
+    groups.append(_Group([message], [position], summary, taint))
 
 
 def _readable_at(messages: Sequence[Message]) -> List[int]:
@@ -166,7 +188,12 @@ def _readable(messages: Sequence[Message]) -> List[Message]:
 
 
 def _fold_groups(records: Sequence[LogRecord]) -> List[_Group]:
-    """Return the atomic groups the records fold to, in order.
+    """Return the atomic groups the records fold to, in order."""
+    return _fold(records)[0]
+
+
+def _fold(records: Sequence[LogRecord]) -> Tuple[List[_Group], List[Tuple[int, Taint]]]:
+    """Return the atomic groups the records fold to, in order, and the Ranges in effect.
 
     A step reads only when every call has an observation, and then with them in
     call order, wherever the log holds them, so a step with an unsettled call is
@@ -175,15 +202,15 @@ def _fold_groups(records: Sequence[LogRecord]) -> List[_Group]:
     placed by the one orphan rule (_place), so an observation whose call is not
     in the view is left out, whichever memory or compactor made the view.
     """
-    items = _items_after_ranges(_in_scope(records))
+    items, ranges = _items_after_ranges(_in_scope(records))
     step_call_ids = {
         call_id
-        for _, item in items
+        for _, item, _ in items
         if isinstance(item, Commit) and item.kind == "step"
         for call_id in item.call_ids
     }
     observations: Dict[str, Commit] = {}
-    for _, item in items:
+    for _, item, _ in items:
         if (
             isinstance(item, Commit)
             and item.kind == "observation"
@@ -191,9 +218,9 @@ def _fold_groups(records: Sequence[LogRecord]) -> List[_Group]:
         ):
             observations.setdefault(item.call_ids[0], item)
     groups: List[_Group] = []
-    for position, item in items:
+    for position, item, taint in items:
         if isinstance(item, Message):
-            _place(groups, position, item)
+            _place(groups, position, item, taint)
         elif item.kind == "step" and item.call_ids:
             if all(call_id in observations for call_id in item.call_ids):
                 answers = [observations[call_id] for call_id in item.call_ids]
@@ -201,11 +228,20 @@ def _fold_groups(records: Sequence[LogRecord]) -> List[_Group]:
                     _Group(
                         [item.message, *(answer.message for answer in answers)],
                         [position, *(answer.position for answer in answers)],
+                        taint=max(taint, *(answer.taint for answer in answers)),
                     )
                 )
         elif item.kind != "observation" or item.call_ids[0] not in step_call_ids:
-            _place(groups, position, item.message)
-    return groups
+            _place(groups, position, item.message, taint)
+    return groups, ranges
+
+
+def _strongest(groups: Sequence[_Group], ranges: Sequence[Tuple[int, Taint]]) -> Taint:
+    """The strongest taint of the groups and the Ranges in effect, CLEAN when none."""
+    return max(
+        (*(group.taint for group in groups), *(taint for _, taint in ranges)),
+        default=Taint.CLEAN,
+    )
 
 
 def _fold_messages(records: Sequence[LogRecord]) -> Tuple[Message, ...]:
@@ -279,8 +315,13 @@ def _rewrite(
     leave out, so the log never stores one a later Range could put back in the
     view. A group that shares a position with a covered one is covered too and
     its messages written again, so a Range never takes part of a group.
+
+    The Range takes the strongest taint of the groups and the Ranges in effect
+    it covers, so a summary or a trim never lowers the view's taint. One that
+    re-grounds, or holds a re-grounded message, reads UNTRUSTED: it holds file
+    text.
     """
-    groups = _fold_groups(records)
+    groups, ranges = _fold(records)
     head, taken = 0, 0
     while head < len(groups) and _same(groups[head], messages, taken):
         taken += len(groups[head].messages)
@@ -315,7 +356,14 @@ def _rewrite(
         else:
             break
     literal = tuple(messages[i] for i in range(taken, left) if i in readable)
-    return Range(low, high, cause, literal, compactor_id)
+    taint = _strongest(
+        groups[head:tail], [effect for effect in ranges if low <= effect[0] < high]
+    )
+    if cause == "re-ground" or any(
+        message.provenance is Provenance.RE_GROUND for message in literal
+    ):
+        taint = Taint.UNTRUSTED
+    return Range(low, high, cause, literal, compactor_id, taint=taint)
 
 
 def _scope_end(records: Sequence[LogRecord]) -> int:
@@ -646,3 +694,12 @@ class TranscriptView:
     def messages(self) -> Tuple[Message, ...]:
         """The view now."""
         return _fold_messages(self._session_log.records)
+
+    @property
+    def taint(self) -> Taint:
+        """The strongest taint of the records the view reads now, CLEAN when it reads none.
+
+        A Range in effect counts whether or not it left a message, so a trim or
+        a summary never lowers it.
+        """
+        return _strongest(*_fold(self._session_log.records))

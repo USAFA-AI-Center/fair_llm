@@ -485,7 +485,7 @@ class ToolInvocationError(FairlibError):
     A call can fail in two ways. It is refused when a check decided it may
     not run as asked: its input did not validate, no tool has its name, the
     capability bag, the egress policy, the external call budget, the
-    security screen on tool input or an authorizer refused it, or the
+    input screen on tool input or an authorizer refused it, or the
     isolation it needs cannot be given here. Every other failure is a call
     that ran and failed. The kind says which (refused), and the observation
     the model reads is framed to match (render_observation).

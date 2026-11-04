@@ -312,6 +312,12 @@ class ToolCallResult:
             after its child started included, so a result built by hand for
             a tool's outcome stands. A succeeded result is always dispatched,
             which is checked at construction.
+        taint: How far the text this result puts before the model can be
+            trusted. ToolExecutor sets the output_taint the tool's class
+            declares for a call that reached its tool, and Taint.CLEAN for
+            one that did not, whose text is fairlib's or a policy's.
+            Taint.UNTRUSTED, the default, stands for a result built by hand.
+            A value other than a Taint is refused at construction.
 
     A call refused for security settles like any failed call, with the
     refusal as its error's __cause__; security_refusal reads it. That is a
@@ -335,8 +341,13 @@ class ToolCallResult:
     output: Optional[ToolOutput] = None
     tool_input: object = None
     dispatched: bool = True
+    taint: Taint = Taint.UNTRUSTED
 
     def __post_init__(self) -> None:
+        if not exact_isinstance(self.taint, Taint):
+            raise ConfigurationError(
+                f"ToolCallResult.taint is a Taint, not a {type_name(self.taint)}."
+            )
         if type(self.dispatched) is not bool:
             raise ConfigurationError(
                 "ToolCallResult.dispatched is a bool, not a "

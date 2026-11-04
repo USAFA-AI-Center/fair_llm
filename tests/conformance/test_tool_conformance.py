@@ -3,6 +3,7 @@
 
 import asyncio
 import copy
+import dataclasses
 import datetime
 import enum
 import os
@@ -56,6 +57,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     StringInput,
+    Taint,
     TextResult,
     ToolCallContext,
     ToolOutput,
@@ -147,6 +149,7 @@ def test_static_only_case_leaves_behaviour_not_observed_and_not_proven():
         "observation_backstop",
         "parallel_safe_calls_do_not_cross",
         "on_run_start_per_run_id",
+        "result_carries_output_taint",
     }
     assert "not proven" in report.render()
 
@@ -224,6 +227,21 @@ class _InstanceExecIsolation(EchoTool):
         self.exec_isolation = IsolationLevel.ISOLATED
 
 
+class _StringOutputTaint(EchoTool):
+    output_taint = "clean"  # type: ignore[assignment]
+
+
+class _PropertyOutputTaint(EchoTool):
+    @property
+    def output_taint(self) -> Taint:  # type: ignore[override]
+        return Taint.CLEAN
+
+
+class _InstanceOutputTaint(EchoTool):
+    def __init__(self) -> None:
+        self.output_taint = Taint.CLEAN
+
+
 @pytest.mark.parametrize(
     "tool, check, fragment",
     [
@@ -240,6 +258,9 @@ class _InstanceExecIsolation(EchoTool):
         (_StringIsolation(), "isolation_declaration", "IsolationLevel member or None"),
         (_ListExecutables(), "executables", "must be a tuple of bare program names"),
         (_StringPathGrants(), "path_grants_well_formed", "a PathGrants or None"),
+        (_StringOutputTaint(), "output_taint", "a Taint member, got str"),
+        (_PropertyOutputTaint(), "output_taint", "a Taint member, got property"),
+        (_InstanceOutputTaint(), "output_taint", "this instance holds its own"),
     ],
 )
 def test_each_declaration_rule_has_a_check_that_fails(tool, check, fragment):
@@ -1526,6 +1547,7 @@ _BEHAVIOURAL_CHECKS = {
     "observation_backstop",
     "parallel_safe_calls_do_not_cross",
     "on_run_start_per_run_id",
+    "result_carries_output_taint",
 }
 
 _HOST_SUPPORT = confinement.probe_support()
@@ -2611,6 +2633,9 @@ def test_the_minimal_tool_conforms():
         (_StringReachesNetwork(), "network_declaration"),
         (_PropertyExecIsolation(), "exec_isolation"),
         (_InstanceExecIsolation(), "exec_isolation"),
+        (_StringOutputTaint(), "output_taint"),
+        (_PropertyOutputTaint(), "output_taint"),
+        (_InstanceOutputTaint(), "output_taint"),
     ],
 )
 def test_a_declaration_row_refuses_what_registration_refuses_in_its_words(tool, check):
@@ -2632,6 +2657,9 @@ def test_a_declaration_row_refuses_what_registration_refuses_in_its_words(tool, 
         (_StringReachesNetwork(), "network_declaration", "registration refuses"),
         (_PropertyExecIsolation(), "exec_isolation", "registration refuses the tool"),
         (_InstanceExecIsolation(), "exec_isolation", "registration refuses the tool"),
+        (_StringOutputTaint(), "output_taint", "registration refuses the tool"),
+        (_PropertyOutputTaint(), "output_taint", "registration refuses the tool"),
+        (_InstanceOutputTaint(), "output_taint", "registration refuses the tool"),
         (_ReservedName(), "name", "registration refuses the tool"),
     ],
     ids=lambda value: type(value).__name__ if isinstance(value, AbstractTool) else "",
@@ -2793,3 +2821,97 @@ def test_the_run_start_row_counts_the_starts_it_sees(monkeypatch):
     )
     assert finding.status is CheckStatus.FAILED, finding.detail
     assert "awaited 2 times by step 3 of run 1" in finding.detail, finding.detail
+
+
+class _CleanEchoTool(EchoTool):
+    output_taint = Taint.CLEAN
+
+
+@pytest.mark.parametrize(
+    ("tool", "taint"),
+    [(EchoTool(), "untrusted"), (_CleanEchoTool(), "clean")],
+    ids=["silent", "clean"],
+)
+def test_both_taint_rows_report_the_class_declaration(tool, taint):
+    report = _report(_case(tool))
+    assert report.ok, report.render()
+    assert taint in _detail(report, "output_taint")
+    detail = _detail(report, "result_carries_output_taint")
+    assert taint in detail and "in_process route" in detail, detail
+
+
+def _drop_the_declaration(monkeypatch) -> None:
+    """An executor breach: every result reads CLEAN, whatever its tool declares."""
+    settled = executor_module.ToolExecutor._settled
+
+    def breached(self, *args, **kwargs):
+        result = settled(self, *args, **kwargs)
+        return dataclasses.replace(result, taint=Taint.CLEAN)
+
+    monkeypatch.setattr(executor_module.ToolExecutor, "_settled", breached)
+
+
+def test_an_executor_that_drops_the_declaration_fails_the_result_row_alone(
+    monkeypatch,
+):
+    _drop_the_declaration(monkeypatch)
+    report = _report(_case(EchoTool()))
+    failing = {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+    assert failing == {"result_carries_output_taint"}, report.render()
+    detail = _detail(report, "result_carries_output_taint")
+    assert "reads clean" in detail and "declares untrusted" in detail, detail
+
+
+def test_the_result_row_proves_the_bounded_route_of_a_case_that_bounds_its_tool():
+    report = _report_within(
+        _case(_CleanEchoTool(), security_manager=_bounding_echo_by_name()), 600
+    )
+    assert report.ok, report.render()
+    detail = _detail(report, "result_carries_output_taint")
+    assert "clean" in detail and "child route" in detail, detail
+
+
+def test_an_executor_that_drops_the_declaration_fails_the_row_on_the_bounded_route(
+    monkeypatch,
+):
+    _drop_the_declaration(monkeypatch)
+    report = _report_within(
+        _case(EchoTool(), security_manager=_bounding_echo_by_name()), 600
+    )
+    failing = {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+    assert failing == {"result_carries_output_taint"}, report.render()
+    assert "child route" in _detail(report, "result_carries_output_taint")
+
+
+def _never_set_the_field(monkeypatch) -> None:
+    """An executor breach: every result keeps ToolCallResult's default taint."""
+    settled = executor_module.ToolExecutor._settled
+
+    def breached(self, *args, **kwargs):
+        result = settled(self, *args, **kwargs)
+        default = next(
+            field.default
+            for field in dataclasses.fields(result)
+            if field.name == "taint"
+        )
+        return dataclasses.replace(result, taint=default)
+
+    monkeypatch.setattr(executor_module.ToolExecutor, "_settled", breached)
+
+
+@pytest.mark.parametrize("route", ["in_process", "bounded"])
+def test_an_executor_that_never_sets_the_field_fails_the_row_on_a_clean_tool(
+    monkeypatch, route
+):
+    """A CLEAN declaration tells a result the executor set from one it left at the default."""
+    _never_set_the_field(monkeypatch)
+    overrides = (
+        {"security_manager": _bounding_echo_by_name()} if route == "bounded" else {}
+    )
+    report = _report_within(_case(_CleanEchoTool(), **overrides), 600)
+    failing = {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+    assert failing == {"result_carries_output_taint"}, report.render()
+    detail = _detail(report, "result_carries_output_taint")
+    assert "reads untrusted" in detail and "declares clean" in detail, detail
+    route_words = "child route" if route == "bounded" else "in_process route"
+    assert route_words in detail, detail

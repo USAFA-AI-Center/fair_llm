@@ -271,10 +271,11 @@ class declaration with `SandboxUnavailableError`, so a caller cannot lower
 a tool's level on an instance.
 
 The executor screens a tool input by passing its JSON text to the security
-manager's `validate_input`, so a pattern anchored to the start of a field or
-spanning a newline, tab, quote or backslash does not match the way it would
-against the raw field; a policy that parses a field reads it from the JSON.
-For `ShellTool` the confinement, not the screen, is the boundary.
+manager's input screen (see "The input screen" below), so a pattern anchored
+to the start of a field or spanning a newline, tab, quote or backslash does
+not match the way it would against the raw field; a screen that parses a
+field reads it from the JSON. For `ShellTool` the confinement, not the
+screen, is the boundary.
 
 `ShellTool` is `SideEffect.MUTATING`, and its command writes its root, cut
 to the bag's path prefixes; a root the bag leaves ungranted is refused before
@@ -363,6 +364,154 @@ await agent.arun(goal, authorizers=[TurnPolicy(evidence)])  # this run and its w
   `context.security` is None with no manager bound and in a bounded child, so
   a tool that may run there checks for it and declares its hosts.
 
+## The input screen
+
+An `InputScreen` (`fairlib.core.interfaces.input_screen`) is an async function
+from a text to a `Verdict`: `Verdict.approve()` lets the text through and
+`Verdict.reject(reason)` refuses it. The reason goes to the log and to events,
+never to the model, so it names the kind of finding and never repeats the
+text. A screen may do I/O, such as asking a classifier. A manager holds one
+screen, passed as `SecurityManager(workspace, input_screen=screen)` and read
+back as `manager.input_screen`; a manager derived with `with_capability_bag`
+keeps it.
+
+```python
+async def flag_injection(text: str) -> Verdict:
+    if CLASSIFIER.flags(text):
+        return Verdict.reject("The classifier flagged it.")
+    return Verdict.approve()
+
+
+SecurityManager(LocalWorkspace(), input_screen=flag_injection)
+```
+
+The one screen judges text at three sites:
+
+- **Tool input.** Each call's validated input, as its JSON text, among the
+  manager's checks after the authorizer chain and before the tool runs. A
+  rejection refuses the call, with an `AuthorizationEvent` deny decided by
+  `"input_scan"`, and the model reads the refusal shown under "What the model
+  reads for a refused call" below.
+  A manager given no screen screens tool input with `default_input_screen`,
+  the screen of `DEFAULT_PROMPT_INJECTION_PATTERNS`.
+- **The user turn.** `SimpleAgent.arun` screens the request text after
+  normalizing it and before the run starts. A rejection raises
+  `InvalidAgentInputError` reading "The request holds text the security
+  screen does not allow, so no run starts.", which holds neither the text
+  nor the reason. No run starts, so nothing is written to the session log,
+  no event is published and no tool's `on_run_start` runs. A
+  `resume=True` run that continues a recorded turn screens nothing new.
+- **A tool result.** Each result of a call that reached its tool, as the
+  observation text the model would read, before the post-tool hook and the
+  action verifier. A rejection withholds it: the hook, the verifier, the
+  memory and the model read the fixed text shown under "What the model reads
+  for a refused call" below, the
+  result reads `succeeded` False with no output, and
+  `ObservationWithheldEvent(step, tool_name, call_id, reason)` fires with the
+  screen's reason and never the text. The call is not a refusal: its tool
+  ran, and any change it made stands. A call that never reached its tool (a
+  `Deny`, a veto, an unknown tool) holds fairlib's or a policy's text and is
+  not screened. The screen keeps text from the model, the hook, the
+  verifier and the memory, not from the developer's own trace:
+  `ToolCallPostEvent` fires in dispatch, before the screen, and carries the
+  tool's observation and output, so a run a `TraceRecorder` records holds a
+  withheld result's text, as it holds every tool result. Recording a trace
+  is the developer's choice, and a trace carries user data.
+
+Screening beyond tool input is opt-in. A manager given no screen screens no
+user turn and no tool result, since `default_input_screen` judges tool input
+only. Passing `default_input_screen` itself turns on all three sites with the
+default patterns, and those refuse some ordinary requests, such as one that
+starts "Translate the following text". A screen that raises, or answers
+anything but a `Verdict` with a bool `approved` and a str `feedback`, never
+reads as a pass: at tool input the call is refused as a rejection is, and at
+a user turn or a tool result the run ends with the `FairlibError` it raised,
+or with a `ConfigurationError` for anything else.
+
+A delegated worker's subtask and results are screened by the worker's own
+manager's screen, which a derived manager keeps; a refused subtask reads to
+the delegating model as a failed delegation. A custom loop screens its own
+user turn and observations with `ToolExecutor.screen_text(text)`, which
+returns the passed screen's `Verdict`, or None when no screen was passed,
+and gives the model `withheld_tool_observation(tool_name)`
+(`fairlib.core.tool_observations`) for a rejected observation, the text
+`SimpleAgent` gives.
+`check_conformance` with an `InputScreenCase(clean=, flagged=)` proves a
+screen.
+
+## Taint
+
+`Taint` orders `CLEAN` below `UNKNOWN` below `UNTRUSTED`: how far the text in
+a run's context can be trusted. A policy reads it as `request.taint` and a
+tool as `context.taint`. The `ReadOnlyWhenTainted` example above refuses a
+mutating call below `ISOLATED` while it is anything but `CLEAN`. Taint rules
+are opt-in: with no policy that reads it, taint changes nothing a run does.
+
+- **A tool declares its output.** `AbstractTool.output_taint` defaults to
+  `Taint.UNTRUSTED`. A tool declares `Taint.CLEAN` only when neither its
+  observation nor its failure text holds anything but the model's own text
+  and what the tool computed. It is read from the tool's class, as
+  `exec_isolation` is, so it holds on the bounded route too, and
+  registration refuses one an instance holds. `SafeCalculatorTool`,
+  `AdvancedCalculusTool`, `write_file` and `replace_file` declare `CLEAN`.
+  Every other shipped tool keeps the default: `read_file`, `grep`, `glob`,
+  `list_dir`, `edit_file` (which shows file text), `shell`, `run_python`,
+  `run_code_with_tests`, the RAG tool, the MCP adapter, the grading tools and
+  `WorkerAgentTool`. So under the example policy, once any `edit_file`
+  result is in a run's context, the run's later mutating calls below
+  `ISOLATED` are refused.
+- **Each result carries it.** `ToolCallResult.taint` is the class's
+  `output_taint` for a call that reached its tool, and `CLEAN` for one that
+  did not (an unknown tool, an input that did not validate, a `Deny`, a
+  refused check), whose text is fairlib's or a policy's.
+- **The records keep it.** Each `Commit` and `Range` of the session log
+  carries `taint`, and a writer that says nothing records `UNKNOWN`.
+  `SimpleAgent` commits its user turn as `CLEAN` at the top level and,
+  inside a tool call (a worker's run), as the taint that call was dispatched
+  under; each step as the taint of the view it was planned from; each
+  observation as its result's taint (`CLEAN` for a call a hook vetoed or
+  whose input was refused); and each correction as `CLEAN`. A message handed
+  to a memory through `add_message` records `UNKNOWN`. `replace_history`
+  rewrites the same log (a checkpoint rollback with `load_state`, a session
+  restore), so each message it writes records the stronger of `UNKNOWN` and
+  the taint of the view it replaces, and the view is never less tainted
+  than before; into an empty log it records `UNKNOWN`. `clear` is the fresh
+  start.
+- **The view reads the strongest.** `TranscriptView.taint` is the strongest
+  taint of the records the view reads, `CLEAN` when it reads none. The
+  `Range` a trim, a summary, a snip or a compaction writes keeps the
+  strongest taint of what it covers, so none lowers the view's taint, and
+  one that re-grounds file text, or holds a re-grounded message, reads
+  `UNTRUSTED`. The agent passes the view's taint to each step's
+  `aexecute_batch` and to its retries.
+- **A loop that says nothing reads `UNKNOWN`.** `aexecute_batch(calls,
+  taint=Taint.UNKNOWN)` is the default, so a custom loop that passes no
+  taint reads `UNKNOWN`, which the example policy refuses for a mutating
+  call. A custom loop passes the taint of what its context holds, and reads
+  the taint of its own user turn with
+  `ToolExecutor.effective_taint(Taint.CLEAN)`.
+- **A nested loop reads no weaker.** A dispatch runs under the stronger of
+  the taint its loop passes and the taint of the dispatch it runs inside, so
+  a loop a tool runs, a worker's, cannot lower it.
+- **Text outside the session log.** fairlib has no context provider yet;
+  when one is added, its text is screened as an observation and counts as
+  `UNTRUSTED`.
+
+**What reaches a run a tool opens.** Two things reach a run a tool opens,
+such as a worker's, with no parameter: the per-run chain (the
+`authorizers=` of the runs around it) and the taint of the dispatch that
+opened it. Both travel in one context variable the executor sets around
+each dispatch. It crosses `asyncio.gather`, a spawned task and
+`asyncio.to_thread`. It does not cross `loop.run_in_executor`, a queue or a
+bounded child, and past that limit a run reads as a top-level run for both:
+the per-run policies of the runs around it do not reach its calls (its own
+manager's chain and its own `authorizers=` still do), and its user turn
+reads `CLEAN`, so its taint starts from its own records rather than from
+the dispatch that handed it the work. In a bounded child,
+`ToolCallContext.taint` reads `UNKNOWN`. A caller that hands work across that
+limit, or knows the text it hands on is not its own, passes a strict
+`authorizers=` to that run.
+
 ## What the model reads for a refused call
 
 A refused call and a failed call read differently, so a model does not resend
@@ -383,6 +532,14 @@ inside the tool, a timeout, a bad reply from a child) reads "Error in tool
 kind decides which (`ToolInvocationError.refused`), never its text. The reason
 the model reads is one it can act on; what a developer must bind, declare or
 fix stays in the exception's cause and the log.
+
+A result the input screen withheld is neither: the call ran, so the model
+reads that it ran and why there is no result to read, and nothing tells it
+the same call will be refused:
+
+```text
+The call to tool 'fetch_page' ran, but its result is withheld: it holds text the security screen does not allow.
+```
 
 An MCP server built on fairlib returns a failed call's own text, unframed,
 and marks a refused call with `"fairlib/refused": true` in the tool error's

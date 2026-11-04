@@ -7,7 +7,6 @@ import threading
 from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
-    Any,
     List,
     Literal,
     Mapping,
@@ -38,12 +37,14 @@ from fairlib.core.errors import (
     GrantKind,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import BudgetExceededEvent
+from fairlib.core.events import BudgetExceededEvent, Verdict
 from fairlib.core.interfaces.authorizer import Authorizer
+from fairlib.core.interfaces.input_screen import InputScreen
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
     exact_int,
     exact_isinstance,
+    exception_text,
     exception_type_name,
     type_name,
 )
@@ -107,6 +108,63 @@ DEFAULT_PROMPT_INJECTION_PATTERNS: List[Pattern] = [
         re.IGNORECASE,
     ),
 ]
+
+
+async def default_input_screen(text: str) -> Verdict:
+    """The InputScreen a manager with none of its own screens tool input with.
+
+    It approves text that no pattern in DEFAULT_PROMPT_INJECTION_PATTERNS
+    matches, and rejects a match with a reason naming the pattern that
+    matched, never the text. A screen with patterns of its own is a short
+    function of the same shape. Passed as input_screen it also judges user
+    turns and tool results, where its patterns refuse some ordinary requests,
+    such as one that starts "Translate the following text".
+    """
+    for pattern in DEFAULT_PROMPT_INJECTION_PATTERNS:
+        if pattern.search(text):
+            return Verdict.reject(
+                f"It matches the prompt-injection pattern '{pattern.pattern}'."
+            )
+    return Verdict.approve()
+
+
+async def _screen_verdict(screen: InputScreen, text: str) -> Verdict:
+    """The verdict screen gives on text, refused typed when it is not one.
+
+    A FairlibError the screen raises propagates as raised. Any other raise,
+    or an answer that is not a Verdict with a bool approved and a str
+    feedback, is a ConfigurationError naming what came back, so nothing but
+    a real approval reads as one. The answer is read once and a plain Verdict
+    built from what was read comes back, so no later read reaches the
+    screen's own object.
+    """
+    try:
+        answer = await screen(text)
+    except Exception as exc:
+        if exact_isinstance(exc, FairlibError):
+            raise
+        raise ConfigurationError(
+            f"The input screen raised {exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+    if not exact_isinstance(answer, Verdict):
+        raise ConfigurationError(
+            f"The input screen answered a {type_name(answer)}, not a Verdict."
+        )
+    try:
+        approved = answer.approved
+        feedback = answer.feedback
+    except Exception as exc:
+        raise ConfigurationError(
+            "The input screen answered a Verdict that cannot be read: "
+            f"{exception_type_name(exc)}"
+        ) from exc
+    if type(approved) is not bool or not exact_isinstance(feedback, str):
+        raise ConfigurationError(
+            f"The input screen answered a Verdict whose approved is a "
+            f"{type_name(approved)} and whose feedback is a {type_name(feedback)}; "
+            "it takes a bool and a str."
+        )
+    return Verdict(approved=approved, feedback=feedback)
 
 
 @dataclass
@@ -206,9 +264,12 @@ class SecurityManager:
     fairlib's bounded worker alone binds it there, so a run goes through that
     worker.
 
-    Alongside both, input validation screens text from external sources against
-    regular-expression patterns, to catch simple prompt-injection attempts, and
-    an optional allowlist governs declared network egress.
+    Alongside both, an input screen judges each tool call's input before the
+    tool runs: the InputScreen passed as input_screen, or default_input_screen,
+    which catches simple prompt-injection phrases. A screen passed in also
+    judges each user turn before its run starts and each tool result's text
+    before the model reads it; with none passed, neither is screened. An
+    optional allowlist governs declared network egress.
 
     Capability enforcement is opt-in by design for 1.0. With capability_bag=None,
     grants are not enforced. Supplying any bag enables default-deny checks;
@@ -223,8 +284,8 @@ class SecurityManager:
     def __init__(
         self,
         workspace: AbstractWorkspace,
-        patterns: Optional[List[Pattern]] = None,
         *,
+        input_screen: Optional[InputScreen] = None,
         allowed_egress: Optional[Sequence[Tuple[str, int]]] = None,
         capability_bag: Optional[CapabilityBag] = None,
         external_call_ceiling: int = 0,
@@ -237,8 +298,15 @@ class SecurityManager:
         Args:
             workspace: Where every bounded and isolated run goes. Anything but an
                 AbstractWorkspace is refused with ConfigurationError.
-            patterns: Compiled patterns to screen for. None uses the default
-                list.
+            input_screen: The InputScreen that judges each tool call's input
+                as its JSON text, each user turn and each tool result's text.
+                None screens tool input with default_input_screen and leaves
+                user turns and tool results unscreened. Anything but a
+                callable or None is refused with ConfigurationError. A screen
+                must return an awaitable; a plain value, such as a sync
+                function's Verdict, is refused at its first use, so at tool
+                input every call is refused and logged, and at a user turn or
+                a tool result the run ends with ConfigurationError.
             allowed_egress: Allowlist of (host, port) tuples tools may reach.
                 None adds no allowlist restriction; capability host grants
                 still apply when a bag is supplied.
@@ -289,10 +357,15 @@ class SecurityManager:
                         "bounded_tools maps a str tool name to a ComputeBounds; got "
                         f"{type_name(name)} -> {type_name(value)}."
                     )
+        if input_screen is not None and not callable(input_screen):
+            raise ConfigurationError(
+                "input_screen must be an InputScreen, an async callable taking "
+                f"the text, or None; got a {type_name(input_screen)}."
+            )
+        self._input_screen = input_screen
         self._authorizers = checked_authorizers(authorizers, type_name(self))
         self._compute_bounds = compute_bounds
         self._bounded_tools = dict(bounded_tools) if bounded_tools is not None else None
-        self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
         self._capability_bag = capability_bag
         self._external_run = _ExternalRunBudget(
@@ -450,6 +523,16 @@ class SecurityManager:
             return event, error
 
     @property
+    def input_screen(self) -> Optional[InputScreen]:
+        """The InputScreen this manager was given, or None.
+
+        None means tool input is screened with default_input_screen and user
+        turns and tool results are not screened. A manager derived with
+        with_capability_bag holds the same screen.
+        """
+        return self._input_screen
+
+    @property
     def authorizers(self) -> Tuple[Authorizer, ...]:
         """The authorizers every dispatch under this manager meets first, in order.
 
@@ -471,45 +554,12 @@ class SecurityManager:
 
         The EXTERNAL run budget object is shared by reference so worker clones
         cannot multiply the parent ceiling. The copy keeps this manager's
-        workspace and its authorizers.
+        workspace, its input screen and its authorizers.
         """
         derived = copy.copy(self)
-        # Shallow copy shares the patterns list; duplicate it so a child
-        # cannot mutate the parent's validation set (and vice versa).
-        derived.validation_patterns = list(self.validation_patterns)
         derived._owns_external_run = False
         derived.set_capability_bag(bag)
         return derived
-
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        """Validate the input text against the configured patterns.
-
-        The ToolExecutor passes a tool input as its JSON text, the
-        validated input model serialized with every field, so a pattern
-        anchored to the start of a field, or one spanning a newline, tab,
-        quote or backslash, meets that field's JSON form, not its raw text;
-        a policy that inspects one field parses the JSON and reads it.
-
-        Args:
-            input_data: The data to validate (a user prompt, or a tool
-                input's JSON text from the executor). Non-string input is
-                treated as safe because it is not a prompt.
-            schema: Ignored by this implementation.
-
-        Returns:
-            True if the input is considered safe, False otherwise.
-        """
-        if not isinstance(input_data, str):
-            return True
-
-        for pattern in self.validation_patterns:
-            if pattern.search(input_data):
-                logger.warning(
-                    f"Validation failed: Detected potentially harmful pattern: {pattern.pattern}"
-                )
-                return False
-
-        return True
 
     def check_egress(self, host: str, port: int) -> None:
         """Raise on a target not granted by the bag or egress allowlist.
@@ -908,4 +958,5 @@ __all__ = [
     "DEFAULT_PROMPT_INJECTION_PATTERNS",
     "SecurityManager",
     "checked_security_manager",
+    "default_input_screen",
 ]

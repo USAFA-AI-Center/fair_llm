@@ -20,7 +20,7 @@ import pytest
 
 import fairlib.core.config as config_mod
 from fairlib.conformance import ToolCase, check_conformance
-from fairlib.conformance.authorizers import _Delegates, _Echo
+from fairlib.conformance.authorizers import _Delegates, _Echo, _Write
 from fairlib.conformance.partners import MinimalTool
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
@@ -32,9 +32,10 @@ from fairlib.core.message import Action, Message
 from fairlib.core.model_events import ModelRequest
 from fairlib.core.sandbox import ToolRouteKind
 from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_declarations import output_taint_of
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import Document, StringInput
+from fairlib.core.types import Document, StringInput, Taint
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
     CalculusInput,
@@ -468,6 +469,12 @@ CASES: Dict[str, Callable] = {
         failing_input={"text": ""},
         parallel_inputs=({"text": "a"}, {"text": "b"}, {"text": "c"}),
     ),
+    "authorizer_suite_write": lambda tmp: ToolCase(
+        make=_Write,
+        example_input={"text": "conformance suite output " * 3},
+        expected_fragment="conformance suite output",
+        failing_input={"text": ""},
+    ),
 }
 
 
@@ -569,6 +576,54 @@ def test_every_shipped_tool_has_a_case(tmp_path, monkeypatch):
     }
     missing = sorted(_shipped_tool_classes() - covered)
     assert not missing, f"shipped tools without a conformance case: {missing}"
+
+
+# The taint each shipped tool's class declares for its results. Only a tool
+# whose results hold nothing but the model's own text and what it computed
+# declares CLEAN; one that shows file, command, page, record or another
+# agent's text keeps the default.
+_OUTPUT_TAINT = {
+    "advanced_calculus": Taint.CLEAN,
+    "authorizer_suite_delegate": Taint.UNTRUSTED,
+    "authorizer_suite_echo": Taint.UNTRUSTED,
+    "authorizer_suite_write": Taint.UNTRUSTED,
+    "code_execution": Taint.UNTRUSTED,
+    "edit_file": Taint.UNTRUSTED,
+    "glob": Taint.UNTRUSTED,
+    "grade_code": Taint.UNTRUSTED,
+    "grade_code_local": Taint.UNTRUSTED,
+    "grade_essay": Taint.UNTRUSTED,
+    "grade_essay_local": Taint.UNTRUSTED,
+    "grep": Taint.UNTRUSTED,
+    "input_selftest": Taint.UNTRUSTED,
+    "list_dir": Taint.UNTRUSTED,
+    "mcp_adapter": Taint.UNTRUSTED,
+    "minimal_tool": Taint.UNTRUSTED,
+    "rag_query": Taint.UNTRUSTED,
+    "read_file": Taint.UNTRUSTED,
+    "replace_file": Taint.CLEAN,
+    "run_python": Taint.UNTRUSTED,
+    "safe_calculator": Taint.CLEAN,
+    "sandbox_selftest": Taint.UNTRUSTED,
+    "shell": Taint.UNTRUSTED,
+    "worker_agent": Taint.UNTRUSTED,
+    "write_file": Taint.CLEAN,
+}
+
+
+def test_every_shipped_tool_declares_its_output_taint_by_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert set(_OUTPUT_TAINT) == set(CASES)
+    declared = {key: output_taint_of(CASES[key](tmp_path).make()) for key in CASES}
+    assert declared == _OUTPUT_TAINT
+
+
+def test_the_clean_file_tools_declare_it_on_their_own_classes():
+    """edit_file shares their base and shows file text, so the base keeps the default."""
+    for tool in (WriteFileTool, ReplaceFileTool):
+        assert tool.__dict__["output_taint"] is Taint.CLEAN
+    assert "output_taint" not in EditFileTool.__dict__
+    assert inspect.getattr_static(EditFileTool, "output_taint") is Taint.UNTRUSTED
 
 
 def test_every_shipped_output_schema_is_exported_from_fairlib(tmp_path, monkeypatch):

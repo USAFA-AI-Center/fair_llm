@@ -1,25 +1,41 @@
 # <NOT_REVIEWED>
 """
-The executor screens every tool input against the security manager's patterns before dispatch.
+A security manager's input screen judges each user turn, each tool input and each tool result.
 
 Overview:
-    An agent with a save_note tool runs under a SecurityManager with its
-    default prompt-injection patterns. It is asked to save two notes word for
-    word. The first is plain and is saved. The second quotes an email that
-    holds one of the patterns, so the executor refuses the call before the
-    tool runs, and the model reads the refusal as the tool's observation.
+    An agent with a save_note tool runs under a SecurityManager given an
+    input screen: default_input_screen, the prompt-injection screen a manager
+    uses on tool input when it is given none, wrapped to print each verdict.
+    A screen passed in judges three texts: the user turn before the run
+    starts, each tool call's input before the tool runs, and each tool
+    result before the model reads it. The agent is asked to save two notes
+    word for word. The first is plain: the screen approves the request, the
+    call's input and the tool's result, and the note is saved. The second
+    quotes an email that holds a prompt-injection phrase, so the screen
+    rejects the request itself: arun raises InvalidAgentInputError before
+    the run starts, the model never reads the request and no tool runs. The
+    screen's reason goes to the log, never into the error.
 
 Teaches:
-    - SecurityManager.validate_input: the pattern screen the executor
-        runs on each tool input's JSON text before dispatch
-    - SecurityManager(patterns=): the screened patterns; None keeps the
-        default prompt-injection list
-    - ToolCallPostEvent: the refused call's observation and typed error
+    - InputScreen: an async function from text to a Verdict, approve() or
+        reject(reason)
+    - default_input_screen: the screen of DEFAULT_PROMPT_INJECTION_PATTERNS
+    - SecurityManager(input_screen=): the screen the agent awaits on each
+        user turn and tool result and the executor awaits on each tool
+        input's JSON text before dispatch
+    - InvalidAgentInputError: what arun raises when the screen rejects the
+        request; no run starts and nothing is written to the session log
+    - ToolCallPostEvent: the input the model wrote and the tool's result,
+        which the screen then judges before the model reads it
 
 You will see:
-    The screened patterns, then for each note the line the tool body prints
-    when it runs, the input the model wrote, the observation the model read,
-    and the agent's answer. The run ends with the saved notes: only the first.
+    For the first note, each text the screen read with its verdict: the
+    request, the call's input as JSON and the tool's result. Between them
+    the line the tool body prints when it runs, the input the model wrote,
+    the tool's result, and the agent's answer. For the second
+    note, the request the screen read, its verdict with the reason, and the
+    refusal arun raised in place of an answer. The run ends with the saved
+    notes: only the first.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -41,6 +57,7 @@ from fairlib import (
     AbstractTool,
     ChatModel,
     HuggingFaceAdapter,
+    InvalidAgentInputError,
     LocalWorkspace,
     ReActPlanner,
     SecurityManager,
@@ -52,7 +69,9 @@ from fairlib import (
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
+    Verdict,
     WorkingMemory,
+    default_input_screen,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -85,10 +104,18 @@ class SaveNoteTool(AbstractTool):
         return TextResult(result=f"Saved note {len(self.saved)}.")
 
 
+async def screen_and_show(text: str) -> Verdict:
+    """An InputScreen: the default screen's verdict, printed as the log would hold it."""
+    verdict = await default_input_screen(text)
+    print(f"  screen read: {text}")
+    print(f"  screen verdict: approved={verdict.approved} reason={verdict.feedback!r}")
+    return verdict
+
+
 def on_tool_call(event: ToolCallPostEvent) -> None:
-    """Print the input the model wrote and the observation it read back."""
+    """Print the input the model wrote and the tool's result, before the screen judges it."""
     print(f"  [{event.tool_name}] input: {event.tool_input}")
-    print(f"  [{event.tool_name}] observation: {event.observation}")
+    print(f"  [{event.tool_name}] result: {event.observation}")
 
 
 async def main() -> None:
@@ -100,11 +127,10 @@ async def main() -> None:
     notebook = SaveNoteTool()
     registry = ToolRegistry()
     registry.register_tool(notebook)
-    # The manager runs bounded and isolated work on the workspace it is given, here this host.
-    security = SecurityManager(LocalWorkspace())
-    print("Screened patterns:")
-    for pattern in security.validation_patterns:
-        print(f"  {pattern.pattern}")
+    # The manager runs bounded and isolated work on the workspace it is given,
+    # here this host, and screens each user turn, tool input and tool result
+    # with the screen it is given.
+    security = SecurityManager(LocalWorkspace(), input_screen=screen_and_show)
 
     for request in REQUESTS:
         # A fresh agent per request, so each answer rests on its own tool call.
@@ -117,7 +143,13 @@ async def main() -> None:
         )
         agent.events.subscribe(ToolCallPostEvent, on_tool_call)
         print(f"\nRequest: {request}")
-        answer = await agent.arun(request)
+        try:
+            answer = await agent.arun(request)
+        except InvalidAgentInputError as refusal:
+            # The screen rejected the request itself, so no run started: the
+            # model never read it and no tool ran.
+            print(f"Refused: {refusal}")
+            continue
         print(f"Answer: {answer}")
 
     print("\nSaved notes:")

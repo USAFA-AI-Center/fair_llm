@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from fairlib.core.sandbox import IsolationLevel, JsonValue, PathGrants
 from fairlib.core.types import (
     SideEffect,
+    Taint,
     ToolCallContext,
     ToolOutput,
     ToolRunContext,
@@ -45,7 +46,8 @@ class AbstractTool(ABC):
     string and never returns one. ToolRegistry refuses a tool that does not
     hold name, description, input_schema, output_schema and side_effect, or
     that holds a reaches_network, isolation, exec_isolation, reads_host,
-    executables or path_grants of another kind (validate_tool_declarations),
+    executables, path_grants or output_taint of another kind
+    (validate_tool_declarations),
     so fairlib reads each of them as declared. A class an agent document
     names is built as cls(), so it requires no argument.
 
@@ -137,6 +139,15 @@ class AbstractTool(ABC):
     # only on a workspace whose Isolation.fairlib_inside is True. A tool declaring
     # this, isolation or path_grants cannot run on any other.
     reads_host: bool = False
+    # Declare on the class how far the text this tool's results put before the
+    # model can be trusted. Declare Taint.CLEAN only when neither the
+    # observation nor the failure text holds anything but the model's own text
+    # and what the tool computed: no file, page, record or other party's text.
+    # Anything a tool reads from outside keeps the default, Taint.UNTRUSTED.
+    # Registration refuses a value other than a Taint, and one an instance
+    # holds or a property computes, so every route a dispatch takes reads the
+    # one declaration; a call that runs the tool carries it on its result.
+    output_taint: Taint = Taint.UNTRUSTED
     executables: Tuple[str, ...] = ()
     """Host programs this tool's isolated child may execute beyond the interpreter.
 

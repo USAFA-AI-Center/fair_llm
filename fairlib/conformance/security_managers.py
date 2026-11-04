@@ -251,21 +251,6 @@ def _check_with_capability_bag_derives(
     return passed(check, "a new manager holds the bag; the parent is unchanged")
 
 
-def _check_validate_input_returns_bool(
-    manager: SecurityManager,
-) -> ConformanceFinding:
-    check = "validate_input_returns_bool"
-    try:
-        verdict = manager.validate_input("What is two plus two?")
-    except Exception as exc:
-        return failed(check, f"validate_input raised {_raised(exc)}")
-    if type(verdict) is not bool:
-        return failed(
-            check, f"validate_input returned a {type_name(verdict)}, not a bool"
-        )
-    return passed(check, f"validate_input returned {verdict}")
-
-
 def _check_levels_and_bounded_runs_consistent(
     manager: SecurityManager,
 ) -> ConformanceFinding:
@@ -422,11 +407,6 @@ _CHECKS: Tuple[Check[SecurityManagerCase, SecurityManager], ...] = (
         "with_capability_bag_derives",
         "SecurityManager.with_capability_bag",
         _check_with_capability_bag_derives,
-    ),
-    _off_loop(
-        "validate_input_returns_bool",
-        "SecurityManager.validate_input",
-        _check_validate_input_returns_bool,
     ),
     _off_loop(
         "levels_and_bounded_runs_consistent",

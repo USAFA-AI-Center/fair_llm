@@ -18,8 +18,10 @@ from fairlib.core.errors import (
     CapabilityAttenuationError,
     CapabilityDeniedError,
     ConfigurationError,
+    EgressPolicyDeniedError,
     ToolInvocationError,
 )
+from fairlib.core.events import Verdict
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
@@ -204,15 +206,16 @@ def test_root_path_grant_allows_descendants():
     assert bag.allows_path("/etc/hostname")
 
 
-def test_with_capability_bag_preserves_egress_and_patterns():
-    import re
+async def _flags_forbidden(text: str) -> Verdict:
+    if "FORBIDDEN" in text:
+        return Verdict.reject("It holds the word FORBIDDEN.")
+    return Verdict.approve()
 
-    from fairlib.core.errors import EgressPolicyDeniedError
 
-    pattern = re.compile(r"FORBIDDEN")
+def test_with_capability_bag_preserves_egress_and_the_input_screen():
     parent = SecurityManager(
         LocalWorkspace(),
-        patterns=[pattern],
+        input_screen=_flags_forbidden,
         allowed_egress=[("ok.example", 443)],
         capability_bag=None,
     )
@@ -222,7 +225,7 @@ def test_with_capability_bag_preserves_egress_and_patterns():
     derived = parent.with_capability_bag(child_bag)
     assert derived is not parent
     assert derived.get_capability_bag() == child_bag
-    assert derived.validate_input("FORBIDDEN payload") is False
+    assert derived.input_screen is _flags_forbidden
     derived.check_egress("ok.example", 443)
     with pytest.raises(EgressPolicyDeniedError):
         derived.check_egress("evil.example", 443)
@@ -323,20 +326,22 @@ def test_a_subclass_is_preserved_on_with_capability_bag():
     """Spawn must not downgrade a SecurityManager subclass."""
 
     class Hardened(SecurityManager):
-        def validate_input(self, input_data, schema=None):
-            return input_data == "hardened"
+        def check_egress(self, host: str, port: int) -> None:
+            raise EgressPolicyDeniedError("no egress", host=host, port=port)
 
     parent = Hardened(
-        LocalWorkspace(), capability_bag=CapabilityBag.from_grants(tools=["echo"])
+        LocalWorkspace(),
+        input_screen=_flags_forbidden,
+        capability_bag=CapabilityBag.from_grants(tools=["echo"]),
     )
     child_bag = CapabilityBag.from_grants(tools=["echo"])
     derived = parent.with_capability_bag(child_bag)
     assert type(derived) is Hardened
     assert derived is not parent
     assert derived.get_capability_bag() == child_bag
-    assert derived.validate_input("hardened") is True
-    assert derived.validate_input("anything else") is False
-    assert derived.validation_patterns is not parent.validation_patterns
+    assert derived.input_screen is _flags_forbidden
+    with pytest.raises(EgressPolicyDeniedError):
+        derived.check_egress("example.com", 443)
     assert parent.get_capability_bag().tools == frozenset({"echo"})
 
 
@@ -531,8 +536,7 @@ def test_a_subclass_clone_serves_arun_bounded(bounded_work_root, bounded_spawned
     """The clone with_capability_bag returns keeps the subclass and its bounded runs."""
 
     class Hardened(SecurityManager):
-        def validate_input(self, input_data, schema=None):
-            return input_data == "hardened"
+        """A subclass that adds nothing of its own."""
 
     parent = Hardened(
         LocalWorkspace(), capability_bag=CapabilityBag.from_grants(tools=["echo"])

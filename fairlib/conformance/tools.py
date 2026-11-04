@@ -100,6 +100,7 @@ from fairlib.core.tool_declarations import (
     declares_network_reach,
     exec_isolation_of,
     is_verified_no_agent_side_egress,
+    output_taint_of,
     tool_name_refusal,
     validate_network_egress_declaration,
     validate_tool_input_schema,
@@ -131,7 +132,7 @@ class ToolCase(ConformanceCase[AbstractTool]):
     """A tool to check.
 
     make returns a fresh, fully built tool. The checks that run it dispatch
-    it up to nine times per report (the example five to eight times, the
+    it up to ten times per report (the example six to nine times, the
     failing input once), so both inputs must be safe to repeat; a tool that
     spends money, sends mail, or actuates a device needs inputs that do
     none of that.
@@ -251,6 +252,7 @@ _DECLARATION_ROWS = (
     ("reads_host", "reads_host"),
     ("executables", "executables"),
     ("path_grants", "path_grants_well_formed"),
+    ("output_taint", "output_taint"),
 )
 
 
@@ -739,6 +741,18 @@ def _check_reads_host(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
     return passed(check, "reads no host file itself")
 
 
+def _check_output_taint(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
+    """output_taint is a Taint its class declares, as registration requires."""
+    check = "output_taint"
+    refusal = declaration_refusal(tool, "output_taint")
+    if refusal is not None:
+        return failed(check, exception_text(refusal))
+    taint = output_taint_of(tool)
+    if taint is Taint.UNTRUSTED:
+        return passed(check, "untrusted: its results may hold text from outside")
+    return passed(check, f"{taint.value}: declared on its class")
+
+
 def _check_path_grants(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
     """The host paths a tool declares are a PathGrants an isolated child may be given.
 
@@ -1001,6 +1015,42 @@ async def _check_returns_output_schema(
     return passed(
         check, f"{type_name(result.output)}, {len(observation)} chars rendered"
     )
+
+
+async def _check_result_taint(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
+    """A dispatch of the example reads the taint the tool's class declares.
+
+    The executor reads the declaration in the agent's process on every route,
+    so a tool rebuilt in a child carries its class's value too.
+    """
+    check = "result_carries_output_taint"
+    blocked = await _blocked(case, tool)
+    if blocked:
+        return not_observed(check, blocked)
+    given = case.example_input
+    if given is None:
+        return not_observed(check, "no example_input")
+    route = await _route(case, tool)
+    reason = _unreached(route)
+    if reason:
+        return not_observed(check, reason)
+    await _reset(case)
+    result = await _dispatched(case, tool, given)
+    if not result.dispatched:
+        return not_observed(
+            check,
+            "the example_input call reached no tool; the returns_output_schema "
+            "row says why",
+        )
+    declared = await touch(case, lambda: output_taint_of(tool))
+    where = f"on the {route.kind.value} route"
+    if result.taint is not declared:
+        return failed(
+            check,
+            f"a dispatched call's result reads {result.taint.value} {where}; "
+            f"its class declares {declared.value}",
+        )
+    return passed(check, f"a dispatched call reads {declared.value} {where}")
 
 
 async def _check_typed_failure(
@@ -1476,6 +1526,7 @@ SUITE: Suite[ToolCase, AbstractTool] = Suite(
         _static("reads_host", "reads_host", _check_reads_host),
         _static("executables", "executables", _check_executables),
         _static("path_grants_well_formed", "path_grants", _check_path_grants),
+        _static("output_taint", "output_taint", _check_output_taint),
         _static(
             "child_construction", "bounded_construction", _check_child_construction
         ),
@@ -1491,6 +1542,7 @@ SUITE: Suite[ToolCase, AbstractTool] = Suite(
         _runs("parallel_safe_calls_do_not_cross", "side_effect", _check_parallel_calls),
         _runs("acall_cooperates_with_the_loop", "acall", _check_cooperates_with_loop),
         _runs("observation_backstop", "acall", _check_observation_backstop),
+        _runs("result_carries_output_taint", "output_taint", _check_result_taint),
     ),
     subject_type=AbstractTool,
 )

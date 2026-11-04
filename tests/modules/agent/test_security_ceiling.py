@@ -26,7 +26,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
+from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent, Verdict
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
@@ -1331,18 +1331,20 @@ def test_a_manager_that_reads_as_false_still_begins_its_run() -> None:
 
 
 class _FalsyScanRefusing(SecurityManager):
-    """A manager that reads as False and whose input scan refuses every input."""
+    """A manager that reads as False and whose input screen refuses the payload."""
 
     def __init__(self, **kwargs: Any) -> None:
-        super().__init__(LocalWorkspace(), **kwargs)
         self.scanned: List[str] = []
+        super().__init__(LocalWorkspace(), input_screen=self._screen, **kwargs)
 
     def __len__(self) -> int:
         return 0
 
-    def validate_input(self, text: str) -> bool:
+    async def _screen(self, text: str) -> Verdict:
         self.scanned.append(text)
-        return False
+        if "INJECTED PAYLOAD" in text:
+            return Verdict.reject("It holds the payload.")
+        return Verdict.approve()
 
 
 @pytest.mark.parametrize("bound", ["own", "enclosing"])
@@ -1361,8 +1363,11 @@ def test_a_manager_that_reads_as_false_still_scans_every_tool_input(bound: str) 
     else:
         with security_manager_scope(manager):
             asyncio.run(_agent(llm, echo).arun("hi"))
-    assert len(manager.scanned) == 1
-    assert "INJECTED PAYLOAD" in manager.scanned[0]
+    # The screen reads the user turn and the tool input; the refused call
+    # never reached its tool, so it has no observation to screen.
+    assert len(manager.scanned) == 2
+    assert manager.scanned[0] == "hi"
+    assert "INJECTED PAYLOAD" in manager.scanned[1]
     assert echo.runs == []
 
 
@@ -1698,7 +1703,7 @@ def test_the_manager_read_guard_sees_a_manager_tested_for_truth() -> None:
         "if manager is None:\n    pass",
         "if managed:\n    pass",
         "if manager_count:\n    pass",
-        "if manager.validate_input(text):\n    pass",
+        "if manager.get_capability_bag():\n    pass",
         "if bool(managed):\n    pass",
         "count = len(manager)",
         "import operator\nok = operator.truth(other)",

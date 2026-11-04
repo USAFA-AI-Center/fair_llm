@@ -4,7 +4,7 @@
 import asyncio
 import logging
 import time
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Sequence, Tuple
 from urllib.parse import urlparse
 
 import pytest
@@ -154,9 +154,6 @@ def test_egress_allowed_when_on_allowlist() -> None:
 
 
 class _NoEgressManager(SecurityManager):
-    def validate_input(self, input_data, schema: Optional[dict] = None) -> bool:
-        return True
-
     def check_egress(self, host: str, port: int) -> None:
         raise AssertionError("should not be called without declared egress")
 
@@ -714,9 +711,6 @@ def test_runtime_host_bag_denial_from_acall_is_a_capability_denied_event() -> No
 
 
 class _LegacyNetworkEgressManager(SecurityManager):
-    def validate_input(self, input_data, schema: Optional[dict] = None) -> bool:
-        return True
-
     def check_egress(self, host: str, port: int) -> None:
         raise NetworkEgressDeniedError(
             f"Network egress to {host}:{port} is not allowed.",

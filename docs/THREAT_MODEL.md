@@ -186,7 +186,10 @@ What stays open:
   messages and neutralizes nothing.
 - Semantic injection remains: a model told in plain text to ignore its
   instructions may comply. Narrow capability grants stay the defense for
-  agents that read untrusted text.
+  agents that read untrusted text. An input screen passed to the manager
+  can judge user turns and tool results, and an authorizer that reads the
+  run's taint can refuse mutating calls once untrusted text is in context
+  (docs/SECURITY.md); both are opt-in.
 
 ## Limits and deployment responsibilities
 
@@ -305,7 +308,7 @@ What stays open:
   may later run unconfined on the host, and a symlink it plants (such as
   `ln -s /etc/passwd x`) may mislead a later unconfined reader of that tree.
 - The executor screens a tool input by passing its JSON text to the security
-  manager's `validate_input`. A pattern anchored to the start of a command,
+  manager's input screen. A pattern anchored to the start of a command,
   or one spanning a newline, tab, quote or backslash, does not match the
   JSON form the way it would the raw text, and a policy that parses a
   command must read the `command` field from the JSON. Screening is not the
@@ -347,15 +350,33 @@ What stays open:
 - An authorizer chain decides one call at a time within a run, not across
   parallel delegations: each delegated run is a run of its own, so a policy
   shared across them that awaits between a read and a write holds a lock of
-  its own. The per-run chain and the taint reach a run a tool opens through a
-  context variable, which crosses `asyncio.gather`, a spawned task and
-  `asyncio.to_thread`, but not `run_in_executor`, a queue or a bounded child;
-  a caller that hands work across that limit passes `authorizers=` to that
-  run itself. An authorizer's own durable state, such as a quota across
+  its own. An authorizer's own durable state, such as a quota across
   processes, is its own job.
+- The per-run chain and the taint reach a run a tool opens through one
+  context variable, which crosses `asyncio.gather`, a spawned task and
+  `asyncio.to_thread`, but not `run_in_executor`, a queue or a bounded child.
+  Past that limit a run reads as a top-level run for both: the per-run
+  policies of the runs around it do not reach its calls, and its user turn
+  reads `CLEAN`, so text it was handed from an untrusted source does not
+  count against it; in a bounded child `ToolCallContext.taint` reads
+  `UNKNOWN`. A caller that hands work across that limit passes a strict
+  `authorizers=` to that run itself.
+- Taint is a declaration, not a measurement. A tool that declares
+  `output_taint = Taint.CLEAN` while its text holds anything but the model's
+  own text and what it computed lowers the run's taint for every later
+  call. A custom loop that passes no taint reads `UNKNOWN`, one that passes
+  a weaker taint than its context holds is believed at the top level, and
+  only a loop a tool runs is held to the taint of its dispatch. A policy that
+  reads `request.taint` is only as strict as those declarations.
 - Prompt screening is a heuristic, not proof that content is safe or that an
   agent will follow instructions. Resource grants remain necessary even when
-  input passes screening.
+  input passes screening. Screening beyond tool input is opt-in: a manager
+  given no `input_screen` screens tool input with `default_input_screen` and
+  screens no user turn and no tool result. A screen passed in judges all
+  three, and the default patterns passed that way refuse some ordinary
+  requests, such as one that starts "Translate the following text". A
+  withheld result is still a call that ran: its effect stands, and the
+  model reads only that its result is withheld.
 - Resource authorization does not set spend, timeout, size, or hygiene limits.
   Configure those independently for the deployment. Narrow delegated worker
   grants using attenuation; a child must never gain its parent's ungranted

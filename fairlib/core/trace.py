@@ -34,6 +34,7 @@ from fairlib.core.events import (
     ModelRetryEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
+    ObservationWithheldEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     SubscriptionHandle,
@@ -113,6 +114,10 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # The verdict on each dispatch, who decided it and the arguments it ran
     # with, so a run an authorizer changed is reproducible from its trace.
     AuthorizationEvent,
+    # A tool result the input screen withheld from the model, with the
+    # screen's reason and never the text, so the withheld result the model
+    # read is reproducible from its trace.
+    ObservationWithheldEvent,
 )
 
 

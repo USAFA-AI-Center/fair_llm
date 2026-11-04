@@ -31,7 +31,7 @@ from fairlib.core.session_records import (
     guard_digest,
     record_from_dict,
 )
-from fairlib.core.types import SessionStatus
+from fairlib.core.types import SessionStatus, Taint
 
 
 def _request() -> InputRequest:
@@ -97,6 +97,7 @@ _SAMPLES: Dict[type, Dict[str, Any]] = {
         "kind": "step",
         "message": Message.assistant("calling"),
         "call_ids": ("c1", "c2"),
+        "taint": Taint.UNTRUSTED,
     },
     Range: {
         **_STAMP,
@@ -105,6 +106,7 @@ _SAMPLES: Dict[type, Dict[str, Any]] = {
         "cause": "compaction",
         "compactor_id": "summary",
         "messages": (Message.user("short", provenance=Provenance.SUMMARY),),
+        "taint": Taint.CLEAN,
     },
     Rewound: {**_STAMP, "to_position": 4},
     Reset: dict(_STAMP),
@@ -358,6 +360,44 @@ def test_a_range_cannot_cover_what_comes_after_it() -> None:
     assert Range(0, 5, "trim", position=5).to_position == 5
     with pytest.raises(ConfigurationError, match="own position"):
         Range(0, 6, "trim", position=5)
+
+
+def test_a_commit_and_a_range_read_unknown_taint_when_their_writer_says_nothing() -> (
+    None
+):
+    assert Commit("user", Message.user("hi")).taint is Taint.UNKNOWN
+    assert Range(0, 1, "trim").taint is Taint.UNKNOWN
+
+
+@pytest.mark.parametrize("taint", ["clean", None, 0, Taint])
+def test_a_taint_that_is_not_a_taint_member_is_refused(taint: Any) -> None:
+    with pytest.raises(ConfigurationError, match="Commit.taint"):
+        Commit("user", Message.user("hi"), taint=taint)
+    with pytest.raises(ConfigurationError, match="Range.taint"):
+        Range(0, 1, "trim", taint=taint)
+
+
+@pytest.mark.parametrize("cls", [Commit, Range])
+def test_a_stored_taint_is_its_members_value(cls: type) -> None:
+    document = _through_json(cls(**_SAMPLES[cls]).to_dict())
+    assert document["taint"] == _SAMPLES[cls]["taint"].value
+
+
+@pytest.mark.parametrize("cls", [Commit, Range])
+@pytest.mark.parametrize("stored", ["CLEAN", "trusted", 1, None, ["clean"]])
+def test_a_stored_taint_that_names_no_member_is_refused(cls: type, stored: Any) -> None:
+    document = _through_json(cls(**_SAMPLES[cls]).to_dict())
+    document["taint"] = stored
+    with pytest.raises(ConfigurationError, match="taint"):
+        record_from_dict(document)
+
+
+@pytest.mark.parametrize("cls", [Commit, Range])
+def test_a_stored_record_with_no_taint_is_refused(cls: type) -> None:
+    document = _through_json(cls(**_SAMPLES[cls]).to_dict())
+    del document["taint"]
+    with pytest.raises(ConfigurationError, match="has no taint"):
+        record_from_dict(document)
 
 
 def test_a_rewound_cannot_point_past_itself() -> None:

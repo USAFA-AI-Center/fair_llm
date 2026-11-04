@@ -46,7 +46,7 @@ from fairlib.core.persistence import (
     strict_json_data,
 )
 from fairlib.core.sandbox import JsonValue
-from fairlib.core.types import SessionStatus
+from fairlib.core.types import SessionStatus, Taint
 
 # The newest record shape this build reads. A record above it is refused, so a
 # log a later build wrote is never read as something it is not.
@@ -112,6 +112,20 @@ def _check_format_version(value: object, what: str) -> None:
             f"{what}: format_version {value} is newer than this build reads "
             f"({SESSION_LOG_FORMAT_VERSION}). Run the build that wrote it."
         )
+
+
+def _check_taint(value: object, what: str) -> None:
+    if not exact_isinstance(value, Taint):
+        raise ConfigurationError(f"{what} must be a Taint; got {type_name(value)}.")
+
+
+def _stored_taint(data: object, what: str) -> Taint:
+    """Read a stored taint, which is its member's value."""
+    raw = _required(data, "taint", what)
+    for member in Taint:
+        if type(raw) is str and raw == member.value:
+            return member
+    raise ConfigurationError(f"{what}: taint names no Taint member.")
 
 
 def _check_json_object(value: object, what: str) -> None:
@@ -549,16 +563,19 @@ class Commit(_RecordStamp, FairlibEvent):
     kind is "user", "step", "observation" or "correction", and message the turn
     as rendered for the model. A step's call_ids name its calls, one each, and a
     final answer is a step with none. An observation's call_ids name the one
-    call it answers. A user turn and a correction name none.
+    call it answers. A user turn and a correction name none. taint says how far
+    the turn's text can be trusted; a writer that says nothing reads UNKNOWN.
 
     Raises:
         ConfigurationError: When kind is outside that vocabulary, message is not
-            a Message, or call_ids breaks the rule for its kind.
+            a Message, call_ids breaks the rule for its kind, or taint is not a
+            Taint.
     """
 
     kind: CommitKind
     message: Message
     call_ids: Tuple[str, ...] = ()
+    taint: Taint = Taint.UNKNOWN
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -581,6 +598,7 @@ class Commit(_RecordStamp, FairlibEvent):
             )
         if self.kind in ("user", "correction") and call_ids:
             raise ConfigurationError(f"A {self.kind} Commit names no call ids.")
+        _check_taint(self.taint, "Commit.taint")
         object.__setattr__(self, "call_ids", call_ids)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -590,6 +608,7 @@ class Commit(_RecordStamp, FairlibEvent):
             "kind": self.kind,
             "message": self.message.to_dict(),
             "call_ids": list(self.call_ids),
+            "taint": self.taint.value,
         }
 
     @classmethod
@@ -604,6 +623,7 @@ class Commit(_RecordStamp, FairlibEvent):
             kind=_required(data, "kind", what),
             message=Message.from_dict(_required(data, "message", what)),
             call_ids=_required(data, "call_ids", what),
+            taint=_stored_taint(data, what),
             **_stamp_from(data, what),
         )
 
@@ -616,13 +636,15 @@ class Range(_RecordStamp, FairlibEvent):
     first not covered, as SessionLog.position reads them, so a record the view
     skips shifts nothing. messages replace whatever the span held, literally,
     and may be empty. cause is "trim", "compaction", "snip" or "re-ground", and
-    compactor_id names the compactor that wrote it, if one did.
+    compactor_id names the compactor that wrote it, if one did. taint says how
+    far its messages can be trusted, no weaker than what the span held; a writer
+    that says nothing reads UNKNOWN.
 
     Raises:
         ConfigurationError: When a coordinate is not a log position, they are
             out of order, the span runs past the record's own position, cause
-            is outside that vocabulary, messages holds anything but Message, or
-            compactor_id is neither a str nor None.
+            is outside that vocabulary, messages holds anything but Message,
+            compactor_id is neither a str nor None, or taint is not a Taint.
     """
 
     from_position: int
@@ -630,6 +652,7 @@ class Range(_RecordStamp, FairlibEvent):
     cause: RangeCause
     messages: Tuple[Message, ...] = ()
     compactor_id: Optional[str] = None
+    taint: Taint = Taint.UNKNOWN
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -652,6 +675,7 @@ class Range(_RecordStamp, FairlibEvent):
             _check_id(self.compactor_id, "Range.compactor_id")
         messages = _tuple_of(self.messages, Message, "Range.messages")
         object.__setattr__(self, "messages", messages)
+        _check_taint(self.taint, "Range.taint")
 
     def to_dict(self) -> Dict[str, Any]:
         """Write the shape a store holds; record_from_dict reads it back."""
@@ -662,6 +686,7 @@ class Range(_RecordStamp, FairlibEvent):
             "cause": self.cause,
             "messages": [message.to_dict() for message in self.messages],
             "compactor_id": self.compactor_id,
+            "taint": self.taint.value,
         }
 
     @classmethod
@@ -681,6 +706,7 @@ class Range(_RecordStamp, FairlibEvent):
                 for entry in _required_list(data, "messages", what)
             ),
             compactor_id=_required(data, "compactor_id", what),
+            taint=_stored_taint(data, what),
             **_stamp_from(data, what),
         )
 

@@ -357,6 +357,24 @@ too. An `Ask` is refused until an input channel exists. A refused call reads to 
 call that ran and failed as "Error in tool 'x': ... The call did not work, and
 there is no result from it." See docs/SECURITY.md.
 
+### The input screen and taint
+
+An `InputScreen` is an async function from a text to a `Verdict`, passed as
+`SecurityManager(workspace, input_screen=screen)`. The one screen judges each
+tool input (as JSON), each user turn and each tool result. A manager given
+none screens tool input with `default_input_screen` and nothing else, since
+hardening is opt-in. A rejected user turn raises `InvalidAgentInputError`
+before the run starts and writes nothing; a rejected tool result reads to the
+model as "The call to tool 'x' ran, but its result is withheld: it holds
+text the security screen does not allow.", with an `ObservationWithheldEvent`.
+
+`Taint` (`CLEAN` < `UNKNOWN` < `UNTRUSTED`) says how far the text in a run's
+context can be trusted, and a policy reads it as `request.taint`. A tool's
+results are `UNTRUSTED` unless its class declares `output_taint =
+Taint.CLEAN`; the session log keeps each record's taint, the agent passes the
+strongest its view reads to each dispatch, and a loop that passes none reads
+`UNKNOWN`. See docs/SECURITY.md.
+
 ### Bounded and isolated runs
 
 A tool declares where it runs; the executor's security manager runs it there.
@@ -606,7 +624,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/security/demo_bounded_entry_point.py`: An application runs its own compute over an agent's answers with `arun_bounded`, outside any tool (the entry point in `demos/security/number_factoring.py`): a `BoundedResult`, a `RaisedInChild` from an input the entry point refuses, and a `ResourceBoundExceededError` from a CPU bound the compute really exceeds.
   * `demos/security/demo_bounded_tool_evaluation.py`: Tools run in child processes under bounds: the shipped `AdvancedCalculusTool` (`IsolationLevel.BOUNDED`, its bounds given as `SecurityManager(LocalWorkspace(), bounded_tools=)`) and a calculator of the adopter's own that declares `IsolationLevel.ISOLATED`, `executables`, `path_grants` and `bounded_construction`, its bounds set under `limits.compute.tools`; one call runs past its wall bound and reaches the model as `ResourceExhaustedError`, another returns a reply over `limits.compute.reply_bytes`, refused as a `SandboxWorkerError` (`FAIR_LLM_DEMO_MODEL`).
-  * `demos/security/demo_input_validation.py`: The executor screens each tool input against the security manager's patterns before dispatch; a note that matches one is refused, the model reading "The call to tool 'save_note' was refused: Its input holds text the security screen does not allow. ...", and is never saved (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/security/demo_input_validation.py`: A security manager given an input screen (`SecurityManager(input_screen=)`, here `default_input_screen` wrapped to print each verdict) judges the user turn, each tool input as JSON and each tool result; a plain note is saved, and a request quoting a prompt-injection phrase is refused before the run starts with `InvalidAgentInputError`, so the model never reads it (`FAIR_LLM_DEMO_MODEL`).
   * `demos/security/demo_network_egress.py`: A network tool declares where it connects (`network_egress`, `reaches_network`); under `SecurityManager(LocalWorkspace(), allowed_egress=...)` an allowlisted target dispatches, while a target off the allowlist and an undeclared network tool are refused before the tool runs, reported through `NetworkEgressDeniedEvent` (`FAIR_LLM_DEMO_MODEL`).
   * `demos/security/demo_secure_configuration.py`: Default-deny capability grants on a local model: an empty `CapabilityBag` refuses the model, a narrow bag lets the agent read a granted file and refuses an ungranted one as `CAPABILITY_DENIED`, the same grants written as `security.grants` build the manager through `SecurityManager.from_settings`, where `security.grants.hosts` refuses a tool whose declared `network_egress` host it does not name before the tool runs; then `ReadFileTool` declared `IsolationLevel.ISOLATED` is refused with `SandboxUnavailableError` on an executor with no security manager, and under one runs every read in a confined child that reaches only the granted paths, reported through `BoundedRunEvent` and `CapabilityDeniedEvent` (`FAIR_LLM_DEMO_MODEL`).
 
@@ -644,7 +662,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### conformance
 
   * `demos/conformance/demo_chat_model_conformance.py`: Prove a local adapter with the model adapter suite, then probe its real model.
-  * `demos/conformance/demo_security_manager_conformance.py`: Subclass `SecurityManager` (an SSN screen), prove it with `check_conformance`, and run an agent under it through `ToolExecutor`.
+  * `demos/conformance/demo_security_manager_conformance.py`: Give a `SecurityManager` an input screen of your own (an SSN screen), prove the screen with `InputScreenCase` and the manager with `SecurityManagerCase` through `check_conformance`, and run an agent under it through `ToolExecutor`; the request quoting a number is refused before the run starts.
   * `demos/conformance/demo_tool_conformance.py`: Check a tool you wrote with the tool conformance suite, then use it in an agent.
   * `demos/conformance/demo_vector_store_conformance.py`: Write your own vector store, prove it with `check_conformance`, then search it from an agent through `RAGQueryTool(SimpleRetriever(store))`.
 

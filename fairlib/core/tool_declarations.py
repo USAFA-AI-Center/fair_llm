@@ -28,6 +28,7 @@ from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.core.types import (
     KEY_VALUE_LABELS,
     SideEffect,
+    Taint,
     ToolOutput,
     fold_label_case,
 )
@@ -244,6 +245,10 @@ def _is_side_effect(value: object) -> bool:
     return exact_isinstance(value, SideEffect)
 
 
+def _is_taint(value: object) -> bool:
+    return exact_isinstance(value, Taint)
+
+
 def _is_level(value: object) -> bool:
     return value is None or exact_isinstance(value, IsolationLevel)
 
@@ -274,7 +279,12 @@ _DECLARED: Dict[str, Tuple[str, Callable[[object], bool]]] = {
     "reads_host": ("a bool", _is_bool),
     "executables": ("a tuple of bare program names", _is_program_names),
     "path_grants": ("a PathGrants or None", _is_path_grants),
+    "output_taint": ("a Taint member", _is_taint),
 }
+
+# The members only a tool's class declares: an instance holding its own, or a
+# property computing one, is refused, so every route reads the one value.
+_CLASS_HELD = frozenset({"exec_isolation", "output_taint"})
 
 
 _NOT_DEFINED = object()
@@ -304,6 +314,27 @@ def exec_isolation_of(tool: object) -> Optional[IsolationLevel]:
     raise ConfigurationError(
         f"Tool {type_name(tool)} declares exec_isolation on its class as a "
         f"{type_name(level)}, not an IsolationLevel."
+    )
+
+
+def output_taint_of(tool: object) -> Taint:
+    """The taint tool's class declares for the text its results put before the model.
+
+    output_taint is the class's declaration, read from the class statically,
+    so no property runs and no value an instance holds is seen; a class that
+    declares nothing reads AbstractTool's Taint.UNTRUSTED. Registration
+    refuses a tool whose class holds anything else or whose instance holds
+    its own, so the executor reads the one value on every route.
+
+    Raises:
+        ConfigurationError: The class holds something other than a Taint.
+    """
+    taint = inspect.getattr_static(type(tool), "output_taint", Taint.UNTRUSTED)
+    if _is_taint(taint):
+        return cast(Taint, taint)
+    raise ConfigurationError(
+        f"Tool {type_name(tool)} output_taint must be a Taint member, declared on "
+        f"its class, got {type_name(taint)}."
     )
 
 
@@ -337,7 +368,7 @@ def declaration_refusal(tool: object, member: str) -> Optional[ConfigurationErro
     """
     expected, holds = _DECLARED[member]
     where = f"Tool {type_name(tool)} {member} must be {expected}"
-    if member == "exec_isolation":
+    if member in _CLASS_HELD:
         return _class_declaration_refusal(tool, member, where)
     try:
         value = getattr(tool, member)
@@ -364,10 +395,11 @@ def validate_tool_declarations(tool: object) -> None:
     """Refuse a tool that does not hold what AbstractTool requires of it.
 
     Each of name, description, input_schema, output_schema, side_effect,
-    reaches_network, isolation, exec_isolation, reads_host, executables and
-    path_grants must be present and of its kind, so code handed a checked tool
-    reads these members directly. exec_isolation is held by the class, never
-    by an instance or a property (exec_isolation_of). ToolRegistry runs this on every tool it holds, and
+    reaches_network, isolation, exec_isolation, reads_host, executables,
+    path_grants and output_taint must be present and of its kind, so code
+    handed a checked tool reads these members directly. exec_isolation and
+    output_taint are held by the class, never by an instance or a property
+    (exec_isolation_of, output_taint_of). ToolRegistry runs this on every tool it holds, and
     each public entry that takes a tool no registry checked runs it first.
     The tool's own objects are classified by their real types. A member that
     neither the tool nor its type holds is reported as missing, and a read

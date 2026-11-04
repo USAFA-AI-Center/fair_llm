@@ -231,7 +231,7 @@ def test_the_new_error_and_event_are_exported_from_fairlib():
 
 def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
     """The agent hands its bus to the executor's manager through the interface."""
-    from typing import Any, List, Optional
+    from typing import List, Optional
 
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.security_manager import SecurityManager
@@ -245,11 +245,6 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
     bound: List[Optional[AgentEventBus]] = []
 
     class _BusRecording(SecurityManager):
-        def validate_input(
-            self, input_data: Any, schema: Optional[dict] = None
-        ) -> bool:
-            return True
-
         def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
             bound.append(events)
 

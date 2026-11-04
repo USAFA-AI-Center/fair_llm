@@ -57,6 +57,7 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    Verdict,
     defensive_copy,
 )
 from fairlib.core.interfaces.authorizer import Authorizer
@@ -92,12 +93,15 @@ from fairlib.core.security_context import (
 )
 from fairlib.core.security_manager import (
     SecurityManager,
+    _screen_verdict,
     checked_authorizers,
     checked_security_manager,
+    default_input_screen,
 )
 from fairlib.core.tool_declarations import (
     exec_isolation_of,
     is_verified_no_agent_side_egress,
+    output_taint_of,
     validate_network_egress_declaration,
 )
 from fairlib.core.tool_input_schema import (
@@ -234,13 +238,16 @@ class _CallState:
 
     tool_input is the input that ran, or the model's for a call that did not;
     dispatched is True once the tool may have been reached, and stays False
-    for a child run refused before any child starts; rewritten says an
+    for a child run refused before any child starts; output_taint is what the
+    tool's class declares, read in this process whatever route the call takes,
+    and counts only once the tool may have been reached; rewritten says an
     authorizer changed the arguments; turn is the call's place in the line to
     the chain, None when no authorizer meets it.
     """
 
     tool_input: object
     dispatched: bool = False
+    output_taint: Taint = Taint.CLEAN
     rewritten: bool = False
     turn: Optional[_Turn] = None
 
@@ -455,6 +462,36 @@ def _hold_to_class(
         required=declared,
         available=_levels_of(manager) if manager is not None else (),
     )
+
+
+async def _screen_allows(manager: SecurityManager, text: str, tool_name: str) -> bool:
+    """Whether the manager's input screen approves a tool input's JSON text.
+
+    The screen is the manager's own, or default_input_screen when it holds
+    none. A rejection, a screen that cannot judge and an answer that is not a
+    real Verdict all refuse the call, and only the log gets the reason.
+    """
+    try:
+        screen = manager.input_screen
+        verdict = await _screen_verdict(
+            default_input_screen if screen is None else screen, text
+        )
+    except Exception as exc:
+        logger.warning(
+            "The input screen could not judge the input of tool '%s', so the "
+            "call is refused: %s",
+            tool_name,
+            exception_text(exc),
+        )
+        return False
+    if verdict.approved:
+        return True
+    logger.warning(
+        "The input screen refused the input of tool '%s': %s",
+        tool_name,
+        exact_str(verdict.feedback),
+    )
+    return False
 
 
 def _levels_of(manager: SecurityManager) -> frozenset[IsolationLevel]:
@@ -1021,7 +1058,7 @@ class ToolExecutor:
         action = Action(tool_name=tool_name, tool_input=tool_input)
         security = self._security_snapshot()
         side_effect = self._scheduling_side_effect(action)
-        taint = self._effective_taint(Taint.UNKNOWN)
+        taint = self.effective_taint(Taint.UNKNOWN)
         self._emit_tool_pre(action, 0, None)
         # One path to a typed result for both dispatch shapes: _arun_one
         # captures every failure, the tool's own or a plugin's, as a
@@ -1071,6 +1108,7 @@ class ToolExecutor:
         # before the input, the capability check, the budget and the charge, and a
         # refused call reaches no tool and charges nothing.
         _check_wiring(tool, tool_name, manager)
+        state.output_taint = output_taint_of(tool)
         # A tool registered since the run's last read starts at its first dispatch.
         await self._start(self._current_run_id(), tool_name, tool)
 
@@ -1130,7 +1168,7 @@ class ToolExecutor:
             if external_budgeted and manager is not None:
                 manager.check_external_tool_budget(tool_name=tool_name)
 
-            # The security scanner inspects strings, so scan the normalized model's
+            # The input screen reads text, so it reads the normalized model's
             # serialized form, which carries every field's text.
             check = "input_scan"
             if manager is not None:
@@ -1147,9 +1185,9 @@ class ToolExecutor:
                         tool_name=tool_name,
                         schema_hint=render_schema_hint(tool.input_schema),
                     ) from exc
-                if not manager.validate_input(serialized):
-                    # The manager logs the pattern that matched; the model
-                    # reads that its input is what was refused.
+                if not await _screen_allows(manager, serialized, tool_name):
+                    # The log holds the screen's reason; the model reads that
+                    # its input is what was refused.
                     raise ToolInvocationError(
                         "Its input holds text the security screen does not allow.",
                         tool_name=tool_name,
@@ -1480,7 +1518,7 @@ class ToolExecutor:
                 a Taint.
         """
         self._require_run()
-        taint = self._effective_taint(taint)
+        taint = self.effective_taint(taint)
         calls = list(calls)
         if not calls:
             return []
@@ -1662,7 +1700,8 @@ class ToolExecutor:
     ) -> ToolCallResult:
         """The result of one call: what it observed, what ran, and whether the tool was reached.
 
-        An observation of a call whose arguments an authorizer changed starts
+        Its taint is the tool's declaration when the tool was reached, else
+        CLEAN. An observation of a call whose arguments an authorizer changed starts
         with a note saying so and naming the arguments it ran with.
         """
         if state.rewritten:
@@ -1681,10 +1720,17 @@ class ToolExecutor:
             output=output,
             tool_input=state.tool_input,
             dispatched=state.dispatched,
+            taint=state.output_taint if state.dispatched else Taint.CLEAN,
         )
 
-    def _effective_taint(self, taint: object) -> Taint:
-        """The stronger of taint and the taint of the run around this one.
+    def effective_taint(self, taint: Taint) -> Taint:
+        """The stronger of taint and the taint of the dispatch this code runs inside.
+
+        Outside any dispatch it is taint. Inside a tool call it is no weaker
+        than the taint that call was dispatched under, so a loop a tool runs,
+        an agent's included, reads the taint of the run around it. A loop reads
+        it for the taint of its own user turn, as SimpleAgent does with
+        Taint.CLEAN.
 
         Raises:
             ConfigurationError: When taint is not a Taint.
@@ -1696,6 +1742,56 @@ class ToolExecutor:
             )
         ambient = _AMBIENT.get()
         return taint if ambient is None else max(taint, ambient.taint)
+
+    async def screen_text(self, text: str) -> Optional[Verdict]:
+        """The passed input screen's Verdict on text, or None when no screen was passed.
+
+        The screen is the one on the manager this executor's runs and
+        dispatches use: its own, held under the enclosing
+        security_manager_scope's bag, or the enclosing scope's manager when
+        it holds none. It reads None with no manager, and with a manager
+        passed no screen, since default_input_screen judges tool input only:
+        a user turn and an observation are screened only by a screen passed
+        in. SimpleAgent calls it on the user turn before the run starts and on
+        each dispatched result's observation text before the post-tool hook
+        and the verifier read it; a custom loop that screens its own user turn
+        or observations calls it the same way and acts on the Verdict.
+
+        A rejection of a tool call's input refuses the call in dispatch. A
+        rejected user turn is refused with InvalidAgentInputError, so no run
+        starts. A rejected observation is withheld: the model reads
+        withheld_tool_observation's text, saying the call ran and its result
+        is withheld, the hook and the verifier read that text too, and the
+        call counts as one with no result. A custom loop frames a rejected
+        observation with withheld_tool_observation.
+
+        Raises:
+            FairlibError: The screen's own, as it raised it.
+            ConfigurationError: When the screen raises anything else, when
+                it answers anything but a Verdict with a bool approved and a
+                str feedback, when the manager's input_screen cannot be read,
+                or when reading the manager's bag is refused; neither reads
+                as an approval.
+            CapabilityAttenuationError: When this executor's manager carries
+                no bag, or one wider than the enclosing scope's.
+        """
+        snapshot = self._security_snapshot()
+        if snapshot.refusal is not None:
+            raise snapshot.refusal
+        if snapshot.manager is None:
+            return None
+        try:
+            screen = snapshot.manager.input_screen
+        except Exception as exc:
+            if exact_isinstance(exc, FairlibError):
+                raise
+            raise ConfigurationError(
+                "The security manager's input_screen cannot be read: "
+                f"{exception_type_name(exc)}: {exception_text(exc)}"
+            ) from exc
+        if screen is None:
+            return None
+        return await _screen_verdict(screen, text)
 
     async def _authorize(
         self,

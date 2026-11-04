@@ -34,7 +34,8 @@ from fairlib.core.session_records import (
     Status,
     record_from_dict,
 )
-from fairlib.core.types import SessionStatus
+from fairlib.core.types import SessionStatus, Taint
+from fairlib.modules.memory.base import WorkingMemory
 
 
 def _user(text: str) -> Commit:
@@ -1235,3 +1236,195 @@ class TestLastRequest:
         log = SessionLog()
         await log.append([_user("rule")])
         assert log.last_request == (None, False)
+
+
+def _tainted(record: Commit, taint: Taint) -> Commit:
+    return replace(record, taint=taint)
+
+
+async def _rewritten(log: SessionLog, messages: Sequence[Message], cause: Any) -> Range:
+    change = fairlib.core.session_log._rewrite(log.records, messages, cause)
+    assert change is not None
+    await log.append([change])
+    return change
+
+
+class TestTaint:
+    """The view reads the strongest taint of what it reads, and a Range never lowers it."""
+
+    @pytest.mark.asyncio
+    async def test_an_empty_view_reads_clean(self) -> None:
+        log = SessionLog()
+        assert TranscriptView(log).taint is Taint.CLEAN
+        await log.append([Status(SessionStatus.RUNNING)])
+        assert TranscriptView(log).taint is Taint.CLEAN
+
+    @pytest.mark.asyncio
+    async def test_the_view_reads_the_strongest_taint_of_its_records(self) -> None:
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        assert TranscriptView(log).taint is Taint.CLEAN
+        await log.append([_tainted(_step("s", "c1"), Taint.CLEAN)])
+        await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
+        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        await log.append([_tainted(_user("b"), Taint.CLEAN)])
+        assert TranscriptView(log).taint is Taint.UNTRUSTED
+
+    @pytest.mark.asyncio
+    async def test_a_record_that_says_nothing_reads_unknown(self) -> None:
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN), _user("b")])
+        assert TranscriptView(log).taint is Taint.UNKNOWN
+
+    @pytest.mark.asyncio
+    async def test_what_the_view_leaves_out_does_not_count(self) -> None:
+        """An unsettled step and an orphaned observation are not read."""
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        await log.append([_tainted(_step("s", "c1", "c2"), Taint.UNTRUSTED)])
+        await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
+        assert _texts(log) == ["a"]
+        assert TranscriptView(log).taint is Taint.CLEAN
+
+    @pytest.mark.asyncio
+    async def test_a_rewind_or_a_reset_reads_what_is_left(self) -> None:
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        mark = log.position
+        await log.append([_tainted(_step("s", "c1"), Taint.CLEAN)])
+        await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
+        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        await log.rewind(mark)
+        assert TranscriptView(log).taint is Taint.CLEAN
+        await log.append([_tainted(_user("b"), Taint.UNTRUSTED)])
+        await log.reset()
+        assert TranscriptView(log).taint is Taint.CLEAN
+
+    @pytest.mark.asyncio
+    async def test_a_ranges_literal_messages_keep_its_taint(self) -> None:
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        await log.append([_tainted(_user("b"), Taint.CLEAN)])
+        literal = Message.user("summary", provenance=Provenance.SUMMARY)
+        await log.append([Range(0, 1, "compaction", (literal,), taint=Taint.UNTRUSTED)])
+        assert _texts(log) == ["summary", "b"]
+        assert TranscriptView(log).taint is Taint.UNTRUSTED
+
+    @pytest.mark.asyncio
+    async def test_a_range_that_drops_its_span_still_counts(self) -> None:
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        await log.append([_tainted(_user("b"), Taint.UNTRUSTED)])
+        await log.append([Range(1, 2, "trim", taint=Taint.UNTRUSTED)])
+        assert _texts(log) == ["a"]
+        assert TranscriptView(log).taint is Taint.UNTRUSTED
+
+    @pytest.mark.asyncio
+    async def test_a_trim_takes_the_strongest_taint_it_covers(self) -> None:
+        memory = WorkingMemory(max_size=2)
+        log = memory.session_log
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        await log.append([_tainted(_step("s", "c1"), Taint.CLEAN)])
+        await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
+        await log.append([_tainted(_user("b"), Taint.CLEAN)])
+        await log.append([_tainted(_step("t"), Taint.CLEAN)])
+        await memory.trim()
+        trims = [record for record in log.records if isinstance(record, Range)]
+        assert [trim.taint for trim in trims] == [Taint.UNTRUSTED]
+        assert TranscriptView(log).taint is Taint.UNTRUSTED
+
+    @pytest.mark.asyncio
+    async def test_a_summary_never_lowers_the_taint_it_replaces(self) -> None:
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        await log.append([_tainted(_step("s", "c1"), Taint.CLEAN)])
+        await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
+        await log.append([_tainted(_user("b"), Taint.CLEAN)])
+        view = TranscriptView(log).messages
+        summary = Message.user("summary", provenance=Provenance.SUMMARY)
+        change = await _rewritten(log, [summary, view[-1]], "compaction")
+        assert change.taint is Taint.UNTRUSTED
+        assert TranscriptView(log).taint is Taint.UNTRUSTED
+
+    @pytest.mark.asyncio
+    async def test_a_summary_of_clean_turns_reads_clean(self) -> None:
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        await log.append([_tainted(_user("b"), Taint.CLEAN)])
+        view = TranscriptView(log).messages
+        summary = Message.user("summary", provenance=Provenance.SUMMARY)
+        change = await _rewritten(log, [summary, view[-1]], "compaction")
+        assert change.taint is Taint.CLEAN
+        assert TranscriptView(log).taint is Taint.CLEAN
+
+    @pytest.mark.asyncio
+    async def test_a_range_over_an_emptied_span_keeps_its_taint(self) -> None:
+        """A later Range covering where an earlier one dropped everything keeps that one's taint."""
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        await log.append([_tainted(_user("b"), Taint.UNTRUSTED)])
+        await log.append([_tainted(_user("c"), Taint.CLEAN)])
+        await log.append([Range(1, 2, "trim", taint=Taint.UNTRUSTED)])
+        summary = Message.user("summary", provenance=Provenance.SUMMARY)
+        change = await _rewritten(log, [summary], "compaction")
+        assert (change.from_position, change.to_position) == (0, 3)
+        assert change.taint is Taint.UNTRUSTED
+        assert TranscriptView(log).taint is Taint.UNTRUSTED
+
+    @pytest.mark.asyncio
+    async def test_a_re_ground_reads_untrusted(self) -> None:
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        file_text = Message.user("file body", provenance=Provenance.RE_GROUND)
+        change = await _rewritten(
+            log, [*TranscriptView(log).messages, file_text], "re-ground"
+        )
+        assert change.taint is Taint.UNTRUSTED
+        assert TranscriptView(log).taint is Taint.UNTRUSTED
+
+    @pytest.mark.asyncio
+    async def test_file_text_a_compaction_writes_reads_untrusted(self) -> None:
+        """Re-grounded text is file text whichever write carries it."""
+        log = SessionLog()
+        await log.append([_tainted(_user("a"), Taint.CLEAN)])
+        await log.append([_tainted(_user("b"), Taint.CLEAN)])
+        file_text = Message.user("file body", provenance=Provenance.RE_GROUND)
+        summary = Message.user("summary", provenance=Provenance.SUMMARY)
+        change = await _rewritten(log, [summary, file_text], "compaction")
+        assert change.taint is Taint.UNTRUSTED
+        assert TranscriptView(log).taint is Taint.UNTRUSTED
+
+    def test_a_message_a_memory_is_handed_reads_unknown(self) -> None:
+        """add_message says nothing of where the text came from."""
+        memory = WorkingMemory()
+        memory.add_message(Message.user("hi"))
+        memory.add_message(Message.assistant("hello"))
+        commits = [r for r in memory.session_log.records if isinstance(r, Commit)]
+        assert [commit.taint for commit in commits] == [Taint.UNKNOWN] * 2
+        assert TranscriptView(memory.session_log).taint is Taint.UNKNOWN
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("before", [Taint.CLEAN, Taint.UNKNOWN, Taint.UNTRUSTED])
+    @pytest.mark.parametrize("keep", [1, 2])
+    async def test_replace_history_never_lowers_the_views_taint(
+        self, before: Taint, keep: int
+    ) -> None:
+        """A rollback or a load rewrites the same log, so the view is never less tainted."""
+        memory = WorkingMemory()
+        await memory.session_log.append(
+            [_tainted(_user("a"), before), _tainted(_user("b"), Taint.CLEAN)]
+        )
+        view = TranscriptView(memory.session_log)
+        assert view.taint is before
+        memory.replace_history(memory.stored_history()[:keep])
+        assert view.taint is max(before, Taint.UNKNOWN)
+        commits = [r for r in memory.session_log.records if isinstance(r, Commit)]
+        assert [c.taint for c in commits[2:]] == [max(before, Taint.UNKNOWN)] * keep
+
+    def test_a_restore_into_an_empty_log_reads_unknown(self) -> None:
+        """Nothing says where restored messages came from."""
+        memory = WorkingMemory()
+        memory.replace_history([Message.user("hi"), Message.assistant("hello")])
+        commits = [r for r in memory.session_log.records if isinstance(r, Commit)]
+        assert [commit.taint for commit in commits] == [Taint.UNKNOWN] * 2
+        assert TranscriptView(memory.session_log).taint is Taint.UNKNOWN

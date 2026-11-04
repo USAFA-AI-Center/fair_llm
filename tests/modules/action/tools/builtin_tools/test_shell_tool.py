@@ -36,7 +36,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import BoundedRunEvent
+from fairlib.core.events import BoundedRunEvent, Verdict
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
@@ -48,7 +48,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     PathGrants,
 )
-from fairlib.core.security_manager import SecurityManager
+from fairlib.core.security_manager import SecurityManager, default_input_screen
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, Taint, ToolCallContext
@@ -72,11 +72,15 @@ from tests.modules.conftest import (
 from tests.tool_context import call_context
 
 
-class RejectAllSecurity(SecurityManager):
-    """A security manager that rejects every input - the deny path under test."""
+async def _rejects_every_input(text: str) -> Verdict:
+    return Verdict.reject("It refuses every input.")
 
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        return False
+
+class RejectAllSecurity(SecurityManager):
+    """A security manager whose screen rejects every input - the deny path under test."""
+
+    def __init__(self, workspace: AbstractWorkspace) -> None:
+        super().__init__(workspace, input_screen=_rejects_every_input)
 
 
 @pytest.fixture()
@@ -344,12 +348,13 @@ class _ScreenRecorder(SecurityManager):
     """The default screen, recording the text it saw and its verdict, then refusing."""
 
     def __init__(self) -> None:
-        super().__init__(LocalWorkspace())
         self.seen: list[tuple[str, bool]] = []
+        super().__init__(LocalWorkspace(), input_screen=self._screen)
 
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        self.seen.append((input_data, super().validate_input(input_data, schema)))
-        return False
+    async def _screen(self, text: str) -> Verdict:
+        verdict = await default_input_screen(text)
+        self.seen.append((text, verdict.approved))
+        return Verdict.reject("It refuses every input.")
 
 
 def test_the_default_screen_refuses_a_known_bad_command(root):
@@ -365,7 +370,7 @@ def test_the_default_screen_refuses_a_known_bad_command(root):
 def test_an_anchored_pattern_meets_the_json_form_not_the_raw_command(root):
     screen = _ScreenRecorder()
     command = "echo the following text"
-    assert not SecurityManager(LocalWorkspace()).validate_input(command)
+    assert not asyncio.run(default_input_screen(command)).approved
     with pytest.raises(ToolInvocationError, match="security screen does not allow"):
         _shell(_executor(ShellTool(root), manager=screen), command)
     text, verdict = screen.seen[0]

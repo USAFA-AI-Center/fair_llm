@@ -74,7 +74,7 @@ RULES: dict[str, str] = {
     "module-function": "A module-level function is working code and belongs outside the interfaces.",
     "module-statement": "A module holds only a docstring, imports, classes, type declarations and a literal __all__.",
     "private-name": "An interface exposes contract only, so it binds, defines and imports no private name.",
-    "working-body": "A class holds only methods and constant declarations, and a method only plain decorators, plain defaults and a body that is empty, refuses with a lone raise, or returns a constant.",
+    "working-body": "A class holds only methods and constant declarations (a literal, or a member of a value enum the file imports), and a method only plain decorators, plain defaults and a body that is empty, refuses with a lone raise, or returns a constant.",
     "no-abstract-member": "An ABC must declare at least one abstract member.",
     "sync-twin": "A class offers one async form of an operation, not a sync and an async pair.",
     "sync-method": "A public method or __call__ is async, a property, or returns an async iterator.",
@@ -112,6 +112,12 @@ _PROPERTY_DECORATORS = frozenset({"property", "setter"})
 _ASYNC_ITERATOR_RETURNS = frozenset({"AsyncIterator", "AsyncGenerator"})
 _EMPTY_FACTORIES = frozenset({"frozenset", "set", "dict", "list", "tuple"})
 _EMPTY_LITERALS = frozenset({"()", "[]", "{}"})
+# The value enums whose members a class attribute may hold, by the module each
+# lives in. A class attribute reads one only through a from-import of that
+# module in its own file; the checker imports nothing from fairlib.
+_VALUE_ENUMS: Mapping[str, frozenset[str]] = {
+    "fairlib.core.types": frozenset({"Taint"}),
+}
 _BUILTIN_TYPES = frozenset(
     {
         "bool",
@@ -373,8 +379,27 @@ def _is_contract_function(function: ast.FunctionDef | ast.AsyncFunctionDef) -> b
     )
 
 
-def _is_class_member(statement: ast.stmt) -> bool:
-    """Say whether a non-function statement of a class body is a form a contract may hold."""
+def _is_enum_member(node: ast.expr, enums: frozenset[str]) -> bool:
+    """Say whether an expression is N.MEMBER for a value enum the file imports as N.
+
+    A member is named in upper case and does not start with an underscore, so
+    the enum's own attributes, such as its member table or a method, are not
+    members.
+    """
+    return (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id in enums
+        and not node.attr.startswith("_")
+        and node.attr.isupper()
+    )
+
+
+def _is_class_member(statement: ast.stmt, enums: frozenset[str]) -> bool:
+    """Say whether a non-function statement of a class body is a form a contract may hold.
+
+    enums are the names the file binds to a value enum (_value_enum_names).
+    """
     if _is_placeholder(statement) or _is_docstring(statement):
         return True
     if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
@@ -385,7 +410,7 @@ def _is_class_member(statement: ast.stmt) -> bool:
         return True
     if _bound_names(statement) == ["__slots__"]:
         return ast.unparse(statement.value) in _EMPTY_LITERALS
-    return _is_constant_expr(statement.value)
+    return _is_constant_expr(statement.value) or _is_enum_member(statement.value, enums)
 
 
 def _docstring_lines(
@@ -524,7 +549,11 @@ def _method_violations(
 
 
 def _class_violations(
-    file: str, qualname: str, node: ast.ClassDef, scope: _Scope
+    file: str,
+    qualname: str,
+    node: ast.ClassDef,
+    scope: _Scope,
+    enums: frozenset[str],
 ) -> Iterator[tuple[str, str]]:
     """Yield the qualname and rule of each violation one class and its members commit."""
     is_interface = _is_interface(node, scope.interfaces)
@@ -548,13 +577,13 @@ def _class_violations(
             yield nested, "working-body"
             if _is_private(member.name):
                 yield nested, "private-name"
-            yield from _class_violations(file, nested, member, scope)
+            yield from _class_violations(file, nested, member, scope, enums)
         else:
             bound = _bound_names(member)
             for name in bound:
                 if _is_private(name):
                     yield f"{qualname}.{name}", "private-name"
-            if not _is_class_member(member):
+            if not _is_class_member(member, enums):
                 for key in [f"{qualname}.{name}" for name in bound] or [qualname]:
                     yield key, "working-body"
 
@@ -586,6 +615,27 @@ def _imported_modules(tree: ast.Module) -> set[str]:
     }
 
 
+def _value_enum_names(tree: ast.Module, file: str) -> frozenset[str]:
+    """Return the names a file's from-imports bind to a value enum (_VALUE_ENUMS).
+
+    from fairlib.core.types import Taint binds Taint, and ... import Taint as T
+    binds T. A name of the same spelling imported from any other module binds
+    nothing.
+    """
+    names: set[str] = set()
+    for statement in _module_statements(tree):
+        if not isinstance(statement, ast.ImportFrom):
+            continue
+        module = _imported_module(statement, f"fairlib/core/interfaces/{file}")
+        listed = _VALUE_ENUMS.get(module, frozenset())
+        names.update(
+            alias.asname or alias.name
+            for alias in statement.names
+            if alias.name in listed
+        )
+    return frozenset(names)
+
+
 def _module_violations(
     file: str, text: str, tree: ast.Module, scope: _Scope
 ) -> Iterator[tuple[str, str]]:
@@ -595,6 +645,7 @@ def _module_violations(
     if text.count("\n") + (0 if text.endswith("\n") else 1) > _FILE_LINES:
         yield MODULE, "file-length"
     modules = _imported_modules(tree)
+    enums = _value_enum_names(tree, file)
     for statement in _module_statements(tree):
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
             yield statement.name, "module-function"
@@ -605,7 +656,7 @@ def _module_violations(
         elif isinstance(statement, ast.ClassDef):
             if _is_private(statement.name):
                 yield statement.name, "private-name"
-            yield from _class_violations(file, statement.name, statement, scope)
+            yield from _class_violations(file, statement.name, statement, scope, enums)
         elif isinstance(statement, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             names = _bound_names(statement)
             if "__all__" in names:
@@ -1142,6 +1193,55 @@ TRIGGERS = [
         "working-body", "attribute read", "A.x", "class A(ABC):\n    x = Other.VALUE\n"
     ),
     trigger(
+        "working-body",
+        "member of an imported class that is no value enum",
+        "A.x",
+        "from fairlib.core.config import Settings\n"
+        "class A(ABC):\n    x = Settings.LIMIT\n",
+    ),
+    trigger(
+        "working-body",
+        "value enum name imported from elsewhere",
+        "A.x",
+        "from other import Taint\nclass A(ABC):\n    x = Taint.CLEAN\n",
+    ),
+    trigger(
+        "working-body",
+        "value enum called",
+        "A.x",
+        'from fairlib.core.types import Taint\nclass A(ABC):\n    x = Taint("clean")\n',
+    ),
+    trigger(
+        "working-body",
+        "value enum subscripted",
+        "A.x",
+        'from fairlib.core.types import Taint\nclass A(ABC):\n    x = Taint["CLEAN"]\n',
+    ),
+    trigger(
+        "working-body",
+        "attribute of a value enum member",
+        "A.x",
+        "from fairlib.core.types import Taint\nclass A(ABC):\n    x = Taint.CLEAN.value\n",
+    ),
+    trigger(
+        "working-body",
+        "value enum's member table",
+        "A.x",
+        "from fairlib.core.types import Taint\nclass A(ABC):\n    x = Taint.__members__\n",
+    ),
+    trigger(
+        "working-body",
+        "value enum's class dict",
+        "A.x",
+        "from fairlib.core.types import Taint\nclass A(ABC):\n    x = Taint.__dict__\n",
+    ),
+    trigger(
+        "working-body",
+        "value enum's method",
+        "A.x",
+        "from fairlib.core.types import Taint\nclass A(ABC):\n    x = Taint.mro\n",
+    ),
+    trigger(
         "working-body", "attribute target", "A.b.c", "class A(ABC):\n    b.c = 1\n"
     ),
     trigger(
@@ -1426,6 +1526,18 @@ CLEANS = [
         'class A(ABC):\n    @abstractmethod\n    async def m(self):\n        """Do it."""\n',
     ),
     clean("working-body", "pass", "class A(ABC):\n    def m(self):\n        pass\n"),
+    clean(
+        "working-body",
+        "member of an imported value enum",
+        "from fairlib.core.types import Taint\n"
+        "class A(ABC):\n    x: Taint = Taint.UNTRUSTED\n",
+    ),
+    clean(
+        "working-body",
+        "member of a value enum imported under another name",
+        "from fairlib.core.types import Taint as Trust\n"
+        "class A(ABC):\n    x = Trust.CLEAN\n",
+    ),
     clean(
         "working-body",
         "typed refusal",

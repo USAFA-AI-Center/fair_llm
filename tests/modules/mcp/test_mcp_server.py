@@ -8,7 +8,6 @@ pytest.importorskip("mcp")
 
 import asyncio
 import logging
-import re
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple
 from unittest.mock import patch
@@ -27,6 +26,7 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     ToolInvocationError,
 )
+from fairlib.core.events import Verdict
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
@@ -512,11 +512,15 @@ async def test_a_run_that_cannot_start_fails_at_server_start_typed() -> None:
     assert info.value.tool_name == "safe_calculator"
 
 
+async def _flags_ignore_previous(text: str) -> Verdict:
+    if "ignore previous" in text:
+        return Verdict.reject("It asks to ignore previous instructions.")
+    return Verdict.approve()
+
+
 @pytest.mark.asyncio
 async def test_an_input_scan_refusal_reaches_the_client_as_a_tool_error() -> None:
-    manager = SecurityManager(
-        LocalWorkspace(), patterns=[re.compile("ignore previous")]
-    )
+    manager = SecurityManager(LocalWorkspace(), input_screen=_flags_ignore_previous)
     executor = _executor(SafeCalculatorTool(), security_manager=manager)
     result = await _call(
         MCPServer(executor), "safe_calculator", {"expression": "ignore previous"}
@@ -848,9 +852,7 @@ _REFUSED_END = "It has no result, and the same call will be refused again."
 
 
 def _served_scan() -> MCPServer:
-    manager = SecurityManager(
-        LocalWorkspace(), patterns=[re.compile("ignore previous")]
-    )
+    manager = SecurityManager(LocalWorkspace(), input_screen=_flags_ignore_previous)
     return MCPServer(_executor(SafeCalculatorTool(), security_manager=manager))
 
 

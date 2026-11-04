@@ -64,9 +64,6 @@ class _Bare(SecurityManager):
     def __init__(self) -> None:
         super().__init__(_ReachesNoLevel())
 
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        return True
-
 
 class _RefusesABag(_Bare):
     """Stores no bag: clearing is accepted and a bag is refused, typed."""
@@ -127,11 +124,6 @@ class _DerivesByMutatingItself(_Storing):
     def with_capability_bag(self, bag: Optional[CapabilityBag]) -> "_Storing":
         self.set_capability_bag(bag)
         return self
-
-
-class _ValidatesToText(_Bare):
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        return "yes"  # type: ignore[return-value]
 
 
 class _RunsInProcess(_Bare):
@@ -220,7 +212,6 @@ def test_a_bare_subclass_passes_every_check() -> None:
         (_PermitsPathsUnderABag, "empty_bag_denies_every_axis"),
         (_EgressSkipsTheHostCheck, "egress_reaches_host_check"),
         (_DerivesByMutatingItself, "with_capability_bag_derives"),
-        (_ValidatesToText, "validate_input_returns_bool"),
         (_RunsInProcess, "levels_and_bounded_runs_consistent"),
         (_RefusesTheBus, "bind_event_bus_accepts"),
         (_StartsANestedRun, "nested_bounded_run_refused"),
@@ -338,22 +329,19 @@ def test_a_subclass_that_refuses_a_bag_conforms_with_its_gaps_not_applicable() -
     assert report.interface == "SecurityManager"
 
 
-class _ValidateBlocks(_Bare):
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+class _BindBlocks(_Bare):
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
         time.sleep(30)
-        return True
 
 
 def test_a_manager_that_blocks_is_a_finding_within_the_bound() -> None:
     started = time.perf_counter()
     report = asyncio.run(
-        check_conformance(
-            SecurityManagerCase(make=_ValidateBlocks, timeout_seconds=0.2)
-        )
+        check_conformance(SecurityManagerCase(make=_BindBlocks, timeout_seconds=0.2))
     )
     assert time.perf_counter() - started < 10
     (finding,) = [f for f in report.failures]
-    assert finding.check == "validate_input_returns_bool"
+    assert finding.check == "bind_event_bus_accepts"
     assert "timeout_seconds" in finding.detail
 
 

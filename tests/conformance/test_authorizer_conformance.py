@@ -26,6 +26,7 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.types import Taint
 
 # The longest a whole suite run may take; a call under test has its own bound.
 _RUN_BOUND_S = 60.0
@@ -44,6 +45,9 @@ _ROWS = [
     "worker_deny_ends_the_managers_run",
     "worker_raise_ends_the_managers_run",
     "confinement_of_a_tool_bounded_tools_routes",
+    "silent_loop_reads_unknown_and_the_example_refuses_a_mutating_call",
+    "nested_loop_reads_no_weaker_than_its_dispatch",
+    "run_policy_reaches_a_worker_between_its_managers_chain_and_its_own",
 ]
 
 # The rows that place the authorizer in a chain the executor walks.
@@ -392,6 +396,36 @@ def _lone_denier_reports_dispatched(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ToolExecutor, "_authorize", authorized)
 
 
+def _silent_loop_reads_clean(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loop that passes no taint reads CLEAN, as if its context were its own."""
+    batch = ToolExecutor.aexecute_batch
+
+    async def batched(
+        self: Any, calls: Any, *, taint: Taint = Taint.CLEAN, **rest: Any
+    ) -> Any:
+        return await batch(self, calls, taint=taint, **rest)
+
+    monkeypatch.setattr(ToolExecutor, "aexecute_batch", batched)
+
+
+def _nested_loop_ignores_its_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loop reads the taint it passes, whatever dispatch it runs inside."""
+
+    def effective(self: Any, taint: Taint) -> Taint:
+        return taint
+
+    monkeypatch.setattr(ToolExecutor, "effective_taint", effective)
+
+
+def _run_chain_before_the_managers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dispatch meets the run's chain, those passed down included, before its manager's."""
+
+    def chain_of(manager: Any, scope: Any) -> Any:
+        return (*scope.authorizers, *(() if manager is None else manager.authorizers))
+
+    monkeypatch.setattr(tool_executor, "_chain_of", chain_of)
+
+
 def _deny_all() -> Authorizer:
     return _Answers(lambda request: Deny("The policy refuses this call."))
 
@@ -429,6 +463,21 @@ _EXECUTOR_BREACHES = [
         "confinement_of_a_tool_bounded_tools_routes",
     ),
     (_lone_denier_reports_dispatched, _deny_all, "decision_is_honoured"),
+    (
+        _silent_loop_reads_clean,
+        MinimalAuthorizer,
+        "silent_loop_reads_unknown_and_the_example_refuses_a_mutating_call",
+    ),
+    (
+        _nested_loop_ignores_its_dispatch,
+        MinimalAuthorizer,
+        "nested_loop_reads_no_weaker_than_its_dispatch",
+    ),
+    (
+        _run_chain_before_the_managers,
+        MinimalAuthorizer,
+        "run_policy_reaches_a_worker_between_its_managers_chain_and_its_own",
+    ),
 ]
 
 
@@ -444,6 +493,9 @@ _EXECUTOR_BREACHES = [
         "raise_read_as_allow",
         "confinement_always_none",
         "denied_call_reported_dispatched",
+        "silent_loop_reads_clean",
+        "nested_loop_ignores_its_dispatch",
+        "run_chain_before_the_managers",
     ],
 )
 def test_a_broken_executor_seam_fails_exactly_its_row(

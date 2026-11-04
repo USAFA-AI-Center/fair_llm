@@ -57,10 +57,7 @@ BOUNDS = ComputeBounds(wall_seconds=PATIENCE_SECONDS)
 
 
 class _MinimalManager(SecurityManager):
-    """A subclass that overrides one screen."""
-
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        return True
+    """A subclass that adds nothing of its own."""
 
 
 class _RecordingManager(_MinimalManager):
