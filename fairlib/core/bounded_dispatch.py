@@ -63,12 +63,12 @@ def require_reached_level(
 ) -> BoundedResult:
     """Return result when the level it reports satisfies required; refuse it otherwise.
 
-    The check after a run of arun_bounded. A manager's override of it can
-    answer at a weaker level than it was asked for, so every caller that runs
-    compute of its own through it passes the result here, as
-    arun_tool_bounded does: a weaker run is never
-    passed off as the one required. manager is the one that ran it; the
-    refusal carries the levels it reaches.
+    The check after a run of arun_bounded. The level a run reached is a
+    security fact, so every caller that runs compute of its own through it
+    passes the result here, as arun_tool_bounded does: a result whose level
+    does not satisfy what was required is never passed off as the run
+    required. manager is the one that ran it; the refusal carries the levels
+    it reaches.
 
     Raises:
         ConfigurationError: required is not an IsolationLevel.

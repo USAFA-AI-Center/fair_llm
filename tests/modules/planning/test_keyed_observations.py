@@ -171,7 +171,9 @@ async def test_batch_threads_call_id_through_success_and_failure():
             Action("echo_tool", {"input": "unkeyed"}),
         ],
     )
-    assert [r.call_id for r in results] == ["call_1", "call_2", None]
+    assert [r.call_id for r in results][:2] == ["call_1", "call_2"]
+    minted = results[2].call_id
+    assert type(minted) is str and minted not in ("call_1", "call_2")
     assert [r.succeeded for r in results] == [True, False, True]
 
 

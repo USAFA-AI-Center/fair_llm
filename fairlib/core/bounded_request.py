@@ -86,8 +86,8 @@ def bounded_tool_request(
 
     The request's run_id and call_id are context's, beside tool_input and never
     inside it, so an input field of either name stays the tool's. The child
-    builds its own context around them. A run id that is not a str and a call
-    id that is neither a str nor None are refused here.
+    builds its own context around them. A run id or a call id that is not a
+    str is refused here.
     """
     validate_tool_declarations(tool)
     tool_name = tool_name_of(tool, tool_name)
@@ -97,9 +97,9 @@ def bounded_tool_request(
             f"Tool {tool_name!r}: a bounded run's run id is a str, not a "
             f"{type_name(run_id)}."
         )
-    if call_id is not None and type(call_id) is not str:
+    if type(call_id) is not str:
         raise ConfigurationError(
-            f"Tool {tool_name!r}: a bounded run's call id is a str or None, not a "
+            f"Tool {tool_name!r}: a bounded run's call id is a str, not a "
             f"{type_name(call_id)}."
         )
     cls = type(tool)

@@ -167,15 +167,6 @@ class _HoldsTheLoop(MinimalAuthorizer):
         return Allow()
 
 
-class _JunkWithoutACallId(MinimalAuthorizer):
-    """Answers a request whose call_id is None with something that is not a Decision."""
-
-    async def authorize(self, request: AuthorizationRequest) -> Decision:
-        if request.call_id is None:
-            return "allowed"  # type: ignore[return-value]
-        return Allow()
-
-
 class _BytesArguments(MinimalAuthorizer):
     """Rewrites the input with a value that has no JSON form."""
 
@@ -187,7 +178,6 @@ _ONE_PER_ROW = [
     (_Nameless, "name"),
     (_SyncAuthorize, "authorize_is_a_coroutine_function"),
     (_HoldsTheLoop, "authorize_cooperates_with_the_loop"),
-    (_JunkWithoutACallId, "returns_a_decision"),
 ]
 
 # More breaches of a row that states several duties, one per duty.

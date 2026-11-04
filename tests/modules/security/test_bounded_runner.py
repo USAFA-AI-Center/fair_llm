@@ -37,7 +37,7 @@ from typing import Any, Optional, Sequence
 import pytest
 
 import fairlib.core.config as config_mod
-from fairlib.core import bounded_io, managed_workspace
+from fairlib.core import bounded_io, managed_workspace, stream_run
 from fairlib.core import sandbox_worker as protocol
 from fairlib.core.bounded_io import OutputPump, ReplyPump, RequestPump
 from fairlib.core.errors import (
@@ -1853,6 +1853,8 @@ class TestTheSourcesStayClean:
         [
             (bounded_runner, True),
             (bounded_io, True),
+            (stream_run, True),
+            (managed_workspace, True),
             (local_workspace, True),
             (protocol, False),
             (launcher, False),

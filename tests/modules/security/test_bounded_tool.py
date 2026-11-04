@@ -125,7 +125,7 @@ class TestThroughTheRealChild:
                     "construction": {},
                     "tool_input": {"no_such_field": 1},
                     "run_id": "t",
-                    "call_id": None,
+                    "call_id": "c",
                 },
                 bounds=_WALL,
             )
@@ -146,7 +146,7 @@ class TestThroughTheRealChild:
                     "construction": {},
                     "tool_input": {"input": "x"},
                     "run_id": "t",
-                    "call_id": None,
+                    "call_id": "c",
                 },
                 bounds=_WALL,
             )
@@ -190,7 +190,7 @@ class TestRunToolInProcess:
     )
     def test_a_bad_class_path_is_refused(self, path: str, fragment: str) -> None:
         with pytest.raises(ConfigurationError, match=fragment):
-            run_tool(path, {}, {"input": "x"}, "t", None)
+            run_tool(path, {}, {"input": "x"}, "t", "c")
 
     def test_a_construction_that_is_not_a_mapping_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="mapping"):
@@ -199,7 +199,7 @@ class TestRunToolInProcess:
                 ["prefix"],  # type: ignore[arg-type]
                 {"input": "x"},
                 "t",
-                None,
+                "c",
             )
 
     def test_it_returns_the_output_schema_as_json(self) -> None:
@@ -208,7 +208,7 @@ class TestRunToolInProcess:
             {"prefix": "a-"},
             {"input": "echo:b"},
             "t",
-            None,
+            "c",
         )
         assert value == {"result": "a-b"}
 
@@ -310,7 +310,7 @@ class TestTheRequest:
             "construction": {"root": "/srv", "depth": 2},
             "tool_input": {"input": "x"},
             "run_id": "t",
-            "call_id": None,
+            "call_id": "c",
         }
 
     def test_the_manager_sends_it_to_the_generic_entry_point(self) -> None:
@@ -329,7 +329,7 @@ class TestTheRequest:
                     "construction": {},
                     "tool_input": {"input": "x"},
                     "run_id": "t",
-                    "call_id": None,
+                    "call_id": "c",
                 },
                 _WALL,
             )
@@ -515,7 +515,7 @@ class TestAThreadThatCannotStart:
             {},
             {"input": "echo:loop"},
             "t",
-            None,
+            "c",
         )
         assert value == {"result": "loop"}
 
@@ -816,7 +816,7 @@ class TestTheChildManager:
         }
         monkeypatch.setattr(config_mod, "settings", _Unreadable())
         value = run_tool(
-            _SELFTEST, {}, {"input": "bag"}, "t", None, capability_bag=carried
+            _SELFTEST, {}, {"input": "bag"}, "t", "c", capability_bag=carried
         )
         assert isinstance(value, dict)
         seen = json.loads(value["result"])
@@ -825,7 +825,7 @@ class TestTheChildManager:
         assert seen["external_ceiling"] == 0
 
     def test_without_a_bag_nothing_is_bound(self) -> None:
-        value = run_tool(_SELFTEST, {}, {"input": "manager"}, "t", None)
+        value = run_tool(_SELFTEST, {}, {"input": "manager"}, "t", "c")
         assert value == {"result": "manager bound: False"}
 
     @pytest.mark.parametrize(
@@ -842,7 +842,7 @@ class TestTheChildManager:
         self, carried: object
     ) -> None:
         with pytest.raises(ConfigurationError):
-            run_tool(_SELFTEST, {}, {"input": "bag"}, "t", None, capability_bag=carried)  # type: ignore[arg-type]
+            run_tool(_SELFTEST, {}, {"input": "bag"}, "t", "c", capability_bag=carried)  # type: ignore[arg-type]
 
 
 class TestTheDenialOnTheWire:
@@ -1654,7 +1654,7 @@ class TestTheWireFormInTheBoundedChild:
                     "construction": {"shape": "checked_secret"},
                     "tool_input": {"token": "hunter2-not-open"},
                     "run_id": "t",
-                    "call_id": None,
+                    "call_id": "c",
                 },
                 bounds=_WALL,
             )
@@ -2170,11 +2170,11 @@ class TestTheRebuiltToolIsHeldToItsDeclarations:
         self, tool: str, fragment: str
     ) -> None:
         with pytest.raises(ConfigurationError, match=fragment):
-            run_tool(f"{__name__}:{tool}", {}, {"input": "x"}, "t", None)
+            run_tool(f"{__name__}:{tool}", {}, {"input": "x"}, "t", "c")
 
     def test_a_name_that_is_a_str_subclass_is_named_by_its_text(self) -> None:
         with pytest.raises(ToolInputValidationError, match="child_loud_tool"):
-            run_tool(f"{__name__}:_ChildLoudName", {}, {"wrong": "x"}, "t", None)
+            run_tool(f"{__name__}:_ChildLoudName", {}, {"wrong": "x"}, "t", "c")
 
 
 class _ExecutablesRaisingAttributeError(_Echo):

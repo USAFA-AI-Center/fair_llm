@@ -237,6 +237,7 @@ class _CallState:
     """What one dispatch learned on its way, read by every path that settles it.
 
     tool_input is the input that ran, or the model's for a call that did not;
+    call_id is the call's id, the Action's own or one minted for the dispatch;
     dispatched is True once the tool may have been reached, and stays False
     for a child run refused before any child starts; output_taint is what the
     tool's class declares, read in this process whatever route the call takes,
@@ -246,6 +247,7 @@ class _CallState:
     """
 
     tool_input: object
+    call_id: str
     dispatched: bool = False
     output_taint: Taint = Taint.CLEAN
     rewritten: bool = False
@@ -398,8 +400,8 @@ def _hold_to_declaration(
 ) -> None:
     """Refuse a manager's answer that does not give the tool its declared level.
 
-    A declared isolation level is a guarantee of the tool, not a cap, so a
-    compute_bounds_for override cannot answer it away: ISOLATED answered
+    A declared isolation level is a guarantee of the tool, not a cap, so no
+    answer of compute_bounds_for takes it away: ISOLATED answered
     None, or any declared level answered a required level that does not
     satisfy it, raises SandboxUnavailableError carrying what the manager
     reaches. BOUNDED answered None stays in-process, the shared policy's
@@ -427,7 +429,7 @@ def _hold_to_declaration(
         "declared level is a guarantee of the tool, so the dispatch is refused "
         "rather than run without it.",
         required=declared,
-        available=_levels_of(manager),
+        available=manager.available_levels(),
     )
 
 
@@ -460,7 +462,7 @@ def _hold_to_class(
         "which does not satisfy it. An instance may raise its class's level but "
         "never lower it, so the dispatch is refused rather than run without it.",
         required=declared,
-        available=_levels_of(manager) if manager is not None else (),
+        available=manager.available_levels() if manager is not None else (),
     )
 
 
@@ -492,22 +494,6 @@ async def _screen_allows(manager: SecurityManager, text: str, tool_name: str) ->
         exact_str(verdict.feedback),
     )
     return False
-
-
-def _levels_of(manager: SecurityManager) -> frozenset[IsolationLevel]:
-    """Return what manager says it reaches, refusing an answer that is not levels.
-
-    A subclass can override available_levels, so its answer is read typed.
-    """
-    answer = manager.available_levels()
-    if type(answer) is not frozenset or any(
-        type(level) is not IsolationLevel for level in answer
-    ):
-        raise ConfigurationError(
-            f"{type(manager).__name__}.available_levels must return a frozenset "
-            f"of IsolationLevel, not a {type(answer).__name__}."
-        )
-    return answer
 
 
 def _refused(refusal: BaseException) -> ToolRoute:
@@ -606,7 +592,7 @@ def _unreached_exec(
 def _unreached(manager: SecurityManager, level: IsolationLevel, subject: str) -> str:
     """Why manager cannot hold a run at level on this host, or empty when it can."""
     try:
-        levels = _levels_of(manager)
+        levels = manager.available_levels()
     except Exception as exc:
         return (
             f"{type_name(manager)}.available_levels was refused: {exception_text(exc)}"
@@ -1238,17 +1224,26 @@ class ToolExecutor:
                 manager.record_external_tool_call()
         except Exception as exc:
             self._emit_authorization(
-                action, "deny", check, arguments, model, exception_text(exc), taint
+                action,
+                state.call_id,
+                "deny",
+                check,
+                arguments,
+                model,
+                exception_text(exc),
+                taint,
             )
             raise
-        self._emit_authorization(action, "allow", "", arguments, model, "", taint)
+        self._emit_authorization(
+            action, state.call_id, "allow", "", arguments, model, "", taint
+        )
 
         security_token = set_security_manager(manager)
         ambient_token = _AMBIENT.set(_Ambient(scope.authorizers, taint))
         try:
             context = ToolCallContext(
                 scope.run_id,
-                action.call_id,
+                state.call_id,
                 ManagedWorkspace(None, tool, events=self._events, tool_name=tool_name)
                 if manager is None
                 else manager.workspace_for(
@@ -1493,8 +1488,9 @@ class ToolExecutor:
         does not describe an executor given an explicit override of the
         setting.
 
-        The returned list is aligned 1:1 with calls, each result copying its
-        call's call_id, and a succeeded result carries as output the ToolOutput
+        The returned list is aligned 1:1 with calls, each result holding its
+        call's call_id, or for a call whose Action holds none the id minted
+        for its dispatch, and a succeeded result carries as output the ToolOutput
         its observation was rendered from. A failed call is a ToolCallResult
         with succeeded False carrying the typed error, never aborts another
         call and never raises across the batch boundary. A call refused for
@@ -1513,9 +1509,10 @@ class ToolExecutor:
         that differ in wire form rewrites the input, validated again. A
         decision is held per call id for the run, so a retry of the same call
         reuses it; a call of another tool or input under that id is decided
-        again, and a call whose call_id is None is decided at each
-        dispatch; a custom loop that wants a decision held across its own
-        retry mints ids on its Actions. A Deny settles a failed call that is
+        again. A call whose Action holds no call_id runs under an id minted
+        for each dispatch, so it is decided at each dispatch; a custom loop
+        that wants a decision held across its own retry puts its own ids on
+        its Actions. A Deny settles a failed call that is
         never retried; Deny(ends_run=True), an authorizer's raise or wrong
         return, and an Ask (this executor has no input channel) settle as a
         security refusal, as does a dispatch through this executor and run
@@ -1656,9 +1653,15 @@ class ToolExecutor:
         in the same gather is never cancelled by another call's failure. A
         refused security snapshot settles the call failed with the refusal as
         its error's cause, and no tool runs. Every result holds the input that
-        ran and whether the tool was reached.
+        ran and whether the tool was reached. An Action that holds no call_id
+        is dispatched under one minted here, the same for everything the
+        dispatch names its call by, and the caller's Action is left as it is.
         """
-        state = _CallState(action.tool_input)
+        call_id = action.call_id
+        if call_id is None:
+            call_id = uuid.uuid4().hex
+            action = dataclasses.replace(action, call_id=call_id)
+        state = _CallState(action.tool_input, call_id)
         held_token: Optional[Token] = None
         try:
             if security.refusal is not None:
@@ -1858,14 +1861,14 @@ class ToolExecutor:
                 tool_name=tool_name,
                 schema_hint=render_schema_hint(tool.input_schema),
             ) from exc
-        call_id = action.call_id
+        call_id = state.call_id
         rewritten_model: Optional[BaseModel] = None
         turn = state.turn
         if turn is not None:
             await turn.wait()
         try:
             asked = (tool_name, json.dumps(arguments, sort_keys=True))
-            held = None if call_id is None else scope.decisions.get(call_id)
+            held = scope.decisions.get(call_id)
             verdict = held[1] if held is not None and held[0] == asked else None
             if verdict is None:
                 request = AuthorizationRequest(
@@ -1882,8 +1885,7 @@ class ToolExecutor:
                     confinement=confinement,
                 )
                 verdict, rewritten_model = await self._walk(chain, tool, request)
-                if call_id is not None:
-                    scope.decisions[call_id] = (asked, verdict)
+                scope.decisions[call_id] = (asked, verdict)
         finally:
             if turn is not None:
                 turn.leave()
@@ -1897,6 +1899,7 @@ class ToolExecutor:
             return rewritten_model, verdict.arguments
         self._emit_authorization(
             action,
+            state.call_id,
             verdict.kind,
             verdict.decided_by,
             verdict.arguments,
@@ -2021,6 +2024,7 @@ class ToolExecutor:
     def _emit_authorization(
         self,
         action: Action,
+        call_id: str,
         kind: _Kind,
         decided_by: str,
         arguments: Any,
@@ -2030,6 +2034,7 @@ class ToolExecutor:
     ) -> None:
         """Emit the AuthorizationEvent of one dispatch, if a bus is set.
 
+        call_id is the dispatch's, the Action's own or the one minted for it.
         arguments None, a call no authorizer read, is read here from model,
         and stays None when model has no wire form.
         """
@@ -2043,7 +2048,7 @@ class ToolExecutor:
         self._events.emit(
             AuthorizationEvent(
                 tool_name=action.tool_name,
-                call_id=action.call_id,
+                call_id=call_id,
                 kind=kind,
                 decided_by=decided_by,
                 arguments=defensive_copy(arguments),

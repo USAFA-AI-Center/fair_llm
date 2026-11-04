@@ -143,7 +143,7 @@ def run_tool(
     construction: Mapping[str, JsonValue],
     tool_input: Mapping[str, JsonValue],
     run_id: str,
-    call_id: Optional[str],
+    call_id: str,
     capability_bag: Optional[Mapping[str, JsonValue]] = None,
 ) -> JsonValue:
     """Rebuild the named tool, run it over the validated input, return its output.
@@ -156,7 +156,7 @@ def run_tool(
             validate_tool_input validates it again here against the tool's
             own input_schema, so the child trusts nothing it was sent.
         run_id: The id of the run the parent's dispatch happens in.
-        call_id: The id of the Action it runs, or None for one that holds none.
+        call_id: The id of the call the parent's dispatch runs.
         capability_bag: The dispatching manager's bag as four sorted lists,
             or None when it holds none. A manager built from it alone is
             bound around acall.
@@ -169,9 +169,9 @@ def run_tool(
         raise ConfigurationError(
             f"A bounded tool's run id is a str, not a {type_name(run_id)}."
         )
-    if call_id is not None and type(call_id) is not str:
+    if type(call_id) is not str:
         raise ConfigurationError(
-            f"A bounded tool's call id is a str or None, not a {type_name(call_id)}."
+            f"A bounded tool's call id is a str, not a {type_name(call_id)}."
         )
     cls = _tool_class(tool)
     manager = (

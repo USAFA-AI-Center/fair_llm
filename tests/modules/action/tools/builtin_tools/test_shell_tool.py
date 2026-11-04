@@ -824,7 +824,7 @@ def _scripted_call(
         asyncio.wait_for(
             tool.acall(
                 ShellInput(command=command, timeout=timeout),
-                ToolCallContext("t", None, workspace, None, Taint.UNKNOWN),
+                ToolCallContext("t", "c", workspace, None, Taint.UNKNOWN),
             ),
             PATIENCE_SECONDS,
         )
@@ -932,7 +932,7 @@ def test_a_root_the_bag_leaves_ungranted_is_refused_naming_the_grant(root, tmp_p
         asyncio.run(
             ShellTool(root).acall(
                 ShellInput(command="echo hi"),
-                ToolCallContext("t", None, workspace, None, Taint.UNKNOWN),
+                ToolCallContext("t", "c", workspace, None, Taint.UNKNOWN),
             )
         )
     assert backend.calls == []

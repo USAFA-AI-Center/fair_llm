@@ -24,16 +24,17 @@ class ToolCallScreeningOutcome(NamedTuple):
     the post-tool hook, verification, observation build, loop guard, tallies,
     and memory commit are written once. output is the ToolOutput the call
     returned when it succeeded, and None for a call that failed, never ran,
-    or a post-tool hook vetoed. taint is how far its observation can be
-    trusted: the result's taint for a dispatched call, CLEAN for one a hook
-    vetoed.
+    or a post-tool hook vetoed. call_id is fairlib's id for the call, the
+    one the agent minted when the step entered its loop. taint is how far its
+    observation can be trusted: the result's taint for a dispatched call,
+    CLEAN for one a hook vetoed.
     """
 
     tool_name: str
     observation: str
     succeeded: bool
     tool_input: object
-    call_id: Optional[str] = None
+    call_id: str
     dispatched: bool = True
     batch_index: Optional[int] = None
     output: Optional[ToolOutput] = None

@@ -38,6 +38,7 @@ from fairlib.core.model_invocation import (
     reply_usage,
     request_digest,
     resolve_model_identity,
+    stream_charge,
 )
 from fairlib.core.types import ReplyFormat
 
@@ -64,18 +65,6 @@ class StreamResult(NamedTuple):
 
     text: str
     usage: Optional[Usage]
-
-
-def _charged(usage: Optional[Usage]) -> Optional[Usage]:
-    """What a stream that ended after a first chunk was charged, for its end event.
-
-    The last usage seen; with none, a usage with no token count, which stands for
-    the reserve floor, or None when no budget is in force to charge one. Where the
-    budget's hold was 0 that usage with no token count stands for a charge of 0.
-    """
-    if usage is None and current_cost_budget() is not None:
-        return Usage()
-    return usage
 
 
 async def consume_model_stream(
@@ -220,7 +209,7 @@ async def consume_model_stream(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
-                usage=_charged(usage),
+                usage=stream_charge(usage, budgeted=current_cost_budget() is not None),
             )
         )
         raise
@@ -246,7 +235,7 @@ async def consume_model_stream(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
-                usage=_charged(usage),
+                usage=stream_charge(usage, budgeted=current_cost_budget() is not None),
             )
         )
         raise

@@ -126,9 +126,8 @@ class AbstractTool(ABC):
     # level, never lower it: the executor refuses an instance whose level
     # does not satisfy the class declaration. At ISOLATED fairlib rebuilds the
     # tool in the child from its own module, so that module imports only what
-    # the backend grants the child to read; on LocalWorkspace that is the
-    # standard library, installed libraries and fairlib's core, modules and
-    # utils, so keep a tool's check_conformance call in another module.
+    # the backend grants the child to read; keep code the child never runs,
+    # a check_conformance call among it, in another module.
     # What acall prints in a child, through print, sys.stdout or descriptor 1,
     # lands on the run's stderr, which no observation shows unless a bound
     # stops the run; return what the model should read in the output_schema
@@ -232,8 +231,8 @@ class AbstractTool(ABC):
                 and type checkers accept that as the override.
             context: This call's own, which most tools never read. A tool that
                 keeps state per run keys it on context.run_id, and reads
-                context.call_id, fairlib's id for the call or None when the
-                Action holds none, to name this call. A tool that runs a
+                context.call_id, fairlib's id for the call, always a str, to
+                name this call. A tool that runs a
                 program awaits context.workspace.exec, which reads what the
                 tool declares and refuses, typed, where nothing can run, so
                 the tool writes no check. Reach a workspace only through
@@ -241,6 +240,13 @@ class AbstractTool(ABC):
                 backend of the tool's own: a run reached any other way is held
                 to none of the tool's declarations and leaves no
                 BoundedRunEvent, which the tool conformance suite fails. A
+                tool that learns a host while running holds it to
+                context.security.check_egress(host, port), and one that may
+                run with no manager bound checks context.security for None.
+                context.taint is how far the text the run's context holds can
+                be trusted, for a tool to weigh before it acts on that text;
+                a loop the tool runs reads no weaker a taint than it, whatever
+                that loop passes, so the tool passes nothing on for it. A
                 tool keeps none of it past the call. In a bounded child the
                 two ids are the dispatch's and the workspace is one that
                 always refuses.

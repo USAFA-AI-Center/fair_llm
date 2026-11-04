@@ -241,14 +241,15 @@ class ActionVerificationEvent(FairlibEvent):
         tool_name: Tool whose observation was verified.
         passed: True when the verifier approved the observation.
         feedback: Verifier feedback when passed is False (truncated).
-        call_id: Tool call id when known; distinguishes duplicate tool names in a batch.
+        call_id: fairlib's id for the call the agent minted when the step
+            entered its loop; distinguishes duplicate tool names in a batch.
     """
 
     step: int
     tool_name: str
     passed: bool
     feedback: str
-    call_id: Optional[str] = None
+    call_id: str
 
 
 @dataclass(frozen=True)
@@ -261,7 +262,8 @@ class LifecycleHookEvent(FairlibEvent):
         action: Whether the hook proceeded, modified, or vetoed.
         reason: Optional explanation from the hook.
         tool_name: Tool involved on pre_tool and post_tool hooks.
-        call_id: fairlib's id for the call on tool transitions, when known.
+        call_id: fairlib's id for the call on pre_tool and post_tool hooks;
+            None on pre_model hooks, which run on no call.
         batch_index: Index of the call within the turn's batch; None for pre-model hooks.
         original_value: Pre-hook value, truncated.
         modified_value: Replacement value when action is MODIFY, truncated.
@@ -656,7 +658,8 @@ class AuthorizationEvent(FairlibEvent):
 
     Attributes:
         tool_name: The tool the call names.
-        call_id: The id of the Action, or None.
+        call_id: The id of the call, always a str, as AuthorizationRequest.call_id
+            holds it.
         kind: "allow", "deny" or "ask".
         decided_by: The name of the authorizer that denied or asked, or of the
             manager's check that refused ("capability", "budget",
@@ -670,7 +673,7 @@ class AuthorizationEvent(FairlibEvent):
     """
 
     tool_name: str
-    call_id: Optional[str]
+    call_id: str
     kind: Literal["allow", "deny", "ask"]
     decided_by: str
     arguments: Any
@@ -697,13 +700,14 @@ class ObservationWithheldEvent(FairlibEvent):
     Attributes:
         step: The agent step the call was dispatched in.
         tool_name: The tool whose result was withheld.
-        call_id: The id of the Action, or None.
+        call_id: fairlib's id for the call, the one the agent minted when the
+            step entered its loop and its observation record carries.
         reason: The screen's reason, as its Verdict gave it.
     """
 
     step: int
     tool_name: str
-    call_id: Optional[str]
+    call_id: str
     reason: str
 
 

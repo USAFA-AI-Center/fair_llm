@@ -145,7 +145,10 @@ def _mkdir_private(path: Path) -> None:
 
 
 class FileWorkQueue(AbstractWorkQueue):
-    """JSON files under root/{pending,claimed,waiting,done,corrupt}/ with leased claims."""
+    """JSON files under root/{pending,claimed,waiting,done,corrupt}/ with leased claims.
+
+    A job file it cannot read is set aside in corrupt/ with JobQuarantinedEvent.
+    """
 
     def __init__(
         self,

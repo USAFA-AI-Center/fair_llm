@@ -10,6 +10,7 @@ import pytest
 
 import fairlib
 from fairlib.conformance import ToolCase, check_conformance
+from fairlib.core.authorization import Allow, AuthorizationRequest, Decision
 from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
@@ -18,7 +19,8 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import BoundedRunEvent
+from fairlib.core.events import AuthorizationEvent, BoundedRunEvent
+from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import Action
@@ -226,7 +228,7 @@ class TestAnExecutorDispatch:
         assert (context.run_id, context.call_id) == ("run-1", "call-1")
         assert type(context.workspace) is ManagedWorkspace
 
-    def test_a_single_call_with_no_action_id_holds_none(self) -> None:
+    def test_a_single_call_holds_an_id_minted_for_its_dispatch(self) -> None:
         tool = _Holder()
 
         async def dispatch() -> str:
@@ -235,7 +237,73 @@ class TestAnExecutorDispatch:
                 return await executor.aexecute("holder", {"input": "x"})
 
         assert _run(dispatch()) == "x"
-        assert (tool.held[0].run_id, tool.held[0].call_id) == ("run-2", None)
+        assert tool.held[0].run_id == "run-2"
+        call_id = tool.held[0].call_id
+        assert type(call_id) is str and len(call_id) == 32
+        int(call_id, 16)
+
+    def test_an_id_less_dispatch_holds_one_id_in_its_context_events_and_result(
+        self,
+    ) -> None:
+        tool = _Holder()
+        bus = AgentEventBus()
+        events: List[AuthorizationEvent] = []
+        bus.subscribe(AuthorizationEvent, events.append)
+        requests: List[AuthorizationRequest] = []
+
+        class _Records(Authorizer):
+            name = "records"
+
+            async def authorize(self, request: AuthorizationRequest) -> Decision:
+                requests.append(request)
+                return Allow()
+
+        action = Action("holder", {"input": "x"})
+
+        async def dispatch() -> ToolCallResult:
+            executor = _executor(tool, events=bus)
+            async with executor.run(authorizers=[_Records()]):
+                return (await executor.aexecute_batch([action]))[0]
+
+        result = _run(dispatch())
+        assert result.succeeded, result.observation
+        call_id = tool.held[0].call_id
+        assert type(call_id) is str and call_id
+        assert result.call_id == call_id
+        assert [request.call_id for request in requests] == [call_id]
+        assert [event.call_id for event in events] == [call_id]
+        assert action.call_id is None
+
+    def test_two_dispatches_of_one_id_less_action_hold_two_ids(self) -> None:
+        tool = _Holder()
+        action = Action("holder", {"input": "x"})
+
+        async def dispatch() -> None:
+            executor = _executor(tool)
+            async with executor.run():
+                await executor.aexecute_batch([action])
+                await executor.aexecute_batch([action, action])
+                await executor.aexecute("holder", {"input": "x"})
+
+        _run(dispatch())
+        ids = [context.call_id for context in tool.held]
+        assert len(ids) == 4 and len(set(ids)) == 4
+        assert all(type(call_id) is str for call_id in ids)
+        assert action.call_id is None
+
+    def test_an_action_with_an_id_keeps_it_in_its_result_and_events(self) -> None:
+        tool = _Holder()
+        bus = AgentEventBus()
+        events: List[AuthorizationEvent] = []
+        bus.subscribe(AuthorizationEvent, events.append)
+        result = _run(
+            _one(
+                _executor(tool, events=bus),
+                Action("holder", {"input": "x"}, call_id="call-3"),
+            )
+        )
+        assert tool.held[0].call_id == result.call_id == "call-3"
+        assert [event.call_id for event in events] == ["call-3"]
 
     def test_a_minted_run_id_is_the_one_on_run_start_read(self) -> None:
         started: List[ToolRunContext] = []
@@ -417,15 +485,22 @@ class TestTheBoundedRoute:
         }
 
     @linux_only
-    def test_a_call_id_of_none_crosses_as_none(self) -> None:
+    def test_the_id_minted_for_an_id_less_action_crosses_to_the_child(self) -> None:
         tool = SelftestTool()
+        bus = AgentEventBus()
+        events: List[AuthorizationEvent] = []
+        bus.subscribe(AuthorizationEvent, events.append)
         result = _run(
             _one(
-                _executor(tool, _in_a_child()), Action(tool.name, {"input": "context"})
+                _executor(tool, _in_a_child(), events=bus),
+                Action(tool.name, {"input": "context"}),
             )
         )
         assert result.succeeded, result.observation
-        assert json.loads(result.observation)["call_id"] is None
+        call_id = json.loads(result.observation)["call_id"]
+        assert type(call_id) is str and call_id
+        assert result.call_id == call_id
+        assert [event.call_id for event in events] == [call_id]
 
     @linux_only
     @supported_host_only
@@ -483,7 +558,7 @@ class TestTheBoundedRoute:
 
     @pytest.mark.parametrize(
         ("run_id", "call_id"),
-        [(7, None), (None, None), ("r", 7), ("r", ["c"])],
+        [(7, "c"), (None, "c"), ("r", None), ("r", 7), ("r", ["c"])],
     )
     def test_the_parent_refuses_ids_that_are_not_text_before_any_child(
         self, run_id: object, call_id: object
@@ -501,7 +576,7 @@ class TestTheBoundedRoute:
 
     @pytest.mark.parametrize(
         ("run_id", "call_id"),
-        [(7, None), (None, None), ("r", 7), ("r", ["c"])],
+        [(7, "c"), (None, "c"), ("r", None), ("r", 7), ("r", ["c"])],
     )
     def test_the_child_refuses_ids_that_are_not_text(
         self, run_id: Any, call_id: Any
@@ -592,7 +667,7 @@ class TestTheConformanceHarness:
         for context in held:
             assert type(context) is ToolCallContext
             assert type(context.run_id) is str and context.run_id
-            assert context.call_id is None
+            assert type(context.call_id) is str and context.call_id
             assert type(context.workspace) is ManagedWorkspace
 
     def test_the_suite_passes_a_tool_on_the_contract(self) -> None:

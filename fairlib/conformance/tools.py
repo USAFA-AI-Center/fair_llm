@@ -228,7 +228,11 @@ def _payload(example: object) -> object:
 def _context_without_a_backend(tool: AbstractTool) -> ToolCallContext:
     """A call's context whose driver holds no backend, as inside a bounded child."""
     return ToolCallContext(
-        uuid.uuid4().hex, None, ManagedWorkspace(None, tool), None, Taint.UNKNOWN
+        uuid.uuid4().hex,
+        uuid.uuid4().hex,
+        ManagedWorkspace(None, tool),
+        None,
+        Taint.UNKNOWN,
     )
 
 
@@ -440,7 +444,9 @@ async def _called(case: ToolCase, tool: AbstractTool, model: BaseModel) -> objec
             if manager is None
             else manager.workspace_for(tool, tool_name=name)
         )
-        return ToolCallContext(run_id, None, workspace, manager, Taint.UNKNOWN)
+        return ToolCallContext(
+            run_id, uuid.uuid4().hex, workspace, manager, Taint.UNKNOWN
+        )
 
     context = await touch(case, built)
 

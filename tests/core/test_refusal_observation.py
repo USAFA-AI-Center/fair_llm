@@ -324,7 +324,7 @@ def test_a_non_json_input_reads_as_a_refusal() -> None:
     _, _, refusals = normalize_step(batch, max_actions_per_turn=None)
     assert refusals[0].render_observation() == refused(
         "open_ticket",
-        "Its input is not JSON data (TypeError). Send the input as a JSON value.",
+        "Its input is not JSON data. Send the input as a JSON value.",
     )
 
 

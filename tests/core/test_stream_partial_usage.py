@@ -25,6 +25,7 @@ from fairlib.core.model_events import (
     TextDelta,
     UsageDelta,
 )
+from fairlib.core.model_invocation import stream_charge
 from fairlib.core.streaming import consume_model_stream
 from tests.fake_adapter import FakeAdapter
 
@@ -199,3 +200,20 @@ def test_the_end_event_and_the_failure_both_carry_the_charge():
     assert [(e.finish_reason, e.usage) for e in ends] == [
         (StreamFinishReason.DEGRADED, _PARTIAL)
     ]
+
+
+@pytest.mark.parametrize(
+    ("usage", "budgeted", "charged"),
+    [
+        (_PARTIAL, True, _PARTIAL),
+        (_PARTIAL, False, _PARTIAL),
+        (None, True, Usage()),
+        (None, False, None),
+    ],
+    ids=["usage under a budget", "usage alone", "none under a budget", "none alone"],
+)
+def test_the_charge_of_a_stream_ended_after_a_chunk(
+    usage: Optional[Usage], budgeted: bool, charged: Optional[Usage]
+) -> None:
+    """The last usage seen; with none, a usage with no token count under a budget."""
+    assert stream_charge(usage, budgeted=budgeted) == charged

@@ -865,3 +865,18 @@ class TestToolCallPostEventOutput:
 
         names = [f.name for f in dataclasses.fields(ToolCallPostEvent)]
         assert names[-1] == "output"
+
+
+@pytest.mark.parametrize(
+    "name", ["ActionVerificationEvent", "ObservationWithheldEvent"]
+)
+def test_a_screened_calls_event_names_it_by_a_required_str_id(name: str) -> None:
+    """Every call the agent screens holds an id, so these events require one."""
+    import typing
+
+    from fairlib.core import events
+
+    event_type = getattr(events, name)
+    (field,) = [f for f in dataclasses.fields(event_type) if f.name == "call_id"]
+    assert typing.get_type_hints(event_type)["call_id"] is str
+    assert field.default is dataclasses.MISSING

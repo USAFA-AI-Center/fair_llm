@@ -24,10 +24,9 @@ class AbstractWorkQueue(abc.ABC):
     expiry reclaims it; resume returns it to PENDING. A token that is no
     longer the live claim raises LeaseLostError and changes nothing. When
     max_attempts is above 0, a job back to pending with its attempts spent
-    is FAILED instead, with JobDeadLetterEvent. An unreadable file is set
-    aside with JobQuarantinedEvent. Every member that touches the queue is
-    a coroutine that never blocks the event loop. Events go to the bus bound
-    last; a queue with no bus emits nothing.
+    is FAILED instead, with JobDeadLetterEvent. Every member that touches
+    the queue is a coroutine that never blocks the event loop. Events go to
+    the bus bound last; a queue with no bus emits nothing.
     """
 
     @abc.abstractmethod

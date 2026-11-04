@@ -666,7 +666,6 @@ def _requests() -> List[Tuple[str, AuthorizationRequest]]:
     )
     forms: List[Tuple[str, AuthorizationRequest]] = [
         ("every field set", base),
-        ("no call_id", dataclasses.replace(base, call_id=None)),
         ("no step", dataclasses.replace(base, step=None)),
         (
             "a required capability",

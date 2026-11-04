@@ -346,8 +346,9 @@ await agent.arun(goal, authorizers=[TurnPolicy(evidence)])  # this run and its w
   and a write holds a lock of its own. A decision is held per call id for the
   run: a retry of the same call neither asks again nor counts again, and a
   call of another tool or with other input under that id is decided again. A
-  call whose `call_id` is None is decided at every dispatch; a custom loop
-  that wants a decision held mints ids on its `Action`s.
+  call whose `Action` holds no `call_id` runs under an id `ToolExecutor`
+  mints for each dispatch, so it is decided at every dispatch; a custom loop
+  that wants a decision held puts its own ids on its `Action`s.
 - **What a decision does.** `Deny(reason)` refuses the call: the model reads
   the reason, and the call is never retried. `Deny(reason, ends_run=True)`
   ends the run with `AuthorizationDeniedError`, which the model never reads

@@ -28,7 +28,6 @@ class Authorizer(ABC):
     async def authorize(self, request: AuthorizationRequest) -> Decision:
         """Return Allow, Deny or Ask for the call request describes.
 
-        Anything else, and a raise, ends the run: a FairlibError as raised,
-        anything else as a ConfigurationError. Neither reads as Allow. A
+        Anything else, and a raise, ends the run; neither reads as Allow. A
         cancellation propagates.
         """

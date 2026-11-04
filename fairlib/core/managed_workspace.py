@@ -287,8 +287,11 @@ class ManagedWorkspace:
         limits states this call's bounds and is clamped once to the effective bounds.
         An output cap in them is a cap on what is kept, not a failure: each stream is
         cut to it, truncated names what was cut, and the call succeeds. A timed out
-        run returns, with timed_out set. One BoundedRunEvent and one audit line record
-        the call on every outcome, a cancelled await included.
+        run returns, with timed_out set. One audit line records the call on every
+        outcome, a cancelled await included, and so does one BoundedRunEvent on the
+        bus this driver holds, once the call's level and bounds are known: a call
+        refused before either is, as with no level declared or bounds that cannot be
+        computed, emits none.
 
         Args:
             argv: The command, its first item the program.
@@ -334,8 +337,8 @@ class ManagedWorkspace:
         the level this driver was built with when it has no tool. The bounds are
         computed once, before the frame, as exec computes them, and a named run's
         output bound is a bound that trips rather than a cap on what is kept. A run
-        that goes through here does not go through exec, so it has one event and one
-        audit line, on every outcome, a cancelled await included.
+        that goes through here does not go through exec, so it has one audit line on
+        every outcome, a cancelled await included, and one event as exec has.
 
         code_modules holds the entry's module, never the calling tool's, and with it
         the module of the tool whose body is the run. At IsolationLevel.ISOLATED the

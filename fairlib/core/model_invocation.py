@@ -58,6 +58,7 @@ __all__ = [
     "request_digest",
     "resolve_model_identity",
     "response_schema_digest",
+    "stream_charge",
 ]
 
 logger = get_logger(__name__)
@@ -199,6 +200,18 @@ def failure_usage(exc: object) -> Optional[Usage]:
     return None
 
 
+def stream_charge(usage: Optional[Usage], *, budgeted: bool) -> Optional[Usage]:
+    """What a stream that ended after a first chunk is charged.
+
+    The last usage the stream delivered; with none, a usage with no token
+    count when a budget is in force, which stands for the reserve floor (a
+    charge of 0 where the budget's hold was 0), or None when none is.
+    """
+    if usage is None and budgeted:
+        return Usage()
+    return usage
+
+
 def _carry_usage(failure: object, usage: Optional[Usage]) -> None:
     """Write usage onto a DegradedResponse that states no charge of its own.
 
@@ -307,7 +320,7 @@ class ModelInvocation:
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
         error = exc if isinstance(exc, BaseException) else None
         if self._delivering and self._budget is not None:
-            _carry_usage(error, Usage() if self._usage is None else self._usage)
+            _carry_usage(error, stream_charge(self._usage, budgeted=True))
         billed = failure_usage(error) if error is not None else None
         try:
             await self._account(error is not None and not self._delivering, billed)

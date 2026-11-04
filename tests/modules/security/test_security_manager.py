@@ -133,6 +133,7 @@ import contextvars
 import subprocess
 import threading
 import time
+from dataclasses import replace
 from typing import Any, Optional, Sequence
 
 from fairlib.core.errors import (
@@ -1102,3 +1103,122 @@ class TestTheWorkspaceItRunsOn:
         backend = _Passing(frozenset({IsolationLevel.ISOLATED}))
         derived = SecurityManager(backend).with_capability_bag(None)
         assert derived.available_levels() == backend.isolation.levels
+
+
+class _Recording(_Passing):
+    """A backend that records the bounds each run is handed and runs nothing."""
+
+    def __init__(self) -> None:
+        super().__init__(frozenset({IsolationLevel.BOUNDED}))
+        self.limits: list[ComputeBounds] = []
+
+    async def exec(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        limits: ComputeBounds,
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        label: str,
+    ) -> ExecResult:
+        self.limits.append(limits)
+        raise SandboxUnavailableError("recorded", required=required, available=())
+
+
+_CEILING = ComputeBounds(
+    cpu_seconds=2,
+    memory_bytes=1 << 30,
+    wall_seconds=1.0,
+    output_bytes=4096,
+    file_bytes=8192,
+    max_tasks=16,
+)
+
+
+def _no_settings_ceiling(compute) -> None:
+    compute(
+        cpu_seconds=0.0,
+        memory_bytes=0,
+        wall_seconds=0.0,
+        output_bytes=0,
+        file_bytes=0,
+        max_tasks=0,
+    )
+
+
+def _handed(manager: SecurityManager, bounds: Optional[ComputeBounds]) -> ComputeBounds:
+    """The bounds a direct run is held to, and check the backend holds its part.
+
+    The backend holds the wall, output and task bounds; the frame it is handed
+    holds the CPU, memory and file bounds, all of which the run's event names.
+    """
+    backend = manager.workspace
+    assert isinstance(backend, _Recording)
+    bus, events = _bus()
+    with pytest.raises(SandboxUnavailableError, match="recorded"):
+        asyncio.run(
+            manager.arun_bounded(
+                _entry("echo"), {"value": 1}, bounds=bounds, events=bus
+            )
+        )
+    [event] = events
+    assert backend.limits == [
+        replace(event.bounds, cpu_seconds=0, memory_bytes=0, file_bytes=0)
+    ]
+    return event.bounds
+
+
+class TestTheCeilingClampsADirectRun:
+    def test_a_direct_run_with_no_bounds_is_held_to_the_ceiling(self, compute):
+        _no_settings_ceiling(compute)
+        manager = SecurityManager(_Recording(), compute_bounds=_CEILING)
+        assert _handed(manager, None) == _CEILING
+
+    def test_a_wider_per_call_value_is_clamped_to_the_ceiling(self, compute):
+        _no_settings_ceiling(compute)
+        manager = SecurityManager(_Recording(), compute_bounds=_CEILING)
+        wider = ComputeBounds(
+            cpu_seconds=9,
+            memory_bytes=1 << 31,
+            wall_seconds=9.0,
+            output_bytes=1 << 20,
+            file_bytes=1 << 20,
+            max_tasks=64,
+        )
+        assert _handed(manager, wider) == _CEILING
+
+    def test_a_tighter_per_call_value_and_the_settings_tighten_it(self, compute):
+        _no_settings_ceiling(compute)
+        compute(cpu_seconds=1.0)
+        manager = SecurityManager(_Recording(), compute_bounds=_CEILING)
+        tighter = ComputeBounds(wall_seconds=0.5, output_bytes=1024)
+        assert _handed(manager, tighter) == ComputeBounds(
+            cpu_seconds=1,
+            memory_bytes=1 << 30,
+            wall_seconds=0.5,
+            output_bytes=1024,
+            file_bytes=8192,
+            max_tasks=16,
+        )
+
+    def test_with_no_ceiling_the_settings_apply_as_they_stand(self, compute):
+        _no_settings_ceiling(compute)
+        compute(wall_seconds=3.0)
+        manager = SecurityManager(_Recording())
+        assert _handed(manager, None) == ComputeBounds(wall_seconds=3)
+
+
+def test_a_bound_bus_hears_a_run_and_a_detached_one_does_not(compute) -> None:
+    _no_settings_ceiling(compute)
+    manager = SecurityManager(_Recording())
+    bus, events = _bus()
+    manager.bind_event_bus(bus)
+    with pytest.raises(SandboxUnavailableError, match="recorded"):
+        asyncio.run(manager.arun_bounded(_entry("echo"), {"value": 1}))
+    assert [event.outcome for event in events] == [Outcome.REFUSED]
+    manager.bind_event_bus(None)
+    with pytest.raises(SandboxUnavailableError, match="recorded"):
+        asyncio.run(manager.arun_bounded(_entry("echo"), {"value": 1}))
+    assert len(events) == 1

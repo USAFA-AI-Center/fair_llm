@@ -109,9 +109,10 @@ class AuthorizationRequest:
             rewrite the schema reads. Each authorizer is handed a copy of its
             own, so a change made in place reaches nothing; after a rewrite,
             the next authorizer reads the rewritten input.
-        call_id: The id of the Action, or None for one that holds none; a
-            decision is held for the run per call id, for a call of the same
-            tool with the same input, never for None.
+        call_id: The id of the call: the Action's, or the one ToolExecutor
+            minted for a dispatch whose Action holds none, which no other
+            dispatch shares. A decision is held for the run per call id, for
+            a call of the same tool with the same input.
         run_id: The id of the run the call is dispatched in.
         step: The agent loop step of the batch, or None for a direct drive.
         taint: How far the text the run's context holds can be trusted.
@@ -129,7 +130,7 @@ class AuthorizationRequest:
 
     tool_name: str
     tool_input: Any
-    call_id: Optional[str]
+    call_id: str
     run_id: str
     step: Optional[int]
     taint: Taint

@@ -2,16 +2,15 @@
 # fairlib/modules/agent/turn_normalize.py
 """Normalization of a plan step entering the SimpleAgent loop."""
 
-import copy
 import dataclasses
-import json
 import uuid
 from typing import Any, Dict, Optional, Tuple
 
 from fairlib.core.errors import PlannerParseError, ToolInputValidationError
-from fairlib.core.limits import exception_type_name, type_name
+from fairlib.core.limits import type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import ToolCallBatch
+from fairlib.core.sandbox import is_json_value
 
 logger = get_logger(__name__)
 
@@ -21,20 +20,13 @@ __all__ = ["normalize_step", "step_to_store", "tool_input_refusal"]
 def tool_input_refusal(tool_input: Any) -> Optional[str]:
     """Return why tool_input is not JSON data, or None when it is.
 
-    JSON data is a value that can be deep-copied, whose repr returns, and that
-    json.dumps writes with no float that is not finite. The copy is tried on its
-    own because json.dumps writes a dict subclass that refuses a deep copy, and
-    a hook, the verifier and an event would then hold the very object the tool
-    runs on, since defensive_copy passes what it cannot copy by reference. The
-    reason names the type of the failure, never the value's own text.
+    JSON data is what is_json_value accepts, by exact type, so a tuple or a
+    dict subclass is refused here as the wire refuses it. The reason never
+    quotes the value.
     """
-    try:
-        copy.deepcopy(tool_input)
-        repr(tool_input)
-        json.dumps(tool_input, allow_nan=False)
-    except Exception as exc:
-        return f"its input is not JSON data ({exception_type_name(exc)})"
-    return None
+    if is_json_value(tool_input):
+        return None
+    return "its input is not JSON data"
 
 
 def step_to_store(

@@ -611,6 +611,7 @@ async def test_verifier_raising_a_hostile_exception_is_a_typed_error():
         observation="obs",
         succeeded=True,
         tool_input={},
+        call_id="c",
         output=TextResult(result="obs"),
     )
     with pytest.raises(ActionVerificationError) as info:
@@ -650,6 +651,7 @@ async def test_a_result_that_spoofs_its_class_is_a_typed_error():
         observation="obs",
         succeeded=True,
         tool_input={},
+        call_id="c",
         output=TextResult(result="obs"),
     )
     with pytest.raises(ActionVerificationError) as info:
@@ -863,10 +865,20 @@ async def test_a_succeeded_outcome_without_an_output_is_a_typed_refusal():
         return VerificationResult.approve()
 
     outcome = ToolCallScreeningOutcome(
-        tool_name="t", observation="obs", succeeded=True, tool_input={}
+        tool_name="t", observation="obs", succeeded=True, tool_input={}, call_id="c"
     )
     with pytest.raises(ConfigurationError, match="no ToolOutput"):
         await verify_observation(
             events=AgentEventBus(), action_verifier=record, step=1, outcome=outcome
         )
     assert calls == []
+
+
+def test_a_screening_outcome_requires_a_str_call_id() -> None:
+    """Each screened call holds the id the loop minted for it."""
+    import typing
+
+    from fairlib.modules.agent.screening import ToolCallScreeningOutcome
+
+    assert typing.get_type_hints(ToolCallScreeningOutcome)["call_id"] is str
+    assert "call_id" not in ToolCallScreeningOutcome._field_defaults

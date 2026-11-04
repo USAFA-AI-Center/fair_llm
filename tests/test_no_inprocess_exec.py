@@ -10,8 +10,8 @@ any name, a computed one included. code is never imported in fairlib/, and
 runpy and pytest only in modules/security/code_drivers.py, inside a driver
 and after its confinement check: each driver refuses to run unless its
 process is confined. pickle and marshal are never imported in the security package
-or core's sandbox, sandbox_worker and bounded_io modules, the code that reads
-what a child sends back, nor in the
+or core's sandbox, sandbox_worker, bounded_io, stream_run and managed_workspace
+modules, the code that drives a child and reads what it sends back, nor in the
 memory package, whose stores read index files from disk. A module is loaded
 from a file path (spec_from_file_location, exec_module, run_path) only by the
 sandbox launcher, which loads fairlib's own worker and confinement module, and
@@ -45,7 +45,13 @@ BUILTINS_NAMES = frozenset({"builtins", "__builtins__"})
 BANNED_EVERYWHERE = frozenset({"runpy", "code", "pytest", "_pytest"})
 FILE_LOAD_NAMES = frozenset({"spec_from_file_location", "exec_module", "run_path"})
 ALLOWED_FILE_LOAD_FILES = frozenset({Path("modules/security/sandbox_launcher.py")})
-SANDBOX_CODE_IN_CORE = ("sandbox", "sandbox_worker", "bounded_io")
+SANDBOX_CODE_IN_CORE = (
+    "sandbox",
+    "sandbox_worker",
+    "bounded_io",
+    "stream_run",
+    "managed_workspace",
+)
 DRIVER_FILE = Path("modules/security/code_drivers.py")
 DRIVER_IMPORTS = frozenset({"runpy", "pytest"})
 DRIVER_FILE_LOADS = frozenset({".run_path"})

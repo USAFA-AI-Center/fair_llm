@@ -311,6 +311,10 @@ class _KeyedPlanner(_ScriptPlanner):
         )
 
 
+class _JsonWritableMapping(dict):
+    """A dict subclass json.dumps writes, which is still not JSON data by type."""
+
+
 def _keyed_agent(planner: _KeyedPlanner, seen: List[Optional[str]], **options):
     registry = ToolRegistry()
     registry.register_tool(_IdTool(seen))
@@ -450,22 +454,23 @@ class TestCallIdsAreFairlibs:
         assert "echo b" in observations[1].message.text
 
     @pytest.mark.asyncio
-    async def test_a_json_input_that_cannot_be_copied_settles_as_a_failed_call(self):
-        class _Uncopyable(dict):
-            def __deepcopy__(self, memo):
-                raise TypeError("cannot copy")
-
+    @pytest.mark.parametrize(
+        "tool_input",
+        [("a",), {"input": ("a",)}, _JsonWritableMapping(input="a")],
+        ids=["a tuple", "a tuple inside", "a dict subclass"],
+    )
+    async def test_an_input_json_writes_that_is_not_json_data_settles_as_a_failed_call(
+        self, tool_input
+    ):
         seen: List[Optional[str]] = []
-        planner = _KeyedPlanner(
-            [_two_calls(_Uncopyable(input="a")), FinalAnswer("done")]
-        )
+        planner = _KeyedPlanner([_two_calls(tool_input), FinalAnswer("done")])
         agent = _keyed_agent(planner, seen)
         assert await agent.arun("go") == "done"
         commits = _commits(agent.session_log)
         step = next(c for c in commits if c.kind == "step" and c.call_ids)
         assert seen == [step.call_ids[1]]
         observation = next(c for c in commits if c.kind == "observation")
-        assert "not JSON data (TypeError)" in observation.message.text
+        assert "Its input is not JSON data." in observation.message.text
 
     @pytest.mark.asyncio
     async def test_a_hook_override_that_is_not_json_settles_as_a_failed_call(self):

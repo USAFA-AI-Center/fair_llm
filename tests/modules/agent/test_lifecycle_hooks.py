@@ -1324,6 +1324,7 @@ def _succeeded_outcome():
         observation="obs",
         succeeded=True,
         tool_input={},
+        call_id="c",
         output=TextResult(result="obs"),
     )
 

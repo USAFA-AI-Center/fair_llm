@@ -320,8 +320,9 @@ class SecurityManager:
                 or isolated run; see bind_event_bus.
             compute_bounds: The programmatic form of limits.compute: a
                 ceiling applied beneath the settings ceiling to every bounded
-                dispatch this manager decides. None means the settings apply
-                as they stand.
+                run of this manager, each dispatch it decides and each direct
+                arun_bounded alike. None means the settings apply as they
+                stand.
             bounded_tools: The programmatic form of limits.compute.tools:
                 per-tool bounds keyed by tool name. A name here runs the tool
                 bounded, unless it declares exec_isolation and no isolation,
@@ -625,10 +626,10 @@ class SecurityManager:
 
         Asked before every dispatch. The shared policy (ComputeBounds.for_tool)
         applied to the settings plus this manager's compute_bounds= ceiling and
-        bounded_tools= map, both given at construction. An override must not
-        answer a tool's isolation declaration away: None for
-        IsolationLevel.ISOLATED, or a level short of the declaration, ends in
-        SandboxUnavailableError. A tool that reaches the network is refused with
+        bounded_tools= map, both given at construction. A tool's isolation
+        declaration is never answered away: a tool declaring
+        IsolationLevel.ISOLATED is never answered None, and no declared level
+        is answered with a level short of it. A tool that reaches the network is refused with
         ConfigurationError, since a child holds no egress allowlist. tool_name is
         the name the registry dispatches the tool under, which the executor passes
         and this policy keys on; None reads the tool's own name. A tool that does
@@ -702,7 +703,8 @@ class SecurityManager:
         of returning.
 
         The effective bounds are the per-call value clamped to limits.compute
-        at call time. A request the manager cannot accept, because required
+        at call time and to this manager's compute_bounds= ceiling, as a
+        dispatch's are. A request the manager cannot accept, because required
         is not an IsolationLevel, tool_name is not text or the bounds cannot be
         computed, raises ConfigurationError before a run exists and emits nothing.
         Every accepted run, whatever its outcome, emits one BoundedRunEvent on
@@ -737,9 +739,9 @@ class SecurityManager:
             arguments: The keyword arguments the entry point receives, as
                 plain JSON data.
             bounds: A per-call opinion on the bounds, which the manager
-                clamps to limits.compute; a per-call value tightens and never
-                widens, the all-zero value included. None means the settings
-                apply as they stand.
+                clamps to limits.compute and its compute_bounds= ceiling; a
+                per-call value tightens and never widens, the all-zero value
+                included. None means that ceiling applies as it stands.
             required: The isolation level the run must reach; the manager
                 refuses rather than run at a weaker one.
             tool_name: The name of the tool this run is a dispatch of, set
@@ -780,6 +782,7 @@ class SecurityManager:
                 self._workspace,
                 None,
                 events=events if self._events is None else self._events,
+                compute_bounds=self._compute_bounds,
                 required=required,
                 tool_name=tool_name,
             )

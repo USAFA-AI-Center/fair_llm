@@ -1480,35 +1480,72 @@ def test_a_backend_outside_fairlib_reads_its_own_module_in_a_python_run() -> Non
 
 # What each confinement step of LocalWorkspace's launcher holds alone, as the
 # rows show it: Landlock holds the paths, the programs and /proc; the seccomp
-# filter holds the sockets, the metadata, the signals, the session an escapee
-# would leave in and the dumpable flag. From Landlock ABI 6 Landlock scopes
-# signals too, so there the signal row holds without the filter.
-_LANDLOCK_HOLDS = {
-    "programs_is_an_allowlist_at_the_isolated_level_alone",
-    "each_path_is_granted_as_declared_at_the_isolated_level",
-    "the_bags_cut_holds_a_run_to_its_paths",
-    "a_plain_exec_reads_no_file_of_its_tools_module",
-    "a_python_run_reads_the_backends_own_module_and_a_plain_exec_does_not",
-    "an_isolated_run_reads_and_writes_nothing_outside_its_grants",
-    "an_isolated_run_reads_none_of_the_agents_environment_and_no_proc",
-}
-_SECCOMP_HOLDS = {
-    "an_isolated_run_opens_no_outbound_connection_and_no_unix_or_udp_socket",
-    "an_isolated_run_opens_no_listening_socket",
-    "an_isolated_run_changes_no_metadata_outside_its_grants",
-    "an_isolated_run_leaves_no_escapee_alive_after_it_returns",
-    "an_isolated_run_cannot_raise_its_dumpable_flag",
-} | (
-    {"an_isolated_run_signals_nothing_outside_its_group"}
-    if _HOST_SUPPORT.landlock_abi < 6
-    else set()
+# filter holds the sockets, the metadata, the session an escapee would leave
+# in and the dumpable flag. The signals are held by whichever step scopes them:
+# the seccomp filter below Landlock ABI 6, Landlock itself from ABI 6 on.
+_SIGNAL_ROW = "an_isolated_run_signals_nothing_outside_its_group"
+_LANDLOCK_ALWAYS = frozenset(
+    {
+        "programs_is_an_allowlist_at_the_isolated_level_alone",
+        "each_path_is_granted_as_declared_at_the_isolated_level",
+        "the_bags_cut_holds_a_run_to_its_paths",
+        "a_plain_exec_reads_no_file_of_its_tools_module",
+        "a_python_run_reads_the_backends_own_module_and_a_plain_exec_does_not",
+        "an_isolated_run_reads_and_writes_nothing_outside_its_grants",
+        "an_isolated_run_reads_none_of_the_agents_environment_and_no_proc",
+    }
 )
+_SECCOMP_ALWAYS = frozenset(
+    {
+        "an_isolated_run_opens_no_outbound_connection_and_no_unix_or_udp_socket",
+        "an_isolated_run_opens_no_listening_socket",
+        "an_isolated_run_changes_no_metadata_outside_its_grants",
+        "an_isolated_run_leaves_no_escapee_alive_after_it_returns",
+        "an_isolated_run_cannot_raise_its_dumpable_flag",
+    }
+)
+
+
+def _rows_each_step_holds(landlock_abi: int) -> dict[str, frozenset[str]]:
+    """The rows the Landlock step and the seccomp step each hold alone at an ABI."""
+    landlock_scopes_signals = landlock_abi >= 6
+    return {
+        _LANDLOCK_STEP: _LANDLOCK_ALWAYS
+        | ({_SIGNAL_ROW} if landlock_scopes_signals else set()),
+        _SECCOMP_STEP: _SECCOMP_ALWAYS
+        | (set() if landlock_scopes_signals else {_SIGNAL_ROW}),
+    }
+
+
+_HOST_HOLDS = _rows_each_step_holds(_HOST_SUPPORT.landlock_abi)
+
+
+@pytest.mark.parametrize("abi", [4, 5, 6, 9])
+def test_the_signal_row_is_held_by_the_step_that_scopes_signals_at_each_abi(
+    abi: int,
+) -> None:
+    """Below ABI 6 the filter scopes signals, from ABI 6 on Landlock does."""
+    holds = _rows_each_step_holds(abi)
+    filter_scopes = confinement.signal_scope_needed(abi)
+    assert filter_scopes is (abi < 6)
+    assert (_SIGNAL_ROW in holds[_SECCOMP_STEP]) is filter_scopes
+    assert (_SIGNAL_ROW in holds[_LANDLOCK_STEP]) is not filter_scopes
+    masks = confinement.landlock_masks(abi)
+    assert masks is not None
+    assert bool(masks.scoped) is not filter_scopes
+    assert not holds[_LANDLOCK_STEP] & holds[_SECCOMP_STEP]
+    assert holds[_LANDLOCK_STEP] | holds[_SECCOMP_STEP] == (
+        _LANDLOCK_ALWAYS | _SECCOMP_ALWAYS | {_SIGNAL_ROW}
+    )
 
 
 @isolation_reached
 @pytest.mark.parametrize(
     ("step", "rows"),
-    [(_LANDLOCK_STEP, _LANDLOCK_HOLDS), (_SECCOMP_STEP, _SECCOMP_HOLDS)],
+    [
+        (_LANDLOCK_STEP, _HOST_HOLDS[_LANDLOCK_STEP]),
+        (_SECCOMP_STEP, _HOST_HOLDS[_SECCOMP_STEP]),
+    ],
     ids=["landlock", "seccomp"],
 )
 def test_a_launcher_step_made_a_no_op_fails_exactly_the_rows_it_holds(

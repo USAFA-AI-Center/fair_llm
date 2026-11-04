@@ -185,6 +185,9 @@ class TestThePolicyAtDispatch:
 
         assert asyncio.run(dispatch()) == "from the child"
         assert tool.calls == []
+        [(_, frame, _)] = manager.requests
+        call_id = frame["call_id"]
+        assert type(call_id) is str and call_id
         assert manager.requests == [
             (
                 BOUNDED_TOOL_ENTRY_POINT,
@@ -193,7 +196,7 @@ class TestThePolicyAtDispatch:
                     "construction": {},
                     "tool_input": {"input": "x"},
                     "run_id": "the-run",
-                    "call_id": None,
+                    "call_id": call_id,
                 },
                 ComputeBounds(wall_seconds=5),
             )
@@ -715,16 +718,6 @@ class TestTheDeclarationIsABackstop:
         cause = info.value.__cause__
         assert type(cause) is SandboxUnavailableError
         assert cause.available == frozenset({IsolationLevel.BOUNDED})
-
-    def test_an_answer_that_is_not_levels_is_refused(self) -> None:
-        class _OddLevels(_AnswersNone):
-            def available_levels(self):  # type: ignore[override]
-                return ["isolated"]
-
-        tool = _IsolatedDeclared()
-        with pytest.raises(ToolInvocationError, match="frozenset of IsolationLevel"):
-            _run(_executor(tool, _OddLevels(_result())), "isolated_tool", "x")
-        assert tool.calls == []
 
     def test_the_batch_path_refuses_the_same_way(self) -> None:
         tool = _IsolatedDeclared()

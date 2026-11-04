@@ -222,13 +222,14 @@ class ToolCallContext:
 
     One is built per dispatch, so two calls at once hold two and share nothing.
     Each field is required: a test that calls a tool directly builds one,
-    ToolCallContext("t", None, ManagedWorkspace(None, tool), None, Taint.UNKNOWN).
+    ToolCallContext("t", "c", ManagedWorkspace(None, tool), None, Taint.UNKNOWN).
 
     Attributes:
         run_id: The id of the run this dispatch happens in, the one
             ToolRunContext.run_id held when on_run_start was awaited for that run.
-        call_id: The id of the Action this dispatch runs, or None for one that
-            holds none.
+        call_id: The id of the call this dispatch runs, always a str: the
+            Action's call_id, or an id minted for this dispatch when the
+            Action holds none.
         workspace: The driver a tool runs a program through. It is never None:
             where no run can start, its members refuse, typed.
         security: The SecurityManager the dispatch runs under, or None with
@@ -243,7 +244,7 @@ class ToolCallContext:
     """
 
     run_id: str
-    call_id: Optional[str]
+    call_id: str
     workspace: "ManagedWorkspace"
     security: Optional["SecurityManager"]
     taint: Taint
@@ -290,9 +291,11 @@ class ToolCallResult:
             neighbours, every other member is a sequential barrier. An unknown
             tool is MUTATING.
         error: The typed ToolInvocationError when succeeded is False, else None.
-        call_id: The call_id copied from the Action that produced this
-            result: in the agent's loop, the id fairlib minted for the call,
-            never the provider's.
+        call_id: The id of the call that produced this result: the Action's
+            call_id, or the id ToolExecutor minted for the dispatch of an
+            Action that holds none. In the agent's loop it is the id fairlib
+            minted for the call, never the provider's; None stands for a
+            result built by hand.
         output: The ToolOutput the call returned, an instance of the tool's
             output_schema (validated in the parent when the call ran in a
             child), from which the observation was rendered; it is whole when
