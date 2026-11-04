@@ -297,7 +297,8 @@ from \texttt{fairlib}.
 \item
   \textbf{\texttt{modules/mcp/client/mcp\_tool\_source.py} --- \texttt{MCPToolSource}:}
   A \texttt{ToolSource} that connects to one or more
-  MCP servers (either \texttt{stdio} subprocess or \texttt{SSE} HTTP transport),
+  MCP servers (a \texttt{stdio} subprocess, or an HTTP server over the \texttt{SSE}
+  or the \texttt{Streamable HTTP} transport, with a bearer token when it needs one),
   discovers the tools each one exposes, and wraps each tool so it satisfies the
   \texttt{AbstractTool} interface. Supports an optional \texttt{tool\_prefix}
   to avoid name collisions when combining local and MCP tools. The connection
@@ -312,8 +313,11 @@ from \texttt{fairlib}.
 
 MCP connections are configured with \texttt{MCPServerConfig} Pydantic objects
 (importable from \texttt{fairlib}). Each config specifies the transport
-(\texttt{stdio} or \texttt{sse}), the command or URL, and any environment
-variables the server needs. The configs are passed to \texttt{MCPToolSource},
+(\texttt{stdio}, \texttt{sse} or \texttt{streamable\_http}), the command or URL,
+any environment variables a stdio server needs, and, for an HTTP server, extra
+request headers and a bearer token (\texttt{auth\_token}, a secret that no
+error, log or trace renders). A config whose fields do not fit its transport is
+refused when it is built. The configs are passed to \texttt{MCPToolSource},
 and \texttt{ToolRegistry.add\_source} feeds its tools to a registry, beside any
 tools registered there. A run connects to each server and raises a typed
 \texttt{MCPError} when one cannot be reached.

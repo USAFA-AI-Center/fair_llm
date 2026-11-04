@@ -1,5 +1,7 @@
 # <NOT_REVIEWED>
+import ipaddress
 import os
+from collections.abc import Mapping
 from typing import (
     Annotated,
     Any,
@@ -10,19 +12,23 @@ from typing import (
     Optional,
     Tuple,
 )
+from urllib.parse import urlparse
 
 from pydantic import (
     AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     StrictBool,
     StrictInt,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import (
     _COUNT_CEILING,
     _SECONDS_CEILING,
@@ -139,7 +145,6 @@ class GrantsSettings(BaseModel):
     def _host_grant(cls, values: List[str]) -> List[str]:
         """Refuse a host the capability bag's own parser cannot read."""
         from fairlib.core.capability_bag import CapabilityBag
-        from fairlib.core.errors import ConfigurationError
 
         for value in values:
             try:
@@ -245,13 +250,23 @@ class LLMSettings(BaseModel):
 
 
 class MCPServerConfig(BaseModel):
-    """One MCP server connection, over stdio (subprocess) or SSE (HTTP)."""
+    """One MCP server connection: a stdio subprocess, or an HTTP server over
+    the SSE or the Streamable HTTP transport.
+
+    The fields are held to the transport when the config is built: a stdio
+    config names a command and no HTTP field; an HTTP config names an http or
+    https URL with a host and no stdio field. A credential travels only as
+    auth_token, so an Authorization header is refused, as is a header name or
+    value holding a line break. A token is sent over plain http only to a
+    loopback host (localhost, 127.0.0.0/8, ::1).
+    """
 
     name: str
     """Unique identifier for this MCP server."""
 
-    transport: Literal["stdio", "sse"] = "stdio"
-    """Transport type: stdio for a subprocess, sse for HTTP SSE."""
+    transport: Literal["stdio", "sse", "streamable_http"] = "stdio"
+    """Transport type: stdio for a subprocess, sse for an HTTP server over the
+    SSE transport, streamable_http for one over the Streamable HTTP transport."""
 
     # stdio transport
     command: Optional[str] = None
@@ -263,9 +278,18 @@ class MCPServerConfig(BaseModel):
     env: Optional[Dict[str, str]] = None
     """Environment variables to pass to the subprocess."""
 
-    # SSE transport
+    # HTTP transports (sse, streamable_http)
     url: Optional[str] = None
-    """URL for SSE transport."""
+    """The server's endpoint URL, http or https, for the sse and streamable_http transports."""
+
+    headers: Optional[Dict[str, str]] = None
+    """Extra request headers both HTTP transports send on every request. Never
+    a credential: Authorization is refused, since a credential is auth_token."""
+
+    auth_token: Optional[SecretStr] = None
+    """A bearer token both HTTP transports send as Authorization: Bearer on
+    every request. A SecretStr: repr, str and a JSON dump of the config show
+    a mask, never the token."""
 
     # Common options
     timeout: int = Field(default=30, ge=1, le=_COUNT_CEILING)
@@ -280,6 +304,161 @@ class MCPServerConfig(BaseModel):
 
     max_tools_per_server: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Tools registered from this server; the overflow is dropped with a warning. 0 = unlimited."""
+
+    @model_validator(mode="after")
+    def _fields_fit_the_transport(self) -> "MCPServerConfig":
+        """Refuse a config whose fields do not fit its transport when it is built.
+
+        A missing command or URL, a field of the other transport, a URL
+        without an http or https scheme or without a host, an Authorization
+        header, a header holding a line break, and a token over plain http
+        to a host that is not loopback are each refused here, so a bad
+        pairing never reaches connect. The refusal is a ConfigurationError
+        naming the server and the rule, never a header value or the token:
+        a FairlibError leaves pydantic unwrapped, with no copy of the input.
+        """
+        if self.transport == "stdio":
+            if not self.command:
+                raise self._refusal(
+                    self.name,
+                    "command_required",
+                    "the stdio transport names the command that launches the server",
+                )
+            for field in ("url", "headers", "auth_token"):
+                if getattr(self, field) is not None:
+                    raise self._refusal(
+                        self.name,
+                        "http_field_on_stdio",
+                        f"'{field}' belongs to the sse and streamable_http "
+                        "transports; a stdio config holds command, args and env",
+                    )
+            return self
+        for field in ("command", "args", "env"):
+            if getattr(self, field) is not None:
+                raise self._refusal(
+                    self.name,
+                    "stdio_field_on_http",
+                    f"'{field}' belongs to the stdio transport; the "
+                    f"{self.transport} transport holds url, headers and auth_token",
+                )
+        if not self.url:
+            raise self._refusal(
+                self.name,
+                "url_required",
+                f"the {self.transport} transport names the server's URL",
+            )
+        parsed = urlparse(self.url)
+        if parsed.scheme not in ("http", "https"):
+            raise self._refusal(
+                self.name, "url_scheme", "the url's scheme is http or https"
+            )
+        if not parsed.hostname:
+            raise self._refusal(self.name, "url_host", "the server URL names a host")
+        for header, value in (self.headers or {}).items():
+            if header.lower() == "authorization":
+                raise self._refusal(
+                    self.name,
+                    "authorization_header",
+                    "a credential is 'auth_token', which is sent as the "
+                    "Authorization header; 'headers' cannot hold one",
+                )
+            if "\r" in header or "\n" in header or "\r" in value or "\n" in value:
+                raise self._refusal(
+                    self.name,
+                    "header_line_break",
+                    "a header name or value holds a line break",
+                )
+        if (
+            self.auth_token is not None
+            and parsed.scheme == "http"
+            and not _is_loopback_host(parsed.hostname)
+        ):
+            raise self._refusal(
+                self.name,
+                "token_over_plain_http",
+                "a bearer token travels over plain http only to a loopback host "
+                "(localhost, 127.0.0.0/8, ::1)",
+            )
+        return self
+
+    @model_validator(mode="before")
+    @classmethod
+    def _every_key_is_a_field(cls, data: Any) -> Any:
+        """Refuse an input holding a key the config does not declare.
+
+        A misspelt field is never dropped in silence, so a token under a
+        wrong name never leaves the config connecting without it. The
+        refusal names the unknown keys and no value; an input that is not a
+        mapping is refused without rendering it.
+        """
+        if not isinstance(data, Mapping):
+            raise cls._refusal(
+                None,
+                "not_a_mapping",
+                "an MCP server config is built from a mapping of field to value",
+            )
+        unknown = sorted(str(key) for key in data if key not in cls.model_fields)
+        if unknown:
+            named = ", ".join(f"'{key}'" for key in unknown)
+            raise cls._refusal(
+                data.get("name"),
+                "unknown_field",
+                f"{named}: not a field of an MCP server config; the fields are "
+                + ", ".join(cls.model_fields),
+            )
+        return data
+
+    @field_validator("auth_token", mode="before")
+    @classmethod
+    def _auth_token_is_a_str(cls, value: Any, info: ValidationInfo) -> Any:
+        """Refuse a token that is not a str or a SecretStr, naming the field
+        and no value, so a config rebuilt from another's dump keeps its token."""
+        if value is None or isinstance(value, (str, SecretStr)):
+            return value
+        raise cls._refusal(
+            info.data.get("name"),
+            "auth_token_type",
+            "'auth_token' is a str or a SecretStr",
+        )
+
+    @field_validator("headers", mode="before")
+    @classmethod
+    def _headers_map_str_to_str(cls, value: Any, info: ValidationInfo) -> Any:
+        """Refuse headers that are not a mapping of str to str, naming the
+        field and no key or value."""
+        if value is None or (
+            isinstance(value, Mapping)
+            and all(
+                isinstance(header, str) and isinstance(content, str)
+                for header, content in value.items()
+            )
+        ):
+            return value
+        raise cls._refusal(
+            info.data.get("name"),
+            "headers_type",
+            "'headers' is a mapping of header name to value, each a str",
+        )
+
+    @staticmethod
+    def _refusal(name: object, rule: str, text: str) -> ConfigurationError:
+        """The construction refusal for one rule, naming the server and the rule.
+
+        The server name is rendered only when it is a str, so the text holds
+        nothing else of the input.
+        """
+        server = f"MCP server '{name}'" if isinstance(name, str) else "MCP server"
+        return ConfigurationError(f"{server} ({rule}): {text}")
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    """True for localhost and a loopback IP address (127.0.0.0/8, ::1)."""
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
 
 
 # Main application settings

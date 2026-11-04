@@ -259,13 +259,15 @@ def _declared_keys_hint(keys: frozenset[str]) -> str:
 
 
 def _mcp_static_egress(mcp_client: "MCPClient") -> object:
-    """Return the tool's static egress: the SSE host and port when the URL names
-    one, the verified-no-egress sentinel for stdio, and None when unknown."""
+    """Return the tool's static egress: the server's host and port for an
+    HTTP transport (sse, streamable_http) when the URL names a host, with
+    443 for https and 80 for http when the URL gives no port; the
+    verified-no-egress sentinel for stdio; and None when unknown."""
     config = mcp_client.config
     transport = getattr(config, "transport", None)
     if transport == "stdio":
         return VERIFIED_NO_AGENT_SIDE_EGRESS
-    if transport == "sse" and config.url:
+    if transport in ("sse", "streamable_http") and config.url:
         parsed = urlparse(config.url)
         if parsed.hostname:
             port = parsed.port or (443 if parsed.scheme == "https" else 80)

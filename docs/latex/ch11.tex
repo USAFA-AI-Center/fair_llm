@@ -402,8 +402,14 @@ The MCP components an application uses are importable from \texttt{fairlib}:
 \item
   \textbf{\texttt{MCPServerConfig}} --- a Pydantic config object that describes how
   to connect to one MCP server. Set \texttt{transport} to \texttt{"stdio"} for
-  subprocess servers or \texttt{"sse"} for HTTP servers. For stdio servers,
-  provide \texttt{command} and \texttt{args}; for SSE servers, provide \texttt{url}.
+  subprocess servers, \texttt{"streamable\_http"} for HTTP servers over the
+  Streamable HTTP transport, or \texttt{"sse"} for ones over the older SSE
+  transport. For stdio servers, provide \texttt{command} and \texttt{args}; for
+  HTTP servers, provide \texttt{url}, and \texttt{auth\_token} when the server
+  requires a bearer token (it is sent as the \texttt{Authorization} header on
+  every request and is never rendered) and \texttt{headers} for any other
+  request header. A config whose fields do not fit its transport is refused
+  when it is built.
 \item
   \textbf{\texttt{MCPToolSource}} --- a \texttt{ToolSource}
   that connects to one or more MCP servers and wraps each discovered tool so it
@@ -452,6 +458,21 @@ registry.add_source(MCPToolSource([MCPServerConfig(
 planner = ReActPlanner(llm, registry)
 executor = ToolExecutor(registry)
 # ... build the agent and run it
+\end{lstlisting}
+
+A hosted server over Streamable HTTP that requires a bearer token takes the
+same path, with the token read from the environment:
+
+\begin{lstlisting}
+import os
+
+registry.add_source(MCPToolSource([MCPServerConfig(
+    name="jetcentral",
+    transport="streamable_http",
+    url="https://mcp.example.edu/mcp",
+    auth_token=os.environ["JETCENTRAL_MCP_TOKEN"],
+    timeout=120,
+)]))
 \end{lstlisting}
 
 The planner and executor use this registry identically to one with no source.

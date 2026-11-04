@@ -5,7 +5,7 @@ Tests for the MCP client module.
 
 These tests verify:
 - MCPClient configuration and initialization
-- Transport type validation (stdio vs SSE)
+- Transport type validation at construction (stdio, SSE, Streamable HTTP)
 - Connection error handling
 - Tool discovery and caching
 - Graceful disconnection
@@ -19,7 +19,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from fairlib import MCPServerConfig
-from fairlib.core.errors import MCPError
+from fairlib.core.errors import ConfigurationError, MCPError
 from tests.dispatching import dispatch_one
 from tests.tool_context import call_context
 
@@ -195,55 +195,21 @@ class TestMCPClientSSETransport:
         except ImportError:
             pytest.skip("MCP library not installed")
 
-    @pytest.mark.asyncio
-    async def test_sse_missing_url_error(self):
-        """SSE transport without URL should raise error."""
-        try:
-            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED, MCPClient
-
-            if not MCP_INSTALLED:
-                pytest.skip("MCP library not installed")
-
-            config = MCPServerConfig(
-                name="test-sse",
-                transport="sse",
-                # No URL provided
-                timeout=2,
-            )
-            client = MCPClient(config)
-
-            with pytest.raises(MCPError):
-                await client.connect()
-
-        except ImportError:
-            pytest.skip("MCP library not installed")
+    def test_sse_without_a_url_is_refused_when_the_config_is_built(self):
+        """An SSE config names its URL; one without is refused at construction."""
+        with pytest.raises(ConfigurationError) as info:
+            MCPServerConfig(name="test-sse", transport="sse", timeout=2)
+        assert "(url_required)" in str(info.value)
 
 
 class TestMCPClientStdioTransport:
     """Tests for stdio transport functionality."""
 
-    @pytest.mark.asyncio
-    async def test_stdio_missing_command_error(self):
-        """Stdio transport without command should raise error."""
-        try:
-            from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED, MCPClient
-
-            if not MCP_INSTALLED:
-                pytest.skip("MCP library not installed")
-
-            config = MCPServerConfig(
-                name="test-stdio",
-                transport="stdio",
-                # No command provided
-                timeout=2,
-            )
-            client = MCPClient(config)
-
-            with pytest.raises(MCPError):
-                await client.connect()
-
-        except ImportError:
-            pytest.skip("MCP library not installed")
+    def test_stdio_without_a_command_is_refused_when_the_config_is_built(self):
+        """A stdio config names its command; one without is refused at construction."""
+        with pytest.raises(ConfigurationError) as info:
+            MCPServerConfig(name="test-stdio", transport="stdio", timeout=2)
+        assert "(command_required)" in str(info.value)
 
 
 class TestMCPClientDisconnect:
@@ -1380,12 +1346,14 @@ class TestMCPToolSource:
             source = MCPToolSource(tool_prefix="mcp")
             source._configs["docs_internal"] = MagicMock()
             with pytest.raises(ConfigurationError):
-                await source.add_server(MCPServerConfig(name="docs"))
+                await source.add_server(MCPServerConfig(name="docs", command="x"))
 
             other = MCPToolSource(tool_prefix="mcp")
             other._configs["docs"] = MagicMock()
             with pytest.raises(ConfigurationError):
-                await other.add_server(MCPServerConfig(name="docs_internal"))
+                await other.add_server(
+                    MCPServerConfig(name="docs_internal", command="x")
+                )
 
         except ImportError:
             pytest.skip("MCP library not installed")
@@ -1644,7 +1612,7 @@ def _group_raising_sse_client(error: BaseException):
     from contextlib import asynccontextmanager
 
     @asynccontextmanager
-    async def _client(url):
+    async def _client(url, headers=None):
         raise error
         yield  # pragma: no cover - unreachable, makes this a generator
 

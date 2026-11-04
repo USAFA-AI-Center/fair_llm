@@ -6,7 +6,8 @@ discovery, and tool invocation.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+import contextlib
+from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from fairlib.core.errors import ConfigurationError, MCPError, ToolInvocationError
 from fairlib.core.limits import (
@@ -56,6 +57,40 @@ else:
     except ImportError:
         SSE_AVAILABLE = False
         sse_client = None
+
+# The httpx client the HTTP transports take their headers from arrives with
+# the mcp package; the Streamable HTTP client is missing from older releases.
+if TYPE_CHECKING:
+    import httpx
+
+    from mcp.client.streamable_http import streamable_http_client
+
+    STREAMABLE_HTTP_AVAILABLE = True
+else:
+    try:
+        import httpx
+    except ImportError:
+        httpx = None
+    try:
+        from mcp.client.streamable_http import streamable_http_client
+
+        STREAMABLE_HTTP_AVAILABLE = httpx is not None
+    except ImportError:
+        STREAMABLE_HTTP_AVAILABLE = False
+        streamable_http_client = None
+
+# The transports a config may name, each with the module flag that says the
+# installed SDK ships its client.
+_TRANSPORT_AVAILABLE = {
+    "stdio": lambda: MCP_INSTALLED,
+    "sse": lambda: SSE_AVAILABLE,
+    "streamable_http": lambda: STREAMABLE_HTTP_AVAILABLE,
+}
+
+# The SDK's own read timeout for a response stream a server holds open; the
+# httpx client's read timeout is never below it, or below the configured
+# call timeout, so a long call is cut by the configured timeout alone.
+_HTTP_READ_SECONDS = 300.0
 
 
 # A connect failure names at most this many leaf causes, reads at most this
@@ -130,14 +165,42 @@ def _described(error: BaseException) -> str:
     return f"{exception_type_name(error)}: {exception_text(error)}"
 
 
-def _connect_failure_text(error: BaseException) -> str:
-    """Render a connect failure by its leaf causes, bounded.
+# The HTTP statuses by which a server refuses the credentials a request carries.
+_CREDENTIAL_REFUSALS = (401, 403)
 
-    Each leaf is named by type and message, followed by the root of its
-    cause chain when that differs, which is where a refused or unresolved
-    connection shows. The text is untrusted, so every part is read through
-    the safe renderers and the whole is cut to _FAILURE_TEXT_CHARS.
+
+def _refused_credentials_status(error: BaseException) -> Optional[int]:
+    """The HTTP status when a leaf of error is the SDK's refusal of a request
+    answered 401 or 403, which is the server refusing the credentials; None
+    otherwise.
+
+    The status is read from the response, never from the exception's text,
+    and nothing of the request, whose headers hold the token, is rendered.
     """
+    if httpx is None:
+        return None
+    for leaf in _leaf_failures(error):
+        if exact_isinstance(leaf, httpx.HTTPStatusError):
+            status = leaf.response.status_code
+            if status in _CREDENTIAL_REFUSALS:
+                return status
+    return None
+
+
+def _connect_failure_text(error: BaseException) -> str:
+    """Render a connection failure, bounded.
+
+    A refusal of the credentials (a leaf that is the SDK's refusal of a
+    request answered 401 or 403) reads as that alone, by its HTTP status.
+    Any other failure is named by its leaf causes: each leaf by type and
+    message, followed by the root of its cause chain when that differs,
+    which is where a refused or unresolved connection shows. The text is
+    untrusted, so every part is read through the safe renderers and the
+    whole is cut to _FAILURE_TEXT_CHARS.
+    """
+    status = _refused_credentials_status(error)
+    if status is not None:
+        return f"the server refused the credentials (HTTP {status})"
     leaves = _leaf_failures(error)
     parts = []
     for leaf in leaves[:_MAX_FAILURE_LEAVES]:
@@ -223,8 +286,11 @@ class MCPClient:
         connect is raised in it after that teardown.
 
         Raises:
-            ConfigurationError: If the transport type is unknown.
-            MCPError: If the connection fails or times out.
+            ConfigurationError: If the transport type is unknown, or the
+                installed SDK has no client for it.
+            MCPError: If the connection fails or times out; a server that
+                refuses the credentials is named by the HTTP status alone,
+                so the token is never in the message.
         """
         if self._connected:
             return
@@ -235,18 +301,18 @@ class MCPClient:
         self._ready_event = ready_event
         self._connection_error = None
 
-        if self.config.transport == "stdio":
-            self._connection_task = asyncio.create_task(
-                self._run_stdio_connection(ready_event, shutdown_event),
-                name=f"mcp-connection-{self.name}",
-            )
-        elif self.config.transport == "sse":
-            self._connection_task = asyncio.create_task(
-                self._run_sse_connection(ready_event, shutdown_event),
-                name=f"mcp-connection-{self.name}",
-            )
-        else:
+        available = _TRANSPORT_AVAILABLE.get(self.config.transport)
+        if available is None:
             raise ConfigurationError(f"Unknown transport: {self.config.transport}")
+        if not available():
+            raise ConfigurationError(
+                f"The installed mcp package has no {self.config.transport} "
+                "client; install the mcp extra's current release."
+            )
+        self._connection_task = asyncio.create_task(
+            self._run_connection(ready_event, shutdown_event),
+            name=f"mcp-connection-{self.name}",
+        )
 
         # Every exit that does not end ready tears the connection down first,
         # so no connection task and no stdio server process outlives it.
@@ -267,77 +333,105 @@ class MCPClient:
                 f"{_connect_failure_text(error)}"
             ) from error
 
-    async def _run_stdio_connection(
+    async def _run_connection(
         self, ready_event: asyncio.Event, shutdown_event: asyncio.Event
     ) -> None:
-        """Hold the stdio transport and session open until shutdown_event
+        """Hold the transport and the session open until shutdown_event
         fires, setting ready_event once the session is up or has failed. A
-        failure is stored in _connection_error for connect to raise."""
-        if not self.config.command:
-            self._connection_error = ValueError(
-                "stdio transport requires 'command' in config"
-            )
-            ready_event.set()
-            return
-
-        server_params = StdioServerParameters(
-            command=self.config.command,
-            args=self.config.args or [],
-            env=self.config.env,
-        )
-
+        failure is stored in _connection_error for connect, or a call in
+        flight, to raise."""
         try:
+            async with self._transport_streams() as (read_stream, write_stream):
+                await self._hold_session(
+                    read_stream, write_stream, ready_event, shutdown_event
+                )
+        except Exception as e:
+            self._connection_error = e
+            ready_event.set()
+        finally:
+            self.session = None
+            self._connected = False
+
+    @contextlib.asynccontextmanager
+    async def _transport_streams(self) -> AsyncIterator[Tuple[Any, Any]]:
+        """Open the configured transport and yield its read and write streams.
+
+        Both HTTP transports send the configured headers and the bearer
+        token on every request. The httpx client of the Streamable HTTP
+        transport follows no redirect of its own, and the SDK follows only a
+        same-origin one, so the token is never sent to another origin.
+        """
+        config = self.config
+        if config.transport == "stdio":
+            server_params = StdioServerParameters(
+                command=self._transport_field("command", config.command),
+                args=config.args or [],
+                env=config.env,
+            )
             async with stdio_client(server_params) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream) as session:
-                    self.session = session
-                    await session.initialize()
-                    self._connected = True
-                    ready_event.set()
+                yield read_stream, write_stream
+        elif config.transport == "sse":
+            async with sse_client(
+                self._transport_field("url", config.url),
+                headers=self._request_headers(),
+            ) as (read_stream, write_stream):
+                yield read_stream, write_stream
+        else:
+            url = self._transport_field("url", config.url)
+            async with httpx.AsyncClient(
+                headers=self._request_headers(),
+                timeout=self._http_timeout(),
+                follow_redirects=False,
+            ) as http_client:
+                async with streamable_http_client(
+                    url, http_client=http_client, terminate_on_close=True
+                ) as (read_stream, write_stream, _get_session_id):
+                    yield read_stream, write_stream
 
-                    await shutdown_event.wait()
+    def _transport_field(self, field: str, value: Optional[str]) -> str:
+        """The value of a field the configured transport needs, refused with
+        a ConfigurationError when it is missing. MCPServerConfig holds each
+        field to its transport when it is built; a config built past that
+        validation is refused here, before any SDK call."""
+        if not value:
+            raise ConfigurationError(
+                f"MCP server '{self.name}': the {self.config.transport} transport "
+                f"needs '{field}', which this config does not hold"
+            )
+        return value
 
-        except Exception as e:
-            self._connection_error = e
-            ready_event.set()
-        finally:
-            self.session = None
-            self._connected = False
-
-    async def _run_sse_connection(
-        self, ready_event: asyncio.Event, shutdown_event: asyncio.Event
+    async def _hold_session(
+        self,
+        read_stream: Any,
+        write_stream: Any,
+        ready_event: asyncio.Event,
+        shutdown_event: asyncio.Event,
     ) -> None:
-        """SSE counterpart of _run_stdio_connection."""
-        if not SSE_AVAILABLE:
-            self._connection_error = ValueError(
-                "SSE transport not available. "
-                "Ensure you have the latest version of the 'mcp' library."
-            )
+        """Run the session over the streams: initialize it, publish it as
+        connected, set ready_event, and hold it until shutdown_event fires."""
+        async with ClientSession(read_stream, write_stream) as session:
+            self.session = session
+            await session.initialize()
+            self._connected = True
             ready_event.set()
-            return
 
-        if not self.config.url:
-            self._connection_error = ValueError(
-                "SSE transport requires 'url' in config"
-            )
-            ready_event.set()
-            return
+            await shutdown_event.wait()
 
-        try:
-            async with sse_client(self.config.url) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream) as session:
-                    self.session = session
-                    await session.initialize()
-                    self._connected = True
-                    ready_event.set()
+    def _request_headers(self) -> Dict[str, str]:
+        """The headers both HTTP transports send on every request: the
+        configured ones, with the bearer token as Authorization when one is set."""
+        headers = dict(self.config.headers or {})
+        token = self.config.auth_token
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token.get_secret_value()}"
+        return headers
 
-                    await shutdown_event.wait()
-
-        except Exception as e:
-            self._connection_error = e
-            ready_event.set()
-        finally:
-            self.session = None
-            self._connected = False
+    def _http_timeout(self) -> "httpx.Timeout":
+        """The httpx timeout: the configured timeout, with a read timeout never
+        below the SDK's stream hold or the call timeout, so the configured
+        timeout alone cuts a long call."""
+        timeout = float(self.config.timeout)
+        return httpx.Timeout(timeout, read=max(_HTTP_READ_SECONDS, timeout))
 
     async def disconnect(self) -> None:
         """Shut the connection down and reset all connection state.
@@ -422,10 +516,18 @@ class MCPClient:
             arguments: Arguments to pass to the tool.
 
         Raises:
-            ToolInvocationError: With kind CONNECTION when not connected
-                (not retryable: the same call fails until the client
-                connects again), with kind TIMEOUT (retryable) when the call
-                exceeds the configured timeout, and when the server reports
+            ToolInvocationError: With kind CONNECTION when not connected,
+                or when the connection ends during the call, a server that
+                stops accepting the credentials among the causes (not
+                retryable: the client is disconnected, and the same call
+                fails until it connects again; the cause is named by its
+                HTTP status when the transport reports one, by the closed
+                channel otherwise, never by the token), with kind TIMEOUT
+                (retryable) when the call
+                exceeds the configured timeout, with kind UNKNOWN when the
+                session itself refuses the call while the connection lives
+                (a protocol error the SDK raises, rendered bounded), and when
+                the server reports
                 the call as a tool error (a result with isError set); the
                 server's text is rendered by render_server_text (cleaned,
                 then bounded) into the message and raw_output, with no
@@ -443,18 +545,77 @@ class MCPClient:
                 retryable=False,
             )
 
+        # The call races the connection task: a transport that fails during
+        # the call (a credential the server stops accepting among the causes)
+        # ends that task and the SDK answers the call with nothing, so the
+        # call would otherwise wait the whole timeout for a reply never sent.
+        call = asyncio.ensure_future(session.call_tool(tool_name, arguments))
+        call.set_name(f"mcp-call-{self.name}-{tool_name}")
+        connection = self._connection_task
+        watched = {call} if connection is None else {call, connection}
         try:
-            result = await asyncio.wait_for(
-                session.call_tool(tool_name, arguments),
+            done, _pending = await asyncio.wait(
+                watched,
                 timeout=self.config.timeout,
+                return_when=asyncio.FIRST_COMPLETED,
             )
+        finally:
+            if not call.done():
+                call.cancel()
+                interrupted = await _finished(call)
+                if interrupted is not None:
+                    raise interrupted
 
-        except asyncio.TimeoutError:
+        failure = call.exception() if call in done and not call.cancelled() else None
+        probe_failure: Optional[BaseException] = None
+        if failure is not None and connection is not None and not connection.done():
+            # The SDK ends its writer quietly when the server refuses one of
+            # its own notifications, so a failed send is the only sign of a
+            # transport that has ended; a ping tells that from a refusal the
+            # live session made. A dead transport is ended, so its own
+            # failure, when it has one, names the cause; otherwise the
+            # ping's failure does.
+            probe_failure = await self._ping_failure(session)
+            if probe_failure is not None:
+                await self._teardown()
+        answered = call in done and not call.cancelled() and failure is None
+        if not answered and connection is not None and connection.done():
+            error = self._connection_error
+            if error is not None:
+                ended = _connect_failure_text(error)
+                cause = error
+            elif probe_failure is not None:
+                ended = (
+                    "the session's channel closed; a ping found it dead "
+                    f"({_connect_failure_text(probe_failure)})"
+                )
+                cause = probe_failure
+            else:
+                ended = "the session's channel closed"
+                cause = failure
+            raise ToolInvocationError(
+                f"Connection to MCP server '{self.name}' ended during tool "
+                f"'{tool_name}': {ended}",
+                tool_name=tool_name,
+                kind=ToolInvocationError.Kind.CONNECTION,
+                retryable=False,
+            ) from cause
+        if call not in done:
             raise ToolInvocationError(
                 f"Tool '{tool_name}' timed out after {self.config.timeout}s",
                 tool_name=tool_name,
                 kind=ToolInvocationError.Kind.TIMEOUT,
             ) from None
+        if failure is not None:
+            # The session itself refused the call while the connection
+            # lives (a protocol error the SDK raises); its text is untrusted.
+            raise ToolInvocationError(
+                f"Tool '{tool_name}' failed on the MCP channel: "
+                f"{bounded(_described(failure), _FAILURE_TEXT_CHARS)}",
+                tool_name=tool_name,
+                kind=ToolInvocationError.Kind.UNKNOWN,
+            ) from failure
+        result = call.result()
 
         if hasattr(result, "content"):
             contents = result.content
@@ -493,6 +654,17 @@ class MCPClient:
                 ),
             )
         return text
+
+    async def _ping_failure(self, session: "ClientSession") -> Optional[BaseException]:
+        """None when the session answers a ping within _SHUTDOWN_SECONDS,
+        else the exception the ping ended with. Any SDK or anyio failure
+        means the session is dead, so the catch is broad and the failure is
+        kept as the teardown's cause."""
+        try:
+            await asyncio.wait_for(session.send_ping(), timeout=_SHUTDOWN_SECONDS)
+        except Exception as probe_failure:
+            return probe_failure
+        return None
 
     async def __aenter__(self) -> "MCPClient":
         await self.connect()

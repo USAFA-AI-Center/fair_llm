@@ -183,7 +183,7 @@ FLOORS = {
     "pdf2image": "1.17",
     "pdfplumber": "0.11",
     "pytesseract": "0.3.10",
-    "mcp": "1.20",
+    "mcp": "1.30",
     "xgrammar": "0.2.0",
 }
 
