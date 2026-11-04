@@ -75,30 +75,52 @@ _Item = Tuple[int, Union[Commit, Message], Taint]
 
 def _items_after_ranges(
     scope: Sequence[LogRecord],
-) -> Tuple[List[_Item], List[Tuple[int, Taint]]]:
+) -> Tuple[List[_Item], List[Range]]:
     """Return what is left once each Range has replaced its span, and the Ranges in effect.
 
     Each item is a commit or a Range's literal message, with its position and
-    taint; a literal message reads the taint of its Range. Each Range in effect
-    is its from_position and taint, so one whose span no later Range covers
-    still counts when it left no message.
+    taint; a literal message reads the taint of its Range. A Range is in effect
+    until a later Range covers its from_position, so one whose span no later
+    Range covers still counts when it left no message.
     """
     items: List[_Item] = []
-    ranges: List[Tuple[int, Taint]] = []
+    ranges: List[Range] = []
     for record in scope:
         if isinstance(record, Commit):
             items.append((record.position, record, record.taint))
         elif isinstance(record, Range):
             low, high = record.from_position, record.to_position
             kept = [item for item in items if not low <= item[0] < high]
-            ranges = [effect for effect in ranges if not low <= effect[0] < high]
-            ranges.append((low, record.taint))
+            ranges = [
+                effect for effect in ranges if not low <= effect.from_position < high
+            ]
+            ranges.append(record)
             place = sum(1 for item in kept if item[0] < low)
             literal: List[_Item] = [
                 (low, message, record.taint) for message in record.messages
             ]
             items = kept[:place] + literal + kept[place:]
     return items, ranges
+
+
+def _records_the_view_reads(records: Sequence[LogRecord]) -> Tuple[LogRecord, ...]:
+    """Return the records of the scope the view still reads, in log order.
+
+    Those are the commits no Range in effect covers, the Ranges in effect, and
+    the Status, Pending and Answered records; Rewound and Reset have done their
+    work on the scope. Folding them reads the view and the taint the whole log
+    reads, and so does folding them with any records appended after them but a
+    Rewound or a Reset, since each record keeps its log position.
+    """
+    scope = _in_scope(records)
+    items, ranges = _items_after_ranges(scope)
+    read = {id(item) for _, item, _ in items if isinstance(item, Commit)}
+    read.update(id(effect) for effect in ranges)
+    return tuple(
+        record
+        for record in scope
+        if not isinstance(record, (Commit, Range)) or id(record) in read
+    )
 
 
 def _answered_call_id(message: Message) -> Optional[str]:
@@ -192,7 +214,7 @@ def _fold_groups(records: Sequence[LogRecord]) -> List[_Group]:
     return _fold(records)[0]
 
 
-def _fold(records: Sequence[LogRecord]) -> Tuple[List[_Group], List[Tuple[int, Taint]]]:
+def _fold(records: Sequence[LogRecord]) -> Tuple[List[_Group], List[Range]]:
     """Return the atomic groups the records fold to, in order, and the Ranges in effect.
 
     A step reads only when every call has an observation, and then with them in
@@ -236,10 +258,10 @@ def _fold(records: Sequence[LogRecord]) -> Tuple[List[_Group], List[Tuple[int, T
     return groups, ranges
 
 
-def _strongest(groups: Sequence[_Group], ranges: Sequence[Tuple[int, Taint]]) -> Taint:
+def _strongest(groups: Sequence[_Group], ranges: Sequence[Range]) -> Taint:
     """The strongest taint of the groups and the Ranges in effect, CLEAN when none."""
     return max(
-        (*(group.taint for group in groups), *(taint for _, taint in ranges)),
+        (*(group.taint for group in groups), *(effect.taint for effect in ranges)),
         default=Taint.CLEAN,
     )
 
@@ -357,7 +379,8 @@ def _rewrite(
             break
     literal = tuple(messages[i] for i in range(taken, left) if i in readable)
     taint = _strongest(
-        groups[head:tail], [effect for effect in ranges if low <= effect[0] < high]
+        groups[head:tail],
+        [effect for effect in ranges if low <= effect.from_position < high],
     )
     if cause == "re-ground" or any(
         message.provenance is Provenance.RE_GROUND for message in literal
@@ -694,6 +717,11 @@ class TranscriptView:
     def messages(self) -> Tuple[Message, ...]:
         """The view now."""
         return _fold_messages(self._session_log.records)
+
+    @property
+    def records(self) -> Tuple[LogRecord, ...]:
+        """The records this view reads now, in log order."""
+        return _records_the_view_reads(self._session_log.records)
 
     @property
     def taint(self) -> Taint:

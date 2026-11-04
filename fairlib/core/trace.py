@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
@@ -11,7 +12,6 @@ from enum import Enum
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, Union
-from uuid import uuid4
 
 from pydantic import BaseModel
 
@@ -20,12 +20,15 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AddedNullsRemovedEvent,
+    AgentRunEndEvent,
+    AgentRunStartEvent,
     AgentStepEvent,
     AuthorizationEvent,
     BoundedRunEvent,
     ChatTemplateFallbackEvent,
     ConstrainedDecodingDeclinedEvent,
     DegradedResponseEvent,
+    DraftRejectedEvent,
     FairlibEvent,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
@@ -54,9 +57,12 @@ from fairlib.core.limits import (
 from fairlib.core.message import Message
 from fairlib.core.persistence import (
     json_document_text,
+    read_json_document,
     strict_json_data,
     write_text_atomic,
 )
+from fairlib.core.session_records import SESSION_RECORD_TYPES
+from fairlib.core.tool_executor import current_run_id
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.agent import AbstractAgent
@@ -72,6 +78,14 @@ _RECORDING: ContextVar[tuple["TraceRecorder", ...]] = ContextVar(
 )
 
 _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
+    # The run's input and the records its view starts from, each record the
+    # session log publishes as it is written, every draft a validator
+    # rejected with its feedback, and how the run ended: the view each step
+    # read is the fold of the start's records and the records after it.
+    AgentRunStartEvent,
+    *SESSION_RECORD_TYPES,
+    DraftRejectedEvent,
+    AgentRunEndEvent,
     AgentStepEvent,
     PlannerParseErrorEvent,
     ToolCallPreEvent,
@@ -127,13 +141,17 @@ class TraceEventRecord:
 
     sequence is the event's position in the run, counting from 0; event_type
     is the event's class name; timestamp is when it was recorded, as ISO 8601
-    text; payload holds the event's fields as JSON data.
+    text; payload holds the event's fields as JSON data, and a session record's
+    is the shape its to_dict writes. run_id is the id of the innermost executor
+    run the event was delivered in, so a delegated worker's events read as
+    its run's, or None for an event delivered outside every run.
     """
 
     sequence: int
     event_type: str
     timestamp: str
     payload: dict[str, Any]
+    run_id: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -152,20 +170,26 @@ class TraceStepRecord:
 class AgentRunTrace:
     """Structured trace for one agent run.
 
-    status is how the run ended: "ok" for a run that returned and "error" for
-    one that raised. started_at and ended_at are ISO 8601 text. output is the
-    run's answer, or None when it failed; error_type and error_message name
-    the failure, or are None. metadata is the caller's data stored with the
-    trace.
+    run_id is the id of the run arun recorded, the one its agent's
+    AgentRunStartEvent carried; None for a with block, or for an agent that
+    publishes no start. status is how the run ended: "ok" for a run that
+    returned and "error" for one that raised. started_at and ended_at are
+    ISO 8601 text. output is the run's answer, or None when it failed;
+    error_type and error_message name the failure, or are None. metadata is
+    the caller's data stored with the trace.
 
     events is the full append-only record in sequence order. steps groups
     the same records by agent step, and before_first_step holds the records
     that precede the loop's first step (for example a compaction of the
     input before the loop starts), so every record appears in exactly one
     of the two.
+
+    The document to_dict writes and save stores holds format_version and
+    the events, not the grouping, which from_dict and load rebuild from
+    them.
     """
 
-    run_id: str
+    run_id: Optional[str]
     status: str
     started_at: str
     ended_at: str
@@ -179,8 +203,9 @@ class AgentRunTrace:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the trace as plain data, the document save writes."""
+        """Return the trace as plain data, the document save writes and from_dict reads."""
         return {
+            "format_version": _TRACE_FORMAT_VERSION,
             "run_id": self.run_id,
             "status": self.status,
             "started_at": self.started_at,
@@ -191,15 +216,75 @@ class AgentRunTrace:
             "error_message": self.error_message,
             "metadata": plain_data(self.metadata, expand_dataclasses=False),
             "events": [asdict(event) for event in self.events],
-            "steps": [
-                {
-                    "step": step.step,
-                    "events": [asdict(event) for event in step.events],
-                }
-                for step in self.steps
-            ],
-            "before_first_step": [asdict(event) for event in self.before_first_step],
         }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "AgentRunTrace":
+        """Read a trace from the document to_dict writes.
+
+        The format version is read first, since a later build may write a
+        shape this build cannot read. Each event's payload stays the JSON data
+        it was recorded as, and steps and before_first_step are rebuilt from
+        the events by the grouping the recorder uses.
+
+        Raises:
+            ConfigurationError: When data is not a JSON object or holds a
+                value JSON does not have, its format_version is missing, not an
+                int from 1 or newer than this build reads, a key is missing or
+                unknown, in the document or in an event record, a value has
+                the wrong type, or an event's sequence is not its position.
+        """
+        document = strict_json_data(data, what="A trace document")
+        if type(document) is not dict:
+            raise ConfigurationError(
+                f"A trace document is a JSON object; got {type_name(data)}."
+            )
+        _check_trace_format_version(document)
+        _check_keys(document, _DOCUMENT_KEYS, "A trace document")
+        for key in ("status", "started_at", "ended_at", "input"):
+            _check_value(document, key, str, "A trace document")
+        for key in ("run_id", "output", "error_type", "error_message"):
+            _check_value(document, key, (str, type(None)), "A trace document")
+        _check_value(document, "metadata", dict, "A trace document")
+        _check_value(document, "events", list, "A trace document")
+        events = tuple(
+            _event_record_from_dict(entry, index)
+            for index, entry in enumerate(document["events"])
+        )
+        before_first_step, steps = _group_steps(events)
+        return cls(
+            run_id=document["run_id"],
+            status=document["status"],
+            started_at=document["started_at"],
+            ended_at=document["ended_at"],
+            input=document["input"],
+            output=document["output"],
+            error_type=document["error_type"],
+            error_message=document["error_message"],
+            events=events,
+            steps=tuple(steps),
+            before_first_step=before_first_step,
+            metadata=document["metadata"],
+        )
+
+    @classmethod
+    async def load(cls, path: str | Path) -> "AgentRunTrace":
+        """Read the trace save wrote at path.
+
+        The file is read and its document checked in a worker thread, so a
+        long trace does not hold the event loop.
+
+        Raises:
+            ConfigurationError: As from_dict does, and naming the file when it
+                is not one JSON value or is refused as read_json_document
+                refuses a file.
+            OSError: When the file cannot be read (FileNotFoundError included).
+        """
+        return await asyncio.to_thread(cls._read, Path(path))
+
+    @classmethod
+    def _read(cls, target: Path) -> "AgentRunTrace":
+        return cls.from_dict(read_json_document(target, what="Trace"))
 
     async def save(self, path: str | Path) -> Path:
         """Write this trace as strict, stable JSON, atomically, and return the path.
@@ -221,6 +306,96 @@ class AgentRunTrace:
         return write_text_atomic(target, text)
 
 
+# The version of the document AgentRunTrace.to_dict writes, the newest from_dict reads.
+_TRACE_FORMAT_VERSION = 1
+_DOCUMENT_KEYS = frozenset(
+    {
+        "format_version",
+        "run_id",
+        "status",
+        "started_at",
+        "ended_at",
+        "input",
+        "output",
+        "error_type",
+        "error_message",
+        "metadata",
+        "events",
+    }
+)
+_EVENT_RECORD_KEYS = frozenset(item.name for item in fields(TraceEventRecord))
+
+
+def _check_trace_format_version(document: dict[str, Any]) -> None:
+    if "format_version" not in document:
+        raise ConfigurationError(
+            "A trace document has no format_version, so this build cannot read "
+            "it. Record the run again."
+        )
+    version = document["format_version"]
+    if type(version) is not int or version < 1:
+        raise ConfigurationError(
+            "A trace document's format_version must be an int from 1."
+        )
+    if version > _TRACE_FORMAT_VERSION:
+        raise ConfigurationError(
+            f"A trace document's format_version {version} is newer than this "
+            f"build reads ({_TRACE_FORMAT_VERSION}). Read it with the build "
+            "that wrote it."
+        )
+
+
+def _check_keys(data: dict[str, Any], keys: frozenset[str], what: str) -> None:
+    missing = sorted(keys - data.keys())
+    if missing:
+        raise ConfigurationError(f"{what} has no {', '.join(missing)}.")
+    unknown = sorted(data.keys() - keys)
+    if unknown:
+        raise ConfigurationError(
+            f"{what} holds the unknown key {', '.join(unknown)}, which this "
+            "build does not read."
+        )
+
+
+def _check_value(
+    data: dict[str, Any],
+    key: str,
+    kind: Union[type, tuple[type, ...]],
+    what: str,
+) -> None:
+    kinds = kind if isinstance(kind, tuple) else (kind,)
+    if type(data[key]) not in kinds:
+        names = " or ".join(
+            "null" if item is type(None) else item.__name__ for item in kinds
+        )
+        raise ConfigurationError(
+            f"{what}'s {key} must be {names}; got {type_name(data[key])}."
+        )
+
+
+def _event_record_from_dict(entry: Any, index: int) -> TraceEventRecord:
+    what = f"A trace document's event {index}"
+    if type(entry) is not dict:
+        raise ConfigurationError(f"{what} is a JSON object; got {type_name(entry)}.")
+    _check_keys(entry, _EVENT_RECORD_KEYS, what)
+    _check_value(entry, "sequence", int, what)
+    _check_value(entry, "event_type", str, what)
+    _check_value(entry, "timestamp", str, what)
+    _check_value(entry, "payload", dict, what)
+    _check_value(entry, "run_id", (str, type(None)), what)
+    if entry["sequence"] != index:
+        raise ConfigurationError(
+            f"{what} has sequence {entry['sequence']}, not its position {index}."
+        )
+    return TraceEventRecord(
+        sequence=entry["sequence"],
+        event_type=entry["event_type"],
+        timestamp=entry["timestamp"],
+        payload=entry["payload"],
+        run_id=entry["run_id"],
+    )
+
+
 def _trace_input_text(user_input: Union[str, Message]) -> str:
     return user_input.text if isinstance(user_input, Message) else str(user_input)
 
@@ -233,10 +408,15 @@ class TraceRecorder:
     carries while it is open, for a session of several runs or a run fairlib
     starts itself; finish then builds its trace.
 
-    The trace records each event as the bus carries it. A ModelRequestEvent
-    carries the rendered prompt text only when its adapter was constructed
-    with capture_rendered_prompt=True; that adapter flag is the one opt-in
-    for prompt text, in the trace as on the bus.
+    The trace records each event as the bus carries it, stamped with the run
+    it was delivered in (current_run_id). arun keeps what is delivered in the
+    context it records, a delegated worker's run on the same bus included,
+    and what is delivered outside every run, which cannot be attributed. It
+    leaves out what another caller's run delivers to the bus, such as the
+    calls of a neighbour on a shared model. A with block keeps everything.
+    A ModelRequestEvent carries the rendered prompt text only when its adapter
+    was constructed with capture_rendered_prompt=True; that adapter flag is
+    the one opt-in for prompt text, in the trace as on the bus.
 
     Raises:
         ConfigurationError: When bus is not an AgentEventBus.
@@ -254,11 +434,14 @@ class TraceRecorder:
                 "so nothing could be recorded."
             )
         self.bus = bus
-        self.run_id = uuid4().hex
         self.metadata = dict(metadata or {})
         self.started_at = _utc_now()
         self.trace: Optional[AgentRunTrace] = None
+        self._run_id: Optional[str] = None
         self._records: list[TraceEventRecord] = []
+        # An event emitted from a thread is recorded under this lock, so its
+        # sequence is taken and its record appended as one step.
+        self._lock = threading.Lock()
         self._handles: list[SubscriptionHandle] = []
         self._closed = False
 
@@ -294,22 +477,34 @@ class TraceRecorder:
         self._closed = True
 
     def _record(self, event: FairlibEvent) -> None:
-        self._records.append(
-            TraceEventRecord(
-                sequence=len(self._records),
-                event_type=type(event).__name__,
-                timestamp=_utc_now(),
-                payload=_to_trace_payload(event),
+        payload = _to_trace_payload(event)
+        run_id = current_run_id()
+        with self._lock:
+            self._records.append(
+                TraceEventRecord(
+                    sequence=len(self._records),
+                    event_type=type(event).__name__,
+                    timestamp=_utc_now(),
+                    payload=payload,
+                    run_id=run_id,
+                )
             )
-        )
 
     def _record_own_run(self, event: FairlibEvent) -> None:
-        # Events name no run, so the context they are emitted in does. One
-        # emitted inside another recorded run belongs to that run. One emitted
-        # outside every recorded run (a thread started with no context) cannot
-        # be attributed and is kept, since a trace never loses an event.
+        # Most events name no run, so the context they are delivered in does.
+        # One delivered in the context this recorder records belongs to its
+        # run, a nested worker's run included. One delivered inside another
+        # recorder's run, or inside a run no recorder records (a neighbour's
+        # call on a shared model), belongs elsewhere. One delivered with no
+        # recording context and no run cannot be attributed and is kept,
+        # whichever run it came from: a body run_in_executor started, this
+        # run's or a neighbour's, reads no run.
         recording = _RECORDING.get()
-        if not recording or self in recording:
+        if self in recording:
+            if self._run_id is None and exact_isinstance(event, AgentRunStartEvent):
+                self._run_id = event.run_id
+            self._record(event)
+        elif not recording and current_run_id() is None:
             self._record(event)
 
     def finish(
@@ -324,7 +519,7 @@ class TraceRecorder:
         status = "error" if error is not None else "ok"
         before_first_step, steps = _group_steps(self._records)
         self.trace = AgentRunTrace(
-            run_id=self.run_id,
+            run_id=self._run_id,
             status=status,
             started_at=self.started_at,
             ended_at=_utc_now(),
@@ -457,6 +652,10 @@ def _to_trace_payload(value: Any) -> Any:
         except Exception:
             return repr(value)
         return _to_trace_payload(dumped)
+    if hasattr(value, "to_dict") and callable(value.to_dict):
+        # A value that writes its own stored shape, such as a session record,
+        # is written as that shape, so it reads back through its reader.
+        return _to_trace_payload(value.to_dict())
     if is_dataclass(value):
         result: dict[str, Any] = {}
         for item in fields(value):
@@ -472,8 +671,6 @@ def _to_trace_payload(value: Any) -> Any:
             str(k.value if isinstance(k, Enum) else k): _to_trace_payload(v)
             for k, v in value.items()
         }
-    if hasattr(value, "to_dict") and callable(value.to_dict):
-        return _to_trace_payload(value.to_dict())
     if isinstance(value, Enum):
         # An enum member is written as its value, the stable wire form.
         return _to_trace_payload(value.value)

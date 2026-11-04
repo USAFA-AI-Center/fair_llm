@@ -45,8 +45,26 @@ def clamp_tool_retry_after(retry_after: Optional[float]) -> Optional[float]:
     return clamp_retry_after_seconds(value, cap)
 
 
+def _retried_call_id(action: Action, failed: ToolCallResult) -> str:
+    """The id of the call being retried: the Action's own, or the one its dispatch minted.
+
+    Raises:
+        ConfigurationError: When neither holds one: the executor names every
+            call it settles by its id.
+    """
+    call_id = action.call_id if action.call_id is not None else failed.call_id
+    if call_id is None:
+        raise ConfigurationError(
+            f"The failed call of tool '{action.tool_name}' names no call id, so "
+            "its retry cannot be named; aexecute_batch names each result by "
+            "its call's id."
+        )
+    return call_id
+
+
 async def retry_retryable_tool_failures(
     *,
+    run_id: str,
     tool_executor: ToolExecutor,
     events: AgentEventBus,
     max_tool_retries: int,
@@ -59,7 +77,8 @@ async def retry_retryable_tool_failures(
 ) -> List[ToolCallResult]:
     """Re-dispatch retryable failures up to max_tool_retries times.
 
-    Each retry emits ToolCallRetryEvent per call, sleeps for the longest
+    Each retry emits ToolCallRetryEvent per call, under run_id, the id of the
+    executor run the step dispatches in, and the call's id, sleeps for the longest
     clamped retry_after among them, and re-enters aexecute_batch under taint,
     the taint of the step's own dispatch, so the executor's own pre and post
     events stay observable. Once any result of the turn carries a security
@@ -105,6 +124,8 @@ async def retry_retryable_tool_failures(
         ):
             events.emit(
                 ToolCallRetryEvent(
+                    run_id=run_id,
+                    call_id=_retried_call_id(action, updated[pos]),
                     step=step,
                     tool_name=action.tool_name,
                     tool_input=defensive_copy(action.tool_input),

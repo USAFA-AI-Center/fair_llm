@@ -1184,12 +1184,12 @@ class TestRootExports:
         "name",
         ["Commit", "Range", "Rewound", "Reset", "Status", "Pending", "Answered"],
     )
-    def test_a_record_is_public_in_its_module_and_not_at_the_root(
+    def test_a_record_is_the_same_class_at_the_root_and_in_its_module(
         self, name: str
     ) -> None:
-        assert name not in fairlib.__all__
-        assert not hasattr(fairlib, name)
-        assert getattr(fairlib.core.session_records, name) is not None
+        """A trace names each record by its class, and a reader imports it from the root."""
+        assert name in fairlib.__all__
+        assert getattr(fairlib, name) is getattr(fairlib.core.session_records, name)
 
     def test_the_root_session_record_is_still_the_stored_session(self) -> None:
         assert fairlib.SessionRecord is fairlib.core.session.SessionRecord
@@ -1428,3 +1428,149 @@ class TestTaint:
         commits = [r for r in memory.session_log.records if isinstance(r, Commit)]
         assert [commit.taint for commit in commits] == [Taint.UNKNOWN] * 2
         assert TranscriptView(memory.session_log).taint is Taint.UNKNOWN
+
+
+async def _log_trimmed_then_compacted() -> SessionLog:
+    """A log whose view reads past a trim Range and a compaction Range in effect."""
+    log = SessionLog()
+    await log.append([Status(SessionStatus.RUNNING), _user("a")])
+    await log.append([_step("s1", "c1")])
+    await log.append([_observation("c1")])
+    await log.append([_user("b")])
+    await log.append([Range(1, 4, "trim")])
+    await log.append([_user("c")])
+    summary = Message.user("summary of b", provenance=Provenance.SUMMARY)
+    await log.append([Range(4, 5, "compaction", messages=(summary,))])
+    await log.append([Status(SessionStatus.COMPLETED)])
+    return log
+
+
+async def _log_with_a_range_no_longer_in_effect() -> SessionLog:
+    """A Range whose span a later Range takes no longer counts, nor what it covered."""
+    log = SessionLog()
+    await log.append([_user(f"u{index}") for index in range(6)])
+    await log.append([Range(2, 6, "trim")])
+    summary = Message.user("summary", provenance=Provenance.SUMMARY)
+    await log.append([Range(1, 3, "compaction", messages=(summary,))])
+    return log
+
+
+async def _log_rewound_and_reset() -> SessionLog:
+    log = SessionLog()
+    await log.append([_user("old")])
+    await log.reset()
+    await log.append([Status(SessionStatus.RUNNING), _user("a")])
+    mark = log.position
+    await log.append([_user("dropped")])
+    await log.rewind(mark)
+    await log.append([_pending(), _yes("r1"), _user("b")])
+    return log
+
+
+async def _log_held_by_a_window() -> SessionLog:
+    memory = WorkingMemory(max_size=3)
+    for index in range(7):
+        memory.add_message(Message.user(f"m{index}"))
+        memory.add_message(Message.assistant(f"r{index}"))
+    return memory.session_log
+
+
+_READ_LOGS = {
+    "trim and compaction": _log_trimmed_then_compacted,
+    "range no longer in effect": _log_with_a_range_no_longer_in_effect,
+    "rewound and reset": _log_rewound_and_reset,
+    "window": _log_held_by_a_window,
+}
+
+
+def _fold_of(records: Sequence[Any]) -> Any:
+    groups, ranges = fairlib.core.session_log._fold(records)
+    messages = [message for group in groups for message in group.messages]
+    return messages, fairlib.core.session_log._strongest(groups, ranges)
+
+
+class TestRecordsTheViewReads:
+    """The records a run's start names: folding them reads what folding the whole log reads."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", sorted(_READ_LOGS))
+    async def test_they_fold_to_the_view_and_its_taint(self, name: str) -> None:
+        log = await _READ_LOGS[name]()
+        read = fairlib.core.session_log._records_the_view_reads(log.records)
+        assert _fold_of(read) == _fold_of(log.records)
+        assert len(read) < len(log.records)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", sorted(_READ_LOGS))
+    async def test_they_and_every_later_record_fold_as_the_whole_log(
+        self, name: str
+    ) -> None:
+        """A trim written after them names log positions, and still folds the same."""
+        log = await _READ_LOGS[name]()
+        read = fairlib.core.session_log._records_the_view_reads(log.records)
+        earlier = len(log.records)
+        await log.append([_user("next")])
+        await log.append([_step("s9", "c9")])
+        await log.append([_observation("c9")])
+        trim = fairlib.core.session_log._trimmed(log.records, 2)
+        assert trim is not None
+        await log.append([trim])
+        later = log.records[earlier:]
+        assert _fold_of((*read, *later)) == _fold_of(log.records)
+
+    @pytest.mark.asyncio
+    async def test_they_leave_out_what_a_range_in_effect_covers(self) -> None:
+        log = await _log_trimmed_then_compacted()
+        read = fairlib.core.session_log._records_the_view_reads(log.records)
+        assert [(type(r).__name__, r.position) for r in read] == [
+            ("Status", 0),
+            ("Range", 5),
+            ("Commit", 6),
+            ("Range", 7),
+            ("Status", 8),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_transcript_view_names_them_as_a_read_only_tuple(self) -> None:
+        """TranscriptView.records reads them past a trim and a compaction in effect."""
+        log = await _log_trimmed_then_compacted()
+        view = TranscriptView(log)
+        assert isinstance(view.records, tuple)
+        assert [(type(r).__name__, r.position) for r in view.records] == [
+            ("Status", 0),
+            ("Range", 5),
+            ("Commit", 6),
+            ("Range", 7),
+            ("Status", 8),
+        ]
+        assert all(any(r is held for held in log.records) for r in view.records)
+        assert _fold_of(view.records) == _fold_of(log.records)
+        assert inspect.getattr_static(TranscriptView, "records").fset is None
+        await log.append([_user("d")])
+        assert view.records[-1].position == 9
+
+    @pytest.mark.asyncio
+    async def test_a_range_no_longer_in_effect_goes_with_what_it_covered(
+        self,
+    ) -> None:
+        log = await _log_with_a_range_no_longer_in_effect()
+        read = fairlib.core.session_log._records_the_view_reads(log.records)
+        assert [(type(r).__name__, r.position) for r in read] == [
+            ("Commit", 0),
+            ("Range", 7),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_they_keep_status_pending_and_answered_and_drop_moves(
+        self,
+    ) -> None:
+        log = await _log_rewound_and_reset()
+        read = fairlib.core.session_log._records_the_view_reads(log.records)
+        assert [type(r).__name__ for r in read] == [
+            "Status",
+            "Commit",
+            "Pending",
+            "Answered",
+            "Commit",
+        ]
+        assert all(r in log.records for r in read)

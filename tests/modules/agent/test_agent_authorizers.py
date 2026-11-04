@@ -456,3 +456,31 @@ def test_an_input_that_is_not_json_data_publishes_the_events_of_a_refused_input(
     assert post.output is None
     assert post.observation in _manager_read(agent)
     assert type(seen[3].error) is ToolInputValidationError
+
+
+def test_a_refused_inputs_events_name_the_run_and_the_stored_call() -> None:
+    """The agent's own pair for a refused input joins the executor's on the same ids."""
+    from fairlib.core.events import AgentRunStartEvent
+    from fairlib.core.session_records import Commit
+
+    probe = _Probe()
+    refused = Action(tool_name="probe", tool_input={"input": float("nan")})
+    invalid = Action(tool_name="probe", tool_input={"input": ["x"]})
+    batch = ToolCallBatch(thought=Thought(text="t"), actions=(refused, invalid))
+    agent = _agent(probe, steps=[batch])
+    seen: List[Any] = []
+    for kind in (ToolCallPreEvent, ToolCallPostEvent, AgentRunStartEvent, Commit):
+        agent.events.subscribe(kind, seen.append)
+    assert _run(agent) == "done"
+    (start,) = [e for e in seen if isinstance(e, AgentRunStartEvent)]
+    step = next(e for e in seen if isinstance(e, Commit) and e.kind == "step")
+    tool_events = [
+        e for e in seen if isinstance(e, (ToolCallPreEvent, ToolCallPostEvent))
+    ]
+    assert {e.run_id for e in tool_events} == {start.run_id}
+    assert [e.call_id for e in tool_events] == [
+        step.call_ids[0],
+        step.call_ids[0],
+        step.call_ids[1],
+        step.call_ids[1],
+    ]

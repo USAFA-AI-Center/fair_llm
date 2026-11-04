@@ -18,6 +18,8 @@ def test_tool_call_retry_event_is_traced():
     with TraceRecorder(bus) as recorder:
         bus.emit(
             ToolCallRetryEvent(
+                run_id="run-0",
+                call_id="call-0",
                 step=0,
                 tool_name="flaky",
                 tool_input="x",
@@ -233,6 +235,8 @@ def test_a_hostile_exception_on_an_event_does_not_break_the_trace(tmp_path):
     with TraceRecorder(bus) as recorder:
         bus.emit(
             ToolCallPostEvent(
+                run_id="run-0",
+                call_id="call-0",
                 step=0,
                 tool_name="t",
                 tool_input="x",
@@ -244,6 +248,8 @@ def test_a_hostile_exception_on_an_event_does_not_break_the_trace(tmp_path):
         )
         bus.emit(
             ToolCallPostEvent(
+                run_id="run-0",
+                call_id="call-0",
                 step=0,
                 tool_name="t",
                 tool_input=_HostileError("x"),
@@ -345,10 +351,14 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
     trace = recorder.finish(input_text="go")
 
     assert sorted({record.event_type for record in trace.events}) == [
+        "AgentRunEndEvent",
+        "AgentRunStartEvent",
         "AgentStepEvent",
+        "Commit",
         "ModelInvocationEvent",
         "ModelRequestEvent",
         "PlannerParseErrorEvent",
+        "Status",
     ]
     refusals = [r for r in trace.events if r.event_type == "PlannerParseErrorEvent"]
     assert len(refusals) == 1
@@ -389,10 +399,14 @@ def test_a_traced_react_run_over_a_key_value_reply_records_its_refusal():
     trace = recorder.finish(input_text="go")
 
     assert sorted({record.event_type for record in trace.events}) == [
+        "AgentRunEndEvent",
+        "AgentRunStartEvent",
         "AgentStepEvent",
+        "Commit",
         "ModelInvocationEvent",
         "ModelRequestEvent",
         "PlannerParseErrorEvent",
+        "Status",
     ]
 
 
@@ -414,6 +428,8 @@ def test_a_post_events_typed_output_is_traced_as_json_data(tmp_path):
     with TraceRecorder(bus) as recorder:
         bus.emit(
             ToolCallPostEvent(
+                run_id="run-0",
+                call_id="call-0",
                 step=0,
                 tool_name="run",
                 tool_input={"code": "print(1)"},
@@ -425,6 +441,8 @@ def test_a_post_events_typed_output_is_traced_as_json_data(tmp_path):
         )
         bus.emit(
             ToolCallPostEvent(
+                run_id="run-0",
+                call_id="call-0",
                 step=0,
                 tool_name="run",
                 tool_input={"code": "x"},
@@ -464,6 +482,8 @@ def test_a_model_value_is_traced_as_its_json_data():
 def test_the_with_block_records_inside_it_and_stops_at_its_end():
     bus = AgentEventBus()
     retry = ToolCallRetryEvent(
+        run_id="run-0",
+        call_id="call-0",
         step=0,
         tool_name="flaky",
         tool_input="x",
@@ -531,3 +551,346 @@ def test_the_trace_records_are_plain_concrete_classes():
         assert name not in fairlib.__all__
     with pytest.raises(ImportError):
         importlib.import_module("fairlib.core.interfaces.trace")
+
+
+# Records, run events and the run each event was delivered in
+
+
+def _session_records() -> list:
+    from fairlib.core.message import Message, Provenance
+    from fairlib.core.session_records import (
+        Answered,
+        Commit,
+        InputResponse,
+        Pending,
+        Range,
+        Reset,
+        Rewound,
+        RunState,
+        Status,
+    )
+    from fairlib.core.types import SessionStatus, Taint
+
+    summary = Message.user("summary", provenance=Provenance.SUMMARY)
+    return [
+        Commit("user", Message.user("hi"), taint=Taint.CLEAN, position=0),
+        Range(0, 1, "compaction", messages=(summary,), position=1),
+        Rewound(1, position=2),
+        Reset(position=3),
+        Status(
+            SessionStatus.FAILED,
+            metadata={"attempt": 2, "notes": ["a", {"b": None}]},
+            position=4,
+        ),
+        Pending(RunState(run_id="run-1"), position=5),
+        Answered(InputResponse("r1", allowed=True), position=6),
+    ]
+
+
+def test_every_record_and_run_event_is_traced():
+    from fairlib.core.events import (
+        AgentRunEndEvent,
+        AgentRunStartEvent,
+        DraftRejectedEvent,
+    )
+    from fairlib.core.session_records import SESSION_RECORD_TYPES
+
+    for event_type in (
+        *SESSION_RECORD_TYPES,
+        AgentRunStartEvent,
+        AgentRunEndEvent,
+        DraftRejectedEvent,
+    ):
+        assert event_type in _TRACE_EVENT_TYPES
+
+
+@pytest.mark.parametrize(
+    "record", _session_records(), ids=lambda record: type(record).__name__
+)
+def test_a_records_payload_is_its_stored_shape_and_reads_back(record, tmp_path):
+    import json
+
+    from fairlib.core.session_records import record_from_dict
+
+    bus = AgentEventBus()
+    with TraceRecorder(bus) as recorder:
+        bus.emit(record)
+    trace = recorder.finish(input_text="go")
+    (traced,) = trace.events
+    assert traced.event_type == type(record).__name__
+    assert traced.payload == record.to_dict()
+    assert record_from_dict(traced.payload) == record
+
+    path = asyncio.run(trace.save(tmp_path / "trace.json"))
+    (saved,) = json.loads(path.read_text())["events"]
+    assert record_from_dict(saved["payload"]) == record
+
+
+def test_a_run_start_carries_its_input_and_view_as_stored_shapes():
+    from fairlib.core.events import AgentRunStartEvent
+    from fairlib.core.message import Message
+    from fairlib.core.session_records import record_from_dict
+
+    records = _session_records()
+    start = AgentRunStartEvent(
+        run_id="run-1", input=Message.user("hi"), view=tuple(records)
+    )
+    bus = AgentEventBus()
+    with TraceRecorder(bus) as recorder:
+        bus.emit(start)
+    (traced,) = recorder.finish(input_text="go").events
+    assert traced.payload["run_id"] == "run-1"
+    assert Message.from_dict(traced.payload["input"]) == start.input
+    assert [record_from_dict(entry) for entry in traced.payload["view"]] == records
+
+
+def test_current_run_id_reads_the_innermost_run_of_any_executor():
+    from fairlib.core.tool_executor import ToolExecutor, current_run_id
+    from fairlib.core.tool_registry import ToolRegistry
+
+    outer = ToolExecutor(ToolRegistry())
+    inner = ToolExecutor(ToolRegistry())
+
+    async def main() -> list:
+        seen = [current_run_id()]
+        async with outer.run(run_id="outer"):
+            seen.append(current_run_id())
+            async with inner.run(run_id="inner"):
+                seen.append(current_run_id())
+                seen.append(await asyncio.to_thread(current_run_id))
+                loop = asyncio.get_running_loop()
+                seen.append(await loop.run_in_executor(None, current_run_id))
+            seen.append(current_run_id())
+        seen.append(current_run_id())
+        return seen
+
+    assert asyncio.run(main()) == [None, "outer", "inner", "inner", None, "outer", None]
+
+
+def _reply(tool_name: str, tool_input: object) -> str:
+    import json
+
+    return json.dumps(
+        {"thought": "t", "action": {"tool_name": tool_name, "tool_input": tool_input}}
+    )
+
+
+def _react_agent(llm, *tools, bus=None):
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register_tool(tool)
+    planner = ReActPlanner(
+        llm=llm, tool_registry=registry, stream=False, constrained_decoding=False
+    )
+    return SimpleAgent(
+        llm=llm,
+        planner=planner,
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        events=bus if bus is not None else AgentEventBus(),
+    )
+
+
+def _awaiting_tool(work):
+    from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.types import SideEffect, StringInput, TextResult
+
+    class _Awaits(AbstractTool):
+        name = "awaits"
+        description = "Awaits other work."
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+
+        async def acall(self, tool_input, context: ToolCallContext) -> TextResult:
+            return TextResult(result=await work(tool_input.input))
+
+    return _Awaits()
+
+
+def _start_ids(trace) -> list:
+    return [
+        (record.payload["run_id"], record.run_id)
+        for record in trace.events
+        if record.event_type == "AgentRunStartEvent"
+    ]
+
+
+def test_an_arun_trace_takes_its_run_id_from_its_runs_start_and_stamps_each_event():
+    from tests.modules.planning.scripted_model import schema_reply_model
+
+    llm = schema_reply_model(_reply("final_answer", {"text": "done"}))
+    agent = _react_agent(llm)
+    recorder = TraceRecorder(agent.events)
+    assert not hasattr(recorder, "run_id")
+
+    assert asyncio.run(asyncio.wait_for(recorder.arun(agent, "go"), 5)) == "done"
+
+    trace = recorder.trace
+    assert trace is not None and isinstance(trace.run_id, str)
+    assert _start_ids(trace) == [(trace.run_id, trace.run_id)]
+    assert {record.run_id for record in trace.events} == {trace.run_id}
+    assert trace.events[-1].event_type == "AgentRunEndEvent"
+    assert trace.events[-1].payload["status"] == "completed"
+
+
+def test_a_with_block_names_no_run_and_stamps_each_event_with_its_own():
+    from tests.modules.planning.scripted_model import schema_reply_model
+
+    llm = schema_reply_model(
+        _reply("final_answer", {"text": "one"}), _reply("final_answer", {"text": "two"})
+    )
+    agent = _react_agent(llm)
+    with TraceRecorder(agent.events) as recorder:
+        asyncio.run(asyncio.wait_for(agent.arun("a"), 5))
+        asyncio.run(asyncio.wait_for(agent.arun("b"), 5))
+    trace = recorder.finish(input_text="session")
+
+    assert trace.run_id is None
+    starts = _start_ids(trace)
+    assert len(starts) == 2 and starts[0][0] != starts[1][0]
+    assert all(payload_id == stamped for payload_id, stamped in starts)
+
+
+def test_a_nested_workers_events_on_a_shared_bus_stay_stamped_with_its_run():
+    from tests.modules.planning.scripted_model import schema_reply_model
+
+    llm = schema_reply_model(
+        _reply("awaits", {"input": "sub"}),
+        _reply("final_answer", {"text": "worker done"}),
+        _reply("final_answer", {"text": "done"}),
+    )
+    bus = AgentEventBus()
+    worker = _react_agent(llm, bus=bus)
+    manager = _react_agent(llm, _awaiting_tool(worker.arun), bus=bus)
+    recorder = TraceRecorder(bus)
+
+    asyncio.run(asyncio.wait_for(recorder.arun(manager, "go"), 5))
+
+    trace = recorder.trace
+    assert trace is not None
+    (outer, _), (inner, _) = _start_ids(trace)
+    assert trace.run_id == outer and inner != outer
+    assert all(payload_id == stamped for payload_id, stamped in _start_ids(trace))
+    requests = [r.run_id for r in trace.events if r.event_type == "ModelRequestEvent"]
+    assert requests == [outer, inner, outer]
+
+
+def test_an_event_delivered_outside_every_run_is_kept_unattributed():
+    from fairlib.core.events import ResponseRepeatEvent
+    from tests.modules.planning.scripted_model import schema_reply_model
+
+    llm = schema_reply_model(
+        _reply("awaits", {"input": "x"}), _reply("final_answer", {"text": "done"})
+    )
+    bus = AgentEventBus()
+
+    def emit(similarity: float) -> None:
+        bus.emit(
+            ResponseRepeatEvent(
+                previous="a",
+                current="a",
+                similarity=similarity,
+                threshold=0.5,
+                attempt=2,
+            )
+        )
+
+    async def work(text: str) -> str:
+        await asyncio.to_thread(emit, 0.6)
+        await asyncio.get_running_loop().run_in_executor(None, emit, 0.7)
+        return text
+
+    agent = _react_agent(llm, _awaiting_tool(work), bus=bus)
+    recorder = TraceRecorder(bus)
+
+    asyncio.run(asyncio.wait_for(recorder.arun(agent, "go"), 5))
+
+    trace = recorder.trace
+    assert trace is not None
+    repeats = [
+        (r.payload["similarity"], r.run_id)
+        for r in trace.events
+        if r.event_type == "ResponseRepeatEvent"
+    ]
+    assert repeats == [(0.6, trace.run_id), (0.7, None)]
+
+
+def test_a_neighbours_model_calls_on_a_shared_model_stay_out_of_the_trace():
+    import contextvars
+
+    from tests.modules.planning.scripted_model import schema_reply_model
+
+    llm = schema_reply_model(
+        _reply("awaits", {"input": "x"}),
+        _reply("final_answer", {"text": "neighbour done"}),
+        _reply("final_answer", {"text": "done"}),
+    )
+    neighbour = _react_agent(llm)
+
+    async def run_the_neighbour(text: str) -> str:
+        # The neighbour's run is started in a context of its own, as a run
+        # another caller started on the same model would be.
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(neighbour.arun(text), context=contextvars.Context())
+        return await task
+
+    agent = _react_agent(llm, _awaiting_tool(run_the_neighbour))
+    neighbour_requests: list = []
+    from fairlib.core.events import ModelRequestEvent
+
+    neighbour.events.subscribe(ModelRequestEvent, neighbour_requests.append)
+    recorder = TraceRecorder(agent.events)
+
+    assert asyncio.run(asyncio.wait_for(recorder.arun(agent, "go"), 5)) == "done"
+
+    trace = recorder.trace
+    assert trace is not None
+    assert len(neighbour_requests) == 1
+    requests = [r for r in trace.events if r.event_type == "ModelRequestEvent"]
+    assert len(requests) == 2
+    assert {record.run_id for record in trace.events} == {trace.run_id}
+
+
+def test_events_emitted_from_threads_take_distinct_sequences(monkeypatch):
+    import threading
+    import time
+
+    import fairlib.core.trace as trace_module
+
+    real_now = trace_module._utc_now
+
+    def slow_now() -> str:
+        time.sleep(0.001)
+        return real_now()
+
+    monkeypatch.setattr(trace_module, "_utc_now", slow_now)
+    bus = AgentEventBus()
+    retry = ToolCallRetryEvent(
+        run_id="run-0",
+        call_id="call-0",
+        step=0,
+        tool_name="flaky",
+        tool_input="x",
+        call_index=0,
+        retry_attempt=1,
+        max_tool_retries=1,
+    )
+    with TraceRecorder(bus) as recorder:
+        threads = [
+            threading.Thread(target=lambda: [bus.emit(retry) for _ in range(5)])
+            for _ in range(8)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+    trace = recorder.finish(input_text="go")
+
+    assert [record.sequence for record in trace.events] == list(range(40))

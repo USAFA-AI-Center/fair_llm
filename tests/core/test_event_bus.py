@@ -568,7 +568,14 @@ class TestSubscribeRefusals:
             bus.subscribe("FairlibEvent", lambda e: None)  # type: ignore[arg-type]
 
 
-_TOOL_CALL = ToolCallPreEvent(step=0, tool_name="t", tool_input="x", call_index=0)
+_TOOL_CALL = ToolCallPreEvent(
+    run_id="run-0",
+    call_id="call-0",
+    step=0,
+    tool_name="t",
+    tool_input="x",
+    call_index=0,
+)
 
 
 class TestAnEventSubclassesFairlibEventDirectly:

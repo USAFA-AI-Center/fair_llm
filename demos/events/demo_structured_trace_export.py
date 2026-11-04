@@ -5,16 +5,17 @@ Record an agent run as a trace of typed events, grouped by agent step.
 Overview:
     A TraceRecorder runs a calculator agent on "What is 18 + 27?" and keeps the
     run's trace. The demo prints the recorded events in order, then grouped by
-    step, and saves the trace as JSON. Then a TraceRecorder records a session of
-    two more questions as one trace. Last, a run allowed one step raises
-    MaxStepsExceeded, and its recorder still holds its trace.
+    step, saves the trace as JSON and loads it back. Then a TraceRecorder
+    records a session of two more questions as one trace. Last, a run allowed
+    one step raises MaxStepsExceeded, and its recorder still holds its trace.
 
 Teaches:
     - recorder.arun(agent, question): runs like agent.arun and returns the
         answer
     - recorder.trace: the run's trace, stored also when the run raises, so a
         failed run stays readable
-    - AgentRunTrace: the trace's output, status, events, steps and async save()
+    - AgentRunTrace: the trace's output, status, events, steps, async save()
+        and async AgentRunTrace.load(path), which reads a saved trace back
     - TraceEventRecord: one recorded event, its event_type and payload
     - TraceStepRecord: one step's records, grouped from the same events
     - with TraceRecorder(bus): records the bus while it is open, for what one
@@ -24,7 +25,10 @@ Teaches:
 You will see:
     Every event in order, then each step's events: the roles the model
     received, the model call with its token usage, and the tool call with its
-    observation; then the size of the saved JSON. Then the session's two
+    observation. The run's start and end events and the session records the
+    log publishes (Commit, Range, Status and the rest) print as the names of
+    their fields. Then the size of the saved JSON and the trace read back
+    from it, its run, output and each step's records. Then the session's two
     answers and the calculator calls its one trace recorded. Last, the failed
     run's error, and its recorder's trace: status, error and its one step's
     records with their record types.
@@ -45,6 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from fairlib import (
+    AgentRunTrace,
     ChatModel,
     HuggingFaceAdapter,
     MaxStepsExceeded,
@@ -161,6 +166,14 @@ async def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         saved = await trace.save(Path(tmp) / "run_trace.json")
         print(f"\nSaved the full trace as JSON: {saved.stat().st_size} bytes.")
+        # load reads the file back into an AgentRunTrace and groups its
+        # records by step again.
+        loaded = await AgentRunTrace.load(saved)
+    print("Read back with AgentRunTrace.load:")
+    print(f"  run {loaded.run_id}, status {loaded.status}, output {loaded.output!r}")
+    for step in loaded.steps:
+        kinds = ", ".join(record.event_type for record in step.events)
+        print(f"  Step {step.step}: {kinds}")
 
     # Record a session of several runs.
     # recorder.arun records one run. Several runs, or a run fairlib starts

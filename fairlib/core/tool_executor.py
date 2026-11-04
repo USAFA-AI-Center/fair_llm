@@ -267,6 +267,30 @@ _HELD_TURNS: ContextVar[Tuple[Tuple[_RunScope, _Turn], ...]] = ContextVar(
     "fairlib_held_authorizer_turns", default=()
 )
 
+
+def current_run_id() -> Optional[str]:
+    """The id of the innermost executor run around this context, None outside every run.
+
+    Whichever executor holds it: a delegated worker's run inside an agent's run
+    reads as the worker's. A task started inside a run, a gather or a
+    to_thread body reads the run, and a body run through loop.run_in_executor,
+    which gets no context, reads None.
+    """
+    runs = _ACTIVE_RUNS.get()
+    return runs[-1][1].run_id if runs else None
+
+
+def _with_call_id(action: Action) -> Tuple[Action, str]:
+    """action as it is dispatched, and its call id: its own, or one minted for this dispatch.
+
+    The caller's Action is left as it is.
+    """
+    if action.call_id is not None:
+        return action, action.call_id
+    call_id = uuid.uuid4().hex
+    return dataclasses.replace(action, call_id=call_id), call_id
+
+
 # How many run ids an executor remembers the started tools of. A refresh keeps
 # a live run's id recent, so only an id long out of use is forgotten, and a run
 # under it fires on_run_start again.
@@ -1076,16 +1100,20 @@ class ToolExecutor:
                 the call with that error.
         """
         self._require_run()
-        action = Action(tool_name=tool_name, tool_input=tool_input)
+        action, call_id = _with_call_id(
+            Action(tool_name=tool_name, tool_input=tool_input)
+        )
         security = self._security_snapshot()
         side_effect = self._scheduling_side_effect(action)
         taint = self.effective_taint(Taint.UNKNOWN)
-        self._emit_tool_pre(action, 0, None)
+        self._emit_tool_pre(action, call_id, 0, None)
         # One path to a typed result for both dispatch shapes: _arun_one
         # captures every failure, the tool's own or a plugin's, as a
         # ToolInvocationError, which the single-call contract raises.
-        result = await self._arun_one(action, side_effect, security, None, taint)
-        self._emit_tool_post(action, 0, result, None)
+        result = await self._arun_one(
+            action, call_id, side_effect, security, None, taint
+        )
+        self._emit_tool_post(action, call_id, 0, result, None)
         if result.error is not None:
             # Single-call aexecute still surfaces BudgetExceededError and a
             # security refusal typed, after the call has settled; batch keeps
@@ -1620,27 +1648,32 @@ class ToolExecutor:
     ) -> ToolCallResult:
         """Run one batch member with its events, gated by the group semaphore.
 
-        Events carry the caller's step and the call's original position in
-        the turn as call_index.
+        Events carry the caller's step, the call's original position in the
+        turn as call_index, and the call id it is dispatched under, minted here
+        for an Action that holds none.
         """
+        action, call_id = _with_call_id(action)
         # The Pre event fires inside the semaphore gate, at actual call time,
         # so a subscriber doing in-flight accounting never sees a queued call
         # as running.
         if semaphore is not None:
             async with semaphore:
-                self._emit_tool_pre(action, call_index, step)
+                self._emit_tool_pre(action, call_id, call_index, step)
                 result = await self._arun_one(
-                    action, side_effect, security, step, taint
+                    action, call_id, side_effect, security, step, taint
                 )
         else:
-            self._emit_tool_pre(action, call_index, step)
-            result = await self._arun_one(action, side_effect, security, step, taint)
-        self._emit_tool_post(action, call_index, result, step)
+            self._emit_tool_pre(action, call_id, call_index, step)
+            result = await self._arun_one(
+                action, call_id, side_effect, security, step, taint
+            )
+        self._emit_tool_post(action, call_id, call_index, result, step)
         return result
 
     async def _arun_one(
         self,
         action: Action,
+        call_id: str,
         side_effect: SideEffect,
         security: "_SecuritySnapshot",
         step: Optional[int],
@@ -1653,14 +1686,10 @@ class ToolExecutor:
         in the same gather is never cancelled by another call's failure. A
         refused security snapshot settles the call failed with the refusal as
         its error's cause, and no tool runs. Every result holds the input that
-        ran and whether the tool was reached. An Action that holds no call_id
-        is dispatched under one minted here, the same for everything the
-        dispatch names its call by, and the caller's Action is left as it is.
+        ran and whether the tool was reached. call_id is the id the dispatch
+        runs under (_with_call_id), which action holds, the same for everything
+        the dispatch names its call by.
         """
-        call_id = action.call_id
-        if call_id is None:
-            call_id = uuid.uuid4().hex
-            action = dataclasses.replace(action, call_id=call_id)
         state = _CallState(action.tool_input, call_id)
         held_token: Optional[Token] = None
         try:
@@ -2337,7 +2366,9 @@ class ToolExecutor:
             )
         )
 
-    def _emit_tool_pre(self, action: Action, index: int, step: Optional[int]) -> None:
+    def _emit_tool_pre(
+        self, action: Action, call_id: str, index: int, step: Optional[int]
+    ) -> None:
         """Emit a ToolCallPreEvent for one batch member, if a bus is set."""
         if self._events is None:
             return
@@ -2346,6 +2377,8 @@ class ToolExecutor:
         # input is passed by reference rather than failing the batch.
         self._events.emit(
             ToolCallPreEvent(
+                run_id=self._current_run_id(),
+                call_id=call_id,
                 step=step,
                 tool_name=action.tool_name,
                 tool_input=defensive_copy(action.tool_input),
@@ -2356,6 +2389,7 @@ class ToolExecutor:
     def _emit_tool_post(
         self,
         action: Action,
+        call_id: str,
         index: int,
         result: ToolCallResult,
         step: Optional[int],
@@ -2377,6 +2411,8 @@ class ToolExecutor:
                 output = cast(ToolOutput, copied)
         self._events.emit(
             ToolCallPostEvent(
+                run_id=self._current_run_id(),
+                call_id=call_id,
                 step=step,
                 tool_name=action.tool_name,
                 tool_input=defensive_copy(result.tool_input),

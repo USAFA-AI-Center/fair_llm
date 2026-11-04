@@ -481,3 +481,13 @@ def test_the_workspace_seam_is_importable_from_fairlib() -> None:
         assert getattr(fairlib, name) is getattr(sandbox, name)
     for name in ("AbstractWorkspace", "LocalWorkspace"):
         assert name in fairlib.__all__
+
+
+def test_every_run_event_is_importable_from_fairlib() -> None:
+    """A trace names each run event by its class, and a reader imports it from the root."""
+    import fairlib
+    from fairlib.core import events
+
+    for name in ("AgentRunStartEvent", "AgentRunEndEvent", "DraftRejectedEvent"):
+        assert name in fairlib.__all__
+        assert getattr(fairlib, name) is getattr(events, name)

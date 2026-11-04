@@ -1,0 +1,230 @@
+# <NOT_REVIEWED>
+"""A saved trace, with the build that ran it, replays to the requests its run sent.
+
+The run's AgentRunStartEvent holds the records its view read at the start, and
+every record the run published after it is in the trace, so the two fold to
+the view each step read. The build then rebuilds each request from that view:
+the planner's request at its step, and the validator's rewrite from the
+draft and feedback its DraftRejectedEvent holds. Each rebuilt request's digest
+equals the one the trace's ModelRequestEvent holds, and a changed build shows
+as the first digest that differs.
+
+Two names are read below the public surface, since nothing public does what
+they do over a saved trace: the fold of a list of records (_fold_messages,
+which TranscriptView reads over a live log) and the rewrite request's text
+(_validator_rewrite_request, which the agent alone writes).
+"""
+
+import asyncio
+from typing import Any, Callable, Optional
+
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import ModelRequestEvent
+from fairlib.core.message import Message, coalesce_user_turns
+from fairlib.core.session_log import _fold_messages
+from fairlib.core.session_records import (
+    SESSION_RECORD_TYPES,
+    Range,
+    record_from_dict,
+)
+from fairlib.core.trace import AgentRunTrace, TraceRecorder
+from fairlib.modules.agent.simple_agent import SimpleAgent, _validator_rewrite_request
+from tests.core.recorded_run import MAX_RETRIES, SCRIPT, build, final, validator
+from tests.modules.planning.scripted_model import reply_model
+
+_RECORD_NAMES = frozenset(cls.__name__ for cls in SESSION_RECORD_TYPES)
+
+
+async def _record_run_2(path: Any) -> SimpleAgent:
+    """Run the agent twice and save the second run's trace to path."""
+    agent = build(reply_model(*SCRIPT))
+    await asyncio.wait_for(agent.arun("first question"), 5)
+    recorder = TraceRecorder(agent.events)
+    try:
+        await asyncio.wait_for(
+            recorder.arun(
+                agent,
+                "second question",
+                validator=validator,
+                max_retries=MAX_RETRIES,
+            ),
+            5,
+        )
+    finally:
+        assert recorder.trace is not None
+        await recorder.trace.save(path)
+    return agent
+
+
+def _records(payloads: list) -> list:
+    return [record_from_dict(payload) for payload in payloads]
+
+
+async def _replayed(
+    trace: AgentRunTrace,
+    rebuild: Callable[[Any], SimpleAgent],
+    *,
+    start_view: Optional[list] = None,
+    rewrite_request: Callable[[str], str] = _validator_rewrite_request,
+) -> list[tuple[str, int, str, str]]:
+    """Each model request of the run as (kind, step, digest sent, digest rebuilt).
+
+    rebuild makes the build's agent, and rewrite_request is the build's text
+    asking for a rewrite on the validator's feedback.
+
+    A request after a DraftRejectedEvent of its step is the validator's
+    rewrite; any other is the planner's request at the step the latest
+    AgentStepEvent opened. The run's request reaches the planner at step 0;
+    a later step plans with None, the continuation.
+    """
+    replies = sum(1 for e in trace.events if e.event_type == "ModelRequestEvent")
+    llm = reply_model(*([final("replayed")] * replies))
+    agent = rebuild(llm)
+    rebuilt: list[str] = []
+    bus = AgentEventBus()
+    bus.subscribe(ModelRequestEvent, lambda event: rebuilt.append(event.request_digest))
+    llm.bind_event_bus(bus)
+
+    rows: list[tuple[str, int, str, str]] = []
+    records: list = []
+    request = ""
+    step = 0
+    rejected: Optional[dict] = None
+    async with agent.tool_executor.run():
+        for event in trace.events:
+            name, payload = event.event_type, event.payload
+            if name == "AgentRunStartEvent":
+                records = (
+                    _records(payload["view"]) if start_view is None else start_view
+                )
+                request = Message.from_dict(payload["input"]).text
+            elif name in _RECORD_NAMES:
+                records.append(record_from_dict(payload))
+            elif name == "AgentStepEvent":
+                step, rejected = payload["step"], None
+            elif name == "DraftRejectedEvent":
+                rejected = payload
+            elif name == "ModelRequestEvent":
+                view = list(_fold_messages(records))
+                if rejected is None:
+                    kind = "planner"
+                    await agent.tool_executor.refresh_tools(step)
+                    await agent.planner.aplan(
+                        view,
+                        request if step == 0 else None,
+                        step=step,
+                        generation_options={},
+                    )
+                else:
+                    kind = "rewrite"
+                    await agent.llm.ainvoke(
+                        coalesce_user_turns(
+                            [
+                                Message.system(agent.role_description),
+                                *view,
+                                Message.assistant(rejected["draft"]),
+                                Message.user(rewrite_request(rejected["feedback"])),
+                            ]
+                        )
+                    )
+                rows.append((kind, step, payload["request_digest"], rebuilt[-1]))
+    return rows
+
+
+def _first_mismatch(rows: list) -> Optional[tuple[str, int]]:
+    for kind, step, sent, rebuilt in rows:
+        if sent != rebuilt:
+            return kind, step
+    return None
+
+
+def test_a_saved_trace_replays_to_the_requests_its_run_sent(tmp_path):
+    path = tmp_path / "run.json"
+    agent = asyncio.run(_record_run_2(path))
+    trace = asyncio.run(AgentRunTrace.load(path))
+
+    (start,) = [e for e in trace.events if e.event_type == "AgentRunStartEvent"]
+    trims = [r for r in _records(start.payload["view"]) if isinstance(r, Range)]
+    assert trims, "run 2 starts on a view a trim already shortened"
+
+    # Each rewrite after the first is built from the rewrite before it and
+    # the feedback that rejected it.
+    rejections = [
+        e.payload for e in trace.events if e.event_type == "DraftRejectedEvent"
+    ]
+    assert [(r["attempt"], r["draft"]) for r in rejections] == [
+        (1, "draft"),
+        (2, "rewrite one"),
+        (3, "rewrite two"),
+    ]
+    assert len({r["feedback"] for r in rejections}) == 3
+
+    rows = asyncio.run(_replayed(trace, build))
+    assert [(kind, step) for kind, step, _, _ in rows] == [
+        ("planner", 0),
+        ("planner", 1),
+        ("planner", 2),
+        ("rewrite", 2),
+        ("rewrite", 2),
+        ("rewrite", 2),
+    ]
+    assert [sent == rebuilt for _, _, sent, rebuilt in rows] == [True] * 6
+
+    # The start view and every record after it fold to the view the run left.
+    records = _records(start.payload["view"]) + [
+        record_from_dict(e.payload)
+        for e in trace.events
+        if e.event_type in _RECORD_NAMES and e.sequence > start.sequence
+    ]
+    assert _fold_messages(records) == agent.transcript.messages
+
+
+def test_a_changed_build_shows_as_the_first_digest_that_differs(tmp_path):
+    path = tmp_path / "run.json"
+    asyncio.run(_record_run_2(path))
+    trace = asyncio.run(AgentRunTrace.load(path))
+
+    def changed(llm: Any) -> SimpleAgent:
+        return build(llm, echo_description="Repeats what it is given.")
+
+    rows = asyncio.run(_replayed(trace, changed))
+    assert _first_mismatch(rows) == ("planner", 0)
+    # The tool catalog is in each planner request and not in the rewrites.
+    assert [sent == rebuilt for _, _, sent, rebuilt in rows] == [
+        False,
+        False,
+        False,
+        True,
+        True,
+        True,
+    ]
+
+
+def test_a_changed_rewrite_request_shows_at_the_first_rewrite(tmp_path):
+    """A build that asks for a rewrite in other words matches every planner step."""
+    path = tmp_path / "run.json"
+    asyncio.run(_record_run_2(path))
+    trace = asyncio.run(AgentRunTrace.load(path))
+
+    def reworded(feedback: str) -> str:
+        return _validator_rewrite_request(feedback) + " Keep it short."
+
+    rows = asyncio.run(_replayed(trace, build, rewrite_request=reworded))
+    assert _first_mismatch(rows) == ("rewrite", 2)
+    assert [sent == rebuilt for _, _, sent, rebuilt in rows] == [
+        True,
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
+
+
+def test_a_trace_without_its_start_view_does_not_replay(tmp_path):
+    path = tmp_path / "run.json"
+    asyncio.run(_record_run_2(path))
+    trace = asyncio.run(AgentRunTrace.load(path))
+
+    rows = asyncio.run(_replayed(trace, build, start_view=[]))
+    assert _first_mismatch(rows) == ("planner", 0)

@@ -17,6 +17,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     StringInput,
+    Taint,
     TextResult,
     ToolCallContext,
     ToolCallResult,
@@ -369,8 +370,16 @@ async def test_agent_clamps_retry_after_before_round_max(
 
 
 @pytest.mark.asyncio
-async def test_retry_event_stamps_per_call_retry_after(mock_components, build_agent):
+async def test_retry_event_stamps_per_call_retry_after(
+    mock_components, build_agent, monkeypatch
+):
+    sleeps: list[float] = []
     retry_events: List[ToolCallRetryEvent] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
     agent = build_agent(mock_components, max_tool_retries=1)
     agent.events.subscribe(ToolCallRetryEvent, retry_events.append)
 
@@ -421,6 +430,8 @@ async def test_retry_event_stamps_per_call_retry_after(mock_components, build_ag
     by_tool = {event.tool_name: event for event in retry_events}
     assert by_tool["quiet"].retry_after is None
     assert by_tool["loud"].retry_after == 45.0
+    # The batch waits once, for the longest retry_after any of its calls names.
+    assert sleeps == [45.0]
 
 
 @pytest.mark.asyncio
@@ -808,3 +819,87 @@ def test_the_max_tool_retries_setting_is_refused_unless_a_non_negative_int(value
     with pytest.raises(ConfigurationError):
         with settings_overlay({"tool_dispatch.max_tool_retries": value}):
             pass
+
+
+@pytest.mark.asyncio
+async def test_pre_retry_and_post_name_the_run_and_the_call_the_tool_ran_under(
+    mock_components, build_agent
+):
+    """A subscriber joins every attempt of one call on its run id and call id."""
+    from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
+
+    seen_by_tool: List[ToolCallContext] = []
+
+    class _FlakyOnce(AbstractTool):
+        name = "flaky"
+        description = "flaky read tool"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
+            seen_by_tool.append(context)
+            if len(seen_by_tool) == 1:
+                raise ToolInvocationError(
+                    "timed out",
+                    tool_name="flaky",
+                    kind=ToolInvocationError.Kind.TIMEOUT,
+                )
+            return TextResult(result="ok")
+
+    registry = ToolRegistry()
+    registry.register_tool(_FlakyOnce())
+    mock_components["tool_executor"] = ToolExecutor(registry)
+    bus = AgentEventBus()
+    seen: List[object] = []
+    for kind in (ToolCallPreEvent, ToolCallRetryEvent, ToolCallPostEvent):
+        bus.subscribe(kind, seen.append)
+    agent = build_agent(mock_components, max_tool_retries=1, events=bus)
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(
+                thought=Thought(text="try"),
+                actions=(Action(tool_name="flaky", tool_input={"input": "x"}),),
+            ),
+            FinalAnswer(text="done"),
+        ]
+    )
+
+    assert await asyncio.wait_for(agent.arun("go"), 5) == "done"
+
+    assert [type(e).__name__ for e in seen] == [
+        "ToolCallPreEvent",
+        "ToolCallPostEvent",
+        "ToolCallRetryEvent",
+        "ToolCallPreEvent",
+        "ToolCallPostEvent",
+    ]
+    assert {e.run_id for e in seen} == {seen_by_tool[0].run_id}
+    assert {e.call_id for e in seen} == {seen_by_tool[0].call_id}
+    assert seen_by_tool[1].call_id == seen_by_tool[0].call_id
+
+
+@pytest.mark.asyncio
+async def test_a_retry_of_a_call_that_names_no_id_is_refused_typed():
+    """Neither the Action nor its failed result names the call, so no retry event can."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.agent.tool_retry import retry_retryable_tool_failures
+
+    with pytest.raises(ConfigurationError, match="names no call id"):
+        await asyncio.wait_for(
+            retry_retryable_tool_failures(
+                run_id="run-0",
+                tool_executor=ToolExecutor(ToolRegistry()),
+                events=AgentEventBus(),
+                max_tool_retries=1,
+                dispatch_actions=[Action(tool_name="flaky", tool_input={"input": "x"})],
+                dispatch_indices=[0],
+                results=[_retryable_failure()],
+                step=0,
+                original_batch_size=1,
+                taint=Taint.CLEAN,
+            ),
+            5,
+        )

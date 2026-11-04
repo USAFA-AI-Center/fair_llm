@@ -37,7 +37,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.trace import TraceRecorder
+from fairlib.core.trace import AgentRunTrace, TraceRecorder
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from tests.evaluation.conftest import scripted_chat_model
@@ -59,7 +59,14 @@ def _step(step: int) -> AgentStepEvent:
 
 
 def _tool_pre(step: int) -> ToolCallPreEvent:
-    return ToolCallPreEvent(tool_name="t", tool_input="x", step=step, call_index=0)
+    return ToolCallPreEvent(
+        run_id="run-0",
+        call_id="call-0",
+        tool_name="t",
+        tool_input="x",
+        step=step,
+        call_index=0,
+    )
 
 
 def _record(*events):
@@ -133,15 +140,18 @@ def test_grouping_partitions_the_unchanged_flat_record():
     assert all(e in trace.events for e in grouped)
 
 
-def test_the_saved_trace_carries_the_grouping(tmp_path):
+def test_a_loaded_trace_rebuilds_the_grouping_the_saved_one_leaves_out(tmp_path):
     trace = _record(_invocation(), _step(0), _invocation())
-    saved = json.loads(asyncio.run(trace.save(tmp_path / "trace.json")).read_text())
-    assert [e["sequence"] for e in saved["before_first_step"]] == [0]
-    assert [e["event_type"] for e in saved["steps"][0]["events"]] == [
-        "AgentStepEvent",
-        "ModelInvocationEvent",
-    ]
+    path = asyncio.run(trace.save(tmp_path / "trace.json"))
+    saved = json.loads(path.read_text())
+    assert "steps" not in saved and "before_first_step" not in saved
     assert [e["sequence"] for e in saved["events"]] == [0, 1, 2]
+
+    loaded = asyncio.run(AgentRunTrace.load(path))
+    assert [e.sequence for e in loaded.before_first_step] == [0]
+    assert _grouped(loaded) == {
+        0: [(1, "AgentStepEvent"), (2, "ModelInvocationEvent")],
+    }
 
 
 @pytest.mark.asyncio

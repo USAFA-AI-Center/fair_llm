@@ -191,6 +191,8 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
         for i, call in enumerate(calls):
             agent.events.emit(
                 ToolCallPreEvent(
+                    run_id="run-0",
+                    call_id="call-0",
                     step=step,
                     tool_name=call.tool_name,
                     tool_input=call.tool_input,
@@ -200,6 +202,8 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
         for i, (call, res) in enumerate(zip(calls, results)):
             agent.events.emit(
                 ToolCallPostEvent(
+                    run_id="run-0",
+                    call_id="call-0",
                     step=step,
                     tool_name=res.tool_name,
                     tool_input=call.tool_input,

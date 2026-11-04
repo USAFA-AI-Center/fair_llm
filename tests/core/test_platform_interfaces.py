@@ -207,7 +207,11 @@ _WHEN = "2026-01-01T00:00:00+00:00"
 
 def _event(sequence: int = 0) -> TraceEventRecord:
     return TraceEventRecord(
-        sequence=sequence, event_type="AgentStepEvent", timestamp=_WHEN, payload={}
+        sequence=sequence,
+        event_type="AgentStepEvent",
+        timestamp=_WHEN,
+        payload={},
+        run_id="r1",
     )
 
 

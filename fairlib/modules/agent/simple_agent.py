@@ -50,8 +50,11 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    AgentRunEndEvent,
+    AgentRunStartEvent,
     AgentStepEvent,
     DegradedResponseEvent,
+    DraftRejectedEvent,
     LifecycleHookPoint,
     LoopGuardTrippedEvent,
     ObservationWithheldEvent,
@@ -1008,8 +1011,9 @@ class SimpleAgent(AbstractAgent):
                     await self._screen_user_turn(current_request)
                 # The executor owns the run's duties: its id, the security
                 # binding, begin_run, the tool sources and every tool's on_run_start.
-                async with self.tool_executor.run(authorizers=authorizers):
+                async with self.tool_executor.run(authorizers=authorizers) as run_id:
                     return await self._arun_in_run(
+                        run_id,
                         user_msg,
                         current_request,
                         resume=resume,
@@ -1032,6 +1036,7 @@ class SimpleAgent(AbstractAgent):
 
     async def _arun_in_run(
         self,
+        run_id: str,
         user_msg: Message,
         current_request: str,
         *,
@@ -1061,19 +1066,48 @@ class SimpleAgent(AbstractAgent):
         # settled, Status running and the user turn, which every path then reads
         # from the history. A typed end appends Status failed on its own.
         await self._commit(self._entry_records(user_msg, resume=resume))
-        try:
-            return await self._run_turns(
-                current_request,
-                validator=validator,
-                action_verifier=active_verifier,
-                lifecycle_hooks=active_hooks,
-                max_retries=max_retries,
-                similarity_threshold=similarity_threshold,
-                generation_options=generation_options,
+        # The start names the records the view reads once the entry is in, so
+        # those and every record published after it fold to each step's view.
+        self.events.emit(
+            AgentRunStartEvent(
+                run_id=run_id,
+                input=user_msg,
+                view=self.transcript.records,
             )
-        except FairlibError:
-            await self.session_log.append([Status(SessionStatus.FAILED)])
+        )
+        status = SessionStatus.INTERRUPTED
+        error_type: Optional[str] = None
+        # The end states the raise that leaves the run, so a cancel while the
+        # failed status is written reads as the cancel.
+        try:
+            try:
+                answer = await self._run_turns(
+                    run_id,
+                    current_request,
+                    validator=validator,
+                    action_verifier=active_verifier,
+                    lifecycle_hooks=active_hooks,
+                    max_retries=max_retries,
+                    similarity_threshold=similarity_threshold,
+                    generation_options=generation_options,
+                )
+            except FairlibError:
+                await self.session_log.append([Status(SessionStatus.FAILED)])
+                raise
+            status = SessionStatus.COMPLETED
+            return answer
+        except FairlibError as exc:
+            status = SessionStatus.FAILED
+            error_type = exception_type_name(exc)
             raise
+        except BaseException as exc:
+            # A cancel, or a raise that is not fairlib's, interrupts the run.
+            error_type = exception_type_name(exc)
+            raise
+        finally:
+            self.events.emit(
+                AgentRunEndEvent(run_id=run_id, status=status, error_type=error_type)
+            )
 
     def _entry_records(self, user_msg: Message, *, resume: bool) -> List[LogRecord]:
         """The run's first records, appended together.
@@ -1113,6 +1147,7 @@ class SimpleAgent(AbstractAgent):
 
     async def _run_turns(
         self,
+        run_id: str,
         current_request: str,
         *,
         validator: Optional[Validator],
@@ -1126,6 +1161,7 @@ class SimpleAgent(AbstractAgent):
         # Fast path: no validator.
         if validator is None:
             ended = await self._arun_loop(
+                run_id=run_id,
                 initial_request=current_request,
                 commit_final_answer=True,
                 generation_options=generation_options,
@@ -1137,6 +1173,7 @@ class SimpleAgent(AbstractAgent):
         # Validator path: the first cycle commits its tool observations as it
         # goes and hands back the final answer, so a rejection drops it cleanly.
         ended = await self._arun_loop(
+            run_id=run_id,
             initial_request=current_request,
             commit_final_answer=False,
             generation_options=generation_options,
@@ -1158,6 +1195,7 @@ class SimpleAgent(AbstractAgent):
         last_response = response
         last_feedback = verdict.feedback
         total_attempts = max_retries + 1
+        self._publish_rejection(run_id, ended.step, 1, response, last_feedback)
 
         # Retries are direct model rewrites over the same history; the
         # planner is bypassed and tools do not re-run.
@@ -1198,6 +1236,9 @@ class SimpleAgent(AbstractAgent):
 
             last_response = retry_response
             last_feedback = verdict.feedback
+            self._publish_rejection(
+                run_id, ended.step, attempt, retry_response, last_feedback
+            )
 
         raise ValidatorRejectedError(
             last_response=last_response,
@@ -1210,6 +1251,7 @@ class SimpleAgent(AbstractAgent):
     async def _arun_loop(
         self,
         *,
+        run_id: str,
         initial_request: str,
         commit_final_answer: bool,
         generation_options: Optional[Mapping[str, Any]] = None,
@@ -1451,7 +1493,13 @@ class SimpleAgent(AbstractAgent):
             # no authorizer, so it has no AuthorizationEvent.
             for idx, refusal in sorted(refusals.items()):
                 self._publish_refused_input(
-                    stored_step.actions[idx], refusal, veto_by_index[idx], idx, step
+                    run_id,
+                    call_ids[idx],
+                    stored_step.actions[idx],
+                    refusal,
+                    veto_by_index[idx],
+                    idx,
+                    step,
                 )
             for idx, act in enumerate(actions):
                 if idx in refusals:
@@ -1490,6 +1538,7 @@ class SimpleAgent(AbstractAgent):
             self._raise_security_refusal(results)
             if self.max_tool_retries > 0 and dispatch_actions:
                 results = await retry_retryable_tool_failures(
+                    run_id=run_id,
                     tool_executor=self.tool_executor,
                     events=self.events,
                     max_tool_retries=self.max_tool_retries,
@@ -2125,8 +2174,24 @@ class SimpleAgent(AbstractAgent):
             "turn, or a keyed role 'tool' turn on a model that declares tool_results."
         )
 
+    def _publish_rejection(
+        self, run_id: str, step: int, attempt: int, draft: str, feedback: str
+    ) -> None:
+        """Publish the DraftRejectedEvent of one answer the validator rejected."""
+        self.events.emit(
+            DraftRejectedEvent(
+                run_id=run_id,
+                step=step,
+                attempt=attempt,
+                draft=draft,
+                feedback=feedback,
+            )
+        )
+
     def _publish_refused_input(
         self,
+        run_id: str,
+        call_id: str,
         stored: Action,
         refusal: ToolInputValidationError,
         observation: str,
@@ -2140,6 +2205,8 @@ class SimpleAgent(AbstractAgent):
         """
         self.events.emit(
             ToolCallPreEvent(
+                run_id=run_id,
+                call_id=call_id,
                 step=step,
                 tool_name=stored.tool_name,
                 tool_input=defensive_copy(stored.tool_input),
@@ -2148,6 +2215,8 @@ class SimpleAgent(AbstractAgent):
         )
         self.events.emit(
             ToolCallPostEvent(
+                run_id=run_id,
+                call_id=call_id,
                 step=step,
                 tool_name=stored.tool_name,
                 tool_input=defensive_copy(stored.tool_input),

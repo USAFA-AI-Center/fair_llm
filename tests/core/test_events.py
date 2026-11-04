@@ -317,13 +317,17 @@ class TestToolCallEventStepAndCallIndex:
         from fairlib.core.events import ToolCallPreEvent
 
         with pytest.raises(TypeError):
-            ToolCallPreEvent(step=0, tool_name="t", tool_input="x")
+            ToolCallPreEvent(
+                run_id="run-0", call_id="call-0", step=0, tool_name="t", tool_input="x"
+            )
 
     def test_post_event_requires_call_index(self):
         from fairlib.core.events import ToolCallPostEvent
 
         with pytest.raises(TypeError):
             ToolCallPostEvent(
+                run_id="run-0",
+                call_id="call-0",
                 step=0,
                 tool_name="t",
                 tool_input="x",
@@ -335,8 +339,17 @@ class TestToolCallEventStepAndCallIndex:
         from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
         from fairlib.core.types import TextResult
 
-        pre = ToolCallPreEvent(step=None, tool_name="t", tool_input="x", call_index=2)
+        pre = ToolCallPreEvent(
+            run_id="run-0",
+            call_id="call-0",
+            step=None,
+            tool_name="t",
+            tool_input="x",
+            call_index=2,
+        )
         post = ToolCallPostEvent(
+            run_id="run-0",
+            call_id="call-0",
             step=None,
             tool_name="t",
             tool_input="x",
@@ -821,6 +834,8 @@ class TestToolCallPostEventOutput:
         from fairlib.core.events import ToolCallPostEvent
 
         fields = dict(
+            run_id="run-0",
+            call_id="call-0",
             step=0,
             tool_name="t",
             tool_input="x",
@@ -880,3 +895,22 @@ def test_a_screened_calls_event_names_it_by_a_required_str_id(name: str) -> None
     (field,) = [f for f in dataclasses.fields(event_type) if f.name == "call_id"]
     assert typing.get_type_hints(event_type)["call_id"] is str
     assert field.default is dataclasses.MISSING
+
+
+@pytest.mark.parametrize(
+    "name", ["ToolCallPreEvent", "ToolCallPostEvent", "ToolCallRetryEvent"]
+)
+def test_a_tool_event_names_its_run_and_its_call_by_required_str_ids(
+    name: str,
+) -> None:
+    """A subscriber on a shared bus joins pre, retry and post on these two ids."""
+    import typing
+
+    from fairlib.core import events
+
+    event_type = getattr(events, name)
+    hints = typing.get_type_hints(event_type)
+    by_name = {f.name: f for f in dataclasses.fields(event_type)}
+    for field_name in ("run_id", "call_id"):
+        assert hints[field_name] is str
+        assert by_name[field_name].default is dataclasses.MISSING

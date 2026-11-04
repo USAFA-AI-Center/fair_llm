@@ -759,3 +759,309 @@ class TestRunScopedModelBus:
         await model.ainvoke([Message.user("direct")])
         assert len(heard_running) == 1
         assert not model._observed()
+
+
+# AgentRunStartEvent, AgentRunEndEvent, DraftRejectedEvent
+
+
+def _run_events_of(agent) -> List[object]:
+    seen: List[object] = []
+    agent.events.subscribe_all(seen.append)
+    return seen
+
+
+def _real_executor(comps) -> None:
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
+
+    comps["tool_executor"] = ToolExecutor(ToolRegistry())
+
+
+def _names(seen: List[object]) -> List[str]:
+    return [type(event).__name__ for event in seen]
+
+
+class _Stop(BaseException):
+    """A raise that no handler for Exception catches."""
+
+
+class TestRunStartAndEnd:
+    @pytest.mark.asyncio
+    async def test_the_start_follows_the_entry_and_precedes_step_zero(
+        self, mock_components, build_agent
+    ):
+        from fairlib import AgentRunEndEvent, AgentRunStartEvent, Commit
+
+        _real_executor(mock_components)
+        agent = build_agent(mock_components)
+        _planner_returns_final_answer(mock_components, text="ok")
+        seen = _run_events_of(agent)
+        held: List[object] = []
+        agent.events.subscribe(
+            AgentRunStartEvent, lambda e: held.append(agent.transcript.records)
+        )
+
+        assert await agent.arun("hi") == "ok"
+
+        names = _names(seen)
+        start_at = names.index("AgentRunStartEvent")
+        user_at = next(
+            i for i, e in enumerate(seen) if isinstance(e, Commit) and e.kind == "user"
+        )
+        assert user_at < start_at < names.index("AgentStepEvent")
+        assert names[-1] == "AgentRunEndEvent"
+        start, end = seen[start_at], seen[-1]
+        assert isinstance(start, AgentRunStartEvent)
+        assert isinstance(end, AgentRunEndEvent)
+        assert start.input.text == "hi"
+        assert isinstance(start.run_id, str) and start.run_id == end.run_id
+        assert start.view == held[0]
+        assert start.view[-1] is seen[user_at]
+
+    @pytest.mark.asyncio
+    async def test_the_start_view_and_later_records_fold_to_each_steps_view(
+        self, mock_components, build_agent
+    ):
+        from fairlib import AgentRunStartEvent, AgentStepEvent, TranscriptView
+        from fairlib.core.session_log import _fold_messages
+        from fairlib.core.session_records import SESSION_RECORD_TYPES
+        from fairlib.modules.memory.base import WorkingMemory
+
+        _real_executor(mock_components)
+        mock_components["memory"] = WorkingMemory(max_size=3)
+        agent = build_agent(mock_components)
+        _planner_returns_final_answer(mock_components, text="first")
+        await agent.arun("one")
+        await agent.arun("two")
+        _planner_returns_final_answer(mock_components, text="third")
+        seen = _run_events_of(agent)
+
+        await agent.arun("three")
+
+        start = next(e for e in seen if isinstance(e, AgentRunStartEvent))
+        step = next(e for e in seen if isinstance(e, AgentStepEvent))
+        before_step = seen[seen.index(start) + 1 : seen.index(step)]
+        records = [e for e in before_step if type(e) in SESSION_RECORD_TYPES]
+        assert len(start.view) < len(agent.session_log.records)
+        assert len(_fold_messages((*start.view, *records))) == step.history_length
+        after = [
+            e for e in seen[seen.index(start) + 1 :] if type(e) in SESSION_RECORD_TYPES
+        ]
+        view = TranscriptView(agent.session_log).messages
+        assert _fold_messages((*start.view, *after)) == view
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_answers_ends_completed(
+        self, mock_components, build_agent
+    ):
+        from fairlib import AgentRunEndEvent, SessionStatus
+
+        _real_executor(mock_components)
+        agent = build_agent(mock_components)
+        _planner_returns_final_answer(mock_components, text="ok")
+        seen = _run_events_of(agent)
+
+        await agent.arun("hi")
+
+        ends = [e for e in seen if isinstance(e, AgentRunEndEvent)]
+        assert [(e.status, e.error_type) for e in ends] == [
+            (SessionStatus.COMPLETED, None)
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_fairlib_error_ends_the_run_failed_once(
+        self, mock_components, build_agent
+    ):
+        from fairlib import AgentRunEndEvent, SessionStatus
+        from fairlib.core.errors import ConfigurationError
+
+        _real_executor(mock_components)
+        agent = build_agent(mock_components)
+        mock_components["planner"].aplan = AsyncMock(
+            side_effect=ConfigurationError("not set up")
+        )
+        seen = _run_events_of(agent)
+
+        with pytest.raises(ConfigurationError):
+            await agent.arun("hi")
+
+        ends = [e for e in seen if isinstance(e, AgentRunEndEvent)]
+        assert [(e.status, e.error_type) for e in ends] == [
+            (SessionStatus.FAILED, "ConfigurationError")
+        ]
+        assert _names(seen)[-2:] == ["Status", "AgentRunEndEvent"]
+
+    @pytest.mark.asyncio
+    async def test_any_other_raise_ends_the_run_interrupted_once(
+        self, mock_components, build_agent
+    ):
+        from fairlib import AgentRunEndEvent, SessionStatus
+
+        _real_executor(mock_components)
+        agent = build_agent(mock_components)
+        mock_components["planner"].aplan = AsyncMock(side_effect=_Stop())
+        seen = _run_events_of(agent)
+
+        with pytest.raises(_Stop):
+            await agent.arun("hi")
+
+        ends = [e for e in seen if isinstance(e, AgentRunEndEvent)]
+        assert [(e.status, e.error_type) for e in ends] == [
+            (SessionStatus.INTERRUPTED, "_Stop")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_run_ends_interrupted_once(
+        self, mock_components, build_agent
+    ):
+        import asyncio
+
+        from fairlib import AgentRunEndEvent, SessionStatus
+
+        _real_executor(mock_components)
+        agent = build_agent(mock_components)
+        planning = asyncio.Event()
+
+        async def _aplan(history, current_request, **kwargs):
+            planning.set()
+            await asyncio.sleep(30)
+
+        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        seen = _run_events_of(agent)
+
+        task = asyncio.ensure_future(agent.arun("hi"))
+        await asyncio.wait_for(planning.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+
+        ends = [e for e in seen if isinstance(e, AgentRunEndEvent)]
+        assert [(e.status, e.error_type) for e in ends] == [
+            (SessionStatus.INTERRUPTED, "CancelledError")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_while_the_failed_status_is_written_ends_interrupted(
+        self, mock_components, build_agent
+    ):
+        """The end states how the run ended: the cancel, not the error it was handling."""
+        import asyncio
+
+        from fairlib import AgentRunEndEvent, SessionStatus, Status
+        from fairlib.core.errors import ConfigurationError
+
+        _real_executor(mock_components)
+        agent = build_agent(mock_components)
+        mock_components["planner"].aplan = AsyncMock(
+            side_effect=ConfigurationError("not set up")
+        )
+        log = agent.session_log
+        writing = asyncio.Event()
+        append = log.append
+
+        async def _append(records):
+            if any(
+                isinstance(r, Status) and r.status is SessionStatus.FAILED
+                for r in records
+            ):
+                writing.set()
+                await asyncio.sleep(30)
+            await append(records)
+
+        log.append = _append
+        seen = _run_events_of(agent)
+
+        task = asyncio.ensure_future(agent.arun("hi"))
+        await asyncio.wait_for(writing.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+
+        ends = [e for e in seen if isinstance(e, AgentRunEndEvent)]
+        assert [(e.status, e.error_type) for e in ends] == [
+            (SessionStatus.INTERRUPTED, "CancelledError")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_entry_starts_no_run_and_ends_none(
+        self, mock_components, build_agent
+    ):
+        from fairlib.core.errors import InvalidAgentInputError
+
+        _real_executor(mock_components)
+        agent = build_agent(mock_components)
+        _planner_returns_final_answer(mock_components)
+        seen = _run_events_of(agent)
+
+        with pytest.raises(InvalidAgentInputError):
+            await agent.arun("hi", validator=lambda text: None, max_retries=-1)
+
+        assert not {"AgentRunStartEvent", "AgentRunEndEvent"} & set(_names(seen))
+
+
+class TestDraftRejectedEvent:
+    @pytest.mark.asyncio
+    async def test_each_rejection_precedes_its_rewrite_and_the_final_raise(
+        self, mock_components, build_agent
+    ):
+        from fairlib import (
+            AgentRunEndEvent,
+            DraftRejectedEvent,
+            SessionStatus,
+            ValidatorRejectedError,
+            Verdict,
+        )
+
+        _real_executor(mock_components)
+        agent = build_agent(mock_components)
+        _planner_returns_final_answer(mock_components, text="draft one")
+        mock_components["llm_adapter"].replies = ["draft two"]
+        feedback = iter(["too short", "still short"])
+
+        async def _never(text: str) -> Verdict:
+            return Verdict.reject(next(feedback))
+
+        seen = _run_events_of(agent)
+
+        with pytest.raises(ValidatorRejectedError):
+            await agent.arun("hi", validator=_never, max_retries=1)
+
+        rejections = [e for e in seen if isinstance(e, DraftRejectedEvent)]
+        assert [(e.attempt, e.draft, e.feedback) for e in rejections] == [
+            (1, "draft one", "too short"),
+            (2, "draft two", "still short"),
+        ]
+        start = next(e for e in seen if type(e).__name__ == "AgentRunStartEvent")
+        assert {e.run_id for e in rejections} == {start.run_id}
+        assert {e.step for e in rejections} == {0}
+        names = _names(seen)
+        requests = [i for i, n in enumerate(names) if n == "ModelRequestEvent"]
+        first_rejection = names.index("DraftRejectedEvent")
+        assert requests and first_rejection < requests[-1]
+        assert names[-3:] == ["DraftRejectedEvent", "Status", "AgentRunEndEvent"]
+        assert seen[-1].status is SessionStatus.FAILED
+        assert isinstance(seen[-1], AgentRunEndEvent)
+
+    @pytest.mark.asyncio
+    async def test_an_approved_rewrite_follows_one_rejection(
+        self, mock_components, build_agent
+    ):
+        from fairlib import DraftRejectedEvent, Verdict
+
+        _real_executor(mock_components)
+        agent = build_agent(mock_components)
+        _planner_returns_final_answer(mock_components, text="draft one")
+        mock_components["llm_adapter"].replies = ["draft two"]
+        verdicts = iter([Verdict.reject("again"), Verdict.approve()])
+
+        async def _second(text: str) -> Verdict:
+            return next(verdicts)
+
+        seen = _run_events_of(agent)
+
+        assert await agent.arun("hi", validator=_second, max_retries=1) == "draft two"
+
+        rejections = [e for e in seen if isinstance(e, DraftRejectedEvent)]
+        assert [(e.attempt, e.draft, e.feedback) for e in rejections] == [
+            (1, "draft one", "again")
+        ]

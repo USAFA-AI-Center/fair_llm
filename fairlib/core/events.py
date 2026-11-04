@@ -11,7 +11,7 @@ SubscriptionHandle, what a bus returns from subscribe, lives here too.
 import copy
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional, Tuple
 
 from fairlib.core.errors import EventBusError, FairlibError
 from fairlib.core.limits import exact_isinstance, type_name
@@ -23,17 +23,27 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     isolation_satisfies,
 )
-from fairlib.core.types import ReplyFormat, SideEffect, Taint, ToolOutput
+from fairlib.core.types import (
+    ReplyFormat,
+    SessionStatus,
+    SideEffect,
+    Taint,
+    ToolOutput,
+)
 
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
+    from fairlib.core.session_records import LogRecord
 
 __all__ = [
     "SubscriptionHandle",
     "ChatTemplateFallbackEvent",
     "ChatTemplateFallbackReason",
     "ActionVerificationEvent",
+    "AgentRunEndEvent",
+    "AgentRunStartEvent",
     "AgentStepEvent",
+    "DraftRejectedEvent",
     "CitationVerificationEvent",
     "GroundingAppliedEvent",
     "BreakerStateChangeEvent",
@@ -293,6 +303,64 @@ class AgentStepEvent(FairlibEvent):
     step: int
     max_steps: int
     history_length: int
+
+
+@dataclass(frozen=True)
+class AgentRunStartEvent(FairlibEvent):
+    """Fired once a run's entry records are in its log, before its first step.
+
+    The records published after it fold, with view, to the view each later
+    step reads, so a run is reproducible from its events.
+
+    Attributes:
+        run_id: The id of the executor run the agent runs in.
+        input: The user's turn as the run took it.
+        view: The records of the session the view reads at the start, in log
+            order: the commits no Range in effect covers, the Ranges in
+            effect, and the Status, Pending and Answered records.
+    """
+
+    run_id: str
+    input: Message
+    view: Tuple["LogRecord", ...]
+
+
+@dataclass(frozen=True)
+class AgentRunEndEvent(FairlibEvent):
+    """Fired once as every run that published an AgentRunStartEvent ends.
+
+    The run's answer is the last Commit published before it.
+
+    Attributes:
+        run_id: The id the start event carried.
+        status: COMPLETED for a run that answered, FAILED for one that raised
+            a FairlibError, INTERRUPTED for one cancelled or ended by any
+            other raise.
+        error_type: The type name of what ended the run; None when it answered.
+    """
+
+    run_id: str
+    status: SessionStatus
+    error_type: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class DraftRejectedEvent(FairlibEvent):
+    """Fired each time the run's validator rejects an answer, before the rewrite or the final raise.
+
+    Attributes:
+        run_id: The id of the executor run.
+        step: The step whose final answer the drafts answer.
+        attempt: 1 for the planner's answer, 2 and on for each rewrite.
+        draft: The answer the validator rejected.
+        feedback: The validator's feedback, which the next rewrite reads.
+    """
+
+    run_id: str
+    step: int
+    attempt: int
+    draft: str
+    feedback: str
 
 
 @dataclass(frozen=True)
@@ -990,6 +1058,11 @@ class ToolCallPreEvent(FairlibEvent):
     """Fired immediately before a tool is dispatched; exactly one ToolCallPostEvent follows, even on failure.
 
     Attributes:
+        run_id: The id of the executor run the call is dispatched in.
+        call_id: The call's id: the Action's own, or the one minted for this
+            dispatch of an Action that holds none. The paired post event and
+            any retry event of the call carry the same id, so a subscriber
+            pairs them by it when calls run at once.
         step: The agent loop step; None when the executor is driven directly.
         tool_name: The tool's registered name.
         tool_input: A defensive copy of the model's own input, fired before
@@ -1000,6 +1073,8 @@ class ToolCallPreEvent(FairlibEvent):
             ToolCallRetryEvent.retry_attempt to tell attempts apart.
     """
 
+    run_id: str
+    call_id: str
     step: Optional[int]
     tool_name: str
     tool_input: object
@@ -1015,6 +1090,8 @@ class ToolCallPostEvent(FairlibEvent):
     and it may be cut to the executor's observation cap.
 
     Attributes:
+        run_id: The id of the executor run, matching the paired pre event.
+        call_id: The call's id, matching the paired pre event.
         step: The agent loop step, matching the paired pre event.
         tool_name: The tool's registered name.
         tool_input: A defensive copy of the input that ran
@@ -1033,6 +1110,8 @@ class ToolCallPostEvent(FairlibEvent):
             checked at construction.
     """
 
+    run_id: str
+    call_id: str
     step: Optional[int]
     tool_name: str
     tool_input: object
@@ -1063,6 +1142,9 @@ class ToolCallRetryEvent(FairlibEvent):
     """Fired when the agent re-dispatches a retryable tool failure.
 
     Attributes:
+        run_id: The id of the executor run the call is retried in.
+        call_id: The id of the call being retried, the one its pre and post
+            events carry.
         step: The agent loop step for the retried call.
         tool_name: The tool's registered name.
         tool_input: The input being re-dispatched (defensive copy).
@@ -1073,6 +1155,8 @@ class ToolCallRetryEvent(FairlibEvent):
             present; the round sleeps for the maximum across its pending calls.
     """
 
+    run_id: str
+    call_id: str
     step: int
     tool_name: str
     tool_input: object

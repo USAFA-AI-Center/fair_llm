@@ -582,3 +582,59 @@ def test_a_typed_non_invocation_failure_from_a_tool_is_not_logged_as_an_error(ca
     assert result.error is not None
     assert "not set up" in result.observation
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+@pytest.mark.asyncio
+async def test_pre_and_post_name_the_run_and_the_call_and_join_on_the_call_id():
+    """Under gather pre and post interleave, so a subscriber pairs them by call_id."""
+    tracker = _Tracker()
+    bus = AgentEventBus()
+    seen: List[object] = []
+    bus.subscribe(ToolCallPreEvent, seen.append)
+    bus.subscribe(ToolCallPostEvent, seen.append)
+    tools = [
+        _InstrumentedTool("slow", SideEffect.READ_ONLY, tracker, delay=0.05),
+        _InstrumentedTool("fast", SideEffect.READ_ONLY, tracker, delay=0.0),
+    ]
+    ex = _executor(*tools, tracker=tracker, events=bus)
+    calls = [
+        Action(tool_name="slow", tool_input={"input": "x"}),
+        Action(tool_name="fast", tool_input={"input": "x"}, call_id="mine"),
+    ]
+
+    async with ex.run(run_id="run-1"):
+        results = await asyncio.wait_for(ex.aexecute_batch(calls), 5)
+
+    pres = [e for e in seen if isinstance(e, ToolCallPreEvent)]
+    posts = [e for e in seen if isinstance(e, ToolCallPostEvent)]
+    assert [type(e).__name__ for e in seen] == [
+        "ToolCallPreEvent",
+        "ToolCallPreEvent",
+        "ToolCallPostEvent",
+        "ToolCallPostEvent",
+    ]
+    assert [e.tool_name for e in posts] == ["fast", "slow"]
+    assert {e.run_id for e in seen} == {"run-1"}
+    minted = results[0].call_id
+    assert isinstance(minted, str) and minted != "mine"
+    assert [e.call_id for e in pres] == [minted, "mine"]
+    assert [e.call_id for e in posts] == ["mine", minted]
+    by_call = {e.call_id: e.tool_name for e in pres}
+    assert all(by_call[post.call_id] == post.tool_name for post in posts)
+
+
+@pytest.mark.asyncio
+async def test_a_single_call_names_the_same_minted_id_on_pre_post_and_result():
+    tracker = _Tracker()
+    bus = AgentEventBus()
+    seen: List[object] = []
+    bus.subscribe(ToolCallPreEvent, seen.append)
+    bus.subscribe(ToolCallPostEvent, seen.append)
+    ex = _executor(_InstrumentedTool("r0", SideEffect.READ_ONLY, tracker), events=bus)
+
+    async with ex.run() as run_id:
+        await asyncio.wait_for(ex.aexecute("r0", {"input": "x"}), 5)
+
+    pre, post = seen
+    assert pre.run_id == post.run_id == run_id
+    assert isinstance(pre.call_id, str) and pre.call_id == post.call_id

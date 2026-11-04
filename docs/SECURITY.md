@@ -425,7 +425,14 @@ The one screen judges text at three sites:
   `ToolCallPostEvent` fires in dispatch, before the screen, and carries the
   tool's observation and output, so a run a `TraceRecorder` records holds a
   withheld result's text, as it holds every tool result. Recording a trace
-  is the developer's choice, and a trace carries user data.
+  is the developer's choice, and a trace carries user data. With
+  `capture_rendered_prompt` off it still holds the conversation: every
+  session record the run publishes (its user turn, each step, observation
+  and answer, and each `Range` with the messages a summary wrote) and, on
+  `AgentRunStartEvent`, the records the view read when the run started.
+  A trace saved to a file is not removed with its session: a reset, a
+  rewind or a cleared memory leaves the file and what it holds, so a
+  developer deletes a saved trace when its session's data must go.
 
 Screening beyond tool input is opt-in. A manager given no screen screens no
 user turn and no tool result, since `default_input_screen` judges tool input

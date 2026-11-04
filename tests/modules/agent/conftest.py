@@ -16,7 +16,9 @@ behavior override the stub explicitly.
 """
 
 import asyncio
+import contextlib
 import copy
+from typing import AsyncIterator, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -36,6 +38,9 @@ from fairlib.core.types import SideEffect, TextResult, ToolCallResult
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from tests.fake_adapter import FakeAdapter, fake_capabilities
+
+# The id the mock executor's run yields when the caller passes none.
+MOCK_RUN_ID = "mock-run"
 
 
 def emit_batch_tool_events(executor_mock, calls, results, *, step, call_indices):
@@ -63,6 +68,8 @@ def emit_batch_tool_events(executor_mock, calls, results, *, step, call_indices)
         index = call_indices[i] if call_indices is not None else i
         bus.emit(
             ToolCallPreEvent(
+                run_id=MOCK_RUN_ID,
+                call_id=call.call_id or f"call-{index}",
                 step=step,
                 tool_name=call.tool_name,
                 tool_input=_copy_best_effort(call.tool_input),
@@ -73,6 +80,8 @@ def emit_batch_tool_events(executor_mock, calls, results, *, step, call_indices)
         index = call_indices[i] if call_indices is not None else i
         bus.emit(
             ToolCallPostEvent(
+                run_id=MOCK_RUN_ID,
+                call_id=call.call_id or f"call-{index}",
                 step=step,
                 tool_name=result.tool_name,
                 tool_input=_copy_best_effort(call.tool_input),
@@ -214,6 +223,16 @@ def _make_components():
         executor._bound_event_bus = bus
 
     executor.bind_event_bus = MagicMock(side_effect=_capture_bus)
+
+    @contextlib.asynccontextmanager
+    async def _run(
+        *, authorizers: object = None, run_id: Optional[str] = None
+    ) -> AsyncIterator[str]:
+        yield MOCK_RUN_ID if run_id is None else run_id
+
+    # The run yields a run id as the real executor's does, so the agent's run
+    # events carry a str.
+    executor.run = MagicMock(side_effect=_run)
     # No dispatch surrounds a test's run, so the taint a loop passes is the
     # taint it reads, as the real executor answers outside any dispatch.
     executor.effective_taint = MagicMock(side_effect=lambda taint: taint)
