@@ -21,12 +21,15 @@ from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.session import AbstractSessionStore
 from fairlib.core.message import (
     Message,
     TextBlock,
 )
-from fairlib.core.session import JsonSessionStore, SessionRecord
+from fairlib.core.session import (
+    AbstractSessionRecordStore,
+    JsonSessionStore,
+    SessionRecord,
+)
 from fairlib.core.session_records import Reset
 from fairlib.core.types import SessionStatus
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -573,7 +576,7 @@ def test_a_stored_negative_history_length_is_refused_as_negative() -> None:
         AgentCheckpoint.from_dict({"position": -3})
 
 
-class _DictSessionStore(AbstractSessionStore):
+class _DictSessionStore(AbstractSessionRecordStore):
     """A minimal third-party store that keeps records in a dict."""
 
     def __init__(self) -> None:

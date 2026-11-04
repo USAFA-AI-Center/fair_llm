@@ -21,9 +21,10 @@ check.
 Starting a process is held to a fixed set of files: the bounded runner that
 spawns every child, its launcher, the selftest tool that proves a child's
 confinement, the conformance partners, whose minimal workspace starts the
-watcher of each command it runs, and the workspace suite, whose agent death row
+watcher of each command it runs, the workspace suite, whose agent death row
 spawns the agent it then kills and whose Python run row executes the ELF loader
-inside the backend's child. The shipped tools that run model-written text reach it
+inside the backend's child, and the session store suite, whose crash row spawns
+the appending child it then kills. The shipped tools that run model-written text reach it
 only through their call's workspace: the shell runs its command by exec, the
 run-Python tool and the code execution tool run their drivers by
 run_entry_point, and none starts anything itself.
@@ -97,7 +98,9 @@ ALLOWED_PROCESS_FILES = frozenset(
         Path("modules/security/sandbox_launcher.py"),
         Path("modules/security/sandbox_selftest.py"),
         Path("conformance/partners.py"),
+        Path("conformance/session_stores.py"),
         Path("conformance/workspaces.py"),
+        Path("core/session_log.py"),
     }
 )
 
@@ -535,6 +538,51 @@ def test_the_workspace_suite_starts_a_process_only_from_a_spawn_context() -> Non
         )
     ]
     assert entry.name == "_reach_what_it_starts_from"
+    contexts = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get_context"
+    ]
+    assert [ast.literal_eval(call.args[0]) for call in contexts] == ["spawn"]
+
+
+def test_the_session_log_starts_no_process_its_fork_being_the_stores() -> None:
+    """The only fork site in the session log is SessionLog.fork calling its store's fork."""
+    log = FAIRLIB / "core/session_log.py"
+    tree = ast.parse(log.read_text())
+    assert {name for _, name in _process_sites(tree)} == {".fork"}
+    forks = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "fork"
+    ]
+    assert forks and {ast.unparse(call.func.value) for call in forks} == {"self._store"}
+
+
+def test_the_session_store_suite_starts_a_process_only_from_a_spawn_context() -> None:
+    """The crash row starts the child it kills by spawn, never by a fork.
+
+    The fork sites the scan finds are calls of the store contract's fork member
+    on the subject, never of os.
+    """
+    suite = FAIRLIB / "conformance/session_stores.py"
+    tree = ast.parse(suite.read_text())
+    assert {name for _, name in _process_sites(tree)} == {
+        "import multiprocessing",
+        ".fork",
+    }
+    forks = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "fork"
+    ]
+    assert forks and {ast.unparse(call.func.value) for call in forks} == {"store"}
     contexts = [
         node
         for node in ast.walk(tree)

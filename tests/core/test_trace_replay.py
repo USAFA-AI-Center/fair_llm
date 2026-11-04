@@ -9,10 +9,10 @@ draft and feedback its DraftRejectedEvent holds. Each rebuilt request's digest
 equals the one the trace's ModelRequestEvent holds, and a changed build shows
 as the first digest that differs.
 
-Two names are read below the public surface, since nothing public does what
-they do over a saved trace: the fold of a list of records (_fold_messages,
-which TranscriptView reads over a live log) and the rewrite request's text
-(_validator_rewrite_request, which the agent alone writes).
+One name is read below the public surface, since nothing public does what it
+does over a saved trace: the rewrite request's text (_validator_rewrite_request,
+which the agent alone writes). The fold of the trace's records is read the way
+an adopter reads it, through a SessionLog opened on a store holding them.
 """
 
 import asyncio
@@ -21,7 +21,6 @@ from typing import Any, Callable, Optional
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelRequestEvent
 from fairlib.core.message import Message, coalesce_user_turns
-from fairlib.core.session_log import _fold_messages
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Range,
@@ -29,6 +28,7 @@ from fairlib.core.session_records import (
 )
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
 from fairlib.modules.agent.simple_agent import SimpleAgent, _validator_rewrite_request
+from tests.core.log_view import view_of
 from tests.core.recorded_run import MAX_RETRIES, SCRIPT, build, final, validator
 from tests.modules.planning.scripted_model import reply_model
 
@@ -105,7 +105,7 @@ async def _replayed(
             elif name == "DraftRejectedEvent":
                 rejected = payload
             elif name == "ModelRequestEvent":
-                view = list(_fold_messages(records))
+                view = list(await view_of(records))
                 if rejected is None:
                     kind = "planner"
                     await agent.tool_executor.refresh_tools(step)
@@ -176,7 +176,7 @@ def test_a_saved_trace_replays_to_the_requests_its_run_sent(tmp_path):
         for e in trace.events
         if e.event_type in _RECORD_NAMES and e.sequence > start.sequence
     ]
-    assert _fold_messages(records) == agent.transcript.messages
+    assert asyncio.run(view_of(records)) == agent.transcript.messages
 
 
 def test_a_changed_build_shows_as_the_first_digest_that_differs(tmp_path):

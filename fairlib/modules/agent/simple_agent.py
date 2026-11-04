@@ -327,6 +327,7 @@ class SimpleAgent(AbstractAgent):
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
         budget: Optional[CostBudget] = None,
+        session_log: Optional[SessionLog] = None,
     ):
         """Assemble the agent.
 
@@ -340,7 +341,8 @@ class SimpleAgent(AbstractAgent):
                 SummarizingMemory. Anything else, a subclass of either
                 included, is refused with ConfigurationError naming its type,
                 before anything is bound. The agent takes the log the memory
-                views as its session_log, and binds its bus to it.
+                views as its session_log, and binds its bus to it, unless
+                session_log is given.
             max_steps: Hard ceiling on reasoning steps per run.
             stateless: If True, the session log is reset before each run
                 (worker use).
@@ -420,6 +422,13 @@ class SimpleAgent(AbstractAgent):
                 another agent's is charged to that agent's budget, and any
                 other run to none. A budget that is not a CostBudget raises
                 ConfigurationError, before it is attached.
+            session_log: A log the agent takes as its own at once, as a runner
+                sets one on agent.session_log: the memory views it and the
+                agent's bus publishes its records. A log opened on a store
+                with SessionLog.open persists every record a run appends, so
+                a log opened later on the same store and id reads the same
+                session. None keeps the log the memory views. Anything else
+                is refused with ConfigurationError.
         """
         from fairlib.core.config import resolve_setting
 
@@ -454,6 +463,8 @@ class SimpleAgent(AbstractAgent):
         self._planner = planner
         # The memory setter takes the log the memory views and binds the bus.
         self.memory = memory
+        if session_log is not None:
+            self._take_log(session_log)
         self.max_steps = max_steps
         self.stateless = stateless
         self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -539,6 +550,10 @@ class SimpleAgent(AbstractAgent):
             ConfigurationError: When log is not a SessionLog; the agent keeps
                 its log.
         """
+        self._take_log(log)
+
+    def _take_log(self, log: SessionLog) -> None:
+        """Do what the session_log setter does, for it and for the constructor."""
         if not exact_isinstance(log, SessionLog):
             raise ConfigurationError(
                 f"SimpleAgent.session_log takes a SessionLog; got {type_name(log)}."

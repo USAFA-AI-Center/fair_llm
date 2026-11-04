@@ -19,7 +19,7 @@ metadata may hold anything, and it is checked when a store writes it.
 import hashlib
 import json
 import uuid
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
 from typing import (
     Any,
@@ -86,6 +86,27 @@ def _frozen_json(value: object, what: str) -> Any:
     plain = plain_containers(value, what=what)
     strict_json_data(plain, what=what)
     return read_only_containers(plain, what=what)
+
+
+def _with_frozen_metadata(message: Message, what: str) -> Message:
+    """Return message with its metadata read-only JSON through every level.
+
+    A Message holds its metadata behind a read-only mapping whose nested
+    values stay as given; a record holds them frozen, so nothing a holder of
+    the record does to them reaches the log. A message with no metadata is
+    held as it is.
+
+    Raises:
+        ConfigurationError: When the metadata holds anything JSON does not.
+    """
+    if not message.metadata:
+        return message
+    return replace(message, metadata=_frozen_json(message.metadata, f"{what}.metadata"))
+
+
+def _message_document(message: Message, what: str) -> Dict[str, Any]:
+    """Write a record's message as plain JSON data, its frozen metadata as dicts and lists."""
+    return plain_containers(message.to_dict(), what=what)
 
 
 def _check_text(value: object, what: str) -> None:
@@ -565,11 +586,14 @@ class Commit(_RecordStamp, FairlibEvent):
     final answer is a step with none. An observation's call_ids name the one
     call it answers. A user turn and a correction name none. taint says how far
     the turn's text can be trusted; a writer that says nothing reads UNKNOWN.
+    The message's metadata is held as read-only JSON through every level, so a
+    holder of the record, a subscriber it was published to included, cannot
+    change what the log stores.
 
     Raises:
         ConfigurationError: When kind is outside that vocabulary, message is not
-            a Message, call_ids breaks the rule for its kind, or taint is not a
-            Taint.
+            a Message, its metadata holds anything JSON does not, call_ids
+            breaks the rule for its kind, or taint is not a Taint.
     """
 
     kind: CommitKind
@@ -587,6 +611,9 @@ class Commit(_RecordStamp, FairlibEvent):
             raise ConfigurationError(
                 f"Commit.message must be a Message; got {type_name(self.message)}."
             )
+        object.__setattr__(
+            self, "message", _with_frozen_metadata(self.message, "Commit.message")
+        )
         call_ids = _tuple_of(self.call_ids, str, "Commit.call_ids")
         for call_id in call_ids:
             _check_id(call_id, "A Commit's call id")
@@ -606,7 +633,7 @@ class Commit(_RecordStamp, FairlibEvent):
         return {
             **super().to_dict(),
             "kind": self.kind,
-            "message": self.message.to_dict(),
+            "message": _message_document(self.message, "Commit.message"),
             "call_ids": list(self.call_ids),
             "taint": self.taint.value,
         }
@@ -638,13 +665,16 @@ class Range(_RecordStamp, FairlibEvent):
     and may be empty. cause is "trim", "compaction", "snip" or "re-ground", and
     compactor_id names the compactor that wrote it, if one did. taint says how
     far its messages can be trusted, no weaker than what the span held; a writer
-    that says nothing reads UNKNOWN.
+    that says nothing reads UNKNOWN. Each message's metadata is held as
+    read-only JSON through every level, so a holder of the record cannot change
+    what the log stores.
 
     Raises:
         ConfigurationError: When a coordinate is not a log position, they are
             out of order, the span runs past the record's own position, cause
-            is outside that vocabulary, messages holds anything but Message,
-            compactor_id is neither a str nor None, or taint is not a Taint.
+            is outside that vocabulary, messages holds anything but Message or
+            a message whose metadata holds anything JSON does not, compactor_id
+            is neither a str nor None, or taint is not a Taint.
     """
 
     from_position: int
@@ -674,7 +704,13 @@ class Range(_RecordStamp, FairlibEvent):
         if self.compactor_id is not None:
             _check_id(self.compactor_id, "Range.compactor_id")
         messages = _tuple_of(self.messages, Message, "Range.messages")
-        object.__setattr__(self, "messages", messages)
+        object.__setattr__(
+            self,
+            "messages",
+            tuple(
+                _with_frozen_metadata(message, "Range.messages") for message in messages
+            ),
+        )
         _check_taint(self.taint, "Range.taint")
 
     def to_dict(self) -> Dict[str, Any]:
@@ -684,7 +720,10 @@ class Range(_RecordStamp, FairlibEvent):
             "from_position": self.from_position,
             "to_position": self.to_position,
             "cause": self.cause,
-            "messages": [message.to_dict() for message in self.messages],
+            "messages": [
+                _message_document(message, "Range.messages")
+                for message in self.messages
+            ],
             "compactor_id": self.compactor_id,
             "taint": self.taint.value,
         }

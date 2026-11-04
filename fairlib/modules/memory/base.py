@@ -46,7 +46,9 @@ class _LogView(AbstractMemory):
     session_log is the log the memory views. A SimpleAgent given the memory
     takes this log as its own, and points the memory at a log a runner sets on
     the agent. add_message, clear and replace_history write in process, since
-    they are sync; an agent's loop appends to the log itself.
+    they are sync, so on a log opened on a store they are refused, typed, and
+    the caller writes await session_log.append; an agent's loop appends to the
+    log itself.
     """
 
     def __init__(self) -> None:

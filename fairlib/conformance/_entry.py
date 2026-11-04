@@ -44,6 +44,8 @@ from fairlib.conformance.model_adapters import ModelAdapterCase
 from fairlib.conformance.retrievers import RETRIEVER_SUITE as _RETRIEVERS
 from fairlib.conformance.retrievers import SCORER_SUITE as _SCORERS
 from fairlib.conformance.retrievers import CrossEncoderScorerCase, RetrieverCase
+from fairlib.conformance.session_stores import SUITE as _SESSION_STORES
+from fairlib.conformance.session_stores import SessionStoreCase
 from fairlib.conformance.tool_sources import SUITE as _TOOL_SOURCES
 from fairlib.conformance.tool_sources import ToolSourceCase
 from fairlib.conformance.tools import SUITE as _TOOLS
@@ -72,6 +74,7 @@ _SUITES: Dict[type, Suite] = {
     ModelAdapterCase: _MODEL_ADAPTERS,
     PricingCase: _PRICINGS,
     RetrieverCase: _RETRIEVERS,
+    SessionStoreCase: _SESSION_STORES,
     SourceLookupCase: _SOURCE_LOOKUPS,
     TextExtractorCase: _TEXT_EXTRACTORS,
     ToolCase: _TOOLS,

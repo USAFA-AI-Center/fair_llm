@@ -5,7 +5,9 @@ from typing import List
 
 import pytest
 
+from fairlib.conformance.partners import MinimalSessionStore
 from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message, Provenance
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, LogRecord, Range, Reset
@@ -142,3 +144,29 @@ class TestARewriteStoresNoOrphan:
         summary = Message.assistant("SUM", provenance=Provenance.SUMMARY)
         await memory._write_history([summary, answer], "compaction")
         assert [m.text for m in memory.history] == ["SUM", "a1"]
+
+
+class TestAStoreBoundLogTakesNoSyncWrite:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("make", _MEMORIES)
+    @pytest.mark.parametrize(
+        "write",
+        [
+            pytest.param(lambda m: m.add_message(Message.user("hi")), id="add_message"),
+            pytest.param(lambda m: m.clear(), id="clear"),
+            pytest.param(
+                lambda m: m.replace_history([Message.user("new")]), id="replace_history"
+            ),
+        ],
+    )
+    async def test_a_sync_write_is_refused_and_writes_nothing(self, make, write):
+        store = MinimalSessionStore()
+        memory = make()
+        memory.session_log = await SessionLog.open(store, "job-7")
+        await memory.session_log.append([Commit("user", Message.user("held"))])
+        before = memory.session_log.records
+        with pytest.raises(ConfigurationError, match=r"await session_log\.append"):
+            write(memory)
+        assert memory.session_log.records == before
+        assert len(await store.read("job-7")) == 1
+        assert [m.text for m in memory.get_history()] == ["held"]

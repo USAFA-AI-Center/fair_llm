@@ -38,6 +38,7 @@ from fairlib.conformance.model_adapters import (
     probe_live_adapter,
 )
 from fairlib.conformance.retrievers import CrossEncoderScorerCase, RetrieverCase
+from fairlib.conformance.session_stores import SessionStoreCase
 from fairlib.conformance.tool_sources import ToolSourceCase
 from fairlib.conformance.tools import ToolCase
 from fairlib.conformance.vector_stores import VectorStoreCase
@@ -65,6 +66,7 @@ __all__ = [
     "ModelScenario",
     "PricingCase",
     "RetrieverCase",
+    "SessionStoreCase",
     "SourceLookupCase",
     "TextExtractorCase",
     "ToolCase",

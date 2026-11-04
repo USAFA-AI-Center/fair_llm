@@ -72,13 +72,13 @@ from fairlib.core.events import (
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
-from fairlib.core.interfaces.session import (
-    AbstractSessionRecord,
-    AbstractSessionStore,
-)
 from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import Message
-from fairlib.core.session import SessionRecord
+from fairlib.core.session import (
+    AbstractSessionRecord,
+    AbstractSessionRecordStore,
+    SessionRecord,
+)
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import InputRequest, InputResponse
 from fairlib.core.types import JobRecord, JobStatus, SessionStatus
@@ -194,7 +194,7 @@ class _Answers(AbstractAgent):
         return _ANSWER
 
 
-class _Sessions(AbstractSessionStore):
+class _Sessions(AbstractSessionRecordStore):
     """Session records in a dict; an agent's history is not kept."""
 
     def __init__(self) -> None:

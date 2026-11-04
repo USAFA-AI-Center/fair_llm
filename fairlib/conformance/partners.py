@@ -51,6 +51,7 @@ from fairlib.core.errors import (
     DocumentProcessingError,
     DuplicateJobError,
     LeaseLostError,
+    PositionConflict,
     ResourceBoundExceededError,
     SandboxUnavailableError,
     SandboxWorkerError,
@@ -83,6 +84,7 @@ from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
+from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import exact_isinstance, exception_text
@@ -112,7 +114,20 @@ from fairlib.core.sandbox import (
     Isolation,
     IsolationLevel,
 )
-from fairlib.core.session_records import InputRequest, InputResponse
+from fairlib.core.session_records import (
+    InputRequest,
+    InputResponse,
+    LogRecord,
+    record_from_dict,
+)
+from fairlib.core.session_store_checks import (
+    checked_batch,
+    checked_drop,
+    checked_fork,
+    checked_search,
+    checked_start,
+    search_text,
+)
 from fairlib.core.types import (
     CheckContext,
     CheckResult,
@@ -198,6 +213,80 @@ class MinimalCostLedger(AbstractCostLedger):
             }
             self._days.update(totals)
             return totals
+
+
+class MinimalSessionStore(AbstractSessionStore):
+    """Each session's documents in a list, by position, in this process's memory."""
+
+    def __init__(self) -> None:
+        self._held: Dict[str, List[Dict[str, Any]]] = {}
+
+    def _next(self, session_id: str) -> int:
+        held = self._held.get(session_id)
+        return held[-1]["position"] + 1 if held else 0
+
+    async def append(
+        self,
+        session_id: str,
+        records: Sequence[LogRecord],
+        *,
+        expected_position: int,
+    ) -> None:
+        batch = checked_batch(records, session_id, expected_position)
+        actual = self._next(session_id)
+        if actual != expected_position:
+            raise PositionConflict(session_id, expected_position, actual)
+        self._held.setdefault(session_id, []).extend(r.to_dict() for r in batch)
+
+    async def read(self, session_id: str, *, start: int = 0) -> Tuple[LogRecord, ...]:
+        first = checked_start(start)
+        held = self._held.get(session_id, [])
+        return tuple(record_from_dict(doc) for doc in held if doc["position"] >= first)
+
+    async def fork(self, session_id: str, new_id: str, position: int) -> None:
+        source = self._held.get(session_id, [])
+        at = checked_fork(
+            session_id,
+            new_id,
+            position,
+            held={doc["position"] for doc in source},
+            target_held=new_id in self._held,
+        )
+        self._held[new_id] = [
+            {**doc, "session_id": new_id} for doc in source if doc["position"] < at
+        ]
+
+    async def exists(self, session_id: str) -> bool:
+        return session_id in self._held
+
+    async def delete(self, session_id: str) -> None:
+        self._held.pop(session_id, None)
+
+    async def drop(self, session_id: str, positions: Sequence[int]) -> None:
+        held = self._held.get(session_id, [])
+        wanted = checked_drop(
+            session_id, positions, held={doc["position"] for doc in held}
+        )
+        if held:
+            self._held[session_id] = [d for d in held if d["position"] not in wanted]
+
+    async def list_sessions(self) -> Tuple[str, ...]:
+        return tuple(sorted(self._held))
+
+    async def search(
+        self, query: str, *, limit: Optional[int] = None
+    ) -> Tuple[str, ...]:
+        needle, most = checked_search(query, limit)
+        found = [
+            session_id
+            for session_id in sorted(self._held)
+            if needle
+            and any(
+                needle in search_text(record_from_dict(doc))
+                for doc in self._held[session_id]
+            )
+        ]
+        return tuple(found[:most])
 
 
 def _items(items: object) -> tuple:
@@ -1096,6 +1185,7 @@ __all__ = [
     "MinimalCostLedger",
     "MinimalEmbedder",
     "MinimalRetriever",
+    "MinimalSessionStore",
     "MinimalTool",
     "MinimalToolSource",
     "MinimalVectorStore",

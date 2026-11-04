@@ -332,12 +332,6 @@ def test_commit_refuses_a_message_that_is_not_one() -> None:
         Commit("user", "plain text")
 
 
-def test_a_commit_does_not_check_its_message_is_json() -> None:
-    """A store checks a message when it writes one, so the record builds here."""
-    message = Message.user("hi", metadata={"when": object()})
-    assert Commit("user", message).message is message
-
-
 @pytest.mark.parametrize(
     "start, end",
     [(-1, 2), (3, 2), (True, 2), (0, "2"), (0, 2.0)],
@@ -755,3 +749,42 @@ class TestInputValues:
     def test_a_resume_input_holds_responses(self) -> None:
         with pytest.raises(ConfigurationError):
             ResumeInput(["yes"])
+
+
+class TestARecordHoldsItsMessagesFrozen:
+    def test_a_commits_message_metadata_is_read_only_through_every_level(self) -> None:
+        message = Message.user("a", metadata={"tags": ["x"], "by": {"name": "me"}})
+        commit = Commit("user", message)
+        with pytest.raises(TypeError):
+            commit.message.metadata["by"]["name"] = "them"
+        assert not hasattr(commit.message.metadata["tags"], "append")
+        assert commit.message.metadata["by"]["name"] == "me"
+        assert tuple(commit.message.metadata["tags"]) == ("x",)
+        assert commit.message.text == "a"
+
+    def test_a_ranges_messages_are_read_only_through_every_level(self) -> None:
+        message = Message.user(
+            "short", provenance=Provenance.SUMMARY, metadata={"files": [{"a": 1}]}
+        )
+        record = Range(0, 2, "compaction", messages=(message,))
+        with pytest.raises(TypeError):
+            record.messages[0].metadata["files"][0]["a"] = 2
+        assert record.messages[0].metadata["files"][0]["a"] == 1
+
+    def test_a_frozen_message_still_writes_and_reads_its_document(self) -> None:
+        message = Message.user("a", metadata={"tags": ["x"], "by": {"name": "me"}})
+        commit = Commit("user", message, session_id="s1", position=0, boundary=True)
+        document = _through_json(commit.to_dict())
+        assert document["message"]["metadata"] == {"tags": ["x"], "by": {"name": "me"}}
+        assert record_from_dict(document) == commit
+        summary = Range(
+            0, 1, "compaction", messages=(message,), session_id="s1", position=1
+        )
+        assert record_from_dict(_through_json(summary.to_dict())) == summary
+
+    @pytest.mark.parametrize("metadata", [{"when": object()}, {"n": {1, 2}}, {3: "x"}])
+    def test_metadata_that_is_not_json_is_refused(self, metadata: Any) -> None:
+        with pytest.raises(ConfigurationError):
+            Commit("user", Message.user("a", metadata=metadata))
+        with pytest.raises(ConfigurationError):
+            Range(0, 1, "trim", messages=(Message.user("a", metadata=metadata),))

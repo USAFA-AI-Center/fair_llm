@@ -173,7 +173,7 @@ class TestWriting:
             and node.func.attr
             in {"append", "extend", "insert", "pop", "remove", "clear", "sort"}
         }
-        assert writers == {"_write"}
+        assert writers == {"_write", "_drop"}
 
 
 class TestPurity:
@@ -1574,3 +1574,310 @@ class TestRecordsTheViewReads:
             "Commit",
         ]
         assert all(r in log.records for r in read)
+
+
+def _running() -> Status:
+    return Status(SessionStatus.RUNNING)
+
+
+def _completed() -> Status:
+    return Status(SessionStatus.COMPLETED)
+
+
+def _positions(log: SessionLog) -> List[int]:
+    return [record.position for record in log.records]
+
+
+def _folds(log: SessionLog) -> Any:
+    view = TranscriptView(log)
+    return (view.messages, view.taint, log.last_request, log.turn, log.pending)
+
+
+async def _settled_pause(log: SessionLog) -> None:
+    """A turn that paused on c1, was answered and settled: user, step, Pending, Answered, observation, answer."""
+    await log.append([_user("a")])
+    await log.append(
+        [_step("s", "c1"), _pending(PendingCall("c1", requests=(_ask("r1"),)))]
+    )
+    await log.append([_yes("r1")])
+    await log.append([_observation("c1"), _step("one")])
+
+
+class TestRewindGapRule:
+    @pytest.mark.asyncio
+    async def test_a_rewind_to_a_position_past_a_purged_record_is_refused(
+        self,
+    ) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        mark = log.position
+        await log.append([_step("one")])
+        await log.reset()
+        await log.append([_user("b")])
+        await log.purge()
+        assert _positions(log) == [2, 3]
+        before = log.records
+        for target in (mark, 2):
+            with pytest.raises(InvalidAgentInputError, match="dropped"):
+                await log.rewind(target)
+        assert log.records == before
+        await log.rewind(0)
+
+    @pytest.mark.asyncio
+    async def test_a_rewind_to_a_position_past_a_range_covered_gap_stands(
+        self,
+    ) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_step("one")])
+        await log.append([_user("b")])
+        await log.append([_step("two")])
+        await log.append([Range(0, 2, "trim")])
+        mark = log.position
+        await log.append([_user("c")])
+        await log.purge()
+        assert _positions(log) == [2, 3, 4, 5]
+        await log.rewind(mark)
+        assert _texts(log) == ["b", "two"]
+
+    @pytest.mark.asyncio
+    async def test_a_rewind_whose_view_reads_only_kept_records_can_still_be_refused(
+        self,
+    ) -> None:
+        """The check reads gaps and cannot tell a dropped Pending from a dropped commit."""
+        log = SessionLog()
+        await _settled_pause(log)
+        mark = log.position
+        await log.append([_user("b")])
+        view_at_mark = ["a", "s", "result of c1", "one"]
+        await log.purge()
+        assert _positions(log) == [0, 1, 4, 5, 6]
+        with pytest.raises(InvalidAgentInputError, match="dropped"):
+            await log.rewind(mark)
+        await log.rewind(1)
+        assert _texts(log) == view_at_mark[:1]
+
+    @pytest.mark.asyncio
+    async def test_a_fork_is_held_to_the_same_rule(self) -> None:
+        log = SessionLog()
+        await _settled_pause(log)
+        mark = log.position
+        await log.purge()
+        with pytest.raises(InvalidAgentInputError, match="dropped"):
+            await log.fork("other", mark)
+        child = await log.fork("other", 1)
+        assert _texts(child) == ["a"]
+
+    @pytest.mark.asyncio
+    async def test_a_rewind_to_the_target_of_a_rewound_whose_tail_was_purged_stands(
+        self,
+    ) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        mark = log.position
+        await log.append([_step("s", "c1"), _observation("c1")])
+        await log.rewind(mark)
+        await log.append([_user("b")])
+        await log.purge()
+        assert _positions(log) == [0, 3, 4]
+        await log.rewind(mark)
+        assert _texts(log) == ["a"]
+
+
+class TestPurge:
+    @pytest.mark.asyncio
+    async def test_purge_drops_what_the_view_no_longer_reads(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_step("s", "c1"), _observation("c1")])
+        await log.append([_step("one")])
+        await log.append([_user("b")])
+        await log.append([Range(0, 3, "trim")])
+        view = TranscriptView(log).messages
+        await log.purge()
+        assert _positions(log) == [3, 4, 5]
+        assert TranscriptView(log).messages == view
+        assert TranscriptView(log).records == log.records
+
+    @pytest.mark.asyncio
+    async def test_purge_keeps_the_unfinished_turn(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_step("one")])
+        await log.reset()
+        await log.append([_user("b")])
+        await log.append(
+            [
+                _step("s", "c1", "c2"),
+                _pending(PendingCall("c1", requests=(_ask("r1"),))),
+            ]
+        )
+        await log.append([_yes("r1")])
+        await log.append([_observation("c2")])
+        before = _folds(log)
+        await log.purge()
+        assert _positions(log) == [2, 3, 4, 5, 6, 7]
+        assert _folds(log) == before
+        assert _states(log) == ["answered", "settled"]
+
+    @pytest.mark.asyncio
+    async def test_purge_keeps_the_last_scope_move_and_the_statuses_after_it(
+        self,
+    ) -> None:
+        log = SessionLog()
+        await log.append([_running(), _user("a")])
+        await log.append([_step("one"), _completed()])
+        await log.reset()
+        await log.append([_running(), _user("b")])
+        await log.reset()
+        await log.append([_running(), _user("c")])
+        await log.append([_step("three"), _completed()])
+        await log.purge()
+        assert _positions(log) == [7, 8, 9, 10, 11]
+        assert isinstance(log.records[0], Reset)
+        assert [type(r).__name__ for r in log.records[1:]] == [
+            "Status",
+            "Commit",
+            "Commit",
+            "Status",
+        ]
+        assert _texts(log) == ["c", "three"]
+
+    @pytest.mark.asyncio
+    async def test_purge_keeps_every_status_when_nothing_moved_the_scope(
+        self,
+    ) -> None:
+        log = SessionLog()
+        await log.append([_running(), _user("a")])
+        await log.append([_step("one"), _completed()])
+        await log.append([_running(), _user("b")])
+        await log.append([_step("two"), _completed()])
+        await log.purge()
+        assert _positions(log) == list(range(8))
+
+    @pytest.mark.asyncio
+    async def test_purge_drops_a_settled_turns_pending_and_answered(self) -> None:
+        log = SessionLog()
+        await _settled_pause(log)
+        before = _folds(log)
+        await log.purge()
+        assert _positions(log) == [0, 1, 4, 5]
+        assert _folds(log) == before
+
+    @pytest.mark.asyncio
+    async def test_purge_keeps_the_last_record(self) -> None:
+        """The store's position stands on the last record, so it stays held."""
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append(
+            [_step("s", "c1"), _pending(PendingCall("c1", requests=(_ask("r1"),)))]
+        )
+        await log.append([_observation("c1")])
+        await log.append([_yes("r1")])
+        await log.purge()
+        assert _positions(log) == [0, 1, 3, 4]
+        assert log.position == 5
+
+    @pytest.mark.asyncio
+    async def test_a_secret_still_in_the_view_survives_a_purge(self) -> None:
+        log = SessionLog()
+        await log.append([_user("the secret")])
+        await log.append([_step("one")])
+        await log.purge()
+        assert _texts(log) == ["the secret", "one"]
+        await log.reset()
+        await log.purge()
+        assert _positions(log) == [2]
+        assert "the secret" not in json.dumps([r.to_dict() for r in log.records])
+
+    @pytest.mark.asyncio
+    async def test_purge_then_rewind_to_a_dropped_position_is_refused(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_step("one")])
+        mark = log.position
+        await log.reset()
+        await log.purge()
+        with pytest.raises(InvalidAgentInputError, match="dropped"):
+            await log.rewind(mark)
+
+    @pytest.mark.asyncio
+    async def test_a_purged_log_folds_as_before(self) -> None:
+        """The view, the taint, last_request, the turn and pending read the same once purged."""
+        log = SessionLog()
+        await log.append([_running(), _user("a")])
+        await log.append(
+            [_tainted(_step("s", "c1"), Taint.UNTRUSTED), _observation("c1")]
+        )
+        await log.append([_step("one"), _completed()])
+        await log.append([_running(), _user("lost")])
+        await log.append([Status(SessionStatus.FAILED)])
+        rewind_to, _ = log.last_request
+        await log.append([Rewound(rewind_to), _running(), _user("b")])
+        await log.append([Range(0, 4, "trim")])
+        await log.append(
+            [_step("t", "c2"), _pending(PendingCall("c2", requests=(_ask("r2"),)))]
+        )
+        await log.append([Status(SessionStatus.INTERRUPTED)])
+        before = _folds(log)
+        assert before[2] == (None, False)
+        assert before[4] != ()
+
+        await log.purge()
+
+        assert _positions(log) == [0, 4, 5, 9, 10, 11, 12, 13, 14, 15]
+        assert _folds(log) == before
+        await log.purge()
+        assert _folds(log) == before
+
+    @pytest.mark.asyncio
+    async def test_a_bare_user_turn_reads_the_same_rewind_target_after_a_purge(
+        self,
+    ) -> None:
+        """The fold reads the turn's append by position, where a list index would miss."""
+        log = SessionLog()
+        await log.append([_running(), _user("a")])
+        await log.append([_step("one"), _completed()])
+        await log.reset()
+        await log.append([_running(), _user("lost")])
+        await log.append([Status(SessionStatus.FAILED)])
+        assert log.last_request == (5, False)
+        await log.purge()
+        assert _positions(log) == [4, 5, 6, 7]
+        assert log.last_request == (5, False)
+        await log.rewind(5)
+        assert _texts(log) == []
+
+    @pytest.mark.asyncio
+    async def test_a_purge_writes_nothing_and_publishes_nothing(self) -> None:
+        log = SessionLog()
+        bus = AgentEventBus()
+        log.bind_event_bus(bus)
+        await log.append([_user("a")])
+        await log.append([_step("one")])
+        await log.reset()
+        heard: List[Any] = []
+        bus.subscribe_all(heard.append)
+        await log.purge()
+        assert heard == []
+        assert log.position == 3
+
+
+class TestPublishedRecordsAreFrozen:
+    @pytest.mark.asyncio
+    async def test_a_subscriber_cannot_change_the_log_through_a_published_record(
+        self,
+    ) -> None:
+        log = SessionLog()
+        bus = AgentEventBus()
+        log.bind_event_bus(bus)
+        heard: List[Commit] = []
+        bus.subscribe(Commit, heard.append)
+        message = Message.user("a", metadata={"tags": ["x"], "by": {"name": "me"}})
+        await log.append([Commit("user", message)])
+        (record,) = heard
+        with pytest.raises(TypeError):
+            record.message.metadata["by"]["name"] = "them"
+        assert not hasattr(record.message.metadata["tags"], "append")
+        assert TranscriptView(log).messages[0].metadata["by"]["name"] == "me"
+        assert tuple(TranscriptView(log).messages[0].metadata["tags"]) == ("x",)

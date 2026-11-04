@@ -110,6 +110,7 @@ _TRUSTED_ATTRS: Dict[str, Set[str]] = {
     "requests.exceptions.ConnectionError": {"response"},
     "requests.exceptions.Timeout": {"response"},
     "google.genai.errors.APIError": {"code"},
+    "sqlite3.OperationalError": {"sqlite_errorcode"},
     "builtins.ImportError": {"name"},
     "builtins.ModuleNotFoundError": {"name"},
     "builtins.UnicodeDecodeError": {"start"},

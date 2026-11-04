@@ -11,8 +11,9 @@ import uuid
 from dataclasses import dataclass, replace
 from typing import Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
 
-from fairlib.core.errors import InvalidAgentInputError
+from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import (
     Message,
@@ -35,7 +36,7 @@ from fairlib.core.session_records import (
     Rewound,
     Status,
 )
-from fairlib.core.types import Taint
+from fairlib.core.types import SessionStatus, Taint
 
 CallStateName = Literal[
     "settled", "paused", "answered", "not_dispatched", "may_have_started"
@@ -485,9 +486,14 @@ def _turn_fold(records: Sequence[LogRecord]) -> TurnFold:
 
 
 def _last_request(
-    records: Sequence[LogRecord],
+    records: Sequence[LogRecord], boundaries: Set[int]
 ) -> Optional[Tuple[Optional[int], bool]]:
-    """Fold SessionLog.last_request from records held at the index of their position."""
+    """Fold SessionLog.last_request from records, read by position, and the log's append boundaries.
+
+    Each record is read by its own position, so a log a purge left gaps in
+    folds as it did before them; the append a user turn belongs to starts at
+    the last boundary at or below it.
+    """
     target: Optional[int] = None
     scope = _in_scope(records)
     while True:
@@ -504,13 +510,12 @@ def _last_request(
         if any(commit.kind != "correction" for commit in later):
             break
         position = scope[users[-1]].position
-        start = position
-        while start > 0 and not records[start - 1].boundary:
-            start -= 1
-        if not any(isinstance(record, Status) for record in records[start:position]):
+        start = max(boundary for boundary in boundaries if boundary <= position)
+        group = [record for record in records if start <= record.position < position]
+        if not any(isinstance(record, Status) for record in group):
             return target, False
         target = start
-        scope = _in_scope(records[:start])
+        scope = _in_scope([record for record in records if record.position < start])
     steps = [commit for commit in later if commit.kind == "step"]
     if not steps or not steps[-1].call_ids:
         return target, False
@@ -519,11 +524,15 @@ def _last_request(
 
 
 class SessionLog:
-    """One session's records, held in this process, under a minted id.
+    """One session's records, in this process under a minted id or over a store.
 
-    append is the only write, and every change to the view goes through it. An
-    append is one atomic write, so one turn's records go in one append, and its
-    last record is the boundary rewind may return to.
+    SessionLog() holds its records in this process. A log opened with open
+    holds the records a store has under a session id and writes the store
+    first on every append, so a second log opened on the same store and id
+    reads the same records; a store is the only way records outlive the
+    process. append is the only write, and every change to the view goes
+    through it. An append is one atomic write, so one turn's records go in one
+    append, and its last record is the boundary rewind may return to.
 
     Every record is published on the bus an agent binds when it takes the log. A
     log no agent holds has no bus, so its records reach no subscriber.
@@ -535,11 +544,48 @@ class SessionLog:
 
     def __init__(self) -> None:
         self._session_id = uuid.uuid4().hex
+        self._store: Optional[AbstractSessionStore] = None
         self._records: List[LogRecord] = []
         self._bus: Optional[AgentEventBus] = None
         # What append checks against, held as records enter so it never walks them.
         self._boundaries: Set[int] = {0}
         self._step_call_ids: Set[str] = set()
+        # The positions below position no record holds: dropped by a purge, or
+        # absent from what a store read back.
+        self._dropped: Set[int] = set()
+
+    @classmethod
+    async def open(cls, store: AbstractSessionStore, session_id: str) -> "SessionLog":
+        """Return a log over the records store holds under session_id, bound to it.
+
+        The log holds the store's records as they stand and its position is one
+        past the last of them; a session the store does not hold opens empty.
+        Every later append writes the store first, with the position the log
+        expects, and a conflict leaves the log as it stood. A record whose
+        format version is newer than this build reads is refused by the store,
+        typed, as record_from_dict refuses it.
+
+        Raises:
+            ConfigurationError: When store is not an AbstractSessionStore,
+                session_id is not a non-empty str, or the store refuses a
+                record it holds.
+        """
+        if not exact_isinstance(store, AbstractSessionStore):
+            raise ConfigurationError(
+                f"SessionLog.open takes an AbstractSessionStore; got {type_name(store)}."
+            )
+        if not exact_isinstance(session_id, str) or not session_id:
+            raise ConfigurationError(
+                f"SessionLog.open takes a non-empty str session id; got "
+                f"{type_name(session_id)}."
+            )
+        log = cls()
+        log._session_id = session_id
+        log._store = store
+        records = await store.read(session_id)
+        log._write(records)
+        log._dropped = set(range(log.position)) - {r.position for r in records}
+        return log
 
     @property
     def session_id(self) -> str:
@@ -581,7 +627,7 @@ class SessionLog:
         reads as its own only after a correction saying so. None means the
         scope holds no user turn, so a run that would resume has none to resume.
         """
-        return _last_request(self._records)
+        return _last_request(self._records, self._boundaries)
 
     def bind_event_bus(self, bus: AgentEventBus) -> None:
         """Publish every later record on bus, in place of any bus bound before."""
@@ -592,23 +638,48 @@ class SessionLog:
 
         Each record is stamped with this log's id and its position, and the last
         is marked as the boundary. A refused record leaves the log as it stood.
+        A log opened on a store writes the store first, with the position it
+        expects, and holds the records in this process once the store has them;
+        a store's refusal leaves the log as it stood.
 
         Raises:
             InvalidAgentInputError: When records is not a list or tuple, holds
                 anything but a session record, holds a Rewound to a position that
-                is not an append boundary, holds a Range over an unfinished step,
-                or holds a step reusing a call id of any step already in the log.
-            ConfigurationError: When a Range reaches past its own position.
-        """
-        self._append_in_process(records)
-
-    def _append_in_process(self, records: Sequence[LogRecord]) -> None:
-        """Do what append does, with nothing to await: the log holds no store.
-
-        A memory's sync add_message, clear and replace_history write here.
+                is not an append boundary or lies past a dropped record no Range
+                in scope there covers, holds a Range over an unfinished step, or
+                holds a step reusing a call id of any step already in the log.
+            ConfigurationError: When a Range reaches past its own position, or
+                the store refuses the records.
+            PositionConflict: When the store's next position is not the one
+                this log expects: another log wrote the session.
         """
         stamped = self._stamped(records)
+        if self._store is not None:
+            await self._store.append(
+                self._session_id, stamped, expected_position=self.position
+            )
         self._write(stamped)
+        self._publish(stamped)
+
+    def _append_in_process(self, records: Sequence[LogRecord]) -> None:
+        """Do what append does with nothing to await, for a log bound to no store.
+
+        A memory's sync add_message, clear and replace_history write here.
+
+        Raises:
+            ConfigurationError: When the log is bound to a store, which only
+                await session_log.append writes.
+        """
+        if self._store is not None:
+            raise ConfigurationError(
+                "This log is bound to a store, which a sync write cannot reach; "
+                "write it with await session_log.append."
+            )
+        stamped = self._stamped(records)
+        self._write(stamped)
+        self._publish(stamped)
+
+    def _publish(self, stamped: Sequence[LogRecord]) -> None:
         if self._bus is not None:
             for record in stamped:
                 self._bus.emit(record)
@@ -617,10 +688,17 @@ class SessionLog:
         """Return the view to where it was when the log stood at position.
 
         position is a value position returned, an append boundary, and earlier
-        records stay in records. A paused turn in scope there comes back.
+        records stay in records. A paused turn in scope there comes back. A
+        position past a record a purge dropped is refused when the record would
+        be in scope there and no Range in scope there covers it, since the view
+        there would read it; the check reads gaps in positions and cannot tell
+        a dropped Pending from a dropped commit, so it can refuse a position
+        whose view reads only kept records, and never allows one that would
+        read a dropped record.
 
         Raises:
-            InvalidAgentInputError: When position is not an append boundary.
+            InvalidAgentInputError: When position is not an append boundary, or
+                lies past a dropped record no Range in scope there covers.
             ConfigurationError: When position is not an int from 0.
         """
         await self.append([Rewound(position)])
@@ -628,6 +706,135 @@ class SessionLog:
     async def reset(self) -> None:
         """Empty the view. Earlier records stay in records."""
         await self.append([Reset()])
+
+    async def fork(self, new_id: str, position: int) -> "SessionLog":
+        """Return a new log under new_id holding this log's records below position.
+
+        position is one past a held record that ends an append, so the copy
+        ends at a boundary and its position is position; a position past a
+        record a purge dropped is held to the rule rewind states. A paused turn
+        in scope at position is paused in the copy. A log opened on a store
+        forks through the store and returns a log opened on the new id; a log
+        in this process returns one in this process. This log is unchanged.
+
+        Raises:
+            InvalidAgentInputError: When position is not one past a held record
+                that ends an append, or lies past a dropped record no Range in
+                scope there covers.
+            ConfigurationError: When new_id is not a non-empty str, position is
+                not an int, or the store refuses the fork, an id it already
+                holds among the reasons.
+        """
+        if not exact_isinstance(new_id, str) or not new_id:
+            raise ConfigurationError(
+                f"fork takes a non-empty str id for the copy; got {type_name(new_id)}."
+            )
+        if not exact_isinstance(position, int):
+            raise ConfigurationError(
+                f"fork takes an int position; got {type_name(position)}."
+            )
+        if not 1 <= position <= self.position or position not in self._boundaries:
+            raise InvalidAgentInputError(
+                f"fork takes a position one past a held record that ends an "
+                f"append; {position} is not one."
+            )
+        self._refuse_a_gap_below(position, "fork")
+        if self._store is not None:
+            await self._store.fork(self._session_id, new_id, position)
+            return await SessionLog.open(self._store, new_id)
+        copy = SessionLog()
+        copy._session_id = new_id
+        copy._write(
+            [
+                replace(record, session_id=new_id)
+                for record in self._records
+                if record.position < position
+            ]
+        )
+        copy._dropped = {gap for gap in self._dropped if gap < position}
+        return copy
+
+    async def purge(self) -> None:
+        """Drop every record the view no longer reads, and the Pending and Answered of a settled turn.
+
+        Kept: the records the view reads (the commits no Range in effect
+        covers, the Ranges in effect and every Status in scope), the Pending
+        and Answered of the unfinished turn, the last Rewound or Reset, and the
+        last record, which the position stands on. A secret still in the view
+        needs a compaction or a reset first. A log opened on a store drops
+        through the store first. Nothing is appended and nothing is published,
+        and the view, the taint, last_request, turn and pending read the same
+        after a purge. A rewind or fork past a dropped record is then refused
+        unless a Range in scope there covers it.
+
+        Raises:
+            ConfigurationError: When the store refuses the drop; the log is as
+                it stood.
+        """
+        dropped = self._purgeable()
+        if not dropped:
+            return
+        if self._store is not None:
+            await self._store.drop(self._session_id, dropped)
+        self._drop(dropped)
+
+    def _purgeable(self) -> List[int]:
+        """The positions purge drops, in log order."""
+        records = self._records
+        if not records:
+            return []
+        read = {id(record) for record in _records_the_view_reads(records)}
+        kept = {id(records[-1])}
+        moves = [record for record in records if isinstance(record, (Rewound, Reset))]
+        if moves:
+            kept.add(id(moves[-1]))
+        fold = _turn_fold(records)
+        if fold.unfinished and fold.step is not None:
+            scope = _in_scope(records)
+            after = scope[next(i for i, r in enumerate(scope) if r is fold.step) + 1 :]
+            kept.update(id(r) for r in after if isinstance(r, (Pending, Answered)))
+        return [
+            record.position
+            for record in records
+            if id(record) not in kept
+            and (id(record) not in read or isinstance(record, (Pending, Answered)))
+        ]
+
+    def _refuse_a_gap_below(self, position: int, what: str) -> None:
+        """Refuse a rewind or fork to position when a dropped record would be read there.
+
+        A placeholder stands at each dropped position below position, so the
+        scope walk says whether the record that stood there is in scope at
+        position; one in scope that no Range in effect there covers refuses.
+        The check cannot tell what the record was, so a settled turn's
+        dropped Pending refuses as a commit would. It reads the dropped
+        positions the log holds, so a log nothing was dropped from walks no
+        record.
+        """
+        gaps = [gap for gap in self._dropped if gap < position]
+        if not gaps:
+            return
+        placeholders = {
+            id(gap): gap
+            for gap in (
+                Status(SessionStatus.RUNNING, session_id=self._session_id, position=p)
+                for p in gaps
+            )
+        }
+        standing = sorted(
+            [*placeholders.values(), *self._records], key=lambda record: record.position
+        )
+        scope = _in_scope([record for record in standing if record.position < position])
+        _, ranges = _items_after_ranges(scope)
+        for record in scope:
+            if id(record) in placeholders and not any(
+                effect.from_position <= record.position < effect.to_position
+                for effect in ranges
+            ):
+                raise InvalidAgentInputError(
+                    f"A {what} to {position} would read the dropped record at "
+                    f"{record.position}, which no Range in scope there covers."
+                )
 
     def _stamped(self, records: Sequence[LogRecord]) -> List[LogRecord]:
         if not exact_isinstance(records, (list, tuple)):
@@ -643,14 +850,13 @@ class SessionLog:
                 raise InvalidAgentInputError(
                     f"append was given {type_name(record)}, not a session record."
                 )
-            if (
-                isinstance(record, Rewound)
-                and record.to_position not in self._boundaries
-            ):
-                raise InvalidAgentInputError(
-                    f"rewind takes an append boundary, a value position returned; "
-                    f"{record.to_position} is not one."
-                )
+            if isinstance(record, Rewound):
+                if record.to_position not in self._boundaries:
+                    raise InvalidAgentInputError(
+                        f"rewind takes an append boundary, a value position "
+                        f"returned; {record.to_position} is not one."
+                    )
+                self._refuse_a_gap_below(record.to_position, "rewind")
             if isinstance(record, Commit) and record.kind == "step":
                 self._refuse_a_reused_call_id(record, step_call_ids)
                 step_call_ids.update(record.call_ids)
@@ -694,13 +900,25 @@ class SessionLog:
             )
 
     def _write(self, stamped: Sequence[LogRecord]) -> None:
-        """Hold one append's records. The one place records enter the log."""
+        """Hold one append's records, or the records a store holds. The one place records enter the log."""
         self._records.extend(stamped)
         for record in stamped:
             if record.boundary:
                 self._boundaries.add(record.position + 1)
             if isinstance(record, Commit) and record.kind == "step":
                 self._step_call_ids.update(record.call_ids)
+
+    def _drop(self, positions: Sequence[int]) -> None:
+        """Let go of the records at positions. The one place records leave the log.
+
+        The boundaries and the call ids stay: a boundary is still one, and a
+        call that ran keeps its id.
+        """
+        gone = set(positions)
+        kept = [record for record in self._records if record.position not in gone]
+        self._records.clear()
+        self._records.extend(kept)
+        self._dropped.update(gone)
 
 
 class TranscriptView:

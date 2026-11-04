@@ -17,12 +17,10 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.session import (
-    AbstractSessionRecord,
-    AbstractSessionStore,
-)
 from fairlib.core.message import Message
 from fairlib.core.session import (
+    AbstractSessionRecord,
+    AbstractSessionRecordStore,
     JsonSessionStore,
     SessionRecord,
     SessionRegistry,
@@ -53,7 +51,7 @@ class _StubAgent(SimpleAgent):
         )
 
 
-class _InMemorySessionStore(AbstractSessionStore):
+class _InMemorySessionStore(AbstractSessionRecordStore):
     def __init__(self) -> None:
         self._records: dict[str, SessionRecord] = {}
 
@@ -147,7 +145,7 @@ class _InMemorySessionStore(AbstractSessionStore):
 def test_concrete_platform_types_implement_abstract_interfaces():
     assert issubclass(AgentCheckpoint, AbstractCheckpoint)
     assert issubclass(SessionRecord, AbstractSessionRecord)
-    assert issubclass(JsonSessionStore, AbstractSessionStore)
+    assert issubclass(JsonSessionStore, AbstractSessionRecordStore)
 
     checkpoint = AgentCheckpoint(history_length=1)
     assert isinstance(checkpoint, AbstractCheckpoint)

@@ -2,7 +2,7 @@
 """Orchestration runner: lease claim, session-store resume, CostBudget spend.
 
 One runner claims a job, renews the lease while working, restores conversation
-state from AbstractSessionStore keyed by job_id, and settles model spend
+state from AbstractSessionRecordStore keyed by job_id, and settles model spend
 through the agent's CostBudget. The answer a succeeded run returns is
 completed onto the job, so the finished JobRecord and JobCompletedEvent carry
 it.
@@ -17,7 +17,6 @@ from typing import Optional
 from fairlib.core.errors import ConfigurationError, FairlibError, LeaseLostError
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
-from fairlib.core.interfaces.session import AbstractSessionRecord, AbstractSessionStore
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
@@ -25,6 +24,7 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
+from fairlib.core.session import AbstractSessionRecord, AbstractSessionRecordStore
 from fairlib.core.session_records import NeedsInput
 from fairlib.core.types import JobRecord, SessionStatus
 from fairlib.modules.orchestration.limits import (
@@ -61,7 +61,7 @@ class CheckpointWorkRunner:
         queue: AbstractWorkQueue,
         *,
         worker_id: str,
-        sessions: AbstractSessionStore,
+        sessions: AbstractSessionRecordStore,
     ) -> None:
         worker = exact_str(worker_id)
         if not worker:

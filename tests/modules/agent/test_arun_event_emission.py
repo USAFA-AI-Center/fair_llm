@@ -823,9 +823,9 @@ class TestRunStartAndEnd:
         self, mock_components, build_agent
     ):
         from fairlib import AgentRunStartEvent, AgentStepEvent, TranscriptView
-        from fairlib.core.session_log import _fold_messages
         from fairlib.core.session_records import SESSION_RECORD_TYPES
         from fairlib.modules.memory.base import WorkingMemory
+        from tests.core.log_view import view_of
 
         _real_executor(mock_components)
         mock_components["memory"] = WorkingMemory(max_size=3)
@@ -843,12 +843,12 @@ class TestRunStartAndEnd:
         before_step = seen[seen.index(start) + 1 : seen.index(step)]
         records = [e for e in before_step if type(e) in SESSION_RECORD_TYPES]
         assert len(start.view) < len(agent.session_log.records)
-        assert len(_fold_messages((*start.view, *records))) == step.history_length
+        assert len(await view_of((*start.view, *records))) == step.history_length
         after = [
             e for e in seen[seen.index(start) + 1 :] if type(e) in SESSION_RECORD_TYPES
         ]
         view = TranscriptView(agent.session_log).messages
-        assert _fold_messages((*start.view, *after)) == view
+        assert await view_of((*start.view, *after)) == view
 
     @pytest.mark.asyncio
     async def test_a_run_that_answers_ends_completed(

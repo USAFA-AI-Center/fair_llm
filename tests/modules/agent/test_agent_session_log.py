@@ -44,6 +44,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, Range, Reset, Rewound, Status
+from fairlib.core.sqlite_session_store import SqliteSessionStore
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -679,7 +680,8 @@ class TestTheUserTurnCommitsUpFront:
         await agent.arun(request)
         stored = _commits(agent.session_log)[0].message
         tags.append("added later")
-        assert stored == Message.user("go", metadata={"tags": ["first"]})
+        assert stored.text == "go"
+        assert tuple(stored.metadata["tags"]) == ("first",)
         assert stored is not request
 
 
@@ -951,4 +953,76 @@ class TestARequestLeftWithoutAnAnswer:
             "new request.",
             "third",
             "done",
+        ]
+
+
+class TestTheAgentTakesALogAtConstruction:
+    def test_a_session_log_passed_is_the_agents_and_its_memory_views_it(self):
+        log = SessionLog()
+        memory = WorkingMemory()
+        agent = _agent([], memory=memory, session_log=log)
+        assert agent.session_log is log
+        assert memory.session_log is log
+        assert agent.memory is memory
+
+    @pytest.mark.asyncio
+    async def test_the_agent_binds_its_bus_to_the_log_passed(self):
+        log = SessionLog()
+        agent = _agent([], session_log=log)
+        heard: List[Commit] = []
+        agent.events.subscribe(Commit, heard.append)
+        await log.append([Commit("user", Message.user("hi"))])
+        assert [record.message.text for record in heard] == ["hi"]
+
+    @pytest.mark.parametrize("value", [object(), "log", WorkingMemory()])
+    def test_anything_but_a_session_log_is_refused(self, value):
+        with pytest.raises(ConfigurationError, match="SessionLog"):
+            _agent([], session_log=value)
+
+    @pytest.mark.asyncio
+    async def test_a_run_on_a_store_bound_log_persists_and_a_second_open_reads_it(
+        self, tmp_path
+    ):
+        store = SqliteSessionStore(tmp_path / "runs.db")
+        log = await SessionLog.open(store, "job-7")
+        agent = _agent([_call("one"), FinalAnswer("done")], session_log=log)
+
+        assert await agent.arun("go") == "done"
+
+        assert [r.kind for r in _commits(log)] == [
+            "user",
+            "step",
+            "observation",
+            "step",
+        ]
+        assert [r.position for r in await store.read("job-7")] == [
+            r.position for r in log.records
+        ]
+        again = await SessionLog.open(store, "job-7")
+        assert again.records == log.records
+        assert TranscriptView(again).messages == agent.transcript.messages
+        assert again.last_request == log.last_request == (None, False)
+
+    @pytest.mark.asyncio
+    async def test_a_second_agent_opened_on_the_same_store_continues_the_session(
+        self, tmp_path
+    ):
+        store = SqliteSessionStore(tmp_path / "runs.db")
+        first = _agent(
+            [FinalAnswer("one")], session_log=await SessionLog.open(store, "job-7")
+        )
+        await first.arun("a")
+        second = _agent(
+            [FinalAnswer("two")], session_log=await SessionLog.open(store, "job-7")
+        )
+        await second.arun("b")
+        assert [m.text for m in second.memory.get_history()] == ["a", "one", "b", "two"]
+        assert [
+            m.text
+            for m in TranscriptView(await SessionLog.open(store, "job-7")).messages
+        ] == [
+            "a",
+            "one",
+            "b",
+            "two",
         ]

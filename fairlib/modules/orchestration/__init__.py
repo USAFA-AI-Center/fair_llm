@@ -2,7 +2,7 @@
 """Orchestration: leased FileWorkQueue and CheckpointWorkRunner.
 
 Single-node building blocks for crash/resume: claim with a lease, restore
-conversation state from AbstractSessionStore, charge spend through one
+conversation state from AbstractSessionRecordStore, charge spend through one
 CostBudget. Replace FileWorkQueue with a networked store for distributed use.
 """
 

@@ -91,6 +91,7 @@ __all__ = [
     "LeaseLostError",
     "DuplicateJobError",
     "WorkQueueBusyError",
+    "PositionConflict",
     "CapabilityDeniedError",
     "GrantKind",
     "CapabilityAttenuationError",
@@ -993,6 +994,28 @@ class DuplicateJobError(FairlibError):
 
 class WorkQueueBusyError(FairlibError):
     """Raised when the work-queue flock cannot be acquired within the wait bound."""
+
+
+class PositionConflict(FairlibError):
+    """Raised by a session store's append when the session is not at the position expected.
+
+    Nothing was written. A second writer appended first, or the caller's view
+    of the session is stale; the caller reads the session again and decides.
+
+    Attributes:
+        session_id: The session the append named.
+        expected: The next position the caller expected.
+        actual: The session's next position, as the store holds it.
+    """
+
+    def __init__(self, session_id: str, expected: int, actual: int) -> None:
+        super().__init__(
+            f"Session {session_id!r} is at position {actual}, not {expected}; "
+            "nothing was written."
+        )
+        self.session_id = session_id
+        self.expected = expected
+        self.actual = actual
 
 
 class CapabilityDeniedError(FairlibError):

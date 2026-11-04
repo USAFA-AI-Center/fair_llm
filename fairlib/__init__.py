@@ -83,6 +83,7 @@ from fairlib.core.errors import (
     BudgetExceededError,
     DayLedgerBusyError,
     LeaseLostError,
+    PositionConflict,
     DuplicateJobError,
     WorkQueueBusyError,
 )
@@ -201,6 +202,8 @@ _LAZY_LOAD_MAP = {
     "AgentCheckpoint": "fairlib.core.checkpoint",
     "AgentRunTrace": "fairlib.core.trace",
     "JsonSessionStore": "fairlib.core.session",
+    "FileSessionStore": "fairlib.core.file_session_store",
+    "SqliteSessionStore": "fairlib.core.sqlite_session_store",
     "ResponsePool": "fairlib.utils.response_pool",
     "ResponsePoolState": "fairlib.core.types",
     "SessionRecord": "fairlib.core.session",
@@ -268,11 +271,18 @@ _LAZY_LOAD_MAP = {
     "metadata_matches": "fairlib.core.metadata_filter",
     "checked_embedding_batch": "fairlib.core.vector_checks",
     "checked_vector_length": "fairlib.core.vector_checks",
+    "checked_batch": "fairlib.core.session_store_checks",
+    "checked_drop": "fairlib.core.session_store_checks",
+    "checked_fork": "fairlib.core.session_store_checks",
+    "checked_search": "fairlib.core.session_store_checks",
+    "checked_start": "fairlib.core.session_store_checks",
+    "search_text": "fairlib.core.session_store_checks",
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
     "AbstractCommunicator": "fairlib.core.interfaces.communicator",
     "AbstractCheckpoint": "fairlib.core.interfaces.checkpoint",
-    "AbstractSessionRecord": "fairlib.core.interfaces.session",
-    "AbstractSessionStore": "fairlib.core.interfaces.session",
+    "AbstractSessionRecord": "fairlib.core.session",
+    "AbstractSessionRecordStore": "fairlib.core.session",
+    "AbstractSessionStore": "fairlib.core.interfaces.session_store",
     # Agent Primitives & Orchestrators
     "AbstractAgent": "fairlib.core.interfaces.agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
@@ -424,6 +434,7 @@ _LAZY_LOAD_MAP = {
     "CommunicatorCase": "fairlib.conformance",
     "CostLedgerCase": "fairlib.conformance",
     "WorkQueueCase": "fairlib.conformance",
+    "SessionStoreCase": "fairlib.conformance",
     "WorkspaceCase": "fairlib.conformance",
     "PricingCase": "fairlib.conformance",
     "ModelAdapterCase": "fairlib.conformance",
@@ -500,6 +511,7 @@ __all__ = [
     "BudgetExceededError",
     "DayLedgerBusyError",
     "LeaseLostError",
+    "PositionConflict",
     "DuplicateJobError",
     "WorkQueueBusyError",
     "CapabilityAttenuationError",
@@ -618,6 +630,8 @@ __all__ = [
     "AgentCheckpoint",
     "AgentRunTrace",
     "JsonSessionStore",
+    "FileSessionStore",
+    "SqliteSessionStore",
     "ResponsePool",
     "ResponsePoolState",
     "SessionRecord",
@@ -685,10 +699,17 @@ __all__ = [
     "metadata_matches",
     "checked_embedding_batch",
     "checked_vector_length",
+    "checked_batch",
+    "checked_drop",
+    "checked_fork",
+    "checked_search",
+    "checked_start",
+    "search_text",
     "AbstractEmbedder",
     "AbstractCommunicator",
     "AbstractCheckpoint",
     "AbstractSessionRecord",
+    "AbstractSessionRecordStore",
     "AbstractSessionStore",
     # Agent Primitives & Orchestrators
     "AbstractAgent",
@@ -836,6 +857,7 @@ __all__ = [
     "CommunicatorCase",
     "CostLedgerCase",
     "WorkQueueCase",
+    "SessionStoreCase",
     "WorkspaceCase",
     "PricingCase",
     "ModelAdapterCase",
@@ -969,6 +991,7 @@ if TYPE_CHECKING:
         BudgetExceededError,
         DayLedgerBusyError,
         LeaseLostError,
+        PositionConflict,
         DuplicateJobError,
         WorkQueueBusyError,
     )
@@ -988,14 +1011,25 @@ if TYPE_CHECKING:
         checked_embedding_batch,
         checked_vector_length,
     )
+    from fairlib.core.session_store_checks import (
+        checked_batch,
+        checked_drop,
+        checked_fork,
+        checked_search,
+        checked_start,
+        search_text,
+    )
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.bounded_dispatch import require_reached_level
     from fairlib.core.interfaces.communicator import AbstractCommunicator
     from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
-    from fairlib.core.interfaces.session import (
+    from fairlib.core.session import (
         AbstractSessionRecord,
-        AbstractSessionStore,
+        AbstractSessionRecordStore,
     )
+    from fairlib.core.interfaces.session_store import AbstractSessionStore
+    from fairlib.core.file_session_store import FileSessionStore
+    from fairlib.core.sqlite_session_store import SqliteSessionStore
     from fairlib.core.interfaces.action_verifier import ActionVerifier
     from fairlib.core.interfaces.authorizer import Authorizer
     from fairlib.core.authorization import (
@@ -1209,6 +1243,7 @@ if TYPE_CHECKING:
         CommunicatorCase,
         CostLedgerCase,
         WorkQueueCase,
+        SessionStoreCase,
         WorkspaceCase,
         PricingCase,
         ModelAdapterCase,
