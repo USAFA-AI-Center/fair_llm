@@ -51,6 +51,7 @@ from fairlib.conformance._runner import (
     started_call,
     touch,
 )
+from fairlib.conformance.partners import MinimalSessionStore
 from fairlib.core.errors import (
     ConfigurationError,
     DuplicateJobError,
@@ -70,18 +71,11 @@ from fairlib.core.events import (
     JobResumedEvent,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
 from fairlib.core.limits import exact_isinstance, type_name
-from fairlib.core.message import Message
-from fairlib.core.session import (
-    AbstractSessionRecord,
-    AbstractSessionRecordStore,
-    SessionRecord,
-)
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import InputRequest, InputResponse
-from fairlib.core.types import JobRecord, JobStatus, SessionStatus
+from fairlib.core.types import JobRecord, JobStatus
 from fairlib.modules.orchestration.limits import (
     backoff_for_attempt,
     orchestration_limits,
@@ -192,69 +186,6 @@ class _Answers(AbstractAgent):
 
     async def arun(self, user_input: Any, *, resume: bool = False) -> str:
         return _ANSWER
-
-
-class _Sessions(AbstractSessionRecordStore):
-    """Session records in a dict; an agent's history is not kept."""
-
-    def __init__(self) -> None:
-        self._records: Dict[str, SessionRecord] = {}
-
-    def save(
-        self,
-        session_id: str,
-        messages: Iterable[Message],
-        *,
-        checkpoints: Iterable[AbstractCheckpoint] = (),
-        metadata: Optional[Mapping[str, Any]] = None,
-        status: Optional[SessionStatus] = None,
-    ) -> AbstractSessionRecord:
-        record = SessionRecord(
-            session_id=session_id,
-            messages=tuple(messages),
-            metadata=dict(metadata or {}),
-            status=status or SessionStatus.IDLE,
-        )
-        self._records[session_id] = record
-        return record
-
-    def load(self, session_id: str) -> AbstractSessionRecord:
-        record = self._records.get(session_id)
-        if record is None:
-            raise ConfigurationError(f"no session {session_id!r} is stored.")
-        return record
-
-    def exists(self, session_id: str) -> bool:
-        return session_id in self._records
-
-    def delete(self, session_id: str) -> None:
-        self._records.pop(session_id, None)
-
-    def list_sessions(self) -> list[str]:
-        return sorted(self._records)
-
-    def save_agent(
-        self,
-        session_id: str,
-        agent: AbstractAgent,
-        *,
-        metadata: Optional[Mapping[str, Any]] = None,
-        status: Optional[SessionStatus] = None,
-    ) -> AbstractSessionRecord:
-        return self.save(session_id, (), metadata=metadata, status=status)
-
-    def restore_agent(
-        self, session_id: str, agent: AbstractAgent
-    ) -> AbstractSessionRecord:
-        return self.load(session_id)
-
-    def search(
-        self, query: str, *, limit: int | None = None
-    ) -> list[AbstractSessionRecord]:
-        return []
-
-    def recover_interrupted_sessions(self) -> list[AbstractSessionRecord]:
-        return []
 
 
 def _named(value: object) -> str:
@@ -543,7 +474,9 @@ class _TimedQueue(AbstractWorkQueue):
 
 async def _run_one(case: WorkQueueCase, queue: AbstractWorkQueue) -> object:
     """One run_one of the runner over the queue, with the suite's agent and sessions."""
-    runner = CheckpointWorkRunner(queue, worker_id=_RUNNER, sessions=_Sessions())
+    runner = CheckpointWorkRunner(
+        queue, worker_id=_RUNNER, sessions=MinimalSessionStore()
+    )
     return await bound(case, runner.run_one(_Answers()))
 
 

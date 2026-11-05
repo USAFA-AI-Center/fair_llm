@@ -27,8 +27,11 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
+from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
-from fairlib.core.session import JsonSessionStore
+from fairlib.core.session_log import SessionLog
+from fairlib.core.session_records import Commit
+from fairlib.core.types import Taint
 from fairlib.modules.memory.base import WorkingMemory
 
 # AdapterError dispatch
@@ -214,21 +217,21 @@ def test_max_steps_exhausted_raises_with_partial_history(mock_components, build_
     assert mock_components["planner"].aplan.await_count == 3
 
 
-def test_an_agent_restored_from_a_session_stops_at_its_own_max_steps(
+def test_an_agent_opened_on_a_stored_log_stops_at_its_own_max_steps(
     tmp_path, mock_components, build_agent
 ):
-    """A session-restored SimpleAgent runs until its own max_steps ends the run."""
+    """A SimpleAgent over a log opened on a store runs until its own max_steps ends the run."""
+    store = FileSessionStore(tmp_path)
     source = build_agent(mock_components)
-    source.memory.add_message(Message.user("before"))
-    checkpoint = source.save_state()
-    store = JsonSessionStore(tmp_path)
-    store.save_agent("s1", source)
+    source.session_log = asyncio.run(SessionLog.open(store, "s1"))
+    before = Commit("user", Message.user("before"), taint=Taint.CLEAN)
+    asyncio.run(source.session_log.append([before]))
 
     restored = build_agent(
         {**mock_components, "memory": WorkingMemory(max_size=10)}, max_steps=2
     )
-    store.restore_agent("s1", restored)
-    assert restored.checkpoints == (checkpoint,)
+    restored.session_log = asyncio.run(SessionLog.open(store, "s1"))
+    assert [m.text for m in restored.transcript.messages] == ["before"]
 
     action = Action(tool_name="noop", tool_input="x")
     mock_components["planner"].aplan = AsyncMock(

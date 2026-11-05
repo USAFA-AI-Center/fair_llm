@@ -7,14 +7,15 @@ Overview:
     running it dies mid-job once the session holds its first step. A dead
     worker releases nothing, so the job stays claimed until its lease runs
     out. The next claim reclaims it, sets aside a corrupt job file it meets
-    in the queue, and a second worker restores the saved conversation and
+    in the queue, and a second worker opens the log the dead worker left and
     finishes the job. A last job is claimed by workers that die before
     running it, until its attempts are spent and it is dead-lettered.
 
 Teaches:
     - FileWorkQueue and CheckpointWorkRunner: run_one claims a job, renews
-        its lease and saves the session while the agent works, and resumes
-        the saved session when the job is claimed again
+        its lease while the agent works, and runs the agent on the job's
+        SessionLog opened over the store, so a job claimed again continues
+        the records the dead worker left
     - The claim lease (limits.orchestration.claim_lease_seconds): a claim no
         worker renews expires, and the next claim reclaims the job
         (JobReclaimedEvent, then JobRestartEvent)
@@ -22,8 +23,10 @@ Teaches:
         its last attempt is marked failed (JobDeadLetterEvent)
     - JobQuarantinedEvent: a job file the queue cannot read is moved into
         corrupt/ and the queue goes on to the next job
-    - JsonSessionStore: holds the conversation the resumed run restores
-    - stored_history: the resumed agent's messages, the restored ones first
+    - FileSessionStore: holds each job's session log on disk, written on
+        every append; a later worker opens the same log by the job id
+    - agent.transcript.messages: the resumed agent's messages, the restored
+        ones first
     - CostBudget: passed to each agent, it totals the session's spend
     - JobClaimedEvent and JobCompletedEvent: each claim, and the answer
 
@@ -52,9 +55,11 @@ from fairlib import (
     AgentEventBus,
     ChatModel,
     CheckpointWorkRunner,
+    Commit,
     CostBudget,
     CostRates,
     FairlibEvent,
+    FileSessionStore,
     FileWorkQueue,
     HuggingFaceAdapter,
     JobClaimedEvent,
@@ -63,14 +68,15 @@ from fairlib import (
     JobQuarantinedEvent,
     JobReclaimedEvent,
     JobRestartEvent,
-    JsonSessionStore,
     ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
+    SessionLog,
     SimpleAgent,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
+    TranscriptView,
     WorkingMemory,
     settings_overlay,
 )
@@ -148,7 +154,7 @@ async def main() -> None:
     with tempfile.TemporaryDirectory() as tmp, settings_overlay(orchestration):
         root = Path(tmp)
         queue = FileWorkQueue(root / "queue", events=bus)
-        sessions = JsonSessionStore(root / "sessions")
+        sessions = FileSessionStore(root / "sessions")
         await queue.enqueue(
             {"goal": "Calculate 6 * 7, then add 8 to the result."},
             job_id="job-calc",
@@ -161,16 +167,14 @@ async def main() -> None:
         runner_a = CheckpointWorkRunner(queue, worker_id="worker-a", sessions=sessions)
         worker_a = asyncio.create_task(runner_a.run_one(agent_a))
 
-        # The runner saves the session each time it renews the lease. The
-        # request is saved first; stop worker-a once a save also holds its
-        # first step (the model's turn), the way a host can die mid-job: a
-        # dead worker releases nothing.
+        # The job's log writes the store on every append. The request lands
+        # first; stop worker-a once the store also holds its first step (the
+        # model's turn), the way a host can die mid-job: a dead worker
+        # releases nothing.
         while not worker_a.done():
             await asyncio.sleep(0.1)
-            if not sessions.exists("job-calc"):
-                continue
-            saved = sessions.load("job-calc").messages
-            if any(message.role == "assistant" for message in saved):
+            records = await sessions.read("job-calc")
+            if any(isinstance(r, Commit) and r.kind == "step" for r in records):
                 worker_a.cancel()
                 break
         try:
@@ -185,7 +189,8 @@ async def main() -> None:
                 f"worker={held.worker_id} attempt={held.attempt}"
             )
         print("The session worker-a left on disk:")
-        for message in sessions.load("job-calc").messages:
+        left_behind = await SessionLog.open(sessions, "job-calc")
+        for message in TranscriptView(left_behind).messages:
             print(f"  [{message.role}] {message.text}")
 
         # A job file that is not JSON lands in the queue's pending folder.
@@ -206,7 +211,7 @@ async def main() -> None:
                 f"attempt={finished.attempt} result={finished.result}"
             )
         print("worker-b's agent messages (restored, then resumed):")
-        for message in agent_b.memory.stored_history():
+        for message in agent_b.transcript.messages:
             print(f"  [{message.role}] {message.text}")
 
         # Every worker that claims job-extra dies before running it.

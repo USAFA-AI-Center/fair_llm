@@ -17,11 +17,9 @@ verification (post-action checks), and screening (the shared outcome shape).
 
 import dataclasses
 import difflib
-from pathlib import Path
 from typing import (
     Any,
     Dict,
-    Iterable,
     List,
     Mapping,
     NamedTuple,
@@ -33,7 +31,6 @@ from typing import (
 
 from fairlib.core.budget import CostBudget, cost_budget_scope, require_cost_budget
 from fairlib.core.chat_model import ChatModel, checked_chat_model
-from fairlib.core.checkpoint import AgentCheckpoint, _agent_checkpoint_from_members
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -75,7 +72,6 @@ from fairlib.core.generation_options import (
 from fairlib.core.interfaces.action_verifier import ActionVerifier
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
-from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     LifecycleHookRunner,
@@ -299,10 +295,6 @@ class SimpleAgent(AbstractAgent):
     # The value set on this agent, or None while unset; role_description
     # reads it, and falls back to _default_role_description when unset.
     _role_description: Optional[str] = None
-
-    # The checkpoints save_state recorded, oldest first; an agent that never
-    # saved one holds this empty default.
-    _checkpoints: Sequence[AbstractCheckpoint] = ()
 
     # The memory the memory property holds; the log it views is session_log.
     _memory: Union[WorkingMemory, SummarizingMemory]
@@ -741,76 +733,6 @@ class SimpleAgent(AbstractAgent):
         )
         self._role_description = None
 
-    # Checkpoints
-
-    @property
-    def checkpoints(self) -> Tuple[AbstractCheckpoint, ...]:
-        """The checkpoints save_state recorded on this agent, oldest first."""
-        return tuple(self._checkpoints)
-
-    def replace_checkpoints(self, checkpoints: Iterable[AbstractCheckpoint]) -> None:
-        """Replace the agent's recorded checkpoints with the given ones, oldest first.
-
-        A session store restoring an agent calls it with the stored
-        checkpoints, beside the memory's replace_history for the history.
-        The sequence is read once into a tuple, so a later change to the
-        caller's list does not reach the agent.
-
-        Raises:
-            ConfigurationError: Naming the position and the type, when an
-                entry is not an AbstractCheckpoint; the agent keeps the
-                checkpoints it had.
-        """
-        replaced = tuple(checkpoints)
-        for index, checkpoint in enumerate(replaced):
-            if not exact_isinstance(checkpoint, AbstractCheckpoint):
-                raise ConfigurationError(
-                    f"replace_checkpoints entry {index} is {type_name(checkpoint)}, "
-                    "not an AbstractCheckpoint."
-                )
-        self._checkpoints = replaced
-
-    def save_state(
-        self,
-        path: str | Path | None = None,
-        *,
-        metadata: Mapping[str, Any] | None = None,
-    ) -> AbstractCheckpoint:
-        """Record the current history length as a checkpoint; load_state truncates back to it."""
-
-        checkpoint = AgentCheckpoint(
-            history_length=len(self._memory.stored_history()),
-            metadata=dict(metadata or {}),
-        )
-        self._checkpoints = (*self._checkpoints, checkpoint)
-        if path is not None:
-            checkpoint.save(path)
-        return checkpoint
-
-    def load_state(
-        self, checkpoint: AbstractCheckpoint | Mapping[str, Any] | str | Path
-    ) -> AbstractCheckpoint:
-        """Rewind this agent's memory to a saved checkpoint position."""
-
-        if isinstance(checkpoint, (str, Path)):
-            loaded = AgentCheckpoint.load(checkpoint)
-        elif isinstance(checkpoint, AgentCheckpoint):
-            loaded = checkpoint
-        elif isinstance(checkpoint, AbstractCheckpoint):
-            loaded = _agent_checkpoint_from_members(checkpoint)
-        else:
-            loaded = AgentCheckpoint.from_dict(checkpoint)
-        self._truncate_history_to(loaded.history_length)
-        return loaded
-
-    def _truncate_history_to(self, history_length: int) -> None:
-        if history_length < 0:
-            raise InvalidAgentInputError(
-                "checkpoint history_length must be non-negative."
-            )
-        history = self._memory.stored_history()
-        self._memory.replace_history(history[:history_length])
-
     # Public API - the single entry point
 
     async def arun(
@@ -861,11 +783,14 @@ class SimpleAgent(AbstractAgent):
                 importance="pinned" or metadata to the user turn so
                 those signals survive summarization in SummarizingMemory.
                 This agent does not pause, so it refuses a ResumeInput.
-            resume: When True, continue the turn in session_log: no user turn
-                is appended and the log's last turn is neither dropped nor
-                corrected, and user_input is the request the planner reads
-                (orchestration crash resume). With no user turn in scope
-                there is nothing to continue, and the run is a plain one.
+            resume: When True, continue the recorded turn while the log's
+                last user turn has no final answer (session_log.turn.answered
+                is False), whether its last step's calls have settled or not
+                and when it has no step yet: no user turn is appended and the
+                recorded turn is the request (orchestration crash resume). On
+                a log whose last turn is answered, or with no user turn, the
+                run reads user_input as a plain arun does, so a retried job
+                on a finished log plans again.
             validator: Optional async callable receiving the final
                 answer string and returning a Verdict. Pure pass/fail
                 oracle on the response; extra context is the consumer's
@@ -1020,9 +945,9 @@ class SimpleAgent(AbstractAgent):
                 # A screen passed to the run's security manager judges the
                 # user turn here, before the run starts, so a refused turn
                 # starts no run, reaches no log and publishes no event. A
-                # resume that continues a recorded turn commits no user turn,
-                # so it screens nothing new.
-                if not (resume and self.session_log.last_request is not None):
+                # resume that continues an unanswered turn commits no user
+                # turn, so it screens nothing new.
+                if not self._continues_recorded_turn(resume):
                     await self._screen_user_turn(current_request)
                 # The executor owns the run's duties: its id, the security
                 # binding, begin_run, the tool sources and every tool's on_run_start.
@@ -1124,6 +1049,11 @@ class SimpleAgent(AbstractAgent):
                 AgentRunEndEvent(run_id=run_id, status=status, error_type=error_type)
             )
 
+    def _continues_recorded_turn(self, resume: bool) -> bool:
+        """Whether a resume continues the log's last user turn: it has no final answer."""
+        log = self.session_log
+        return resume and log.last_request is not None and not log.turn.answered
+
     def _entry_records(self, user_msg: Message, *, resume: bool) -> List[LogRecord]:
         """The run's first records, appended together.
 
@@ -1131,17 +1061,18 @@ class SimpleAgent(AbstractAgent):
         user turn, one whose run committed nothing after it, is dropped by a
         Rewound, and a request whose last step settled with no final answer is
         followed by a correction saying so, so the next request is read as its
-        own. resume=True continues the turn in the log, so it reads none of this
-        and commits no user turn, unless the scope holds no user turn to
-        continue: then the run is a plain one.
+        own. resume=True continues the recorded turn while the log's last user
+        turn has no final answer, and appends no user turn; on a log whose last
+        turn is answered, or with no user turn, it reads user_input as a plain
+        arun does, so a retried job on a finished log plans again.
 
         The user turn is the caller's own, CLEAN, at the top level, and inside a
         tool call it reads the taint that call was dispatched under. A
         correction is fairlib's text, CLEAN.
         """
-        last_request = self.session_log.last_request
-        if resume and last_request is not None:
+        if self._continues_recorded_turn(resume):
             return [Status(SessionStatus.RUNNING)]
+        last_request = self.session_log.last_request
         user_turn = Commit(
             "user", user_msg, taint=self.tool_executor.effective_taint(Taint.CLEAN)
         )

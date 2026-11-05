@@ -61,34 +61,28 @@ class AbstractMemory(abc.ABC):
         This is the stored list, not the planner's view: get_history may
         drop, compact or replace messages for the next model call, while
         stored_history returns exactly what replace_history would restore.
-        Checkpointing, rewinding and saving an agent read the history here,
-        so a memory that implements it can be checkpointed and saved. The
-        default refuses.
+        The default refuses.
 
         Raises:
             ConfigurationError: When the memory does not implement it.
         """
         raise ConfigurationError(
-            f"{type_name(self)} does not implement stored_history, so its "
-            "history cannot be checkpointed or saved; implement stored_history "
-            "and replace_history on the memory."
+            f"{type_name(self)} does not implement stored_history; implement "
+            "stored_history and replace_history on the memory."
         )
 
     def replace_history(self, messages: Sequence[Message]) -> None:
         """Replace every message this memory stores with messages, in order.
 
-        After the call stored_history returns messages. Rewinding to a
-        checkpoint and restoring a saved session write the history here. The
-        default refuses.
+        After the call stored_history returns messages. The default refuses.
 
         Raises:
             ConfigurationError: When the memory does not implement it, or a
                 messages entry is not a Message.
         """
         raise ConfigurationError(
-            f"{type_name(self)} does not implement replace_history, so its "
-            "history cannot be rewound or restored; implement stored_history "
-            "and replace_history on the memory."
+            f"{type_name(self)} does not implement replace_history; implement "
+            "stored_history and replace_history on the memory."
         )
 
 

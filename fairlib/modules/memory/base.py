@@ -86,10 +86,10 @@ class _LogView(AbstractMemory):
     def replace_history(self, messages: Sequence[Message]) -> None:
         """Replace the view with messages: a Reset and their commits, in one append.
 
-        It rewrites the same log, as a checkpoint rollback or a load does, so
-        each commit carries the stronger of UNKNOWN and the taint of the view
-        it replaces, and the view is never less tainted than before; into an
-        empty log the commits read UNKNOWN. clear is the fresh start.
+        It rewrites the same log, so each commit carries the stronger of
+        UNKNOWN and the taint of the view it replaces, and the view is never
+        less tainted than before; into an empty log the commits read UNKNOWN.
+        clear is the fresh start.
 
         Raises:
             ConfigurationError: When an entry is not a Message; nothing is appended.

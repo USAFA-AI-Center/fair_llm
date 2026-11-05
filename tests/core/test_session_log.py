@@ -11,7 +11,6 @@ from typing import Any, List, Sequence
 import pytest
 
 import fairlib
-import fairlib.core.session
 import fairlib.core.session_log
 import fairlib.core.session_records
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
@@ -915,6 +914,37 @@ class TestTurnFold:
         assert fold.unfinished is False
 
     @pytest.mark.asyncio
+    async def test_a_turn_with_no_step_is_not_answered(self) -> None:
+        log = SessionLog()
+        assert log.turn.answered is False
+        await log.append([_user("a")])
+        assert log.turn.answered is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("settled", [True, False], ids=["settled", "unsettled"])
+    async def test_a_tool_step_is_not_answered(self, settled: bool) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1")])
+        if settled:
+            await log.append([_observation("c1")])
+        assert log.turn.unfinished is not settled
+        assert log.turn.answered is False
+
+    @pytest.mark.asyncio
+    async def test_a_final_answer_is_answered(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1"), _observation("c1")])
+        await log.append([_step("done")])
+        assert log.turn.answered is True
+
+    @pytest.mark.asyncio
+    async def test_a_user_turn_after_a_final_answer_is_not_answered(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("done"), _user("b")])
+        assert log.turn.step is None
+        assert log.turn.answered is False
+
+    @pytest.mark.asyncio
     async def test_a_correction_does_not_hide_the_step(self) -> None:
         log = SessionLog()
         correction = Commit("correction", Message.user("x"))
@@ -1191,9 +1221,6 @@ class TestRootExports:
         assert name in fairlib.__all__
         assert getattr(fairlib, name) is getattr(fairlib.core.session_records, name)
 
-    def test_the_root_session_record_is_still_the_stored_session(self) -> None:
-        assert fairlib.SessionRecord is fairlib.core.session.SessionRecord
-
 
 class TestLastRequest:
     @pytest.mark.asyncio
@@ -1236,6 +1263,63 @@ class TestLastRequest:
         log = SessionLog()
         await log.append([_user("rule")])
         assert log.last_request == (None, False)
+
+
+class TestStatus:
+    @pytest.mark.asyncio
+    async def test_an_empty_log_reads_idle(self) -> None:
+        log = SessionLog()
+        assert log.status is SessionStatus.IDLE
+        await log.append([_user("a")])
+        assert log.status is SessionStatus.IDLE
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "last",
+        [SessionStatus.RUNNING, SessionStatus.COMPLETED, SessionStatus.FAILED],
+    )
+    async def test_the_last_status_in_scope_is_the_sessions(
+        self, last: SessionStatus
+    ) -> None:
+        log = SessionLog()
+        await log.append([Status(SessionStatus.RUNNING), _user("a")])
+        assert log.status is SessionStatus.RUNNING
+        await log.append([_step("one"), Status(last)])
+        assert log.status is last
+
+    @pytest.mark.asyncio
+    async def test_a_rewound_puts_a_status_out_of_scope(self) -> None:
+        log = SessionLog()
+        await log.append([Status(SessionStatus.RUNNING), _user("a")])
+        position = log.position
+        await log.append([_step("one"), Status(SessionStatus.COMPLETED)])
+        await log.rewind(position)
+        assert log.status is SessionStatus.RUNNING
+        await log.reset()
+        assert log.status is SessionStatus.IDLE
+
+    @pytest.mark.asyncio
+    async def test_a_purge_keeps_the_status(self) -> None:
+        log = SessionLog()
+        await log.append([Status(SessionStatus.RUNNING), _user("a")])
+        await log.append([_step("s", "c1"), _observation("c1")])
+        await log.append([_step("done"), Status(SessionStatus.COMPLETED)])
+        await log.purge()
+        assert log.status is SessionStatus.COMPLETED
+
+    @pytest.mark.asyncio
+    async def test_last_status_is_the_record_status_reads(self) -> None:
+        log = SessionLog()
+        assert log.last_status is None
+        await log.append([_user("a")])
+        assert log.last_status is None
+        await log.append([Status(SessionStatus.RUNNING, {"course": "math142"})])
+        assert log.last_status is log.records[-1]
+        assert log.last_status.metadata == {"course": "math142"}
+        assert log.status is SessionStatus.RUNNING
+
+    def test_status_is_read_with_no_run(self) -> None:
+        assert isinstance(inspect.getattr_static(SessionLog, "status"), property)
 
 
 def _tainted(record: Commit, taint: Taint) -> Commit:

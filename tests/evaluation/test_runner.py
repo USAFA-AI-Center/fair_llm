@@ -25,6 +25,7 @@ from fairlib.core.message import DoneReason
 from fairlib.core.session_records import InputRequest, NeedsInput
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceStepRecord
 from fairlib.core.types import CheckContext, CheckResult, ReplyFormat, TaskSpec
 from fairlib.evaluation.composition import GridRoutes, grid_builder, load_routes
 from fairlib.evaluation.conditions import applied, condition_by_name
@@ -2100,3 +2101,26 @@ def test_the_grid_builder_conforms_and_a_shipped_checker_survives_the_workspace(
         )
     )
     assert checker.ok, checker.render()
+
+
+def test_the_evaluation_runner_reads_a_trace_through_its_members() -> None:
+    from fairlib.evaluation.runner import _trace_records
+
+    when = "2026-01-01T00:00:00+00:00"
+    event = TraceEventRecord(
+        sequence=0, event_type="AgentStepEvent", timestamp=when, payload={}, run_id="r1"
+    )
+    trace = AgentRunTrace(
+        run_id="r1",
+        status="completed",
+        started_at=when,
+        ended_at=when,
+        input="go",
+        output="done",
+        events=(event,),
+        steps=(TraceStepRecord(step=1, events=(event,)),),
+    )
+    records = _trace_records(trace)
+    assert [(r["sequence"], r["event_type"]) for r in records] == [
+        (0, "AgentStepEvent")
+    ]

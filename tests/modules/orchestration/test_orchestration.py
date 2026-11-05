@@ -15,6 +15,8 @@ from typing import Optional
 import pytest
 
 import fairlib.modules.orchestration.queue as queue_module
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.config import settings_overlay
 from fairlib.core.errors import (
     ConfigurationError,
@@ -33,23 +35,33 @@ from fairlib.core.events import (
     JobReleasedEvent,
     JobRestartEvent,
 )
+from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
-from fairlib.core.message import Message
-from fairlib.core.session import JsonSessionStore
+from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.message import FinalAnswer, Message, Provenance
+from fairlib.core.session_log import SessionLog, TranscriptView
+from fairlib.core.session_records import Commit, Status
 from fairlib.core.types import JobStatus, SessionStatus
+from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
-# How long a test waits for a signal that proves progress (a second save, a
-# renew, a finished run). It bounds only a failing run; a passing run returns
+# How long a test waits for a signal that proves progress (a renew, a
+# finished run). It bounds only a failing run; a passing run returns
 # as soon as the signal fires, so a loaded machine never turns a pass into a
 # timeout.
 _PATIENCE_SECONDS = 10.0
 
 
 class _FakeAgent(AbstractAgent):
-    """Minimal AbstractAgent stub for CheckpointWorkRunner.run_one tests."""
+    """Minimal AbstractAgent stub for CheckpointWorkRunner.run_one tests.
+
+    It holds a log of its own until the runner sets the job's, and writes
+    through append, as a log opened on a store is written. resume=True
+    continues a last user turn with no final answer and otherwise reads the
+    goal as a plain run does, as the agent contract says.
+    """
 
     def __init__(
         self,
@@ -59,8 +71,7 @@ class _FakeAgent(AbstractAgent):
         fail_with: Optional[BaseException] = None,
         release_event: Optional[asyncio.Event] = None,
     ) -> None:
-        self.memory = WorkingMemory(max_size=1000)
-        self.session_log = self.memory.session_log
+        self.session_log = SessionLog()
         self.hold_seconds = hold_seconds
         self.crash_after_turns = crash_after_turns
         self.fail_with = fail_with
@@ -69,26 +80,34 @@ class _FakeAgent(AbstractAgent):
         self.cancelled = False
         self.arun_calls = 0
         self.started = threading.Event()
-        self._checkpoints: list = []
+
+    @property
+    def history(self) -> tuple[Message, ...]:
+        return TranscriptView(self.session_log).messages
 
     async def arun(self, goal: str, *, resume: bool = False) -> str:
         self.arun_calls += 1
         self.started.set()
         if self.fail_with is not None:
             raise self.fail_with
-        if not resume:
-            self.memory.add_message(Message.user(goal))
-        turns_done = sum(1 for m in self.memory.history if m.role == "assistant")
-        if self.crash_after_turns is not None and turns_done >= self.crash_after_turns:
-            raise RuntimeError("worker crashed")
+        # The store's write can be where a cancel lands, so it is under the try.
         try:
+            log = self.session_log
+            if not (resume and log.last_request is not None and not log.turn.answered):
+                await self.session_log.append([Commit("user", Message.user(goal))])
+            turns_done = sum(1 for m in self.history if m.role == "assistant")
+            if (
+                self.crash_after_turns is not None
+                and turns_done >= self.crash_after_turns
+            ):
+                raise RuntimeError("worker crashed")
             if self.release_event is not None:
                 await self.release_event.wait()
             deadline = time.time() + self.hold_seconds
             while time.time() < deadline:
                 self.ticks += 1
                 await asyncio.sleep(0.02)
-            self.memory.add_message(Message.assistant("ok"))
+            await self.session_log.append([Commit("step", Message.assistant("ok"))])
             return "ok"
         except asyncio.CancelledError:
             self.cancelled = True
@@ -111,25 +130,12 @@ class _RenewSignalQueue(FileWorkQueue):
     async def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
         self.renewed.set()
         if self.renew_error is not None:
-            # The session save before arun fsyncs, which can outlast a short
-            # lease; the error waits for the agent's turn to have begun.
+            # The error waits for the agent's turn to have begun, so the
+            # cancel it causes reaches a run that is under way.
             if self.raise_after is not None:
                 await asyncio.to_thread(self.raise_after.wait, _PATIENCE_SECONDS)
             raise self.renew_error
         await super().renew(job_id, worker_id=worker_id, lease_token=lease_token)
-
-
-class _RecordingSessionStore(JsonSessionStore):
-    def __init__(self, root: Path):
-        super().__init__(root)
-        self.saved_metadata: list[dict] = []
-        self.second_save = threading.Event()
-
-    def save_agent(self, session_id, agent, *, metadata=None, status):
-        self.saved_metadata.append(dict(metadata or {}))
-        if len(self.saved_metadata) >= 2:
-            self.second_save.set()
-        return super().save_agent(session_id, agent, metadata=metadata, status=status)
 
 
 def _caps(**values: float):
@@ -143,7 +149,7 @@ def _caps(**values: float):
 
 
 def _runner(queue, tmp_path, **kwargs):
-    sessions = kwargs.pop("sessions", None) or JsonSessionStore(tmp_path / "sessions")
+    sessions = kwargs.pop("sessions", None) or FileSessionStore(tmp_path / "sessions")
     return CheckpointWorkRunner(
         queue,
         worker_id=kwargs.pop("worker_id", "w"),
@@ -513,7 +519,7 @@ async def test_run_one_crash_resume_via_session_store(tmp_path: Path):
     bus = AgentEventBus()
     restarts = []
     bus.subscribe(JobRestartEvent, restarts.append)
-    sessions = JsonSessionStore(tmp_path / "sessions")
+    sessions = FileSessionStore(tmp_path / "sessions")
     with _caps(claim_lease_seconds=30.0, max_attempts=0, base_backoff_seconds=0.0):
         queue = FileWorkQueue(tmp_path / "q", events=bus)
         runner1 = CheckpointWorkRunner(queue, worker_id="w1", sessions=sessions)
@@ -526,40 +532,40 @@ async def test_run_one_crash_resume_via_session_store(tmp_path: Path):
     assert released is not None
     assert released.status is JobStatus.PENDING
     assert len(restarts) == 1
-    assert sessions.exists("resume")
-    stored = sessions.load("resume")
-    assert any(m.role == "user" for m in stored.messages)
+    assert await sessions.exists("resume")
+    stored = await sessions.read("resume")
+    assert any(isinstance(r, Commit) and r.kind == "user" for r in stored)
 
     agent2 = _FakeAgent()
     finished = await runner2.run_one(agent2)
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
-    assert any(m.role == "user" for m in agent2.memory.history)
-    assert any(m.text == "ok" for m in agent2.memory.history)
+    assert agent2.session_log.session_id == "resume"
+    assert any(m.role == "user" for m in agent2.history)
+    assert any(m.text == "ok" for m in agent2.history)
+    assert [m.text for m in TranscriptView(agent2.session_log).messages] == [
+        m.text
+        for m in TranscriptView(await SessionLog.open(sessions, "resume")).messages
+    ]
 
 
 @pytest.mark.asyncio
 async def test_run_one_resume_uses_the_agent_contract(tmp_path: Path):
     class ResumeIgnoringAgent(AbstractAgent):
         def __init__(self):
-            self.memory = WorkingMemory(max_size=1000)
-            self.session_log = self.memory.session_log
+            self.session_log = SessionLog()
             self.resume_seen = False
+            self.prior: list[str] = []
 
         async def arun(self, user_input, *, resume: bool = False):
             self.resume_seen = resume
-            self.memory.add_message(Message.assistant("done"))
+            self.prior = [m.text for m in TranscriptView(self.session_log).messages]
+            await self.session_log.append([Commit("step", Message.assistant("done"))])
             return "done"
 
-    sessions = JsonSessionStore(tmp_path / "sessions")
-    stored_agent = ResumeIgnoringAgent()
-    stored_agent.memory.add_message(Message.user("prior"))
-    sessions.save_agent(
-        "resume-contract",
-        stored_agent,
-        metadata={"job_id": "resume-contract", "attempt": 1},
-        status=SessionStatus.INTERRUPTED,
-    )
+    sessions = FileSessionStore(tmp_path / "sessions")
+    earlier = await SessionLog.open(sessions, "resume-contract")
+    await earlier.append([Commit("user", Message.user("prior"))])
     queue = FileWorkQueue(tmp_path / "q")
     await queue.enqueue({"goal": "continue"}, job_id="resume-contract")
     agent = ResumeIgnoringAgent()
@@ -569,27 +575,7 @@ async def test_run_one_resume_uses_the_agent_contract(tmp_path: Path):
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
     assert agent.resume_seen is True
-
-
-@pytest.mark.asyncio
-async def test_periodic_session_save_preserves_attempt_metadata(tmp_path: Path):
-    sessions = _RecordingSessionStore(tmp_path / "sessions")
-    with _caps(claim_lease_seconds=0.1):
-        queue = _RenewSignalQueue(tmp_path / "q")
-        runner = _runner(queue, tmp_path, sessions=sessions)
-    await queue.enqueue({"goal": "wait"}, job_id="metadata")
-    release_agent = asyncio.Event()
-    run_task = asyncio.create_task(
-        runner.run_one(_FakeAgent(release_event=release_agent))
-    )
-
-    saved_twice = await asyncio.to_thread(sessions.second_save.wait, _PATIENCE_SECONDS)
-    assert saved_twice is True
-    release_agent.set()
-    finished = await asyncio.wait_for(run_task, timeout=_PATIENCE_SECONDS)
-
-    assert finished is not None
-    assert all(item["attempt"] == 1 for item in sessions.saved_metadata)
+    assert agent.prior == ["prior"]
 
 
 @pytest.mark.asyncio
@@ -807,75 +793,6 @@ async def test_file_queue_complete_refuses_a_result_that_is_not_text(
     assert (await queue.get("x")).status is JobStatus.CLAIMED
 
 
-class _FailingCompletedSaveStore(JsonSessionStore):
-    """A session store whose save of the COMPLETED session raises once."""
-
-    def __init__(self, root: Path, error: BaseException):
-        super().__init__(root)
-        self.error = error
-        self.completed_saves = 0
-
-    def save_agent(self, session_id, agent, *, metadata=None, status=None):
-        if status is SessionStatus.COMPLETED:
-            self.completed_saves += 1
-            if self.completed_saves == 1:
-                raise self.error
-        return super().save_agent(session_id, agent, metadata=metadata, status=status)
-
-
-async def _run_with_failing_completed_save(tmp_path: Path, error: BaseException):
-    queue = FileWorkQueue(tmp_path / "q")
-    await queue.enqueue({"goal": "do work"}, job_id="saved-late")
-    store = _FailingCompletedSaveStore(tmp_path / "sessions", error)
-    agent = _FakeAgent()
-    finished = await _runner(queue, tmp_path, sessions=store).run_one(agent)
-    return queue, agent, finished
-
-
-@pytest.mark.asyncio
-async def test_a_failed_completed_save_keeps_the_answer_and_completes_succeeded(
-    tmp_path: Path,
-):
-    queue, agent, finished = await _run_with_failing_completed_save(
-        tmp_path, OSError("disk full")
-    )
-    assert finished is not None
-    assert finished.status is JobStatus.SUCCEEDED
-    assert finished.result == "ok"
-    assert agent.arun_calls == 1
-    # The finished job is never claimed again, so the work does not re-run.
-    assert await queue.claim(worker_id="w2") is None
-
-
-@pytest.mark.asyncio
-async def test_a_typed_completed_save_failure_takes_the_same_path(tmp_path: Path):
-    queue, agent, finished = await _run_with_failing_completed_save(
-        tmp_path, ConfigurationError("metadata holds NaN")
-    )
-    assert finished is not None
-    assert finished.status is JobStatus.SUCCEEDED
-    assert finished.result == "ok"
-    assert agent.arun_calls == 1
-    assert await queue.claim(worker_id="w2") is None
-
-
-@pytest.mark.asyncio
-async def test_a_failed_completed_save_is_logged_and_recorded_on_the_job(
-    tmp_path: Path, caplog
-):
-    import logging
-
-    with caplog.at_level(logging.ERROR, logger="fairlib.modules.orchestration"):
-        queue, agent, finished = await _run_with_failing_completed_save(
-            tmp_path, OSError("disk full")
-        )
-    assert finished is not None
-    assert finished.status is JobStatus.SUCCEEDED
-    assert "disk full" in (finished.last_error or "")
-    assert "disk full" in ((await queue.get("saved-late")).last_error or "")
-    assert any("saved-late" in record.getMessage() for record in caplog.records)
-
-
 @pytest.mark.parametrize("cls", [FileWorkQueue, CheckpointWorkRunner])
 def test_the_queue_and_the_runner_take_no_limits_keyword(cls):
     """Orchestration caps are configured one way: through settings."""
@@ -1041,56 +958,275 @@ async def test_bind_event_bus_replaces_the_bus_and_none_detaches_it(tmp_path: Pa
 
 
 class _AgentWithoutLog(AbstractAgent):
-    """An AbstractAgent that keeps no session log."""
+    """An AbstractAgent built with no session log; the runner sets the job's."""
 
     def __init__(self) -> None:
         self.arun_calls = 0
+        self.log_seen: Optional[SessionLog] = None
 
     async def arun(self, goal: str, *, resume: bool = False) -> str:
         self.arun_calls += 1
+        self.log_seen = self.session_log
+        if self.session_log is not None:
+            await self.session_log.append([Commit("user", Message.user(goal))])
         return "ok"
 
 
 @pytest.mark.asyncio
-async def test_run_one_refuses_an_agent_without_a_session_log_before_it_claims(
-    tmp_path: Path,
-):
+async def test_run_one_opens_the_jobs_log_over_the_store_on_the_agent(tmp_path: Path):
+    """The agent runs on a log opened on the store under the job id."""
+    sessions = FileSessionStore(tmp_path / "sessions")
     queue = FileWorkQueue(tmp_path / "q")
     await queue.enqueue({"goal": "g"}, job_id="j")
     agent = _AgentWithoutLog()
-    with pytest.raises(ConfigurationError, match="session_log"):
-        await _runner(queue, tmp_path).run_one(agent)
-    job = await queue.get("j")
-    assert job is not None
-    assert job.status is JobStatus.PENDING
-    assert job.attempt == 0
-    assert agent.arun_calls == 0
-    assert not JsonSessionStore(tmp_path / "sessions").exists("j")
+    finished = await _runner(queue, tmp_path, sessions=sessions).run_one(agent)
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert agent.arun_calls == 1
+    assert agent.log_seen is not None
+    assert agent.log_seen.session_id == "j"
+    assert agent.session_log is agent.log_seen
+    stored = await sessions.read("j")
+    assert [r.kind for r in stored if isinstance(r, Commit)] == ["user"]
 
 
 @pytest.mark.asyncio
-async def test_a_retried_job_is_not_claimed_for_an_agent_without_a_session_log(
-    tmp_path: Path,
-):
-    """The retry waits for an agent that can keep its run; one that can runs it."""
+async def test_a_retried_job_runs_on_the_log_its_earlier_attempt_wrote(tmp_path: Path):
+    sessions = FileSessionStore(tmp_path / "sessions")
     with _caps(base_backoff_seconds=0.0):
         queue = FileWorkQueue(tmp_path / "q")
-        runner = _runner(queue, tmp_path)
+        runner = _runner(queue, tmp_path, sessions=sessions)
     await queue.enqueue({"goal": "g"}, job_id="j")
-    crashed = await runner.run_one(_FakeAgent(fail_with=RuntimeError("crash")))
+    crashed = await runner.run_one(_FakeAgent(crash_after_turns=0))
     assert crashed is not None
     assert crashed.status is JobStatus.PENDING
     assert crashed.attempt == 1
 
-    with pytest.raises(ConfigurationError, match="session_log"):
-        await runner.run_one(_AgentWithoutLog())
-    pending = await queue.get("j")
-    assert pending is not None
-    assert pending.status is JobStatus.PENDING
-    assert pending.attempt == 1
-
-    finished = await runner.run_one(_FakeAgent())
+    agent = _AgentWithoutLog()
+    finished = await runner.run_one(agent)
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
     assert finished.attempt == 2
     assert finished.result == "ok"
+    assert agent.log_seen is not None
+    assert agent.log_seen.session_id == "j"
+    stored = await sessions.read("j")
+    assert [r.kind for r in stored if isinstance(r, Commit)] == ["user", "user"]
+
+
+@pytest.mark.parametrize("sessions", [None, object(), "sessions", Path("sessions")])
+def test_the_runner_refuses_a_sessions_that_is_not_a_session_store(tmp_path, sessions):
+    queue = FileWorkQueue(tmp_path / "q")
+    with pytest.raises(ConfigurationError, match="AbstractSessionStore"):
+        CheckpointWorkRunner(queue, worker_id="w", sessions=sessions)
+
+
+class _StaleWriter(AbstractAgent):
+    """An agent whose run is overtaken by another writer of the same session."""
+
+    def __init__(self, sessions: FileSessionStore) -> None:
+        self.sessions = sessions
+        self.session_log = SessionLog()
+
+    async def arun(self, goal: str, *, resume: bool = False) -> str:
+        other = await SessionLog.open(self.sessions, self.session_log.session_id)
+        await other.append([Commit("user", Message.user("another worker's turn"))])
+        await self.session_log.append([Commit("user", Message.user(goal))])
+        return "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_position_conflict_completes_the_attempt_failed(tmp_path: Path):
+    """A stale writer's PositionConflict is a typed failure: no retry, no special case."""
+    bus = AgentEventBus()
+    completed: list = []
+    released: list = []
+    bus.subscribe(JobCompletedEvent, completed.append)
+    bus.subscribe(JobReleasedEvent, released.append)
+    sessions = FileSessionStore(tmp_path / "sessions")
+    with _caps(claim_lease_seconds=30.0, max_attempts=0, base_backoff_seconds=0.0):
+        queue = FileWorkQueue(tmp_path / "q", events=bus)
+        runner = _runner(queue, tmp_path, sessions=sessions)
+    await queue.enqueue({"goal": "g"}, job_id="stale")
+    finished = await runner.run_one(_StaleWriter(sessions))
+    assert finished is not None
+    assert finished.status is JobStatus.FAILED
+    assert "PositionConflict" in (finished.last_error or "")
+    assert len(completed) == 1
+    assert released == []
+    assert await queue.claim(worker_id="late") is None
+    stored = await sessions.read("stale")
+    assert [r.message.text for r in stored if isinstance(r, Commit)] == [
+        "another worker's turn"
+    ]
+
+
+class _ReleasesItsOwnJob(AbstractAgent):
+    """An agent whose run ends the claim it runs under, as a lost lease would."""
+
+    def __init__(self, queue: FileWorkQueue, job_id: str, worker_id: str) -> None:
+        self.queue = queue
+        self.job_id = job_id
+        self.worker_id = worker_id
+        self.session_log = SessionLog()
+
+    async def arun(self, goal: str, *, resume: bool = False) -> str:
+        held = await self.queue.get(self.job_id)
+        assert held is not None and held.lease_token is not None
+        await self.queue.release(
+            self.job_id,
+            worker_id=self.worker_id,
+            lease_token=held.lease_token,
+            error="taken back",
+        )
+        return "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_stale_lease_at_complete_returns_the_record_the_queue_holds(
+    tmp_path: Path,
+):
+    """complete with a stale lease raises LeaseLostError; the record is read back."""
+    with _caps(claim_lease_seconds=30.0, max_attempts=0, base_backoff_seconds=0.0):
+        queue = FileWorkQueue(tmp_path / "q")
+        runner = _runner(queue, tmp_path, worker_id="w")
+    await queue.enqueue({"goal": "g"}, job_id="taken")
+    finished = await runner.run_one(_ReleasesItsOwnJob(queue, "taken", "w"))
+    assert finished is not None
+    assert finished.status is JobStatus.PENDING
+    assert finished.attempt == 1
+    assert finished.result is None
+    assert finished.last_error == "taken back"
+    assert finished == await queue.get("taken")
+
+
+class _OneAnswerPlanner(AbstractPlanner):
+    """Answers every step with one final answer, counting the steps it planned."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.planned = 0
+
+    def plan(self, messages, user_input=None, **kwargs) -> FinalAnswer:
+        return FinalAnswer(self.text)
+
+    async def aplan(self, messages, user_input=None, **kwargs) -> FinalAnswer:
+        self.planned += 1
+        return FinalAnswer(self.text)
+
+    def format_turn_for_memory(self, step) -> Message:
+        return Message.assistant(step.text)
+
+
+class _DiesAfterItsTurn(AbstractAgent):
+    """An agent that finishes its turn on the log and dies before the job completes."""
+
+    def __init__(self) -> None:
+        self.session_log = SessionLog()
+
+    async def arun(self, goal: str, *, resume: bool = False) -> str:
+        await self.session_log.append(
+            [Status(SessionStatus.RUNNING), Commit("user", Message.user(goal))]
+        )
+        await self.session_log.append(
+            [Commit("step", Message.assistant("41")), Status(SessionStatus.COMPLETED)]
+        )
+        raise RuntimeError("worker died before the job completed")
+
+
+@pytest.mark.asyncio
+async def test_a_retried_job_on_a_finished_log_plans_again(tmp_path: Path):
+    """resume=True on a finished log reads the goal as a plain run does."""
+    sessions = FileSessionStore(tmp_path / "sessions")
+    with _caps(base_backoff_seconds=0.0):
+        queue = FileWorkQueue(tmp_path / "q")
+        runner = _runner(queue, tmp_path, sessions=sessions)
+    await queue.enqueue({"goal": "What is 6 * 7?"}, job_id="again")
+    crashed = await runner.run_one(_DiesAfterItsTurn())
+    assert crashed is not None
+    assert crashed.status is JobStatus.PENDING
+    assert crashed.attempt == 1
+    opened = await SessionLog.open(sessions, "again")
+    assert opened.turn.answered
+    assert opened.status is SessionStatus.COMPLETED
+
+    planner = _OneAnswerPlanner("42")
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), planner, WorkingMemory())
+    finished = await runner.run_one(agent)
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert finished.attempt == 2
+    assert finished.result == "42"
+    assert planner.planned == 1
+    assert agent.session_log.session_id == "again"
+    assert [m.text for m in agent.transcript.messages] == [
+        "What is 6 * 7?",
+        "41",
+        "What is 6 * 7?",
+        "42",
+    ]
+    stored = await sessions.read("again")
+    assert [r.status.value for r in stored if isinstance(r, Status)] == [
+        "running",
+        "completed",
+        "running",
+        "completed",
+    ]
+
+
+class _DiesMidTurn(AbstractAgent):
+    """An agent that writes a user turn, a tool step and its observation, then dies."""
+
+    def __init__(self) -> None:
+        self.session_log = SessionLog()
+
+    async def arun(self, goal: str, *, resume: bool = False) -> str:
+        await self.session_log.append(
+            [Status(SessionStatus.RUNNING), Commit("user", Message.user(goal))]
+        )
+        seen = Message.user("6 * 7 = 42", provenance=Provenance.OBSERVATION)
+        await self.session_log.append(
+            [
+                Commit("step", Message.assistant("multiply"), call_ids=("c1",)),
+                Commit("observation", seen, call_ids=("c1",)),
+            ]
+        )
+        raise RuntimeError("worker died before its next step")
+
+
+@pytest.mark.asyncio
+async def test_a_retried_job_continues_the_turn_its_dead_worker_left(tmp_path: Path):
+    """resume=True on a turn with no final answer continues it and plans once."""
+    sessions = FileSessionStore(tmp_path / "sessions")
+    with _caps(base_backoff_seconds=0.0):
+        queue = FileWorkQueue(tmp_path / "q")
+        runner = _runner(queue, tmp_path, sessions=sessions)
+    await queue.enqueue({"goal": "What is 6 * 7?"}, job_id="mid")
+    crashed = await runner.run_one(_DiesMidTurn())
+    assert crashed is not None
+    assert crashed.status is JobStatus.PENDING
+    opened = await SessionLog.open(sessions, "mid")
+    assert not opened.turn.unfinished
+    assert not opened.turn.answered
+
+    planner = _OneAnswerPlanner("42")
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), planner, WorkingMemory())
+    finished = await runner.run_one(agent)
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert finished.attempt == 2
+    assert finished.result == "42"
+    assert planner.planned == 1
+    assert [m.text for m in agent.transcript.messages] == [
+        "What is 6 * 7?",
+        "multiply",
+        "6 * 7 = 42",
+        "42",
+    ]
+    stored = await sessions.read("mid")
+    assert [r.kind for r in stored if isinstance(r, Commit)] == [
+        "user",
+        "step",
+        "observation",
+        "step",
+    ]

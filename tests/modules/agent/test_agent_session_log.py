@@ -48,6 +48,7 @@ from fairlib.core.sqlite_session_store import SqliteSessionStore
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    SessionStatus,
     SideEffect,
     StringInput,
     TextResult,
@@ -805,11 +806,58 @@ class TestTheAgentWritesStatus:
         assert _appends(agent.session_log)[-1] == ["failed"]
 
     @pytest.mark.asyncio
-    async def test_resume_appends_running_alone(self):
+    async def test_resume_continues_an_unfinished_turn_with_no_user_turn(self):
+        """A step whose call has not settled is continued: running alone, then the run."""
+        agent = _agent([FinalAnswer("done")])
+        await agent.session_log.append(
+            [Status(SessionStatus.RUNNING), Commit("user", Message.user("first"))]
+        )
+        await agent.session_log.append(
+            [Commit("step", Message.assistant("looking"), call_ids=("c1",))]
+        )
+        assert agent.session_log.turn.unfinished
+        assert await agent.arun("go", resume=True) == "done"
+        assert _appends(agent.session_log) == [
+            ["running", "user"],
+            ["step"],
+            ["running"],
+            ["step", "completed"],
+        ]
+        assert agent.planner.read[0][0] == "first"
+        assert "go" not in agent.planner.read[0]
+
+    @pytest.mark.asyncio
+    async def test_resume_continues_a_turn_whose_step_settled_with_no_answer(self):
+        """A settled tool step and no final answer: the recorded turn is the request."""
+        agent = _agent([FinalAnswer("done")])
+        await agent.session_log.append(
+            [Status(SessionStatus.RUNNING), Commit("user", Message.user("first"))]
+        )
+        seen = Message.user("seen c1", provenance=Provenance.OBSERVATION)
+        await agent.session_log.append(
+            [
+                Commit("step", Message.assistant("looking"), call_ids=("c1",)),
+                Commit("observation", seen, call_ids=("c1",)),
+            ]
+        )
+        assert not agent.session_log.turn.unfinished
+        assert await agent.arun("go", resume=True) == "done"
+        assert _appends(agent.session_log) == [
+            ["running", "user"],
+            ["step", "observation"],
+            ["running"],
+            ["step", "completed"],
+        ]
+        assert agent.planner.read[0] == ["first", "looking", "seen c1"]
+
+    @pytest.mark.asyncio
+    async def test_resume_continues_a_turn_a_failed_run_left_with_no_step(self):
+        """A run that failed at step 0 left its turn unanswered, so a resume continues it."""
         agent = _agent([_degraded(), FinalAnswer("done")])
         with pytest.raises(DegradedResponse):
             await agent.arun("go")
-        assert await agent.arun("go", resume=True) == "done"
+        assert agent.session_log.turn.step is None
+        assert await agent.arun("again", resume=True) == "done"
         assert _appends(agent.session_log) == [
             ["running", "user"],
             ["failed"],
@@ -817,6 +865,19 @@ class TestTheAgentWritesStatus:
             ["step", "completed"],
         ]
         assert agent.planner.read[1] == ["go"]
+
+    @pytest.mark.asyncio
+    async def test_resume_on_a_completed_log_appends_a_user_turn_and_plans_again(self):
+        agent = _agent([FinalAnswer("one"), FinalAnswer("done")])
+        await agent.arun("first")
+        assert await agent.arun("first", resume=True) == "done"
+        assert _appends(agent.session_log) == [
+            ["running", "user"],
+            ["step", "completed"],
+            ["running", "user"],
+            ["step", "completed"],
+        ]
+        assert agent.planner.read[1] == ["first", "one", "first"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("reset_first", [False, True], ids=["empty", "reset"])
@@ -929,13 +990,16 @@ class TestARequestLeftWithoutAnAnswer:
         assert not any(isinstance(r, Rewound) for r in agent.session_log.records)
 
     @pytest.mark.asyncio
-    async def test_resume_keeps_a_bare_user_turn(self):
-        agent = _agent([_degraded(), FinalAnswer("done")])
-        with pytest.raises(DegradedResponse):
-            await agent.arun("go")
-        await agent.arun("go", resume=True)
-        assert agent.planner.read[-1] == ["go"]
+    async def test_resume_continues_a_bare_user_turn_a_cancel_left(self):
+        """A run cancelled before its first step left a bare turn: a resume keeps it."""
+        agent = _agent([FinalAnswer("done")])
+        await agent.session_log.append(
+            [Status(SessionStatus.RUNNING), Commit("user", Message.user("first"))]
+        )
+        await agent.arun("first", resume=True)
+        assert agent.planner.read == [["first"]]
         assert not any(isinstance(r, Rewound) for r in agent.session_log.records)
+        assert _appends(agent.session_log)[1:] == [["running"], ["step", "completed"]]
 
     @pytest.mark.asyncio
     async def test_a_dropped_turn_brings_back_the_correction_it_carried(self):

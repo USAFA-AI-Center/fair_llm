@@ -28,7 +28,6 @@ dependencies = [
     "httpx>=0.28.1,<1",
     "pydantic>=2.12,<3",
     "pyyaml>=6.0",
-    "typing-extensions>=4.16",
 ]
 
 [build-system]
@@ -109,6 +108,7 @@ test = [
     "httpx2>=2.13.1",
     "jsonschema>=4.24.0",
     "psutil>=7.2.2",
+    "typing-extensions>=4.16",
     # The formatter and the type checker are exact: the gate compares output.
     "ruff==0.16.8",
     "pip-audit>=2.10.1",

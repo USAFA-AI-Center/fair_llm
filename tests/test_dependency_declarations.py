@@ -125,7 +125,7 @@ def test_the_import_walk_sees_third_party_modules() -> None:
 
 
 # The ruled lightweight base: what fairlib's always-loaded core imports.
-BASE = {"httpx", "pydantic", "pyyaml", "typing-extensions"}
+BASE = {"httpx", "pydantic", "pyyaml"}
 
 # The ruled extras: one per optional backend, an alias, the union and the tools.
 EXTRAS = {
@@ -162,7 +162,6 @@ FLOORS = {
     "httpx": "0.28.1",
     "pydantic": "2.12",
     "pyyaml": "6.0",
-    "typing-extensions": "4.16",
     "openai": "1.60",
     "anthropic": "1.0",
     "google-genai": "1.50.1",

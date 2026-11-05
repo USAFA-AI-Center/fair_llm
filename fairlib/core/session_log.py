@@ -7,9 +7,21 @@ is a pure fold: TranscriptView says what the model reads, and SessionLog.turn sa
 what each call of the last step is. Neither calls a model nor holds anything.
 """
 
+import asyncio
 import uuid
 from dataclasses import dataclass, replace
-from typing import Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
+from typing import (
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.event_bus import AgentEventBus
@@ -424,6 +436,14 @@ class TurnFold:
         return any(call.state != "settled" for call in self.calls)
 
     @property
+    def answered(self) -> bool:
+        """Whether the last step in scope is a final answer: a step with no call ids.
+
+        False with no step, so a user turn after a final answer reads False again.
+        """
+        return self.step is not None and not self.step.call_ids
+
+    @property
     def pending(self) -> Tuple[InputRequest, ...]:
         """The requests still waiting, in call order."""
         return tuple(request for call in self.calls for request in call.unanswered)
@@ -523,6 +543,30 @@ def _last_request(
     return target, all(call_id in observed for call_id in steps[-1].call_ids)
 
 
+async def _store_then(write: Awaitable[None], then: Callable[[], None]) -> None:
+    """Await a store's write, then make the change in this process.
+
+    A store's write may finish after the awaiting task is cancelled, as one run
+    in a thread does. On a cancel the write is still awaited to its end, and
+    then runs when the store wrote, before the cancel goes on, so the log and
+    its bus never fall behind the store. A refusal is raised as it comes,
+    except under a cancel, which it does not replace.
+    """
+    task = asyncio.ensure_future(write)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                continue
+        if not task.cancelled() and task.exception() is None:
+            then()
+        raise
+    then()
+
+
 class SessionLog:
     """One session's records, in this process under a minted id or over a store.
 
@@ -613,6 +657,27 @@ class SessionLog:
         return self.turn.pending
 
     @property
+    def last_status(self) -> Optional[Status]:
+        """The last Status record in scope, None with none: the record status reads.
+
+        Its metadata is the session's, the marks a host wrote with it.
+        """
+        for record in reversed(_in_scope(self._records)):
+            if isinstance(record, Status):
+                return record
+        return None
+
+    @property
+    def status(self) -> SessionStatus:
+        """Where the session stands: last_status's status, IDLE with none.
+
+        A pause is not a status: a paused run reads RUNNING here, and what it
+        waits on is read from pending.
+        """
+        last = self.last_status
+        return last.status if last is not None else SessionStatus.IDLE
+
+    @property
     def last_request(self) -> Optional[Tuple[Optional[int], bool]]:
         """What a new request finds of the last one, or None with no user turn.
 
@@ -640,7 +705,9 @@ class SessionLog:
         is marked as the boundary. A refused record leaves the log as it stood.
         A log opened on a store writes the store first, with the position it
         expects, and holds the records in this process once the store has them;
-        a store's refusal leaves the log as it stood.
+        a store's refusal leaves the log as it stood. A cancel during the
+        store's write waits for the write to end, and the records the store
+        wrote are held and published before the cancel goes on.
 
         Raises:
             InvalidAgentInputError: When records is not a list or tuple, holds
@@ -654,12 +721,20 @@ class SessionLog:
                 this log expects: another log wrote the session.
         """
         stamped = self._stamped(records)
-        if self._store is not None:
-            await self._store.append(
+
+        def hold() -> None:
+            self._write(stamped)
+            self._publish(stamped)
+
+        if self._store is None:
+            hold()
+            return
+        await _store_then(
+            self._store.append(
                 self._session_id, stamped, expected_position=self.position
-            )
-        self._write(stamped)
-        self._publish(stamped)
+            ),
+            hold,
+        )
 
     def _append_in_process(self, records: Sequence[LogRecord]) -> None:
         """Do what append does with nothing to await, for a log bound to no store.
@@ -762,9 +837,10 @@ class SessionLog:
         and Answered of the unfinished turn, the last Rewound or Reset, and the
         last record, which the position stands on. A secret still in the view
         needs a compaction or a reset first. A log opened on a store drops
-        through the store first. Nothing is appended and nothing is published,
-        and the view, the taint, last_request, turn and pending read the same
-        after a purge. A rewind or fork past a dropped record is then refused
+        through the store first, and a cancel during the drop waits for it to
+        end and drops here what the store dropped. Nothing is appended and
+        nothing is published, and the view, the taint, last_request, turn and
+        pending read the same after a purge. A rewind or fork past a dropped record is then refused
         unless a Range in scope there covers it.
 
         Raises:
@@ -774,9 +850,12 @@ class SessionLog:
         dropped = self._purgeable()
         if not dropped:
             return
-        if self._store is not None:
-            await self._store.drop(self._session_id, dropped)
-        self._drop(dropped)
+        if self._store is None:
+            self._drop(dropped)
+            return
+        await _store_then(
+            self._store.drop(self._session_id, dropped), lambda: self._drop(dropped)
+        )
 
     def _purgeable(self) -> List[int]:
         """The positions purge drops, in log order."""

@@ -199,15 +199,12 @@ _LAZY_LOAD_MAP = {
     # Core Data Types (less common or more specialized)
     "FinalGrade": "fairlib.core.types",
     "GradingCriterion": "fairlib.core.types",
-    "AgentCheckpoint": "fairlib.core.checkpoint",
     "AgentRunTrace": "fairlib.core.trace",
-    "JsonSessionStore": "fairlib.core.session",
     "FileSessionStore": "fairlib.core.file_session_store",
     "SqliteSessionStore": "fairlib.core.sqlite_session_store",
     "ResponsePool": "fairlib.utils.response_pool",
     "ResponsePoolState": "fairlib.core.types",
-    "SessionRecord": "fairlib.core.session",
-    "SessionRegistry": "fairlib.core.session",
+    "SessionRegistry": "fairlib.core.session_registry",
     "SessionStatus": "fairlib.core.types",
     # The session log
     "SessionLog": "fairlib.core.session_log",
@@ -223,6 +220,8 @@ _LAZY_LOAD_MAP = {
     "Status": "fairlib.core.session_records",
     "Pending": "fairlib.core.session_records",
     "Answered": "fairlib.core.session_records",
+    "LogRecord": "fairlib.core.session_records",
+    "record_from_dict": "fairlib.core.session_records",
     "TraceEventRecord": "fairlib.core.trace",
     "TraceRecorder": "fairlib.core.trace",
     "TraceStepRecord": "fairlib.core.trace",
@@ -279,9 +278,6 @@ _LAZY_LOAD_MAP = {
     "search_text": "fairlib.core.session_store_checks",
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
     "AbstractCommunicator": "fairlib.core.interfaces.communicator",
-    "AbstractCheckpoint": "fairlib.core.interfaces.checkpoint",
-    "AbstractSessionRecord": "fairlib.core.session",
-    "AbstractSessionRecordStore": "fairlib.core.session",
     "AbstractSessionStore": "fairlib.core.interfaces.session_store",
     # Agent Primitives & Orchestrators
     "AbstractAgent": "fairlib.core.interfaces.agent",
@@ -627,14 +623,11 @@ __all__ = [
     # Core Data Types
     "FinalGrade",
     "GradingCriterion",
-    "AgentCheckpoint",
     "AgentRunTrace",
-    "JsonSessionStore",
     "FileSessionStore",
     "SqliteSessionStore",
     "ResponsePool",
     "ResponsePoolState",
-    "SessionRecord",
     "SessionRegistry",
     "SessionStatus",
     "SessionLog",
@@ -650,6 +643,8 @@ __all__ = [
     "Status",
     "Pending",
     "Answered",
+    "LogRecord",
+    "record_from_dict",
     "TraceEventRecord",
     "TraceRecorder",
     "TraceStepRecord",
@@ -707,9 +702,6 @@ __all__ = [
     "search_text",
     "AbstractEmbedder",
     "AbstractCommunicator",
-    "AbstractCheckpoint",
-    "AbstractSessionRecord",
-    "AbstractSessionRecordStore",
     "AbstractSessionStore",
     # Agent Primitives & Orchestrators
     "AbstractAgent",
@@ -883,13 +875,8 @@ if TYPE_CHECKING:
     # isort: off
     # Core Data Types
     from fairlib.core.types import Document, FinalGrade, GradingCriterion
-    from fairlib.core.checkpoint import AgentCheckpoint
     from fairlib.utils.response_pool import ResponsePool
-    from fairlib.core.session import (
-        JsonSessionStore,
-        SessionRecord,
-        SessionRegistry,
-    )
+    from fairlib.core.session_registry import SessionRegistry
     from fairlib.core.types import SessionStatus
     from fairlib.core.generation_options import generation_options_scope
     from fairlib.core.session_log import SessionLog, TranscriptView
@@ -898,6 +885,7 @@ if TYPE_CHECKING:
         Commit,
         InputRequest,
         InputResponse,
+        LogRecord,
         NeedsInput,
         Pending,
         Range,
@@ -905,6 +893,7 @@ if TYPE_CHECKING:
         ResumeInput,
         Rewound,
         Status,
+        record_from_dict,
     )
     from fairlib.core.trace import (
         AgentRunTrace,
@@ -1022,11 +1011,6 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.bounded_dispatch import require_reached_level
     from fairlib.core.interfaces.communicator import AbstractCommunicator
-    from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
-    from fairlib.core.session import (
-        AbstractSessionRecord,
-        AbstractSessionRecordStore,
-    )
     from fairlib.core.interfaces.session_store import AbstractSessionStore
     from fairlib.core.file_session_store import FileSessionStore
     from fairlib.core.sqlite_session_store import SqliteSessionStore

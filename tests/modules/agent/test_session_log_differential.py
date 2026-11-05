@@ -7,7 +7,9 @@ scenario, memory, planner and validator path it holds what each planner call
 received, a digest of each model request with and without the observations at its
 front, the answers and a digest of the event types in order. A cell matches its
 recording unless EXPECTED names it, and a named cell differs exactly as its kind
-says.
+says. The ninth scenario, a rewind and two agents opened on the log over a store,
+was recorded later, from the agent that reads the session log through the view,
+so no kind names a parent difference for it.
 
 The parent committed the plain path's user turn after step 0 and the validator
 path's before it; the agent commits it before step 0 on both. In the user turn
@@ -79,6 +81,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import Verdict
+from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
@@ -94,7 +97,7 @@ from fairlib.core.message import (
     Usage,
     current_request_index,
 )
-from fairlib.core.session import JsonSessionStore
+from fairlib.core.session_log import SessionLog
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -201,18 +204,10 @@ EXPECTED: Dict[Cell, Moved] = {
     ("6_tool_failure", "summarizing", "native", "none"): Moved(
         "user turn at step zero", 3, authorizations=2, refusals=1
     ),
-    ("9_save_restore", "working", "json", "none"): Moved(
-        "user turn at step zero", 5, authorizations=5
-    ),
-    ("9_save_restore", "working", "native", "none"): Moved(
-        "user turn at step zero", 5, authorizations=5
-    ),
-    ("9_save_restore", "summarizing", "json", "none"): Moved(
-        "user turn at step zero", 5, authorizations=5
-    ),
-    ("9_save_restore", "summarizing", "native", "none"): Moved(
-        "user turn at step zero", 5, authorizations=5
-    ),
+    ("9_rewind_reopen", "working", "json", "none"): Moved(authorizations=5),
+    ("9_rewind_reopen", "working", "native", "none"): Moved(authorizations=5),
+    ("9_rewind_reopen", "summarizing", "json", "none"): Moved(authorizations=5),
+    ("9_rewind_reopen", "summarizing", "native", "none"): Moved(authorizations=5),
     ("aliasing_planner_edits_its_list", "summarizing", "json", "none"): Moved(
         "user turn at step zero", 3, authorizations=3
     ),
@@ -402,17 +397,17 @@ EXPECTED: Dict[Cell, Moved] = {
     ("8_sixty_turn", "summarizing", "native", "validator_exhaust"): Moved(
         "unanswered request", 117, authorizations=54
     ),
-    ("9_save_restore", "working", "json", "validator_exhaust"): Moved(
-        "unanswered request", 9, authorizations=5
+    ("9_rewind_reopen", "working", "json", "validator_exhaust"): Moved(
+        authorizations=5
     ),
-    ("9_save_restore", "working", "native", "validator_exhaust"): Moved(
-        "unanswered request", 9, authorizations=5
+    ("9_rewind_reopen", "working", "native", "validator_exhaust"): Moved(
+        authorizations=5
     ),
-    ("9_save_restore", "summarizing", "json", "validator_exhaust"): Moved(
-        "unanswered request", 9, authorizations=5
+    ("9_rewind_reopen", "summarizing", "json", "validator_exhaust"): Moved(
+        authorizations=5
     ),
-    ("9_save_restore", "summarizing", "native", "validator_exhaust"): Moved(
-        "unanswered request", 9, authorizations=5
+    ("9_rewind_reopen", "summarizing", "native", "validator_exhaust"): Moved(
+        authorizations=5
     ),
     ("8_sixty_turn", "working", "native", "validator_exhaust"): Moved(
         "role gate and unanswered request", 25, authorizations=54
@@ -493,24 +488,28 @@ EXPECTED: Dict[Cell, Moved] = {
     ("8_sixty_turn", "summarizing", "native", "validator_rewrite"): Moved(
         authorizations=54
     ),
-    ("9_save_restore", "working", "json", "validator_approve"): Moved(authorizations=5),
-    ("9_save_restore", "working", "json", "validator_rewrite"): Moved(authorizations=5),
-    ("9_save_restore", "working", "native", "validator_approve"): Moved(
+    ("9_rewind_reopen", "working", "json", "validator_approve"): Moved(
         authorizations=5
     ),
-    ("9_save_restore", "working", "native", "validator_rewrite"): Moved(
+    ("9_rewind_reopen", "working", "json", "validator_rewrite"): Moved(
         authorizations=5
     ),
-    ("9_save_restore", "summarizing", "json", "validator_approve"): Moved(
+    ("9_rewind_reopen", "working", "native", "validator_approve"): Moved(
         authorizations=5
     ),
-    ("9_save_restore", "summarizing", "json", "validator_rewrite"): Moved(
+    ("9_rewind_reopen", "working", "native", "validator_rewrite"): Moved(
         authorizations=5
     ),
-    ("9_save_restore", "summarizing", "native", "validator_approve"): Moved(
+    ("9_rewind_reopen", "summarizing", "json", "validator_approve"): Moved(
         authorizations=5
     ),
-    ("9_save_restore", "summarizing", "native", "validator_rewrite"): Moved(
+    ("9_rewind_reopen", "summarizing", "json", "validator_rewrite"): Moved(
+        authorizations=5
+    ),
+    ("9_rewind_reopen", "summarizing", "native", "validator_approve"): Moved(
+        authorizations=5
+    ),
+    ("9_rewind_reopen", "summarizing", "native", "validator_rewrite"): Moved(
         authorizations=5
     ),
 }
@@ -1014,22 +1013,21 @@ async def _sixty_turn(c: _Cell) -> None:
         await c.turn(question, replies)
 
 
-async def _save_restore(c: _Cell) -> None:
+async def _rewind_and_reopen(c: _Cell) -> None:
+    store = FileSessionStore(c.tmp / "sessions")
     first = c.new_agent()
+    first.session_log = await SessionLog.open(store, "s1")
     await c.turn("One.", [c.tool("echo"), c.final("draft 1")])
     await c.turn("Two.", [c.tool("echo"), c.final("draft 2")])
-    checkpoint = first.save_state()
+    position = first.session_log.position
     await c.turn("Three.", [c.tool("echo"), c.final("draft 3")])
-    first.load_state(checkpoint)
+    await first.session_log.rewind(position)
     await c.turn("Four.", [c.final("draft 4")])
-    store = JsonSessionStore(c.tmp / "sessions")
-    store.save_agent("s1", first)
     second = c.new_agent()
-    store.restore_agent("s1", second)
+    second.session_log = await SessionLog.open(store, "s1")
     await c.turn("Five.", [c.tool("echo"), c.final("draft 5")], agent=second)
-    store.save_agent("s2", second)
     third = c.new_agent()
-    store.restore_agent("s2", third)
+    third.session_log = await SessionLog.open(store, "s1")
     await c.turn("Six.", [c.tool("echo"), c.final("draft 6")], agent=third, resume=True)
 
 
@@ -1068,7 +1066,7 @@ SCENARIOS: Dict[str, Callable[[_Cell], Any]] = {
     "6_tool_failure": _tool_failure,
     "7_degraded": _degraded,
     "8_sixty_turn": _sixty_turn,
-    "9_save_restore": _save_restore,
+    "9_rewind_reopen": _rewind_and_reopen,
     "aliasing_planner_edits_its_list": _planner_edits_its_list,
     "aliasing_caller_clears_its_list": _caller_clears_its_list,
 }

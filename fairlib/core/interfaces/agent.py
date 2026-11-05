@@ -78,10 +78,10 @@ class AbstractAgent(abc.ABC):
         """Run one user turn and return its final answer, a non-empty str.
 
         One that pauses returns NeedsInput and takes ResumeInput on a later arun,
-        storing that as it chooses; one that never pauses returns the str. One with
-        a session_log appends the user turn before its first model call; resume=True
-        appends none and continues stored state, or with nothing stored reads
-        user_input as a plain arun does. Non-user input is refused with
-        InvalidAgentInputError (normalize_user_input). A failure crossing this
+        storing that as it chooses; one that never pauses returns the str. One with a
+        session_log appends the user turn before its first model call; resume=True
+        continues the recorded turn and adds no user turn while the last one has no
+        final answer, and otherwise reads user_input as a plain arun does. Non-user
+        input is refused with InvalidAgentInputError. A failure crossing this
         boundary is a FairlibError, cancellation propagates, added keywords are its own.
         """

@@ -440,18 +440,19 @@ def test_plain_data_refuses_a_value_it_cannot_copy_typed():
             plain_data(value)
 
 
-def test_a_message_that_cannot_be_copied_is_refused_typed_at_save(tmp_path):
+def test_a_message_that_cannot_be_copied_is_refused_typed_as_a_turn():
     import threading
 
     from fairlib.core.errors import ConfigurationError
     from fairlib.core.message import Message
-    from fairlib.core.session import JsonSessionStore
+    from fairlib.core.session_records import Commit
+    from fairlib.core.types import Taint
 
     message = Message.user("x", metadata={"lock": threading.Lock()})
     with pytest.raises(ConfigurationError):
         message.to_dict()
-    with pytest.raises(ConfigurationError):
-        JsonSessionStore(tmp_path).save("s1", [message])
+    with pytest.raises(ConfigurationError, match=r"\$\.lock"):
+        Commit("user", message, taint=Taint.CLEAN)
 
 
 def test_plain_data_can_keep_a_dataclass_as_a_leaf():

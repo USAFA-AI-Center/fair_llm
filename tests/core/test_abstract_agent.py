@@ -13,13 +13,11 @@ import pytest
 
 import fairlib
 import fairlib.core.interfaces.agent as agent_contract
-import fairlib.core.session as session_module
 import fairlib.core.trace
 import fairlib.evaluation.runner as evaluation_runner
 import fairlib.modules.agent.worker_tool as worker_tool_module
-from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.conformance.partners import MinimalSessionStore, ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import (
     ConfigurationError,
     EventBusError,
@@ -35,7 +33,6 @@ from fairlib.core.generation_options import (
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Message, normalize_user_input
-from fairlib.core.session import JsonSessionStore
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import (
     InputRequest,
@@ -146,13 +143,9 @@ class TestTheContract:
         "name",
         [
             "memory",
-            "checkpoints",
             "session_id",
             "planner",
             "stateless",
-            "save_state",
-            "load_state",
-            "replace_checkpoints",
             "arun_with_trace",
             "last_trace",
         ],
@@ -256,11 +249,6 @@ class TestTheContract:
                     and isinstance(node.args[1], ast.Constant)
                 ):
                     assert node.args[1].value not in ("tool_executor", "llm")
-
-    def test_the_session_module_has_no_second_name_for_the_checkpoint_read(
-        self,
-    ) -> None:
-        assert not hasattr(session_module, "_read_foreign_checkpoint")
 
 
 class TestGenerationOptionsReachACustomAgent:
@@ -804,17 +792,6 @@ class TestSimpleAgentOnTheContract:
         with pytest.raises(ConfigurationError, match="generation_options"):
             await agent.arun("go", generation_options={"not_an_option": 1})
 
-    def test_the_checkpoint_members_are_on_simple_agent(self, tmp_path: Path) -> None:
-        agent = _simple_agent()
-        agent.memory.add_message(Message.user("one"))
-        checkpoint = agent.save_state(tmp_path / "at-one.json")
-        agent.memory.add_message(Message.user("two"))
-        assert agent.checkpoints == (checkpoint,)
-        agent.load_state(tmp_path / "at-one.json")
-        assert [m.text for m in agent.memory.stored_history()] == ["one"]
-        agent.replace_checkpoints(())
-        assert agent.checkpoints == ()
-
     def test_a_role_reads_the_planners_or_the_default(self) -> None:
         agent = _simple_agent()
         assert isinstance(agent.role_description, str)
@@ -832,7 +809,7 @@ class TestACallerRefusesAPause:
     async def test_the_work_runner_fails_the_job_typed(self, tmp_path: Path) -> None:
         queue = FileWorkQueue(tmp_path / "queue")
         runner = CheckpointWorkRunner(
-            queue, worker_id="w", sessions=JsonSessionStore(tmp_path / "sessions")
+            queue, worker_id="w", sessions=MinimalSessionStore()
         )
         await queue.enqueue({"goal": "Deploy the build"}, job_id="job")
         finished = await runner.run_one(_Pauses())
@@ -840,63 +817,6 @@ class TestACallerRefusesAPause:
         assert finished.status is JobStatus.FAILED
         assert "ConfigurationError" in (finished.last_error or "")
         assert "waiting on input" in (finished.last_error or "")
-
-
-class TestTheSessionStoreReadsAnAgent:
-    def test_a_custom_agent_with_a_memory_saves_and_restores(
-        self, tmp_path: Path
-    ) -> None:
-        store = JsonSessionStore(tmp_path)
-
-        class _HasMemory(_Echo):
-            def __init__(self) -> None:
-                self.memory = WorkingMemory()
-
-        saved = _HasMemory()
-        saved.memory.add_message(Message.user("kept"))
-        store.save_agent("s", saved)
-
-        restored = _HasMemory()
-        store.restore_agent("s", restored)
-        assert [m.text for m in restored.memory.stored_history()] == ["kept"]
-
-    def test_a_custom_agent_with_no_memory_saves_nothing(self, tmp_path: Path) -> None:
-        store = JsonSessionStore(tmp_path)
-        store.save_agent("s", _Echo())
-        assert list(store.load("s").messages) == []
-
-    def test_a_record_with_checkpoints_refuses_an_agent_that_cannot_hold_them(
-        self, tmp_path: Path
-    ) -> None:
-        store = JsonSessionStore(tmp_path)
-        store.save(
-            "s",
-            [Message.user("kept")],
-            checkpoints=(AgentCheckpoint(history_length=1),),
-        )
-
-        class _HasMemory(_Echo):
-            def __init__(self) -> None:
-                self.memory = WorkingMemory()
-
-        agent = _HasMemory()
-        with pytest.raises(ConfigurationError, match="checkpoints"):
-            store.restore_agent("s", agent)
-        # Refused before the history changed, so nothing is half restored.
-        assert agent.memory.stored_history() == []
-
-    def test_a_simple_agent_restores_its_checkpoints(self, tmp_path: Path) -> None:
-        store = JsonSessionStore(tmp_path)
-        agent = _simple_agent()
-        agent.memory.add_message(Message.user("kept"))
-        checkpoint = agent.save_state()
-        store.save_agent("s", agent)
-
-        restored = _simple_agent()
-        store.restore_agent("s", restored)
-        assert [c.history_length for c in restored.checkpoints] == [
-            checkpoint.history_length
-        ]
 
 
 def test_cancellation_propagates_through_a_traced_run() -> None:

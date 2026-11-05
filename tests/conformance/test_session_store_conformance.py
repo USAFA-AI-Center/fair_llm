@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
-import importlib
 import inspect
 import json
 import os
@@ -122,16 +121,6 @@ def test_the_session_store_names_are_root_names() -> None:
     assert fairlib.SessionStoreCase is SessionStoreCase
     assert SUITE.interface == "AbstractSessionStore"
     assert SUITE.subject_type is AbstractSessionStore
-
-
-def test_the_old_contract_lives_beside_its_json_store() -> None:
-    from fairlib.core.session import AbstractSessionRecord, AbstractSessionRecordStore
-
-    assert fairlib.AbstractSessionRecordStore is AbstractSessionRecordStore
-    assert fairlib.AbstractSessionRecord is AbstractSessionRecord
-    assert issubclass(fairlib.JsonSessionStore, AbstractSessionRecordStore)
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("fairlib.core.interfaces.session")
 
 
 # The partner through the suite.

@@ -326,8 +326,7 @@ _THINKING = "thinking"
 _TOOL_CALL = "tool_call"
 _TOOL_RESULT = "tool_result"
 
-# Keys of a message document older than blocks. Message.from_dict refuses them;
-# SessionRecord.from_dict drops them from an older record.
+# Keys of a message document older than blocks; Message.from_dict refuses them.
 _RETIRED_MESSAGE_KEYS = ("tool_calls", "name", "tool_call_id", "images")
 
 
@@ -787,17 +786,13 @@ class Message:
 
         A message document older than blocks is not this shape: a string
         content and the retired keys tool_calls, name, tool_call_id and images
-        are refused. SessionRecord.from_dict puts an older record's messages in
-        this shape before it reads them.
+        are refused.
 
         Raises:
             ConfigurationError: When data is not a Mapping or cannot be read,
                 role is missing or not a str, content is missing or not a list
                 of blocks to_dict wrote (see _block_from_dict), provenance names
-                no Provenance member, or a retired key is present - the same
-                type SessionRecord.from_dict and AgentCheckpoint.from_dict raise
-                for a malformed persisted record, so one catch handles an
-                unreadable session file.
+                no Provenance member, or a retired key is present.
         """
         if not exact_isinstance(data, Mapping):
             raise ConfigurationError(

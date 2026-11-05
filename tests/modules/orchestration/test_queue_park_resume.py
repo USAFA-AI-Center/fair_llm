@@ -24,13 +24,13 @@ from fairlib.core.events import (
     JobReclaimedEvent,
     JobResumedEvent,
 )
+from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
 from fairlib.core.message import Message
-from fairlib.core.session import JsonSessionStore
-from fairlib.core.session_records import InputRequest, InputResponse
+from fairlib.core.session_log import SessionLog
+from fairlib.core.session_records import Commit, InputRequest, InputResponse
 from fairlib.core.types import JobRecord, JobStatus
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
 # A backoff no other sleep in a run uses, so a recorded sleep of this length
@@ -57,11 +57,15 @@ def _yes(request: InputRequest) -> InputResponse:
 
 
 class _Answers(AbstractAgent):
-    """An agent with a log that answers at once, or crashes when told to."""
+    """An agent with a log that answers at once, or crashes when told to.
+
+    It writes through append, as a log the runner opens on a store is written,
+    and reads the goal as a plain run does unless resume=True continues a
+    last user turn with no final answer.
+    """
 
     def __init__(self, *, crash: bool = False) -> None:
-        self.memory = WorkingMemory(max_size=100)
-        self.session_log = self.memory.session_log
+        self.session_log = SessionLog()
         self.crash = crash
         self.calls = 0
 
@@ -69,9 +73,10 @@ class _Answers(AbstractAgent):
         self.calls += 1
         if self.crash:
             raise RuntimeError("worker crashed")
-        if not resume:
-            self.memory.add_message(Message.user(goal))
-        self.memory.add_message(Message.assistant("done"))
+        log = self.session_log
+        if not (resume and log.last_request is not None and not log.turn.answered):
+            await self.session_log.append([Commit("user", Message.user(goal))])
+        await self.session_log.append([Commit("step", Message.assistant("done"))])
         return "done"
 
 
@@ -656,7 +661,7 @@ async def test_the_runner_sleeps_no_backoff_before_a_resumed_job(
     with _backoff_caps():
         queue = FileWorkQueue(tmp_path / "q")
         runner = CheckpointWorkRunner(
-            queue, worker_id="w2", sessions=JsonSessionStore(tmp_path / "sessions")
+            queue, worker_id="w2", sessions=FileSessionStore(tmp_path / "sessions")
         )
     await _resumed_on_a_later_attempt(queue)
     slept = _record_backoff_sleeps(monkeypatch)
@@ -673,7 +678,7 @@ async def test_the_runner_sleeps_the_backoff_again_once_a_resumed_job_crashed(
     with _backoff_caps():
         queue = FileWorkQueue(tmp_path / "q")
         runner = CheckpointWorkRunner(
-            queue, worker_id="w2", sessions=JsonSessionStore(tmp_path / "sessions")
+            queue, worker_id="w2", sessions=FileSessionStore(tmp_path / "sessions")
         )
     await _resumed_on_a_later_attempt(queue)
     slept = _record_backoff_sleeps(monkeypatch)

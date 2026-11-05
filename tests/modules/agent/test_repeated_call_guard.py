@@ -22,6 +22,7 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import LoopGuardTrippedEvent
+from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.lifecycle_hooks import (
     CallableLifecycleHooks,
@@ -44,6 +45,7 @@ from fairlib.core.message import (
     tool_turn_violation,
 )
 from fairlib.core.security_manager import SecurityManager
+from fairlib.core.session_log import SessionLog
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import repeated_call_note
 from fairlib.core.tool_registry import ToolRegistry
@@ -391,15 +393,13 @@ async def test_the_post_tool_hook_and_the_verifier_see_the_tool_text_unchanged()
 
 
 @pytest.mark.asyncio
-async def test_the_note_survives_a_session_save_and_load(tmp_path: Path):
-    from fairlib.core.session import JsonSessionStore
-
+async def test_the_note_survives_a_log_reopened_on_a_store(tmp_path: Path):
+    store = FileSessionStore(tmp_path)
     agent = _agent([_turn(A), _turn(A)])
+    agent.session_log = await SessionLog.open(store, "s1")
     assert await agent.arun("go") == "done"
-    store = JsonSessionStore(tmp_path)
-    store.save_agent("s1", agent)
     restored = _agent([])
-    store.restore_agent("s1", restored)
+    restored.session_log = await SessionLog.open(store, "s1")
     history = await restored.memory.aget_history()
     assert history == await agent.memory.aget_history()
     (note,) = _notes(history)

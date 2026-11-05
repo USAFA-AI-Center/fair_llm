@@ -30,8 +30,9 @@ Teaches:
     - CheckpointWorkRunner.run_one(agent): claims one job, confirms the
         claim, runs the agent on the payload's goal while renewing the
         lease, and completes the job with the answer as its result
-    - JsonSessionStore: the session store the runner saves the job's
-        conversation in, keyed by job_id
+    - FileSessionStore: the session store the runner opens the job's
+        SessionLog over, keyed by job_id, so the run's records outlive the
+        worker
     - limits.orchestration.claim_lease_seconds and max_attempts: the
         queue reads them from settings when it is built; settings_overlay
         shortens the lease for this run
@@ -72,6 +73,7 @@ from fairlib import (
     ConfigurationError,
     DuplicateJobError,
     FairlibEvent,
+    FileSessionStore,
     HuggingFaceAdapter,
     InputRequest,
     InputResponse,
@@ -85,7 +87,6 @@ from fairlib import (
     JobRestartEvent,
     JobResumedEvent,
     JobStatus,
-    JsonSessionStore,
     LeaseLostError,
     ReActPlanner,
     SafeCalculatorTool,
@@ -472,7 +473,7 @@ async def main() -> None:
     with tempfile.TemporaryDirectory() as tmp, settings_overlay(overlay):
         queue = InMemoryWorkQueue()
         queue.bind_event_bus(bus)
-        sessions = JsonSessionStore(Path(tmp) / "sessions")
+        sessions = FileSessionStore(Path(tmp) / "sessions")
         await queue.enqueue({"goal": GOAL}, job_id="job-calc")
         print(f"\nQueued job-calc: {GOAL}")
 

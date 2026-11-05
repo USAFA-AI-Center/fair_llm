@@ -1,26 +1,27 @@
 # <NOT_REVIEWED>
 """
-Bookmark an agent's history with save_state and rewind it with load_state.
+Bookmark an agent's session with position and return to it with rewind.
 
 Overview:
-    A calculator agent answers one question and saves a checkpoint to
-    disk, answers a second, rewinds to the checkpoint, then answers a third
-    from the rewound history.
+    A calculator agent answers one question. The log's position after that
+    turn is the bookmark. The agent answers a second question, the log is
+    rewound to the bookmark, and a third question is answered from the
+    rewound view, as if the second turn had never happened.
 
 Teaches:
-    - SimpleAgent.save_state: writes an AgentCheckpoint that records the
-        history length, not copies of the messages
-    - SimpleAgent.checkpoints: the checkpoints save_state recorded, oldest
-        first
-    - SimpleAgent.load_state: rewinds the memory to that length; it reads
-        the memory's stored_history and writes the kept messages back with
-        replace_history
-    - AbstractMemory.stored_history: every stored message, in order
+    - SessionLog.position: the position the next record takes, held by the
+        caller as the bookmark; reading it writes nothing
+    - SessionLog.rewind(position): appends a Rewound record that returns the
+        view to where it stood at that position; the records of the turns it
+        leaves behind stay in the log
+    - agent.transcript.messages: the view the model reads, after each turn
+        and after the rewind
+    - agent.session_log.records: every record, the Rewound among them
 
 You will see:
-    The history after each of the three calculator turns, and the
-    checkpoint the agent recorded. After the rewind, turn 2's messages
-    (7 * 6) are gone and turn 3 continues from turn 1.
+    The messages after each of the three calculator turns and after the
+    rewind. After the rewind, turn 2's messages (7 * 6) are out of the view
+    and turn 3 continues from turn 1: four messages, then eight.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -33,8 +34,6 @@ Run:
 
 import asyncio
 import os
-import tempfile
-from pathlib import Path
 
 from fairlib import (
     ChatModel,
@@ -51,10 +50,10 @@ from fairlib import (
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
-def print_history(agent: SimpleAgent) -> None:
-    history = agent.memory.stored_history()
-    print("Message count:", len(history))
-    for message in history:
+def show_messages(agent: SimpleAgent) -> None:
+    messages = agent.transcript.messages
+    print("Message count:", len(messages))
+    for message in messages:
         preview = message.text.replace("\n", " ")[:80]
         print(f"  [{message.role}] {preview}")
 
@@ -81,44 +80,34 @@ async def main() -> None:
         max_steps=8,
     )
 
-    # --- Turn 1: establish a baseline conversation ---
+    # Turn 1: establish a baseline conversation
     print("\n--- Turn 1: calculator ---")
     first = await agent.arun("Calculate 10 + 5.")
     print("Agent:", first)
-    print_history(agent)
+    show_messages(agent)
 
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "agent-checkpoint.json"
+    # The bookmark: the position the next record takes
+    position = agent.session_log.position
+    print("\nBookmark: position", position)
 
-        # --- Bookmark history position after turn 1 ---
-        checkpoint = agent.save_state(path, metadata={"after": "first-turn"})
-        print("\nSaved checkpoint history_length:", checkpoint.history_length)
+    # Turn 2: the view grows past the bookmark
+    print("\n--- Turn 2: calculator (the view grows) ---")
+    second = await agent.arun("Calculate 7 * 6.")
+    print("Agent:", second)
+    show_messages(agent)
 
-        # The agent keeps every checkpoint save_state recorded, oldest first.
-        print("The agent's checkpoints:")
-        for recorded in agent.checkpoints:
-            print(
-                f"  id={recorded.checkpoint_id} history_length="
-                f"{recorded.history_length} metadata={recorded.metadata}"
-            )
+    # Rewind: return the view to the bookmark
+    print("\n--- Rewind to the bookmark ---")
+    await agent.session_log.rewind(position)
+    show_messages(agent)
+    print(f"The log keeps all {len(agent.session_log.records)} records; the last:")
+    print(" ", agent.session_log.records[-1])
 
-        # --- Turn 2: history grows beyond the bookmark ---
-        print("\n--- Turn 2: calculator (history grows) ---")
-        second = await agent.arun("Calculate 7 * 6.")
-        print("Agent:", second)
-        print_history(agent)
-
-        # --- Rewind: truncate history back to the bookmark ---
-        print("\n--- Rewind via load_state() ---")
-        restored = agent.load_state(path)
-        print("Restored checkpoint:", restored.to_dict())
-        print_history(agent)
-
-        # --- Turn 3: continue from rewound position ---
-        print("\n--- Turn 3: new question after rewind ---")
-        third = await agent.arun("Now calculate 20 / 4.")
-        print("Agent:", third)
-        print_history(agent)
+    # Turn 3: continue from the rewound view
+    print("\n--- Turn 3: new question after the rewind ---")
+    third = await agent.arun("Now calculate 20 / 4.")
+    print("Agent:", third)
+    show_messages(agent)
 
 
 if __name__ == "__main__":

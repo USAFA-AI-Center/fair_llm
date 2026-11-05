@@ -1365,3 +1365,12 @@ async def test_a_post_tool_modify_keeps_the_output():
     assert modified.observation == "rewritten"
     assert modified.succeeded is True
     assert modified.output is outcome.output
+
+
+def test_a_hooks_class_implementing_pre_tool_alone_satisfies_the_contract():
+    class _StubHooks(AbstractLifecycleHooks):
+        async def pre_tool(self, context: PreToolHookContext) -> HookResult:
+            return HookResult.proceed_default()
+
+    hooks = _StubHooks()
+    assert isinstance(hooks, AbstractLifecycleHooks)

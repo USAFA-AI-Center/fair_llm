@@ -5,9 +5,10 @@ Each row runs on the partner and on both shipped stores, so a log reads a
 store only through the contract.
 """
 
+import asyncio
 import json
 from pathlib import Path
-from typing import Any, Callable, List
+from typing import Any, Awaitable, Callable, List
 
 import pytest
 
@@ -17,6 +18,7 @@ from fairlib.core.errors import (
     InvalidAgentInputError,
     PositionConflict,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.message import Message, Provenance
@@ -300,3 +302,141 @@ class TestPurge:
         assert again.position == log.position == 11
         await again.append([_user("c")])
         assert _positions(await store.read("job-7")) == [0, 5, 6, 7, 8, 9, 10, 11]
+
+
+class _HeldStore(MinimalSessionStore):
+    """A store whose writes wait for release while hold is set.
+
+    Each held write runs in a task of its own, as a write in a thread does, so
+    a cancel of the caller does not stop it. With refuse set, the write is
+    refused, typed, with nothing written.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hold = False
+        self.refuse = False
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def _wait_then(self, write: Callable[[], Awaitable[None]]) -> None:
+        if not self.hold:
+            await write()
+            return
+
+        async def finish() -> None:
+            self.entered.set()
+            await self.release.wait()
+            if self.refuse:
+                raise ConfigurationError("The store refuses this write.")
+            await write()
+
+        await asyncio.shield(asyncio.ensure_future(finish()))
+
+    async def append(
+        self, session_id: str, records: Any, *, expected_position: int
+    ) -> None:
+        parent = super().append
+        await self._wait_then(
+            lambda: parent(session_id, records, expected_position=expected_position)
+        )
+
+    async def drop(self, session_id: str, positions: Any) -> None:
+        parent = super().drop
+        await self._wait_then(lambda: parent(session_id, positions))
+
+
+async def _cancel_while_held(store: _HeldStore, write: Awaitable[None]) -> None:
+    """Start write, cancel it twice while the store holds it, then release the store."""
+    caller = asyncio.ensure_future(write)
+    await asyncio.wait_for(store.entered.wait(), 5)
+    caller.cancel()
+    for _ in range(3):
+        await asyncio.sleep(0)
+    caller.cancel()
+    store.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(caller, 5)
+    assert caller.cancelled()
+
+
+class TestACancelDuringAStoreWrite:
+    @pytest.mark.asyncio
+    async def test_an_append_the_store_finishes_reaches_the_log_and_the_bus(
+        self,
+    ) -> None:
+        store = _HeldStore()
+        log = await SessionLog.open(store, "job-7")
+        bus = AgentEventBus()
+        seen: List[Any] = []
+        bus.subscribe_all(seen.append)
+        log.bind_event_bus(bus)
+        await log.append([_user("a")])
+        store.hold = True
+
+        await _cancel_while_held(
+            store, log.append([_step("s", "c1"), _observation("c1")])
+        )
+
+        assert log.position == 3
+        assert log.records == await store.read("job-7")
+        assert seen == list(log.records)
+        store.hold = False
+        await log.append([_user("b")])
+        assert _positions(await store.read("job-7")) == [0, 1, 2, 3]
+
+    @pytest.mark.asyncio
+    async def test_an_append_the_store_refuses_leaves_the_log_as_it_stood(
+        self,
+    ) -> None:
+        store = _HeldStore()
+        log = await SessionLog.open(store, "job-7")
+        bus = AgentEventBus()
+        seen: List[Any] = []
+        bus.subscribe_all(seen.append)
+        log.bind_event_bus(bus)
+        await log.append([_user("a")])
+        before = log.records
+        store.hold = True
+        store.refuse = True
+
+        await _cancel_while_held(
+            store, log.append([_step("s", "c1"), _observation("c1")])
+        )
+
+        assert log.records == before
+        assert log.position == 1
+        assert seen == list(before)
+        assert await store.read("job-7") == before
+
+    @pytest.mark.asyncio
+    async def test_a_drop_the_store_finishes_reaches_the_log(self) -> None:
+        store = _HeldStore()
+        log = await SessionLog.open(store, "job-7")
+        mark = await _two_turns(log)
+        await log.append([Range(0, mark, "trim")])
+        view = TranscriptView(log).messages
+        store.hold = True
+
+        await _cancel_while_held(store, log.purge())
+
+        assert _positions(log.records) == [0, 5, 6, 7, 8, 9, 10]
+        assert log.records == await store.read("job-7")
+        assert TranscriptView(log).messages == view
+
+    @pytest.mark.asyncio
+    async def test_a_drop_the_store_refuses_leaves_the_log_as_it_stood(
+        self,
+    ) -> None:
+        store = _HeldStore()
+        log = await SessionLog.open(store, "job-7")
+        mark = await _two_turns(log)
+        await log.append([Range(0, mark, "trim")])
+        before = log.records
+        store.hold = True
+        store.refuse = True
+
+        await _cancel_while_held(store, log.purge())
+
+        assert log.records == before
+        assert await store.read("job-7") == before

@@ -47,7 +47,7 @@ Use a virtual environment.
 
 You want to build on the framework: install the published package, no clone needed.
 
-The base install is what fairlib's core imports: `httpx`, `pydantic`, `pyyaml` and `typing-extensions`. It runs the agent loop, the planners, the built-in tools, the security manager, the conformance suites and the `OllamaAdapter` and `LoadBalancerAdapter`. Every other backend is an extra; a feature whose extra is not installed raises `MissingExtraError` naming the extra (its `extra` field) when it is imported or constructed.
+The base install is what fairlib's core imports: `httpx`, `pydantic` and `pyyaml`. It runs the agent loop, the planners, the built-in tools, the security manager, the conformance suites and the `OllamaAdapter` and `LoadBalancerAdapter`. Every other backend is an extra; a feature whose extra is not installed raises `MissingExtraError` naming the extra (its `extra` field) when it is imported or constructed.
 
 ```bash
 pip install fair-llm                  # the base: Ollama, the load balancer, the agent loop
@@ -617,8 +617,8 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### memory
 
-  * `demos/memory/demo_checkpoint_resume.py`: Bookmark an agent's history with save_state and rewind it with load_state.
-  * `demos/memory/demo_custom_memory.py`: A file-backed memory of the application's own, implementing `AbstractMemory`. `SimpleAgent` takes only a `WorkingMemory` or a `SummarizingMemory`, so this demo is refused at construction with a `ConfigurationError` that says what to use.
+  * `demos/memory/demo_checkpoint_resume.py`: Bookmark an agent's session with `session_log.position` and return the view to it with `await session_log.rewind(position)`; the records the rewind leaves behind stay in the log.
+  * `demos/memory/demo_custom_memory.py`: A session store of the application's own, `JsonLinesSessionStore`, implementing `AbstractSessionStore` with the shared checks, proved by the session store conformance suite; two agents built over the same directory carry one conversation, and the log is rewound to a held position and reset.
   * `demos/memory/demo_pinned_messages.py`: Pinned messages survive memory compaction verbatim, and each compaction is a `MemorySummarizedEvent` with its `SummarizationReason`.
   * `demos/memory/demo_smarter_compaction.py`: SummarizingMemory keeps a live agent's history inside a token budget, with the summary and per-file caps, and re-grounds after each compaction through an `AbstractArtifactReGrounder` of the demo's own (a file plus an application record).
 
@@ -668,7 +668,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/persistence/demo_save_load_single_agent.py`: Saves an agent with a tool of its own to a YAML file with `save_agent_config`, edits the role in the file, shows `load_agent` refusing the unknown tool, and loads it back through `AgentFactory(llm, tool_classes=)`, reading the result as an `AgentConfigDocument`.
   * `demos/persistence/demo_save_load_multi_agent.py`: Saves a manager and its calculator and calculus workers to one file with `save_multi_agent_config` and loads the team back with `load_multi_agent`, and reads the file back as a `MultiAgentConfigDocument` with `AgentFactory.read_document`.
   * `demos/persistence/demo_orchestration_layer.py`: A leased work queue survives its workers: a job whose worker dies mid-run is reclaimed when the lease expires and resumed from the session store by `CheckpointWorkRunner`, a corrupt job file is quarantined, a job that spends `max_attempts` is dead-lettered, and `CostBudget` totals the spend; caps set through `limits.orchestration` with `settings_overlay` (`FAIR_LLM_DEMO_MODEL`).
-  * `demos/persistence/demo_session_crash_recovery.py`: An agent's session survives a restart: a new store and registry over the same directory find it (`search`, `list_active`) and recover it from disk.
+  * `demos/persistence/demo_session_crash_recovery.py`: An agent on a `SessionLog` opened over a `SqliteSessionStore` is cancelled mid-run, the way a host dies; a later process opens the same file, marks the session interrupted with `SessionRegistry.recover_interrupted`, reads its `status`, tags it with `annotate`, finds it with `search`, and continues it with a new agent over `SessionLog.open`.
   * `demos/persistence/demo_work_queue.py`: Write your own work queue by implementing `AbstractWorkQueue` (an in-memory dict, its ten members coroutines, `park` and `resume` holding a job `WAITING` on a person's answers, its job events on the bus `bind_event_bus` attaches), run one job from it with `CheckpointWorkRunner.run_one`, and catch the `LeaseLostError` a stalled worker gets when its lease expired and another claim took the job (`FAIR_LLM_DEMO_MODEL`).
 
 ### multi_agent

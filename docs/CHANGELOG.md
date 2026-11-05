@@ -10,21 +10,25 @@ project follows Semantic Versioning 2.0.0 as
 ## [Unreleased]
 
 ### Added
+- `SessionLog.last_status` (`core/session_log.py`) is the last `Status` record in scope, None with none, and `SessionLog.status` is where the session stands: that record's status, `SessionStatus.IDLE` with none; both are pure reads, with no run. A `Rewound` or `Reset` that puts a `Status` out of scope puts it out of the read, and a purge keeps every `Status`, so the status survives it. A pause is not a status: a paused run reads `RUNNING`, and what it waits on is read from `pending`.
+- `TurnFold.answered` (`core/session_log.py`) says whether the last step in scope is a final answer, a step with no call ids; it is False with no step, so a user turn after a final answer reads False again. `session_log.turn.answered` is what `resume=True` reads.
+- `SessionRegistry(store)` (`core/session_registry.py`, a root name) holds one `AbstractSessionStore`, refuses any other type with `ConfigurationError`, and reads and marks the sessions it holds through a `SessionLog` opened over the store, so each write goes in under the store's position rule: `await registry.status(session_id)` is the status the session's log reads (`IDLE` for one the store does not hold); `await registry.metadata(session_id)` is the metadata of that last `Status` (`{}` with none); `await registry.annotate(session_id, metadata)` appends a `Status` carrying the status the session reads now and the metadata, the one writer of session metadata, which the store's `search` reads; `await registry.recover_interrupted()` appends `Status(INTERRUPTED)` to every session whose status reads `RUNNING` and whose log waits on nothing, and returns their ids sorted, so a second call returns none and the status reads interrupted (a paused session is left as it stands); `await registry.list_sessions(status=None)` is the store's list, or with a `SessionStatus` member the ids whose status reads it.
 - `MCPServerConfig(transport="streamable_http", url=)` connects an `MCPToolSource` to an MCP server over the Streamable HTTP transport, the one hosted MCP servers offer, beside `stdio` and `sse`. `MCPServerConfig.headers` (extra request headers) and `MCPServerConfig.auth_token` (a `SecretStr`, sent as `Authorization: Bearer` on every request) are read by both HTTP transports, `sse` included. A server that refuses the credentials is an `MCPError` at connect naming the HTTP status, and a connection that ends during a call (a credential the server stops accepting among the causes) is a `ToolInvocationError` of kind `CONNECTION`, not retryable, raised as soon as the connection ends; the token is never in a message, a log, a trace, `repr`, `str` or `model_dump(mode="json")`. A redirect to another origin is not followed, so the token never leaves the configured origin. An `MCPToolAdapter` over `streamable_http` declares the server's host and port as its egress, 443 for https and 80 for http when the URL gives none, as one over `sse` does. The `mcp` extra requires `mcp>=1.30`, the release whose client is `streamable_http_client`. `demos/mcp/demo_mcp_streamable_http.py` connects a `SimpleAgent` to a token-protected Streamable HTTP server it starts itself.
 - `AbstractSessionStore` (`core/interfaces/session_store.py`, a root name) is the durable store of a session's records, with eight async abstract members: `append(session_id, records, *, expected_position)` writes a batch as one unit or nothing and raises `PositionConflict` when the session's next position is not the one expected; `read(session_id, *, start=0)` returns the held records from a position, each read through `record_from_dict`; `fork(session_id, new_id, position)` copies the records below a position under a new id, the position being one past one the source holds, so at least 1; `exists`, `delete`, `drop(session_id, positions)` (a list or tuple of positions, removed all or none, never the session's last record), `list_sessions()` (sorted) and `search(query, *, limit=None)` (the ids whose `Commit` text or `Status` metadata contain the query, in either case). A store persists each record's `to_dict()` document with its key order and refuses a document whose format version is newer, typed; positions are never reused, so a session's position is one past its last record. `PositionConflict(session_id, expected, actual)` (`core/errors.py`, a root name) is the typed refusal of a stale append; nothing is written. An append's batch carries the boundary on its last record alone, and a position, a read's `start` or an `expected_position` that is not an int (a bool, a str or None among them), or a `limit` that is neither None nor a non-negative int, is refused with `ConfigurationError`.
 - `fairlib.core.session_store_checks` (root names) holds the checks every session store makes, for a store to call: `checked_batch(records, session_id, expected_position)` (the stamps, the boundary on the last record alone, the expected position an int), `checked_start(start)`, `checked_fork(session_id, new_id, position, *, held, target_held)`, `checked_drop(session_id, positions, *, held)` (positions a list or tuple of held ints below the last), `checked_search(query, limit)` (the query lower-cased with the limit) and `search_text(record)` (a `Commit`'s text or a `Status`'s metadata as JSON, lower-cased). `MinimalSessionStore`, `FileSessionStore` and `SqliteSessionStore` call them, so each refuses the same things in one wording.
 - `SessionStoreCase(make=)` (`fairlib.conformance`, a root name) runs the session store conformance suite through `check_conformance`: twenty-six rows holding a store to every member's contract, among them a round trip of every record type by `to_dict`, key order, a stale position writing nothing, an append being all or none, the boundary on the last record alone, positions never reused after a drop, a position or limit that is not an int refused, fork copying the prefix, refusing an id already held, a position the source does not reach, position 0 and a source never written, and leaving the source, drop atomic and keeping the last record, and the loop-cooperation row. The crash row starts a second process that makes a store from `make` and appends until it is killed at a random moment, then reads the session back: every batch is whole or absent. It reads not applicable for a store whose second `make` does not read what the first wrote, and not observed when `make` cannot be pickled. `MinimalSessionStore` (`fairlib.conformance.partners`) is the least a store can be, in memory, and a starting copy.
 - `FileSessionStore(directory)` (`core/file_session_store.py`, a root name) implements `AbstractSessionStore` with one JSON file per session, `<directory>/<session id>.json`, holding the list of the records' `to_dict()` documents in position order. Every write rewrites the whole file by `write_text_atomic` under a flock at `<directory>/.sessions.lock`, held from the read through the rename, and syncs the directory once the lock is released, so a crash at any moment leaves the previous document whole; a read takes no lock. An append is O(n) in the records the session holds, so `SqliteSessionStore` is the store for a long session. A wait of 10 s for another process's lock is refused with `ConfigurationError`, nothing written; a session id outside the storage alphabet (1 to 128 characters of A-Z, a-z, 0-9, underscore, dot and hyphen, not starting with a dot) is refused by every member; a document that is not a list of records, or holds a record whose format version is newer than this build reads, is refused with `ConfigurationError` on every read. The constructor touches nothing; the first write makes the directory.
 - `SqliteSessionStore(path)` (`core/sqlite_session_store.py`, a root name) implements `AbstractSessionStore` with every session's records as rows of one SQLite file, each row holding the record's `to_dict()` document as JSON text beside the lower-cased text `search` reads. The database runs in WAL mode with `synchronous` full; each call opens one connection on a worker thread and closes it, so the `-wal` and `-shm` side files are removed with the last close; an append, a fork and a drop each run as one transaction begun immediately, so a stale `expected_position` inserts no row and raises `PositionConflict`, and a killed process leaves a batch in the file whole or not at all. A wait of 10 s for another process's write transaction is refused with `ConfigurationError`, nothing written. It takes the same session id alphabet as `FileSessionStore`, so a session moves between the two. Both stores pass the session store conformance suite with the crash row observed.
-- `await SessionLog.open(store, session_id)` (`core/session_log.py`) returns a log over the records an `AbstractSessionStore` holds under a session id, bound to the store: it reads them as they stand (a session the store does not hold opens empty), rebuilds the append boundaries and the call ids from them, and takes its position from the last record, so a log opened on the same store and id in another process reads the same view, `last_request`, `turn` and `pending`. Every later `append` writes the store first, with `expected_position` the log's position, and holds the records in process only once the store has them: a `PositionConflict` (another log wrote the session) or any refusal of the store's leaves the log as it stood. A store holding a record whose format version is newer than this build reads refuses the open, typed. Anything but an `AbstractSessionStore`, or a session id that is not a non-empty str, is refused with `ConfigurationError`. A memory's sync `add_message`, `clear` and `replace_history` write in process only, so on a log opened on a store they are refused with `ConfigurationError` naming `await session_log.append`.
+- `await SessionLog.open(store, session_id)` (`core/session_log.py`) returns a log over the records an `AbstractSessionStore` holds under a session id, bound to the store: it reads them as they stand (a session the store does not hold opens empty), rebuilds the append boundaries and the call ids from them, and takes its position from the last record, so a log opened on the same store and id in another process reads the same view, `last_request`, `turn` and `pending`. Every later `append` writes the store first, with `expected_position` the log's position, and holds the records in process only once the store has them: a `PositionConflict` (another log wrote the session) or any refusal of the store's leaves the log as it stood. A cancel during the store's write waits for the write to end, and the records the store wrote are held and published before the cancel goes on, so neither the log nor its bus falls behind the store. A store holding a record whose format version is newer than this build reads refuses the open, typed. Anything but an `AbstractSessionStore`, or a session id that is not a non-empty str, is refused with `ConfigurationError`. A memory's sync `add_message`, `clear` and `replace_history` write in process only, so on a log opened on a store they are refused with `ConfigurationError` naming `await session_log.append`.
 - `SimpleAgent(..., session_log=)` takes a log at construction, as a runner sets one on `agent.session_log`: the memory views it and the agent's bus publishes its records, so a run on a log opened on a store persists every record it appends. None keeps the log the memory views; anything else is refused with `ConfigurationError`.
 - `await SessionLog.fork(new_id, position)` returns a new log under `new_id` holding this log's records below `position`, which is one past a held record that ends an append, so the copy ends at a boundary and its position is `position`; a paused turn in scope there is paused in the copy. A log opened on a store forks through the store's `fork` and returns a log opened on the new id, so an id the store holds is refused by the store; a log in this process returns one in this process. The source is unchanged. A position that is not one past a held record ending an append, or that lies past a dropped record no `Range` in scope there covers, is refused with `InvalidAgentInputError`; a `new_id` that is not a non-empty str, or a position that is not an int, with `ConfigurationError`.
-- `await SessionLog.purge()` drops every record the view no longer reads (the commits a `Range` in effect covers, the `Range`s no longer in effect, the records a `Rewound` or `Reset` put out of scope) and the `Pending` and `Answered` of a settled turn, and keeps the records the view reads (every `Status` in scope among them), the unfinished turn's `Pending` and `Answered`, the last `Rewound` or `Reset`, and the last record, which the position stands on. A log opened on a store drops through the store's `drop` first. Nothing is appended or published, and the view, the taint, `last_request`, `turn` and `pending` read the same after a purge; a secret still in the view needs a compaction or a reset first.
+- `await SessionLog.purge()` drops every record the view no longer reads (the commits a `Range` in effect covers, the `Range`s no longer in effect, the records a `Rewound` or `Reset` put out of scope) and the `Pending` and `Answered` of a settled turn, and keeps the records the view reads (every `Status` in scope among them), the unfinished turn's `Pending` and `Answered`, the last `Rewound` or `Reset`, and the last record, which the position stands on. A log opened on a store drops through the store's `drop` first, and a cancel during the drop waits for it to end and drops in process what the store dropped. Nothing is appended or published, and the view, the taint, `last_request`, `turn` and `pending` read the same after a purge; a secret still in the view needs a compaction or a reset first.
 - `SessionLog.rewind` and `fork` refuse, with `InvalidAgentInputError`, a position past a record a purge dropped when the record would be in scope there and no `Range` in scope there covers it. The check stands a placeholder at each gap and reads the scope, so it cannot tell a dropped `Pending` from a dropped commit: it can refuse a position whose view reads only kept records (one past a settled turn's dropped `Pending`), and it never allows one that would read a dropped record; a log nothing was dropped from pays nothing for it. `SessionLog.last_request` reads each record by its position, so a purged log folds as it did before the purge.
 - `Commit.message` and each of `Range.messages` hold their metadata as read-only JSON through every level (nested mappings read-only, lists as tuples), so a holder of a record, a subscriber it was published to included, cannot change what the log stores, and a message whose metadata holds anything JSON does not is refused with `ConfigurationError` where the record is built; a message with no metadata is held as it is. A message read from a record, the view's messages included, therefore holds its metadata lists as tuples.
 
 - `AgentRunStartEvent(run_id, input, view)`, `AgentRunEndEvent(run_id, status, error_type)` and `DraftRejectedEvent(run_id, step, attempt, draft, feedback)` (`core/events.py`, root names, recorded in traces). `SimpleAgent` publishes the start once a run's entry records are in its log and before step 0's `AgentStepEvent`, holding the user's turn and, in `view`, the records of the session the view reads then (the commits no `Range` in effect covers, the `Range`s in effect, and the `Status`, `Pending` and `Answered` records), so `view` and the records published after it fold to the view each later step reads. It publishes a `DraftRejectedEvent` each time the run's validator rejects an answer, before the rewrite or the final `ValidatorRejectedError` (`attempt` 1 for the planner's answer), and exactly one `AgentRunEndEvent` for every run that published a start: `SessionStatus.COMPLETED` for a run that answered, `FAILED` with the error's type name for a `FairlibError`, and `INTERRUPTED` with its type name for a cancel or any other raise, a cancel while a failed run writes its `Status(FAILED)` included. Each carries the id of the executor run the agent runs in, the one `ToolCallContext.run_id` reads.
 - `Commit`, `Range`, `Rewound`, `Reset`, `Status`, `Pending` and `Answered` are root names.
+- `record_from_dict` and `LogRecord` (`core/session_records.py`) are root names, so a session store an adopter writes reads each record back through the public root, as `AbstractSessionStore` states.
 - `TranscriptView.records` is the tuple of records the view reads now, in log order: the commits no `Range` in effect covers, the `Range`s in effect, and the `Status`, `Pending` and `Answered` records. Folding them, alone or with any records appended after them but a `Rewound` or a `Reset`, reads the view and taint the whole log reads. `AgentRunStartEvent.view` is its value once a run's entry records are in.
 - `current_run_id()` (`core/tool_executor.py`) is the id of the innermost executor run around the calling context, whichever executor holds it, or None outside every run; a `to_thread` body reads the run, a `run_in_executor` body reads None.
 - `TraceEventRecord.run_id` is the id of the innermost executor run the event was delivered in, so a delegated worker's events on a shared bus read as its run's, or None for an event delivered outside every run.
@@ -37,7 +41,7 @@ project follows Semantic Versioning 2.0.0 as
 - `ToolCallResult.taint` is how far the text the result puts before the model can be trusted: the executor sets the `output_taint` the tool's class declares for a call that reached its tool, on every route, a bounded child included, and `Taint.CLEAN` for one that did not (an unknown tool, an input that did not validate, a `Deny`, a refused check). `Taint.UNTRUSTED`, the default, stands for a result built by hand; a value other than a `Taint` is refused with `ConfigurationError`.
 - The tool conformance suite holds a tool to `output_taint` in the `output_taint` row (a tool that declares nothing passes, reading untrusted; a value other than a `Taint`, or one an instance holds, fails it and leaves every row that runs the tool not observed) and in the `result_carries_output_taint` row, where a dispatch of the case's `example_input` on the case's own route must carry the class's declaration.
 - `Commit.taint` and `Range.taint` (`core/session_records.py`) say how far a turn's text, or a `Range`'s messages, can be trusted; a writer that says nothing reads `Taint.UNKNOWN`, and a value other than a `Taint` is refused with `ConfigurationError`. A stored `Commit` or `Range` holds its member's value under `taint`, at format version 1, and `record_from_dict` refuses one with no `taint`, or one naming no member, with `ConfigurationError`. Migration: a log stored by an earlier build is refused where it is read; add `"taint": "unknown"` to each stored `Commit` and `Range`, or start a new log.
-- `TranscriptView.taint` is the strongest taint of the records the view reads, `Taint.CLEAN` when it reads none. A `Range`'s literal messages read the `Range`'s taint, and a `Range` in effect counts whether or not it left a message. The `Range` a trim, a summary, a snip or a re-ground writes takes the strongest taint of what it covers, so none lowers the view's taint, and one that re-grounds or holds a re-grounded message reads `Taint.UNTRUSTED`, since it holds file text. A message a memory is handed through `add_message` commits with `Taint.UNKNOWN`. `replace_history` rewrites the same log (a checkpoint rollback with `load_state`, a session restore), so each message it writes commits with the stronger of `Taint.UNKNOWN` and the taint of the view it replaces, and the view is never less tainted than before; into an empty log it commits `Taint.UNKNOWN`.
+- `TranscriptView.taint` is the strongest taint of the records the view reads, `Taint.CLEAN` when it reads none. A `Range`'s literal messages read the `Range`'s taint, and a `Range` in effect counts whether or not it left a message. The `Range` a trim, a summary, a snip or a re-ground writes takes the strongest taint of what it covers, so none lowers the view's taint, and one that re-grounds or holds a re-grounded message reads `Taint.UNTRUSTED`, since it holds file text. A message a memory is handed through `add_message` commits with `Taint.UNKNOWN`. `replace_history` rewrites the same log, so each message it writes commits with the stronger of `Taint.UNKNOWN` and the taint of the view it replaces, and the view is never less tainted than before; into an empty log it commits `Taint.UNKNOWN`.
 - `ToolExecutor.effective_taint(taint)` is the stronger of `taint` and the taint of the dispatch the caller runs inside, so a loop a tool runs reads the taint of the run around it; outside any dispatch it is `taint`, and a value other than a `Taint` is refused with `ConfigurationError`.
 - `SecurityManager(authorizers=[...])` holds the authorizers every dispatch under the manager meets first, as a tuple on the read-only `authorizers`; a manager derived with `with_capability_bag` keeps them. Anything but a list or a tuple of `Authorizer`, each with a non-empty str `name`, is refused with `ConfigurationError`.
 - `InputScreen` (`core/interfaces/input_screen.py`, a root name) is an async callable from a text to a `Verdict`: `Verdict.approve()` lets the text through and `Verdict.reject(reason)` refuses it, with a str reason for the log and events that never reaches the model. A screen may do I/O, and a raise never reads as an approval.
@@ -387,9 +391,6 @@ project follows Semantic Versioning 2.0.0 as
 - `demos/multi_agent/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
   `FAIR_LLM_LB_PORT` and `FAIR_LLM_LB_MODEL`.
 - `ConcurrencyGate` (in `fairlib.conformance` and at the top level).
-- `SimpleAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
-  not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
-  so does a session store of any backend.
 - `ModelInvocation` is an async context manager as well (`async with`).
 - `ainvoke` under a `CostBudget` on a `FileCostLedger` writes the file off the event-loop thread.
 - `write_text_atomic(..., sync_directory=False)` leaves the directory fsync to the caller (`fsync_directory`), for
@@ -402,8 +403,7 @@ project follows Semantic Versioning 2.0.0 as
 - `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`).
 - `fairlib.conformance.vector_stores` (`VectorStoreCase`, run through `check_conformance`); Chroma, FAISS and
   InMemory pass it.
-- `checked_read_members` on `AbstractCheckpoint` and `AbstractSessionRecord`.
-- `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `SimpleAgent.checkpoints`.
+- `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`.
 - The `agent` settings section (`AgentSettings`, `LoopGuardSettings`): `max_parse_attempts`,
   `loop_guard.repeated_call_threshold` and `loop_guard.stop_on_trip` (off: a trip signals and commits its note), and
   `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
@@ -1128,7 +1128,7 @@ project follows Semantic Versioning 2.0.0 as
   `ModelAdapterCase.expected_control_texts` (a `frozenset[str]` or None; anything else is refused with
   `ConfigurationError` when the case is built).
 - `limits.persistence.max_document_bytes` (0, off by default): the bytes a persisted JSON file (a session,
-  checkpoint, day ledger, work-queue job or claim marker, FAISS mapping) may hold when `read_json_document` reads
+  day ledger, work-queue job or claim marker, FAISS mapping) may hold when `read_json_document` reads
   it back; a longer file is refused with `ConfigurationError` naming the file and the cap, after at most one byte
   past the cap is read.
 - `SecurityManager.bind_event_bus`: the bus a manager publishes on, replaced by a later
@@ -1167,8 +1167,13 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- **Breaking:** `SimpleAgent.arun(user_input, resume=True)` continues the recorded turn while the log's last user turn has no final answer (`session_log.turn.answered` is False), whether its last step's calls have settled or not and when it has no step yet, and appends no user turn; on a log whose last turn is answered, or with no user turn, it reads `user_input` as a plain `arun` does, so a retried job on a finished log plans again. The screen a security manager holds judges the user turn in every plain run, a resumed one included. Migration: a caller that resumed a finished log to replay its request passes the request as a plain `arun`, and one that resumed a turn left without an answer to plan its input afresh calls `arun` without `resume`.
+- **Breaking:** `CheckpointWorkRunner(queue, worker_id=, sessions=)` takes an `AbstractSessionStore` and refuses any other type with `ConfigurationError` at construction. Migration: pass a `FileSessionStore` or `SqliteSessionStore` as `sessions=`.
+- **Breaking:** `CheckpointWorkRunner.run_one` sets `agent.session_log = await SessionLog.open(sessions, job_id)` on the agent it is given, whatever log the agent held, and calls `arun(goal_text, resume=True)`, so a crash retry continues the records the dead worker left while the log's last user turn has no final answer, and a retried job on a finished log plans the goal again. The runner saves nothing itself, since the log writes the store on every append, the renew loop only renews the lease, and an agent whose `session_log` is None is not refused. Migration: an agent that appends to the log it is handed does so with `await session_log.append`, since a sync memory write is refused on a store-bound log; read the records a worker left through `TranscriptView(await SessionLog.open(sessions, job_id)).messages` or `agent.transcript.messages`.
+- A `PositionConflict` is a `FairlibError`, so `CheckpointWorkRunner.run_one` completes the job failed with no retry when another writer of the session overtook its run; a lease stale when the job is completed returns the record as the queue holds it. The work queue conformance suite runs the runner over `MinimalSessionStore`.
+- `demos/persistence/demo_session_crash_recovery.py` runs a calculator agent on a `SessionLog` opened over a `SqliteSessionStore`, cancels the run once the store holds its first step, and in a later process marks the session interrupted with `SessionRegistry.recover_interrupted`, reads its `status`, tags it with `annotate`, finds it with `search` and continues it with a new agent over `SessionLog.open`, which answers from the interrupted turn's observation. `demos/memory/demo_checkpoint_resume.py` bookmarks a session with `session_log.position` and returns the view to it with `await session_log.rewind(position)`, in memory, and prints the `Rewound` the log keeps.
+- `demos/memory/demo_custom_memory.py` implements `AbstractSessionStore` as `JsonLinesSessionStore`, one JSON Lines file per session, proves it with the session store conformance suite before any agent runs, and runs two agents over the same directory with `SessionLog.open`, `position`, `rewind` and `reset`.
 - **Breaking:** `MCPServerConfig` holds its fields to its transport when it is built, for every transport: a `stdio` config names `command` and holds no `url`, `headers` or `auth_token`; an `sse` or `streamable_http` config names an `http` or `https` `url` with a host and holds no `command`, `args` or `env`; a `headers` entry named `Authorization` (in any case) or holding a line break is refused, a credential being `auth_token` alone; and an `auth_token` over plain `http` is accepted only to a loopback host. Each is a `ConfigurationError` raised by `MCPServerConfig(...)`, naming the server and the rule (`command_required`, `url_required`, `url_scheme`, `url_host`, `stdio_field_on_http`, `http_field_on_stdio`, `authorization_header`, `header_line_break`, `token_over_plain_http`, `auth_token_type`, `headers_type`, `unknown_field`, `not_a_mapping`) and never a header name, a header value, a part of the URL (the scheme or the host refused) or the token: an `auth_token` that is not a str or a `SecretStr` and `headers` that are not a mapping of str to str are refused by field name alone (`auth_token_type`, `headers_type`), and a key the config does not declare (a misspelt `auth_tokn`) is refused naming the key only (`unknown_field`), never dropped in silence, and `model_validate` of an input that is not a mapping is refused without rendering it (`not_a_mapping`); a `SecretStr` token is accepted, so `MCPServerConfig(**config.model_dump())` builds the same config; any other field of the wrong type (a `timeout` that is not an int) stays a `pydantic.ValidationError`. A missing `command` or `url` therefore never surfaces as an `MCPError` at connect; a config built past validation (`model_construct`) and lacking the field its transport needs is refused at `connect()` by an `MCPError` whose cause is a `ConfigurationError` naming the field. Migration: a config that was built without its `command` or `url` and never connected is given the missing field or dropped; a test that expected `MCPError` from `connect()` for a missing field expects `ConfigurationError` from `MCPServerConfig(...)` instead.
-- **Breaking:** the nine-member session record contract, `AbstractSessionRecord` and the store contract named `AbstractSessionRecordStore` (`save`, `load`, `exists`, `delete`, `list_sessions`, `save_agent`, `restore_agent`, `search`, `recover_interrupted_sessions`), lives in `core/session.py` beside `JsonSessionStore`, its implementer, and `core/interfaces/session.py` is gone. Both stay root names. Migration: `from fairlib import AbstractSessionRecordStore` (or `from fairlib.core.session import ...`) where `AbstractSessionStore` was imported from `fairlib.core.interfaces.session`; the root name `AbstractSessionStore` is the new eight-member record-log contract above. `CheckpointWorkRunner(sessions=)` and `SessionRegistry(store=)` take an `AbstractSessionRecordStore`.
 - **Breaking:** `ToolCallPreEvent`, `ToolCallPostEvent` and `ToolCallRetryEvent` require `run_id: str` (the executor run the call is dispatched in) and `call_id: str` (the Action's own id, or the one minted for the dispatch of an Action that holds none). The executor mints that id before the pre event, so the pre event, the post event, every retry event of the call and `ToolCallResult.call_id` carry the same id, and a subscriber pairs events of calls that run at once by it. `retry_retryable_tool_failures` takes `run_id`. Migration: a test or a custom loop that builds one of these events passes both keywords.
 - **Breaking:** `TraceRecorder` mints no id: its `run_id` attribute is gone, and `AgentRunTrace.run_id` is `Optional[str]`, the `run_id` of the first `AgentRunStartEvent` delivered in the context `arun` records, or None for a `with` block or an agent that publishes no start. Migration: read `recorder.trace.run_id`.
 - `TraceRecorder.arun` keeps an event delivered in the context it records, a delegated worker's run on the same bus included, and an event delivered outside every run, and leaves out an event delivered inside a run it does not record, such as a neighbour's model calls on a shared `ChatModel` reaching the recorded agent's bus. A `with` block records every event, each stamped with its run.
@@ -1188,7 +1193,7 @@ project follows Semantic Versioning 2.0.0 as
 - `SimpleAgent` commits each turn with its taint and passes the view's taint to every dispatch. Its user turn reads `tool_executor.effective_taint(Taint.CLEAN)`: `Taint.CLEAN` at the top level, and inside a tool call (a worker's run) the taint that call was dispatched under. A step, a final answer included, reads the taint of the view it was planned from, and the step's `aexecute_batch` and every retry of it under `max_tool_retries` run under that taint. An observation reads its result's `taint`, `Taint.CLEAN` for a call a hook vetoed or whose input was refused, and a correction reads `Taint.CLEAN`. `ToolCallScreeningOutcome.taint` carries a call's taint to its observation.
 - **Breaking:** `retry_retryable_tool_failures` (`modules/agent/tool_retry.py`) takes a required `taint`, the taint the step's batch ran under, and dispatches every retry under it. Migration: pass the taint the step's `aexecute_batch` was given.
 - **Breaking:** every member of `AbstractWorkQueue` that reads or writes the queue is a coroutine: `enqueue`, `claim`, `confirm_claim`, `renew`, `complete`, `release`, `get` and `list_jobs`. `FileWorkQueue` runs each locked body in a worker thread, so the lock wait and the file writes never block the event loop, and a caller cancelled mid-call leaves no half-written job and no held lock (a cancelled `claim` leaves its claim to run out its lease). Migration: `await queue.claim(worker_id=...)` in async code and `asyncio.run(queue.claim(worker_id=...))` in sync code; a custom queue writes each member as `async def`.
-- **Breaking:** `CheckpointWorkRunner.run_one` awaits the queue's members on its own loop, and refuses an agent whose `session_log` is None with `ConfigurationError` before it claims a job, so no job, a retried one included, is claimed for an agent whose run cannot be saved and resumed. Migration: a custom `AbstractAgent` the runner runs holds a `SessionLog` in `session_log`; a `SimpleAgent` always holds one.
+- **Breaking:** `CheckpointWorkRunner.run_one` awaits the queue's members on its own loop. Migration: a custom queue the runner takes writes each member as `async def`.
 - **Breaking:** `WorkingMemory` and `SummarizingMemory` hold no list: each is a view over its `session_log`, a read folds the log, and `history`, `get_history`, `aget_history` and `stored_history` return a new list on each read, so a caller's edit of a list it got changes nothing stored. `memory.history` cannot be assigned or appended to; write `memory.replace_history(messages)`, `memory.add_message(message)` or `await memory.session_log.append(records)`.
 - A memory's sync `add_message` appends one `Commit` of the message's kind (user, correction, observation, or step otherwise) in process, `clear` appends `Reset`, and `replace_history` appends a `Reset` and a `Commit` per message in one append. A trim appends a `Range` with cause `trim`; a summary a `Range` with cause `compaction` holding the summary exchange; a snip one with cause `snip`; a re-ground one with cause `re-ground`.
 - One orphan rule decides what the view reads, whichever memory made it: a step with its observations, a summary exchange and any other turn are atomic groups; a `Range` takes a group whole; a trim removes groups oldest first and never the request of the turn in progress or the newest group; an observation whose call is not in the view is left out; a step with an unsettled call is not in the view. `WorkingMemory(max_size=)` is a target: a window that would cut a step from its observation reads under its size, and one too small for the request and the newest group reads over it (`max_size=2` holds the request, a call and its observation, three messages).
@@ -1545,12 +1550,8 @@ project follows Semantic Versioning 2.0.0 as
   passed it to a custom agent.
 - **Breaking:** `normalize_user_input` is in `fairlib.core.message`, exported from the root, and its messages name no
   shipped agent. It refuses anything but a non-empty `str` or a user `Message`. Migration: `from fairlib import normalize_user_input`.
-- **Breaking:** `save_state`, `load_state`, `checkpoints` and `replace_checkpoints` are `SimpleAgent`'s, and so are the
-  one-shot `events` setter and the `role_description` property. On a custom agent `events` and `role_description` are plain
-  attributes, read None when unset. `JsonSessionStore.save_agent` and `restore_agent`
-  read a custom agent's `memory`, and `restore_agent` refuses a record holding checkpoints with `ConfigurationError` when
-  the agent has no `replace_checkpoints`, before it changes the history. Migration: a custom agent that checkpoints holds
-  those members itself or uses `SimpleAgent`.
+- **Breaking:** the one-shot `events` setter and the `role_description` property are `SimpleAgent`'s. On a custom agent
+  `events` and `role_description` are plain attributes, read None when unset.
 - **Breaking:** the trace records are concrete classes fairlib owns: `AgentRunTrace`, `TraceStepRecord` and
   `TraceEventRecord` in `fairlib.core.trace`. `AbstractAgentRunTrace`, `AbstractTraceEventRecord`,
   `AbstractTraceStepRecord` and `fairlib.core.interfaces.trace` do not exist, and `TraceRecorder.trace` and
@@ -1663,13 +1664,8 @@ project follows Semantic Versioning 2.0.0 as
   `ToolResultBlock` has no `tool_call_id` and names the worker. Migration: `has_marker(message,
   WORKER_SUMMARY_MARKER_KEY)` is `message.role == "tool"` on a mailbox that holds no other tool results.
 - `MemorySummarizedEvent.summary` is the turn holding the summary body, and the event is how a reader finds it.
-- **Breaking:** the session record's message documents write `provenance`, the member's value or null, on record version
-  4; `Message.from_dict` refuses a value naming no member and reads a missing one as `None`. `SessionRecord.from_dict`
-  drops the keys `fairlib.observation`, `fairlib.correction`, `fairlib.re_grounded`, `fairlib.summary`,
-  `fairlib.summary_body` and `fairlib.worker_summary` from the `metadata` of a record at version 3 or older, unread, so
-  a user-role observation, correction or summary stored by one of those versions loads as a plain user turn. A late
-  system turn in a record at version 2 or older is stamped by position, whatever key it carried: an observation after an
-  assistant turn or an observation, a correction otherwise. At version 4 those keys are ordinary.
+- **Breaking:** `Message.to_dict` writes `provenance`, the member's value or null; `Message.from_dict` refuses a value
+  naming no member and reads a missing one as `None`.
 - `request_digest` values change for the same request, since `Message.to_dict` holds `provenance`, and a digest saved by
   an earlier version does not match.
 - **Breaking:** `Message` holds content blocks. `Message.content` is a tuple of `TextBlock`, `MediaBlock`,
@@ -1692,13 +1688,10 @@ project follows Semantic Versioning 2.0.0 as
   declares that text, whatever blocks lie between the two parts: `Message.text` joins blocks with nothing between them,
   so the joined text is scanned after each block is neutralized.
 - `request_digest` values change for the same request, since they hash `Message.to_dict`, so a digest saved by an earlier version does not match.
-- **Breaking:** The session record is version 4 and `Message.to_dict` writes `content` as a list of block objects, each
-  with a `type` of `text`, `media` (`data` in base64), `thinking`, `tool_call` or `tool_result`. `Message.from_dict`
-  reads only that shape and refuses a string `content` and the retired keys `tool_calls`, `name`, `tool_call_id` and
-  `images`. `SessionRecord.from_dict` upgrades versions 0 to 3: a string `content` becomes one text block and `tool_calls`,
-  `images`, `name` and `tool_call_id` are dropped, so an older turn's images and tool calls do not survive the load. An
-  older tool turn is left unpaired and fails `tool_turn_violation`, typed, when a request uses it. A request digest is
-  taken over the new shape, so the same request has a new digest.
+- **Breaking:** `Message.to_dict` writes `content` as a list of block objects, each with a `type` of `text`, `media`
+  (`data` in base64), `thinking`, `tool_call` or `tool_result`. `Message.from_dict` reads only that shape and refuses a
+  string `content` and the retired keys `tool_calls`, `name`, `tool_call_id` and `images`. A request digest is taken
+  over the new shape, so the same request has a new digest.
 - **Breaking:** `fairlib/core/interfaces/` holds the contracts and the value types live in `fairlib/core/`.
   `SubscriptionHandle` is in `fairlib.core.events`. `SideEffect`, `ToolOutput`, `TextResult`, `WorkerSummaryResult`,
   `StringInput`, `ToolRunContext`, `ToolCallResult`, `VerificationContext`, `VerificationResult`, `ModelCapabilities`,
@@ -1823,11 +1816,9 @@ project follows Semantic Versioning 2.0.0 as
   `CheckStatus` values; `demos/conformance/demo_tool_conformance.py` decodes greedily.
   `demos/getting_started/demo_advanced_calculator_calculus.py` prints the `CalculusResult` it reads from
   `ToolCallPostEvent.output`.
-- `demos/persistence/demo_session_crash_recovery.py` finds the interrupted session with `search` and shows
-  `SessionRegistry.list_active` across a real restart; `demos/persistence/demo_orchestration_layer.py` provokes
-  lease-expiry reclaim (`JobReclaimedEvent`), quarantine of a corrupt job file (`JobQuarantinedEvent`) and
-  dead-lettering at `max_attempts` (`JobDeadLetterEvent`), and its worker crash is a real stop of a running worker in
-  place of a `SimpleAgent` subclass; both demos read memory through `stored_history()`.
+- `demos/persistence/demo_orchestration_layer.py` provokes lease-expiry reclaim (`JobReclaimedEvent`), quarantine of
+  a corrupt job file (`JobQuarantinedEvent`) and dead-lettering at `max_attempts` (`JobDeadLetterEvent`), and its
+  worker crash is a real stop of a running worker in place of a `SimpleAgent` subclass.
 - `demos/rag/demo_rag_from_documents.py` chunks with an overlapping `Chunker` of its own
   passed to `split_text(strategy=)`;
   `demos/rag/demo_faiss_rag_from_readme.py` passes its CrossEncoder to `CrossEncoderRerankingRetriever` as a
@@ -1849,8 +1840,7 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxWorkerError` reply refusal; `demos/security/demo_secure_configuration.py` shows a `security.grants.hosts`
   refusal before dispatch and `SandboxUnavailableError` for a confined tool on an executor with no security manager,
   and prints each part's posts and answer in place of pass/fail checks. Both run on qwen25-7b with greedy decoding.
-- The memory demos read history through `stored_history()`. `demos/memory/demo_checkpoint_resume.py` shows
-  `agent.checkpoints`; `demos/memory/demo_smarter_compaction.py` sets `SummarizingMemory(max_summary_chars=,
+- The memory demos read history through `stored_history()`. `demos/memory/demo_smarter_compaction.py` sets `SummarizingMemory(max_summary_chars=,
   generation_options=)` and `PathArtifactReGrounder(max_chars_per_file=)` and implements an
   `AbstractArtifactReGrounder` of its own; `demos/custom_tools/demo_response_pool_template_cycling.py` saves and
   restores a `ResponsePoolState`.
@@ -1916,9 +1906,7 @@ project follows Semantic Versioning 2.0.0 as
 - `demos/reliability/demo_parse_error_recovery.py` teaches parse-error recovery on a small model's mis-formatted
   key-value reply: the correction carrying the parse error's wording, the retry, `PlannerParseErrorEvent`'s `attempt`
   and `will_retry`, and `PlannerParseError` once `max_parse_attempts` runs out.
-- `demos/memory/demo_custom_memory.py` implements `AbstractMemory` as a file-backed memory of the application's own;
-  `SimpleAgent` takes only a `WorkingMemory` or a `SummarizingMemory`, so the demo is refused at construction with a
-  `ConfigurationError` that says what to use. `demos/conformance/demo_vector_store_conformance.py` teaches implementing
+- `demos/conformance/demo_vector_store_conformance.py` teaches implementing
   `AbstractVectorStore`: a cosine-similarity store that reads filters through `checked_metadata_filter`, passes all
   `check_conformance(VectorStoreCase(...))` checks, and backs an agent's `RAGQueryTool` over a `SimpleRetriever`.
 - `demos/reliability/demo_circuit_breaker.py` teaches the MAL circuit breaker: `breaker.*` set through
@@ -2399,64 +2387,32 @@ project follows Semantic Versioning 2.0.0 as
   precede its first content. The model adapter suite's row `partial_usage_cumulative` accepts such chunks and checks they are cumulative. Migration:
   code that reads `chunk.usage` from a stream takes the last one, as `consume_model_stream` does.
 - **Breaking:** session ids and work-queue job ids are 1 to 128 characters of `A-Z a-z 0-9 _ . -` and do not start
-  with a dot. Any other id is refused with `ConfigurationError` before a file is touched, and `JsonSessionStore`
-  never maps two ids to one file name (on a case-insensitive filesystem, ids that differ only in case share a
-  file). A session file whose name is inside the alphabet (a 0.6.4 file holding id `a/b` is named `a_b`) loads by
-  that name, and the record it returns carries that name as its `session_id`; when the id stored inside the file
-  differs, a warning names both and the next save writes the name. A session file whose name is outside the
-  alphabet (non-ASCII letters, a leading dot, more than 128 characters) is skipped by `list_sessions`, `search` and
-  `recover_interrupted_sessions` with a warning naming it, and loads once renamed into the alphabet. A session or
-  checkpoint file that is not valid UTF-8 or JSON, or not a record of the expected shape (a missing field, an
-  unknown status, or a wrong type in a session or checkpoint field or in a message's `role` or `content`), is
-  refused at load with `ConfigurationError` naming the file; `search` and `recover_interrupted_sessions` skip it
-  with a warning naming it, and saving that session replaces it with a warning naming the file (a session file
-  that cannot be read, an `OSError`, is not replaced: the save raises the error and the file stays). Saving a session that holds a message whose `role`
-  or `content` is not a str is refused with `ConfigurationError` naming the message. A work-queue job file of that
-  kind (an `attempt` that is not an int of at least 0, or a `restart_backoff_seconds` that is not a finite
-  number, included) is quarantined with `JobQuarantinedEvent`; a job file whose move into `corrupt/` fails is
+  with a dot. Any other id is refused with `ConfigurationError` before a file is touched. A work-queue job file
+  that is not valid UTF-8 or JSON, or not a record of the expected shape (a missing field, an unknown status, a
+  wrong type in a field, an `attempt` that is not an int of at least 0, or a `restart_backoff_seconds` that is not
+  a finite number) is quarantined with `JobQuarantinedEvent`; a job file whose move into `corrupt/` fails is
   left in place with one warning naming it per queue instance, and no event is emitted; a queue names at most 1024
   such files at a time and forgets one that a scan of its folder no longer lists, and a queue operation that meets
-  more counts them in one warning, given when that count differs from the last one the queue reported.
-  `recover_interrupted_sessions` returns every session it marks interrupted; a running session it cannot rewrite
-  (data the writer refuses, such as NaN) stays running and is named in a warning. A pending job, or a claimed job
+  more counts them in one warning, given when that count differs from the last one the queue reported. A pending job, or a claimed job
   whose lease has expired, whose id is outside the alphabet is quarantined with `JobQuarantinedEvent`, and
   `list_jobs` skips any job file whose id is outside it with a warning, finished jobs included, leaving it in
-  place. Migration: rename stored sessions or jobs whose id falls outside the alphabet (the warning names each
-  file), and resume a session by the `session_id` its record carries; repair or delete a session, checkpoint or job
-  file the load names as malformed (a save of that session replaces it).
-- **Breaking:** session, checkpoint, trace, work-queue payload and FAISS mapping data are written as JSON data only:
+  place. Migration: rename stored jobs whose id falls outside the alphabet (the warning names each file); repair or
+  delete a job file the load names as malformed.
+- **Breaking:** session, trace, work-queue payload and FAISS mapping data are written as JSON data only:
   str keys, finite numbers, valid UTF-8 text, nesting within the reader's depth limit, and dict, list, str, int,
   float, bool or None (an enum member is written as its value). A tuple, set, datetime, dataclass, non-str key, NaN
   or infinity is refused with `ConfigurationError` naming the key path. A file holding NaN or an infinity loads, and
-  its next save refuses that value, so a restored session whose messages carry NaN metadata fails its next save
-  until the value is cleaned. Migration: clean non-JSON metadata, NaN included (a running session holding NaN is
-  left running by `recover_interrupted_sessions` until cleaned).
-- **Breaking:** `AbstractCheckpoint` and `AbstractSessionRecord` declare their read members, and
-  `AbstractSessionRecord[CheckpointT]` takes its record type as a type parameter (it defaults to the abstract record). An
-  implementation declares the members (a frozen dataclass with the fields does); fairlib checks a record it receives with
-  `checked_read_members` and refuses one that lacks a member or has one of the wrong type, with `ConfigurationError`. A
-  checkpoint fairlib did not build is read through its members, never its `to_dict`. Migration: declare the read members on
-  a custom checkpoint or session record (and its record type as a type argument).
-- **Breaking:** a new session, checkpoint, trace or budget-ledger file is created with mode 0600 (readable by its
+  its next save refuses that value. Migration: clean non-JSON metadata, NaN included.
+- **Breaking:** a new session, trace or budget-ledger file is created with mode 0600 (readable by its
   owner only; the umask applies); a rewritten file keeps its mode. A new work-queue file is 0600 too; a new
   agent-config export takes the mode a plain write gives, and a new FAISS `mapping.json` takes that mode too, the
   mode of the `index.faiss` file beside it. Migration: chmod a new file that a group must read, and
-  point a session, checkpoint, trace or ledger path at the real file rather than a symlink.
+  point a session, trace or ledger path at the real file rather than a symlink.
 - **Breaking:** `SessionStatus` is defined in `fairlib.core.types`; import it from `fairlib` or there.
-- **Breaking:** `AbstractSessionStore.save` and `save_agent` take `status=None`, which keeps the stored status (IDLE
-  for a new record); every `SessionStatus` member, `IDLE` included, is written as given. Migration: pass
-  `status=None`, not `IDLE`, to keep a stored session status.
-- **Breaking:** checkpointing, rewinding, saving and restoring an agent read its history through
-  `AbstractMemory.stored_history` (the stored list, not the planner's view `get_history` returns) and replace it
-  through `AbstractMemory.replace_history`; both refuse with `ConfigurationError` unless the memory implements them
-  (`WorkingMemory` and `SummarizingMemory` do), and an agent whose `memory` is not an `AbstractMemory` is refused
-  the same way. Migration: implement `stored_history` and `replace_history` on a custom memory that is checkpointed
-  or saved.
-- `JsonSessionStore.save` and `AgentCheckpoint.save` refuse, with `ConfigurationError` naming the field and before
-  anything is written, a checkpoint its load would refuse: a version other than the current one, a
-  `history_length` that is not an int or is negative (the message says negative), or a `checkpoint_id` or
-  `created_at` that is not a str. One shape rule serves `AgentCheckpoint.from_dict`, a foreign checkpoint's
-  rebuild and an `AgentCheckpoint` the store writes as it is.
+- **Breaking:** `AbstractMemory.stored_history` returns the stored list (not the planner's view `get_history`
+  returns) and `AbstractMemory.replace_history` replaces it; both refuse with `ConfigurationError` unless the memory
+  implements them (`WorkingMemory` and `SummarizingMemory` do). Migration: implement `stored_history` and
+  `replace_history` on a custom memory.
 - A `FileCostLedger` is shared without losing a call or a charge. Each reserve, settle and release is one
   read-modify-write of the file (a model call writes it twice: reserve and settle). Ledgers on one path in one
   process run their writes in order on one thread per path (`fairlib-day-ledger`); the cross-process lock waits up to
@@ -2591,7 +2547,7 @@ project follows Semantic Versioning 2.0.0 as
   this way (the grading tools and `RAGQueryTool` raise `ToolInvocationError.wrap` of the failure). Migration: route
   on `ToolInvocationError.kind` RATE_LIMIT / TIMEOUT / CONNECTION and on `retryable` for model failures inside
   tools.
-- Session, checkpoint, trace, budget-ledger, queue, agent-config and FAISS `mapping.json` files are written
+- Session, trace, budget-ledger, queue, agent-config and FAISS `mapping.json` files are written
   atomically (a crash leaves the previous file). A symlink at the target is replaced by a regular file, not written
   through; the file the link names is untouched. A directory fsync that fails with an I/O error is logged at most
   once per directory until 256 directories have warned, when the record starts over; a platform that cannot sync a
@@ -2925,18 +2881,6 @@ project follows Semantic Versioning 2.0.0 as
   assistant turn); a consumer that matched
   `role == "system"` or the "Observation: " prefix reads
   `message.provenance is Provenance.OBSERVATION`.
-
-- **Breaking:** `SessionRecord.from_dict` upgrades a record of version 2 or lower
-  at load: every system message after the first non-system message becomes a
-  user message, holding `Provenance.OBSERVATION` when it follows an assistant
-  turn or an observation and `Provenance.CORRECTION` otherwise. The record is
-  written as the current version
-  (`SESSION_RECORD_VERSION`) at the next save. A record whose version is above
-  the current one, not an int, or a bool is refused with `ConfigurationError`,
-  and so is a `SessionRecord` constructed with any other version. Migration:
-  none for stored sessions; a session store with its own backend stores
-  `record.to_dict()` and loads through `SessionRecord.from_dict`; a tool that
-  reads session files by hand reads the current version.
 
 - **Breaking:** the grading tools send fairlib's grading instruction and the
   grade schema as the leading system message and the rubric, the analyses and
@@ -4467,6 +4411,8 @@ project follows Semantic Versioning 2.0.0 as
 - Importing `fairlib.modules.security.sandbox_selftest` imports neither ctypes nor the confinement module, so it opens no libffi descriptor, and its `report_environment` states the access mode, name count and permission bits of each regular file the child holds.
 
 ### Removed
+- **Breaking:** `JsonSessionStore`, `SessionRecord`, `AgentCheckpoint`, `AbstractCheckpoint`, `AbstractSessionRecord`, `AbstractSessionRecordStore`, `recover_interrupted_sessions`, `save_agent`, `restore_agent` (`core/session.py`, `core/checkpoint.py`, `core/interfaces/checkpoint.py` and `core/interfaces/_read_members.py` are gone), `SimpleAgent.checkpoints`, `replace_checkpoints`, `save_state` and `load_state`, and the old `SessionRegistry` members `register`, `get`, `unregister`, `persist`, `recover` and `list_active`. A log persists as it appends: `session_log.position` and `await session_log.rewind(position)` replace a checkpoint, `await SessionLog.open(store, session_id)` over a `FileSessionStore` or `SqliteSessionStore` replaces a save and a restore, and `SessionRegistry(store)` reads status and metadata and recovers interrupted sessions over that store. Migration: `agent.save_state()` becomes `position = agent.session_log.position`; `agent.load_state(checkpoint)` becomes `await agent.session_log.rewind(position)`; `store.save_agent(id, agent)` and `store.restore_agent(id, agent)` become `SimpleAgent(..., session_log=await SessionLog.open(store, id))`; `store.recover_interrupted_sessions()` becomes `await SessionRegistry(store).recover_interrupted()`; `record.metadata` becomes `await registry.metadata(id)` after `await registry.annotate(id, metadata)`.
+- `typing-extensions` is a `test` extra, not a base dependency: nothing fairlib imports at runtime reads it, and the tests that do install it through `[test]`.
 - **Breaking:** `SecurityManager` takes no `patterns` argument and has no `validation_patterns` or `validate_input`; `input_screen` follows the workspace as a keyword. Migration: a custom pattern list becomes an `InputScreen`, a short async function returning `Verdict.reject(reason)` on a match and `Verdict.approve()` otherwise, passed as `SecurityManager(workspace, input_screen=screen)`; a subclass that overrode `validate_input` passes that screen instead; a caller of `validate_input(text)` reads `(await default_input_screen(text)).approved`, or awaits the manager's `input_screen`.
 - **Breaking:** `SecurityManagerCase` and the security-manager conformance suite (`fairlib.conformance.security_managers`)
   are removed. `SecurityManager` is a concrete class proved by its own unit tests, and an adopter's policy is passed

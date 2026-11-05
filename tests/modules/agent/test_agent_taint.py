@@ -250,15 +250,30 @@ def test_a_run_reads_clean_until_a_silent_tools_observation_taints_the_next_step
     assert agent.transcript.taint is Taint.UNTRUSTED
 
 
-def test_a_rollback_to_a_checkpoint_keeps_the_runs_taint() -> None:
-    """load_state rewrites the same log, so it never lowers the view's taint."""
+def test_a_rewind_reads_the_taint_of_the_scope_it_returns_to() -> None:
+    """A Rewound moves the view's scope, and the view's taint reads that scope.
+
+    The untrusted observation stays in the log's records past the rewind, so a
+    later rewind forward reads it again; the view the planner reads now holds
+    only the clean user turn, and its taint says so.
+    """
     agent = _agent(_Silent(), steps=[_turn(_say("a"))])
-    checkpoint = agent.save_state()
     assert _run(agent) == "done"
     assert agent.transcript.taint is Taint.UNTRUSTED
-    agent.load_state({**checkpoint.to_dict(), "history_length": 1})
+    user_turn = next(
+        record
+        for record in agent.session_log.records
+        if isinstance(record, Commit) and record.kind == "user"
+    )
+    asyncio.run(agent.session_log.rewind(user_turn.position + 1))
     assert len(agent.transcript.messages) == 1
-    assert agent.transcript.taint is Taint.UNTRUSTED
+    assert agent.transcript.taint is Taint.CLEAN
+    assert [c.taint for c in agent.session_log.records if isinstance(c, Commit)] == [
+        Taint.CLEAN,
+        Taint.CLEAN,
+        Taint.UNTRUSTED,
+        Taint.UNTRUSTED,
+    ]
 
 
 def test_the_calculator_keeps_the_run_clean() -> None:

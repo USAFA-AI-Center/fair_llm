@@ -7,7 +7,6 @@ from typing import Any, Dict, Tuple, get_args
 
 import pytest
 
-import fairlib.core.session_records
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.events import FairlibEvent
 from fairlib.core.message import Message, Provenance
@@ -213,9 +212,7 @@ def test_every_record_type_is_listed_once() -> None:
 
 
 def test_the_union_of_records_is_named_log_record() -> None:
-    """SessionRecord is the older stored session, which fairlib exports at its root."""
     assert get_args(LogRecord) == SESSION_RECORD_TYPES
-    assert not hasattr(fairlib.core.session_records, "SessionRecord")
 
 
 @pytest.mark.parametrize("cls", SESSION_RECORD_TYPES)

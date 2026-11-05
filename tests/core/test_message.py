@@ -885,13 +885,8 @@ def test_tool_calls_entries_are_read_only():
 
 
 def test_tool_calls_round_trip_through_to_dict():
-    from fairlib.core.session import SessionRecord
-
     message = _assistant(_call())
     assert Message.from_dict(message.to_dict()) == message
-    record = SessionRecord(session_id="s", messages=(message,))
-    loaded = SessionRecord.from_dict(record.to_dict())
-    assert loaded.messages == (message,)
 
 
 def test_the_turn_helpers_are_root_exports():

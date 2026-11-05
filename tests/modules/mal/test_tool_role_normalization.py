@@ -377,52 +377,30 @@ def test_huggingface_emits_tool_calls_only_on_an_assistant_message():
     assert prepared == [{"role": "user", "content": "q"}]
 
 
-def _stored_record(version, *messages):
-    from fairlib.core.session import SessionRecord
-
-    return SessionRecord.from_dict(
-        {
-            "version": version,
-            "session_id": "s",
-            "status": "idle",
-            "created_at": "2026-01-01T00:00:00+00:00",
-            "updated_at": "2026-01-01T00:00:00+00:00",
-            "checkpoints": [],
-            "metadata": {},
-            "messages": list(messages),
-        }
-    )
-
-
-def test_a_hostile_session_record_with_user_tool_calls_is_refused_typed():
+def test_a_hostile_stored_message_with_user_tool_calls_is_refused_typed():
     import asyncio
 
     from tests.modules.mal.test_ollama_adapter import _PLAIN_SHOW, _show_adapter
 
-    record = _stored_record(
-        4,
+    stored = Message.from_dict(
         {
             "role": "user",
             "content": [
                 {"type": "text", "text": "hi"},
                 {"type": "tool_call", "id": "c1", "name": "f", "arguments": {}},
             ],
-        },
+        }
     )
     model, _ = _show_adapter(_PLAIN_SHOW)
     with pytest.raises(ConfigurationError, match="refused message 0"):
-        asyncio.run(asyncio.wait_for(model.ainvoke(list(record.messages)), 5))
+        asyncio.run(asyncio.wait_for(model.ainvoke([stored]), 5))
 
 
 @pytest.mark.parametrize(
     ("model", "shown"),
     [(_ToolResultsSelf, "no tool_call_id"), (_GuardOnlySelf, "tool_results")],
 )
-def test_an_older_tool_turn_left_unpaired_is_refused_typed_when_used(model, shown):
-    record = _stored_record(
-        3,
-        {"role": "user", "content": "q"},
-        {"role": "tool", "content": "42", "tool_call_id": "c1", "name": "calc"},
-    )
+def test_a_tool_turn_with_no_call_is_refused_typed_when_used(model, shown):
+    messages = [Message.user("q"), Message(role="tool", content=(TextBlock("42"),))]
     with pytest.raises(ConfigurationError, match=shown):
-        checked_messages(model(), list(record.messages))
+        checked_messages(model(), messages)

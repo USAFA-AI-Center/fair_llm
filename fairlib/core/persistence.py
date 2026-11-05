@@ -1,12 +1,12 @@
 # <NOT_REVIEWED>
 """The one read and write rule for the files fairlib persists.
 
-Session, checkpoint, trace, budget-ledger, work-queue, agent-config and
-FAISS mapping files are written through write_text_atomic: the text goes to
+Session, trace, budget-ledger, work-queue, agent-config and FAISS mapping
+files are written through write_text_atomic: the text goes to
 a fresh temporary file in the target's directory, is flushed to disk, and
 replaces the target in one rename, so a crash leaves either the previous
-file or the new one, never a torn file. The data a session, checkpoint,
-trace, work-queue or FAISS mapping file holds is checked by
+file or the new one, never a torn file. The data a session, trace,
+work-queue or FAISS mapping file holds is checked by
 strict_json_data before it is written, so anything written reads back
 equal, and read_json_document reads such a file back. A store author
 writing a backend of their own uses the same helpers.

@@ -488,11 +488,13 @@ are opt-in: with no policy that reads it, taint changes nothing a run does.
   observation as its result's taint (`CLEAN` for a call a hook vetoed or
   whose input was refused); and each correction as `CLEAN`. A message handed
   to a memory through `add_message` records `UNKNOWN`. `replace_history`
-  rewrites the same log (a checkpoint rollback with `load_state`, a session
-  restore), so each message it writes records the stronger of `UNKNOWN` and
-  the taint of the view it replaces, and the view is never less tainted
-  than before; into an empty log it records `UNKNOWN`. `clear` is the fresh
-  start.
+  rewrites the same log, so each message it writes records the stronger of
+  `UNKNOWN` and the taint of the view it replaces, and the view is never
+  less tainted than before; into an empty log it records `UNKNOWN`. A
+  `Rewound` (`await session_log.rewind(position)`) returns the view to the
+  scope it had at that position, and the view reads the taint of the records
+  in that scope; the records it leaves behind stay in the log. `clear` is
+  the fresh start.
 - **The view reads the strongest.** `TranscriptView.taint` is the strongest
   taint of the records the view reads, `CLEAN` when it reads none. The
   `Range` a trim, a summary, a snip or a compaction writes keeps the

@@ -1,9 +1,9 @@
 # <NOT_REVIEWED>
-"""Orchestration runner: lease claim, session-store resume, CostBudget spend.
+"""Orchestration runner: lease claim, session log over a store, CostBudget spend.
 
-One runner claims a job, renews the lease while working, restores conversation
-state from AbstractSessionRecordStore keyed by job_id, and settles model spend
-through the agent's CostBudget. The answer a succeeded run returns is
+One runner claims a job, renews the lease while working, opens the job's
+SessionLog over an AbstractSessionStore keyed by job_id as the agent's log, and
+settles model spend through the agent's CostBudget. The answer a succeeded run returns is
 completed onto the job, so the finished JobRecord and JobCompletedEvent carry
 it.
 """
@@ -17,6 +17,7 @@ from typing import Optional
 from fairlib.core.errors import ConfigurationError, FairlibError, LeaseLostError
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
+from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
@@ -24,9 +25,9 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
-from fairlib.core.session import AbstractSessionRecord, AbstractSessionRecordStore
+from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import NeedsInput
-from fairlib.core.types import JobRecord, SessionStatus
+from fairlib.core.types import JobRecord
 from fairlib.modules.orchestration.limits import (
     backoff_for_attempt,
     orchestration_limits,
@@ -54,18 +55,35 @@ def _answer_text(value: object) -> Optional[str]:
 
 
 class CheckpointWorkRunner:
-    """Claim one leased job, resume session state, charge CostBudget, complete."""
+    """Claim one leased job, run the agent on the job's session log, complete.
+
+    sessions is the AbstractSessionStore every job's log is opened over,
+    keyed by job_id. The runner saves nothing itself: a log opened on a store
+    writes the store on every append, so a retried job opens the records its
+    earlier attempt wrote. For a SimpleAgent, setting session_log points its
+    memory at the log and binds the agent's bus, so nothing more happens at
+    run entry.
+
+    Raises:
+        ConfigurationError: When worker_id is not a non-empty str or sessions
+            is not an AbstractSessionStore.
+    """
 
     def __init__(
         self,
         queue: AbstractWorkQueue,
         *,
         worker_id: str,
-        sessions: AbstractSessionRecordStore,
+        sessions: AbstractSessionStore,
     ) -> None:
         worker = exact_str(worker_id)
         if not worker:
             raise ConfigurationError("worker_id must be a non-empty string.")
+        if not exact_isinstance(sessions, AbstractSessionStore):
+            raise ConfigurationError(
+                "CheckpointWorkRunner takes sessions as an AbstractSessionStore; "
+                f"got {type_name(sessions)}."
+            )
         self._queue = queue
         self._worker_id = worker
         self._sessions = sessions
@@ -80,25 +98,25 @@ class CheckpointWorkRunner:
     ) -> Optional[JobRecord]:
         """Claim and run one job; return its record, or None when none was run.
 
+        The agent runs on the job's log, opened over the store under job_id and
+        set on agent.session_log, with resume=True: a crash retry continues
+        the records the dead worker left while the log's last user turn has no
+        final answer, appending no user turn; on a log whose last turn is
+        answered, or with no user turn, the agent reads the goal as a plain
+        arun does, so a retried job on a finished log plans again.
+
         A succeeded run completes the job with the answer arun returned as
         the record's result; an arun that returns None completes it with no
         result, and one that returns anything other than text or None,
         NeedsInput included, completes it failed with a ConfigurationError
-        naming the type. A typed FairlibError completes it failed, an
-        unexpected exception releases it for another attempt, and a lost
-        lease returns the record as the queue holds it.
-
-        An agent whose session_log is None is refused with
-        ConfigurationError before any job is claimed, since its run could
-        not be saved and resumed. A retried job waits its restart backoff
-        before the agent runs; a job claimed straight after resume does not.
+        naming the type. A typed FairlibError completes it failed, a
+        PositionConflict from a log another writer overtook included; an
+        unexpected exception releases the job for another attempt; and a
+        lease lost while the agent ran, or stale when the job is completed,
+        returns the record as the queue holds it. A retried job waits its
+        restart backoff before the agent runs; a job claimed straight after
+        resume does not.
         """
-        if agent.session_log is None:
-            raise ConfigurationError(
-                f"{type_name(agent)}.session_log is None, so a job's run cannot "
-                "be saved and resumed; give the agent a SessionLog before "
-                "run_one claims a job for it."
-            )
         job = await self._queue.claim(worker_id=self._worker_id)
         if job is None:
             return None
@@ -131,9 +149,7 @@ class CheckpointWorkRunner:
         lease_lost = asyncio.Event()
         work: Optional[asyncio.Task[str]] = None
         renew_task: Optional[asyncio.Task[None]] = None
-        error: Optional[str] = None
         answer: Optional[str] = None
-        succeeded = False
         settled_on_lease_loss = False
         try:
             work = asyncio.create_task(
@@ -141,16 +157,13 @@ class CheckpointWorkRunner:
                 name=f"arun-{job.job_id}",
             )
             renew_task = asyncio.create_task(
-                self._renew_loop(
-                    job.job_id, job.attempt, token, work, lease_lost, agent
-                ),
+                self._renew_loop(job.job_id, token, work, lease_lost),
                 name=f"renew-{job.job_id}",
             )
             answer = _answer_text(await work)
             if lease_lost.is_set():
                 settled_on_lease_loss = True
                 return await self._queue.get(job.job_id)
-            succeeded = True
         except asyncio.CancelledError:
             # Renew loop cancels work on LeaseLostError; do not complete.
             if lease_lost.is_set():
@@ -161,46 +174,24 @@ class CheckpointWorkRunner:
             raise
         except FairlibError as exc:
             # Typed failure is a result: complete failed, do not retry.
-            error = f"{exception_type_name(exc)}: {exception_text(exc)}"
-            await self._save_session_best_effort(
-                job.job_id,
-                agent,
-                metadata={
-                    "job_id": job.job_id,
-                    "attempt": job.attempt,
-                    "error": error,
-                },
-                status=SessionStatus.FAILED,
-            )
             try:
                 return await self._queue.complete(
                     job.job_id,
                     succeeded=False,
-                    error=error,
+                    error=f"{exception_type_name(exc)}: {exception_text(exc)}",
                     worker_id=self._worker_id,
                     lease_token=token,
                 )
             except LeaseLostError:
                 return await self._queue.get(job.job_id)
         except Exception as exc:
-            error = exception_text(exc)
-            await self._save_session_best_effort(
-                job.job_id,
-                agent,
-                metadata={
-                    "job_id": job.job_id,
-                    "attempt": job.attempt,
-                    "error": error,
-                },
-                status=SessionStatus.INTERRUPTED,
-            )
             # Unexpected crash: release back to pending for another attempt.
             try:
                 return await self._queue.release(
                     job.job_id,
                     worker_id=self._worker_id,
                     lease_token=token,
-                    error=error,
+                    error=exception_text(exc),
                 )
             except LeaseLostError:
                 return await self._queue.get(job.job_id)
@@ -220,25 +211,13 @@ class CheckpointWorkRunner:
                         exception_text(renew_exc),
                     )
 
-        if succeeded:
-            # The run's answer is the job's result. The final session save
-            # is outside the work's try, so a save failure, typed or not,
-            # never drops the answer or releases the job to run again: it is
-            # logged and recorded on the finished job.
-            error = await self._save_session_best_effort(
-                job.job_id,
-                agent,
-                metadata={"job_id": job.job_id, "attempt": job.attempt},
-                status=SessionStatus.COMPLETED,
-            )
         try:
             return await self._queue.complete(
                 job.job_id,
-                succeeded=succeeded,
-                error=error,
+                succeeded=True,
                 worker_id=self._worker_id,
                 lease_token=token,
-                result=answer if succeeded else None,
+                result=answer,
             )
         except LeaseLostError:
             return await self._queue.get(job.job_id)
@@ -257,24 +236,11 @@ class CheckpointWorkRunner:
             if backoff > 0:
                 await asyncio.sleep(backoff)
 
-        resumed = False
-        if await asyncio.to_thread(self._sessions.exists, job.job_id):
-            record = await asyncio.to_thread(
-                self._sessions.restore_agent, job.job_id, agent
-            )
-            resumed = bool(AbstractSessionRecord.checked_read_members(record).messages)
-
-        await asyncio.to_thread(
-            self._sessions.save_agent,
-            job.job_id,
-            agent,
-            metadata={"job_id": job.job_id, "attempt": job.attempt},
-            status=SessionStatus.RUNNING,
-        )
-        if resumed:
-            outcome = await agent.arun(goal_text, resume=True)
-        else:
-            outcome = await agent.arun(goal_text)
+        # The job's session is its log over the store: a retried job opens
+        # the records its earlier attempt wrote, and the agent continues a last
+        # user turn with no final answer or plans the goal again.
+        agent.session_log = await SessionLog.open(self._sessions, job.job_id)
+        outcome = await agent.arun(goal_text, resume=True)
         if isinstance(outcome, NeedsInput):
             raise ConfigurationError(
                 f"{type_name(agent)}.arun returned NeedsInput for job "
@@ -282,43 +248,12 @@ class CheckpointWorkRunner:
             )
         return outcome
 
-    async def _save_session_best_effort(
-        self,
-        job_id: str,
-        agent: AbstractAgent,
-        *,
-        metadata: dict,
-        status: SessionStatus,
-    ) -> Optional[str]:
-        """Save the session; on failure log it and return its text, else None."""
-        try:
-            await asyncio.to_thread(
-                self._sessions.save_agent,
-                job_id,
-                agent,
-                metadata=metadata,
-                status=status,
-            )
-        except Exception as save_exc:
-            logger.exception(
-                "session save failed for job %s: %s",
-                job_id,
-                exception_text(save_exc),
-            )
-            return (
-                f"session save failed: {exception_type_name(save_exc)}: "
-                f"{exception_text(save_exc)}"
-            )
-        return None
-
     async def _renew_loop(
         self,
         job_id: str,
-        attempt: int,
         token: str,
         work: asyncio.Task,
         lease_lost: asyncio.Event,
-        agent: AbstractAgent,
     ) -> None:
         while True:
             await asyncio.sleep(self._renew_interval)
@@ -341,17 +276,3 @@ class CheckpointWorkRunner:
                 )
                 work.cancel()
                 return
-            try:
-                await asyncio.to_thread(
-                    self._sessions.save_agent,
-                    job_id,
-                    agent,
-                    metadata={"job_id": job_id, "attempt": attempt},
-                    status=SessionStatus.RUNNING,
-                )
-            except Exception as save_exc:
-                logger.warning(
-                    "periodic session save failed for job %s: %s",
-                    job_id,
-                    exception_text(save_exc),
-                )
