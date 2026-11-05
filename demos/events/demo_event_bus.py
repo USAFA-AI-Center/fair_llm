@@ -3,9 +3,10 @@
 Build a live activity monitor for an agent from event-bus subscriptions alone.
 
 Overview:
-    A calculator agent and its SummarizingMemory share one AgentEventBus. A
-    ticker prints a line per step, tool call, parse error, loop-guard trip
-    and memory compaction; a flight recorder keeps each turn's events.
+    A calculator agent with a SummarizingCompactor publishes on one
+    AgentEventBus. A ticker prints a line per step, tool call, parse error,
+    loop-guard trip and compaction; a flight recorder keeps each turn's
+    events.
     Before the agent runs, the bus refuses a subscription to something that
     is not an event class. Three scripted questions and a trace command run
     first, then the prompt is yours.
@@ -16,8 +17,8 @@ Teaches:
         FairlibEvent class, such as the class's name as text
     - AgentStepEvent, ToolCallPreEvent, ToolCallPostEvent,
         PlannerParseErrorEvent, LoopGuardTrippedEvent: the agent loop's events
-    - MemorySummarizedEvent: emitted when SummarizingMemory(events=bus)
-        compacts history
+    - MemorySummarizedEvent: emitted when the agent's compactor changes the
+        view, naming the compactor and the cause
 
 You will see:
     The refusal's message, then ticker lines under each question, then the
@@ -49,11 +50,12 @@ from fairlib import (
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SummarizingMemory,
+    SummarizingCompactor,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolExecutor,
     ToolRegistry,
+    WorkingMemory,
 )
 
 # The opening every run plays before handing the prompt to you.
@@ -126,8 +128,9 @@ class AgentMonitor:
 
     def _on_summarized(self, event: MemorySummarizedEvent) -> None:
         print(
-            f"    |   memory compacted: {len(event.dropped)} messages "
-            f"summarized, {len(event.kept)} kept"
+            f"    |   {event.compactor_id} compacted ({event.cause}): "
+            f"{len(event.dropped)} messages dropped, "
+            f"{len(event.messages)} read in their place"
         )
 
 
@@ -177,10 +180,13 @@ class FlightRecorder:
                 f'observation="{observation}"'
             )
         if isinstance(event, MemorySummarizedEvent):
-            summary = event.summary.text.replace("\n", " ")
+            texts: list[str] = []
+            for message in event.messages:
+                texts.append(message.text.replace("\n", " "))
+            joined = " | ".join(texts)
             return (
-                f"reason={event.reason.value} dropped={len(event.dropped)} "
-                f'kept={len(event.kept)} summary="{summary}"'
+                f"compactor={event.compactor_id} cause={event.cause} "
+                f'dropped={len(event.dropped)} messages="{joined}"'
             )
         if isinstance(event, PlannerParseErrorEvent):
             raw_output = (event.raw_output or "").replace("\n", " ")
@@ -196,9 +202,8 @@ class FlightRecorder:
 async def main() -> None:
     print("Assembling a calculator agent with a live event monitor...\n")
 
-    # One bus, shared by the agent AND its memory, so every event in the
-    # system arrives on a single subscription surface. This is the
-    # recommended wiring: pass the same bus to both constructors.
+    # One bus, the agent's: its loop, its tool executor's calls and its
+    # session log's compactions all arrive on a single subscription surface.
     bus = AgentEventBus()
     monitor = AgentMonitor(bus)
     recorder = FlightRecorder(bus)
@@ -223,23 +228,21 @@ async def main() -> None:
         "You are a precise assistant. Use the calculator for any arithmetic."
     )
 
-    # A small max_history_length means a normal conversation will trigger
-    # compaction within a few turns, so you can watch the
-    # MemorySummarizedEvent arrive on the same ticker as the loop events.
-    # Compaction may fire between the steps of a turn; the question being
-    # answered is kept verbatim, so the agent still answers the right one.
-    memory = SummarizingMemory(
-        llm=llm,
-        max_history_length=8,
-        messages_to_keep_at_end=3,
-        events=bus,
+    # A small max_history_length means a normal conversation compacts
+    # within a few turns, so you can watch the MemorySummarizedEvent arrive
+    # on the same ticker as the loop events. The agent asks the compactor
+    # before each step; the question being answered is kept verbatim, so the
+    # agent still answers the right one.
+    compactor = SummarizingCompactor(
+        llm, max_history_length=8, messages_to_keep_at_end=3
     )
 
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
-        memory=memory,
+        memory=WorkingMemory(),
+        compactor=compactor,
         max_steps=6,
         events=bus,
     )

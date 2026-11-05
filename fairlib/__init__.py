@@ -103,6 +103,7 @@ from fairlib.core.events import (
     LifecycleHookPoint,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
+    CompactionFailedEvent,
     ModelInvocationEvent,
     ModelInvocationOutcome,
     ModelRequestEvent,
@@ -119,7 +120,6 @@ from fairlib.core.events import (
     StreamSource,
     ConstrainedDecodingDeclinedEvent,
     AddedNullsRemovedEvent,
-    SummarizationReason,
     ToolBatchScheduledEvent,
     NetworkEgressDeniedEvent,
     AuthorizationEvent,
@@ -209,6 +209,8 @@ _LAZY_LOAD_MAP = {
     # The session log
     "SessionLog": "fairlib.core.session_log",
     "TranscriptView": "fairlib.core.session_log",
+    "ViewGroup": "fairlib.core.session_log",
+    "Compaction": "fairlib.core.session_records",
     "NeedsInput": "fairlib.core.session_records",
     "InputRequest": "fairlib.core.session_records",
     "InputResponse": "fairlib.core.session_records",
@@ -279,6 +281,7 @@ _LAZY_LOAD_MAP = {
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
     "AbstractCommunicator": "fairlib.core.interfaces.communicator",
     "AbstractSessionStore": "fairlib.core.interfaces.session_store",
+    "Compactor": "fairlib.core.interfaces.compactor",
     # Agent Primitives & Orchestrators
     "AbstractAgent": "fairlib.core.interfaces.agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
@@ -308,6 +311,8 @@ _LAZY_LOAD_MAP = {
     "final_answer_stream_filter": "fairlib.modules.planning.streaming",
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
+    "WindowCompactor": "fairlib.modules.memory.compactors",
+    "SummarizingCompactor": "fairlib.modules.memory.compactors",
     "SummarizingMemory": "fairlib.modules.memory.summarization",
     "PathArtifactReGrounder": "fairlib.modules.memory.artifact_re_grounding",
     "ChromaDBVectorStore": "fairlib.modules.memory.vector_chroma",
@@ -428,6 +433,7 @@ _LAZY_LOAD_MAP = {
     "SourceLookupCase": "fairlib.conformance",
     "GroundedContextBuilderCase": "fairlib.conformance",
     "CommunicatorCase": "fairlib.conformance",
+    "CompactorCase": "fairlib.conformance",
     "CostLedgerCase": "fairlib.conformance",
     "WorkQueueCase": "fairlib.conformance",
     "SessionStoreCase": "fairlib.conformance",
@@ -542,6 +548,7 @@ __all__ = [
     "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
+    "CompactionFailedEvent",
     "DegradedResponseEvent",
     "ModelInvocationEvent",
     "ModelInvocationOutcome",
@@ -560,7 +567,6 @@ __all__ = [
     "ReplyFormat",
     "ConstrainedDecodingDeclinedEvent",
     "AddedNullsRemovedEvent",
-    "SummarizationReason",
     "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
     "NetworkEgressDeniedEvent",
@@ -632,6 +638,8 @@ __all__ = [
     "SessionStatus",
     "SessionLog",
     "TranscriptView",
+    "ViewGroup",
+    "Compaction",
     "NeedsInput",
     "InputRequest",
     "InputResponse",
@@ -703,6 +711,7 @@ __all__ = [
     "AbstractEmbedder",
     "AbstractCommunicator",
     "AbstractSessionStore",
+    "Compactor",
     # Agent Primitives & Orchestrators
     "AbstractAgent",
     "SimpleAgent",
@@ -732,6 +741,8 @@ __all__ = [
     "final_answer_stream_filter",
     # Memory & RAG Components
     "WorkingMemory",
+    "WindowCompactor",
+    "SummarizingCompactor",
     "SummarizingMemory",
     "PathArtifactReGrounder",
     "ChromaDBVectorStore",
@@ -847,6 +858,7 @@ __all__ = [
     "SourceLookupCase",
     "GroundedContextBuilderCase",
     "CommunicatorCase",
+    "CompactorCase",
     "CostLedgerCase",
     "WorkQueueCase",
     "SessionStoreCase",
@@ -879,10 +891,11 @@ if TYPE_CHECKING:
     from fairlib.core.session_registry import SessionRegistry
     from fairlib.core.types import SessionStatus
     from fairlib.core.generation_options import generation_options_scope
-    from fairlib.core.session_log import SessionLog, TranscriptView
+    from fairlib.core.session_log import SessionLog, TranscriptView, ViewGroup
     from fairlib.core.session_records import (
         Answered,
         Commit,
+        Compaction,
         InputRequest,
         InputResponse,
         LogRecord,
@@ -1012,6 +1025,7 @@ if TYPE_CHECKING:
     from fairlib.core.bounded_dispatch import require_reached_level
     from fairlib.core.interfaces.communicator import AbstractCommunicator
     from fairlib.core.interfaces.session_store import AbstractSessionStore
+    from fairlib.core.interfaces.compactor import Compactor
     from fairlib.core.file_session_store import FileSessionStore
     from fairlib.core.sqlite_session_store import SqliteSessionStore
     from fairlib.core.interfaces.action_verifier import ActionVerifier
@@ -1092,6 +1106,7 @@ if TYPE_CHECKING:
 
     # Memory & RAG Components
     from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
     from fairlib.modules.memory.summarization import SummarizingMemory
     from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
     from fairlib.modules.memory.embedder import SentenceTransformerEmbedder
@@ -1225,6 +1240,7 @@ if TYPE_CHECKING:
         SourceLookupCase,
         GroundedContextBuilderCase,
         CommunicatorCase,
+        CompactorCase,
         CostLedgerCase,
         WorkQueueCase,
         SessionStoreCase,

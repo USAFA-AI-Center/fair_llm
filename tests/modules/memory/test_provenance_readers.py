@@ -67,8 +67,9 @@ async def test_the_summary_exchange_is_stamped_and_the_event_holds_its_body():
     assert summary
     assert all(not m.metadata for m in summary)
     (event,) = events
-    assert event.summary in summary
-    assert "short summary" in event.summary.text
+    held = [m for m in event.messages if m.provenance is Provenance.SUMMARY]
+    assert held and all(m in summary for m in held)
+    assert any("short summary" in m.text for m in held)
     assert current_request_index(history) is not None
     assert history[current_request_index(history)].text == "u4"
 
@@ -88,7 +89,7 @@ async def test_a_re_grounder_writes_nothing_and_memory_stamps_its_message():
     history = await mem.aget_history()
     (ground,) = [m for m in history if m.provenance is Provenance.RE_GROUND]
     assert ground.text == "ground truth"
-    assert ground.importance == "pinned"
+    assert ground.importance == "normal"
     assert ground.metadata == {"source": "own"}
 
 
@@ -103,9 +104,8 @@ async def test_a_stale_re_ground_is_replaced_by_the_field_alone(tmp_path):
     mem = _memory(
         ChatModel(FakeAdapter("short summary")), artifact_re_grounder=grounder
     )
-    mem.add_message(
-        Message.user("stale", provenance=Provenance.RE_GROUND, importance="pinned")
-    )
+    # A re-ground an earlier compaction wrote, which carries importance normal.
+    mem.add_message(Message.user("stale", provenance=Provenance.RE_GROUND))
     mem.add_message(
         Message.user(
             "kept", metadata={"fairlib.re_grounded": True}, importance="pinned"

@@ -90,9 +90,10 @@ class AbstractArtifactReGrounder(abc.ABC):
     """
     Re-reads ground-truth artifacts after a destructive memory compaction.
 
-    SummarizingMemory calls refresh after a successful compaction so external
-    facts (source files an agent is editing, notes on disk) are re-injected as
-    pinned messages instead of trusting the summary to have retained them.
+    SummarizingCompactor calls arefresh after it compacts so external facts
+    (source files an agent is editing, notes on disk) are re-injected, marked
+    Provenance.RE_GROUND and replaced by the next compaction, instead of
+    trusting the summary to have retained them.
     Implementations must not raise across the memory boundary for routine IO
     failure; they return what they could refresh.
     """

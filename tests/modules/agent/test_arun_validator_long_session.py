@@ -35,7 +35,7 @@ from fairlib import (
 )
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PromptConfigurationUnsupportedError
-from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.message import FinalAnswer, Message, Provenance
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.summarization import SummarizingMemory
 from tests.fake_adapter import FakeAdapter
@@ -227,11 +227,16 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         f"in memory or summarization-event drops"
     )
     # The summary content must also not echo validator-feedback markers.
-    for ev in summary_events:
-        assert "validator" not in ev.summary.text.lower() or (
-            "validator" in ev.summary.text.lower()
-            and "tutoring" in ev.summary.text.lower()
-        ), "unexpected feedback-style content in summary"
+    summaries = [
+        m.text
+        for ev in summary_events
+        for m in ev.messages
+        if m.provenance is Provenance.SUMMARY
+    ]
+    for text in (summary.lower() for summary in summaries):
+        assert "validator" not in text or "tutoring" in text, (
+            "unexpected feedback-style content in summary"
+        )
 
     # Assertion (3): pinned constraint survived every summarization.
     pinned_in_memory = [m for m in memory.history if m.importance == "pinned"]
@@ -239,14 +244,12 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         "pinned HARD CONSTRAINT message was not preserved in final memory"
     )
     # And the pinned content must not appear in any summary message.
-    for ev in summary_events:
-        assert _PINNED_CONTENT not in ev.summary.text, (
-            "pinned content leaked into a summarization"
-        )
+    for text in summaries:
+        assert _PINNED_CONTENT not in text, "pinned content leaked into a summarization"
 
     # Assertion (4): memory stays bounded.
-    assert len(memory.history) <= memory.max_history_length, (
-        f"memory grew unbounded: {len(memory.history)} > {memory.max_history_length}"
+    assert len(memory.history) <= 20, (
+        f"memory grew unbounded: {len(memory.history)} > {20}"
     )
 
     # Assertion (7): at least one summarization fired.

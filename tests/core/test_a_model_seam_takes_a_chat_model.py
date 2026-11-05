@@ -48,6 +48,7 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.memory.compactors import SummarizingCompactor
 from fairlib.modules.memory.summarization import SummarizingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.fake_adapter import FakeAdapter
@@ -144,8 +145,15 @@ _SEAMS = {
         lambda value, _: _set_planner_llm(value),
         lambda llm, _: _set_planner_llm(llm),
     ),
+    "SummarizingCompactor": _Seam(
+        "SummarizingCompactor",
+        lambda value, _: SummarizingCompactor(value),  # type: ignore[arg-type]
+        lambda llm, _: SummarizingCompactor(llm),
+    ),
+    # The memory hands its model to the SummarizingCompactor it builds, so the
+    # refusal names the compactor.
     "SummarizingMemory": _Seam(
-        "SummarizingMemory",
+        "SummarizingCompactor",
         lambda value, _: SummarizingMemory(value),  # type: ignore[arg-type]
         lambda llm, _: SummarizingMemory(llm),
     ),

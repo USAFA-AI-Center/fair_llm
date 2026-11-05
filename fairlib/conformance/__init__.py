@@ -29,6 +29,7 @@ from fairlib.conformance.callables import (
     ValidatorCase,
 )
 from fairlib.conformance.communicators import CommunicatorCase
+from fairlib.conformance.compactors import CompactorCase
 from fairlib.conformance.cost_ledgers import CostLedgerCase
 from fairlib.conformance.embedders import EmbedderCase
 from fairlib.conformance.model_adapters import (
@@ -53,6 +54,7 @@ __all__ = [
     "CheckStatus",
     "ChunkerCase",
     "CommunicatorCase",
+    "CompactorCase",
     "ConcurrencyGate",
     "ConformanceCase",
     "ConformanceFinding",

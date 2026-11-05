@@ -42,7 +42,7 @@ def _warn_threshold(restore_settings_singleton):
     )
 
 
-from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
+from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.message import Message
 
 
@@ -314,21 +314,6 @@ class TestExistingEventsAreFairlibEvents:
         from fairlib.core.events import ResponseRepeatEvent
 
         assert issubclass(ResponseRepeatEvent, FairlibEvent)
-
-    def test_existing_event_fields_preserved(self):
-        """The widening adds inheritance, not fields. Backwards
-        compatibility is verified by constructing the events with their
-        v0.3.2/v0.3.3 fields and confirming each value round-trips.
-        """
-        event = MemorySummarizedEvent(
-            dropped=(),
-            kept=(),
-            summary=Message.system("s"),
-            reason=SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED,
-        )
-        assert event.dropped == ()
-        assert event.summary.text == "s"
-        assert event.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
 
 class TestPublicAPIExports:

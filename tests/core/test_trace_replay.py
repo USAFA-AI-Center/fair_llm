@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelRequestEvent
 from fairlib.core.message import Message, coalesce_user_turns
+from fairlib.core.session_log import TranscriptView
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Range,
@@ -28,8 +29,10 @@ from fairlib.core.session_records import (
 )
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
 from fairlib.modules.agent.simple_agent import SimpleAgent, _validator_rewrite_request
-from tests.core.log_view import view_of
-from tests.core.recorded_run import MAX_RETRIES, SCRIPT, build, final, validator
+from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.memory.compactors import SummarizingCompactor
+from tests.core.log_view import log_of, view_of
+from tests.core.recorded_run import MAX_RETRIES, SCRIPT, build, final, plan, validator
 from tests.modules.planning.scripted_model import reply_model
 
 _RECORD_NAMES = frozenset(cls.__name__ for cls in SESSION_RECORD_TYPES)
@@ -228,3 +231,78 @@ def test_a_trace_without_its_start_view_does_not_replay(tmp_path):
 
     rows = asyncio.run(_replayed(trace, build, start_view=[]))
     assert _first_mismatch(rows) == ("planner", 0)
+
+
+def _summarizing(llm: Any, **limits: int) -> SummarizingCompactor:
+    return SummarizingCompactor(
+        llm, **{"max_history_length": 4, "messages_to_keep_at_end": 2, **limits}
+    )
+
+
+async def _record_a_summarized_run(path: Any) -> None:
+    """Run an agent whose compactor summarizes with its own model, and save run 2's trace."""
+    llm = reply_model(
+        plan("echo", {"input": "one"}),
+        final("first"),
+        plan("echo", {"input": "two"}),
+        final("second"),
+    )
+    base = build(llm)
+    agent = SimpleAgent(
+        llm=llm,
+        planner=base.planner,
+        tool_executor=base.tool_executor,
+        events=base.events,
+        memory=WorkingMemory(max_size=1000),
+        role_description=base.role_description,
+        stream=False,
+        compactor=_summarizing(reply_model(*["the summary"] * 4)),
+    )
+    await asyncio.wait_for(agent.arun("first question"), 5)
+    recorder = TraceRecorder(agent.events)
+    try:
+        await asyncio.wait_for(recorder.arun(agent, "second question"), 5)
+    finally:
+        assert recorder.trace is not None
+        await recorder.trace.save(path)
+
+
+async def _summarizer_digest(records: list, compactor: SummarizingCompactor) -> str:
+    """The digest of the request compactor sends over the view records fold to."""
+    digests: list[str] = []
+    bus = AgentEventBus()
+    bus.subscribe(ModelRequestEvent, lambda event: digests.append(event.request_digest))
+    compactor.bind_event_bus(bus)
+    await compactor.compact(TranscriptView(await log_of(records)))
+    (digest,) = digests
+    return digest
+
+
+def test_a_summarizer_request_is_traced_and_replays_from_the_view_it_compacted(
+    tmp_path,
+):
+    path = tmp_path / "run.json"
+    asyncio.run(_record_a_summarized_run(path))
+    trace = asyncio.run(AgentRunTrace.load(path))
+
+    names = [e.event_type for e in trace.events]
+    first_range = next(i for i, e in enumerate(trace.events) if e.event_type == "Range")
+    assert names[first_range + 1] == "MemorySummarizedEvent"
+    requests = [i for i in range(first_range) if names[i] == "ModelRequestEvent"]
+    # The summarizer's request is the one the compaction sent before its Range.
+    sent = trace.events[requests[-1]].payload["request_digest"]
+
+    (start,) = [e for e in trace.events if e.event_type == "AgentRunStartEvent"]
+    before = _records(start.payload["view"]) + [
+        record_from_dict(e.payload)
+        for e in trace.events[:first_range]
+        if e.event_type in _RECORD_NAMES and e.sequence > start.sequence
+    ]
+    rebuilt = asyncio.run(_summarizer_digest(before, _summarizing(reply_model("x"))))
+    assert rebuilt == sent
+    changed = asyncio.run(
+        _summarizer_digest(
+            before, _summarizing(reply_model("x"), messages_to_keep_at_end=1)
+        )
+    )
+    assert changed != sent

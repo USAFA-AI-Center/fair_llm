@@ -72,6 +72,7 @@ from fairlib.core.generation_options import (
 from fairlib.core.interfaces.action_verifier import ActionVerifier
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
+from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     LifecycleHookRunner,
@@ -320,6 +321,7 @@ class SimpleAgent(AbstractAgent):
         stream: Optional[bool] = None,
         budget: Optional[CostBudget] = None,
         session_log: Optional[SessionLog] = None,
+        compactor: Optional[Compactor] = None,
     ):
         """Assemble the agent.
 
@@ -421,6 +423,12 @@ class SimpleAgent(AbstractAgent):
                 a log opened later on the same store and id reads the same
                 session. None keeps the log the memory views. Anything else
                 is refused with ConfigurationError.
+            compactor: Asked for one change to the view once per step,
+                before the planner reads it, through SessionLog.compact, and
+                bound to the agent's bus for each run so its own model calls
+                publish there, so one compactor serves one agent's run at
+                a time. None compacts nothing. Anything but a Compactor is
+                refused with ConfigurationError.
         """
         from fairlib.core.config import resolve_setting
 
@@ -457,6 +465,11 @@ class SimpleAgent(AbstractAgent):
         self.memory = memory
         if session_log is not None:
             self._take_log(session_log)
+        if compactor is not None and not exact_isinstance(compactor, Compactor):
+            raise ConfigurationError(
+                f"SimpleAgent compactor must be a Compactor; got {type_name(compactor)}."
+            )
+        self.compactor: Optional[Compactor] = compactor
         self.max_steps = max_steps
         self.stateless = stateless
         self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -938,6 +951,8 @@ class SimpleAgent(AbstractAgent):
             # nothing from another agent's run on a shared model.
             self.llm.bind_event_bus(self.events)
             try:
+                if self.compactor is not None:
+                    self.compactor.bind_event_bus(self.events)
                 # What the run's entry refuses starts no run: no begin_run, no
                 # source opened and no on_run_start for a call that never got to run.
                 generation_options = checked_generation_options(generation_options)
@@ -965,6 +980,8 @@ class SimpleAgent(AbstractAgent):
                         generation_options=generation_options,
                     )
             finally:
+                if self.compactor is not None:
+                    self.compactor.bind_event_bus(None)
                 self.llm.unbind_event_bus(self.events)
 
     async def _commit(self, records: Sequence[LogRecord]) -> None:
@@ -1254,6 +1271,8 @@ class SimpleAgent(AbstractAgent):
         for step in range(self.max_steps):
             logger.info(f"--- Step {step + 1}/{self.max_steps} ---")
 
+            if self.compactor is not None:
+                await self.session_log.compact(self.compactor, self.transcript)
             history = await self.memory.aget_history()
             # The taint of the view this step plans from: its step, its
             # dispatch and any retry of it run under it.

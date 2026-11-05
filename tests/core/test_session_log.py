@@ -1568,7 +1568,8 @@ _READ_LOGS = {
 
 
 def _fold_of(records: Sequence[Any]) -> Any:
-    groups, ranges = fairlib.core.session_log._fold(records)
+    folded = fairlib.core.session_log._fold_all(records)
+    groups, ranges = folded.groups, folded.ranges
     messages = [message for group in groups for message in group.messages]
     return messages, fairlib.core.session_log._strongest(groups, ranges)
 
@@ -1596,9 +1597,10 @@ class TestRecordsTheViewReads:
         await log.append([_user("next")])
         await log.append([_step("s9", "c9")])
         await log.append([_observation("c9")])
-        trim = fairlib.core.session_log._trimmed(log.records, 2)
+        from fairlib.modules.memory.compactors import WindowCompactor
+
+        trim = await log.compact(WindowCompactor(2), TranscriptView(log))
         assert trim is not None
-        await log.append([trim])
         later = log.records[earlier:]
         assert _fold_of((*read, *later)) == _fold_of(log.records)
 

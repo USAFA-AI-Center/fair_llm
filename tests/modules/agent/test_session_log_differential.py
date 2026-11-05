@@ -46,12 +46,29 @@ recording read it as a failure: run again with the failure framing in its
 place, the cell is as its other kinds say, and the messages that differ are
 that many observations. A memory other than the two shipped ones is refused in
 every scenario.
+
+The SummarizingMemory summarizer's model publishes on the bus the memory is
+given, the agent's bus here, so each request it sends is heard as one
+ModelRequestEvent and one ModelInvocationEvent, which the recording lacks. Its
+model reports its own model name, so a cell that heard any holds them under
+"summarizer_requests", and its event digest leaves them out. In a cell that
+names a summaries count, the summarizer was called that many times, each call
+was heard as that pair and nothing else, and nothing else differs.
+
+The WorkingMemory window trims through SessionLog.compact, which keeps every
+pinned group and publishes MemorySummarizedEvent for each trim; the recorded
+window dropped a pinned turn like any other and published nothing. In a cell
+that names a window count, run again with the window as recorded, the cell is
+as its other kinds say; the run itself differs from that one only in its
+MemorySummarizedEvents and in that many planner inputs, each holding a user
+turn the recorded window had dropped.
 """
 
 import asyncio
 import functools
 import hashlib
 import json
+import sys
 import tempfile
 from pathlib import Path
 from typing import (
@@ -70,6 +87,7 @@ from unittest.mock import patch
 
 import pytest
 
+from fairlib.core import session_log as session_log_module
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.config import settings_overlay
 from fairlib.core.errors import (
@@ -101,6 +119,7 @@ from fairlib.core.session_log import SessionLog
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    ModelDescription,
     SideEffect,
     StringInput,
     TextResult,
@@ -127,6 +146,10 @@ OBSERVATION_CLOSE = "</observation>"
 RECORD_EVENTS = frozenset({"Commit", "Range", "Reset", "Rewound", "Status"})
 RUN_EVENTS = frozenset({"AgentRunStartEvent", "AgentRunEndEvent", "DraftRejectedEvent"})
 AUTHORIZATION_EVENT = "AuthorizationEvent"
+# The model name the summarizer's model reports, which its model events carry.
+SUMMARIZER = "summarizer"
+# What the bus hears for each request the summarizer sends.
+SUMMARIZER_REQUEST = ["ModelRequestEvent", "ModelInvocationEvent"]
 # The kind of a table entry that is an observation, a rendered one included.
 OBSERVATION = "o"
 
@@ -142,13 +165,18 @@ class Moved(NamedTuple):
     requests that differ (pinned once). authorizations is the run's
     AuthorizationEvent count, the only event the recording lacks. refusals
     is how many observations read as a refusal where the recording framed
-    a failure.
+    a failure. window is how many planner inputs hold a pinned turn the
+    recorded WorkingMemory window dropped. summaries is how many requests
+    the SummarizingMemory summarizer sent, each heard as a model request
+    the recording lacks.
     """
 
     kind: Optional[str] = None
     count: Any = None
     authorizations: int = 0
     refusals: int = 0
+    window: int = 0
+    summaries: int = 0
 
 
 # Each named cell and how it moved. The parent committed the plain path's
@@ -199,26 +227,30 @@ EXPECTED: Dict[Cell, Moved] = {
         "user turn at step zero", 3, authorizations=2, refusals=1
     ),
     ("6_tool_failure", "summarizing", "json", "none"): Moved(
-        "user turn at step zero", 3, authorizations=2, refusals=1
+        "user turn at step zero", 3, authorizations=2, refusals=1, summaries=1
     ),
     ("6_tool_failure", "summarizing", "native", "none"): Moved(
-        "user turn at step zero", 3, authorizations=2, refusals=1
+        "user turn at step zero", 3, authorizations=2, refusals=1, summaries=1
     ),
     ("9_rewind_reopen", "working", "json", "none"): Moved(authorizations=5),
     ("9_rewind_reopen", "working", "native", "none"): Moved(authorizations=5),
-    ("9_rewind_reopen", "summarizing", "json", "none"): Moved(authorizations=5),
-    ("9_rewind_reopen", "summarizing", "native", "none"): Moved(authorizations=5),
+    ("9_rewind_reopen", "summarizing", "json", "none"): Moved(
+        authorizations=5, summaries=3
+    ),
+    ("9_rewind_reopen", "summarizing", "native", "none"): Moved(
+        authorizations=5, summaries=3
+    ),
     ("aliasing_planner_edits_its_list", "summarizing", "json", "none"): Moved(
-        "user turn at step zero", 3, authorizations=3
+        "user turn at step zero", 3, authorizations=3, summaries=1
     ),
     ("aliasing_planner_edits_its_list", "summarizing", "native", "none"): Moved(
-        "user turn at step zero", 3, authorizations=3
+        "user turn at step zero", 3, authorizations=3, summaries=1
     ),
     ("aliasing_caller_clears_its_list", "summarizing", "json", "none"): Moved(
-        "user turn at step zero", 4, authorizations=4
+        "user turn at step zero", 4, authorizations=4, summaries=1
     ),
     ("aliasing_caller_clears_its_list", "summarizing", "native", "none"): Moved(
-        "user turn at step zero", 4, authorizations=4
+        "user turn at step zero", 4, authorizations=4, summaries=1
     ),
     ("4_parse_failure", "working", "json", "none"): Moved(
         "user turn at step zero and unanswered request", (4, 1), authorizations=2
@@ -227,16 +259,16 @@ EXPECTED: Dict[Cell, Moved] = {
         "user turn at step zero and unanswered request", (4, 1), authorizations=2
     ),
     ("4_parse_failure", "summarizing", "json", "none"): Moved(
-        "always-approve path", 5, authorizations=2
+        "always-approve path", 5, authorizations=2, summaries=2
     ),
     ("4_parse_failure", "summarizing", "native", "none"): Moved(
-        "always-approve path", 5, authorizations=2
+        "always-approve path", 5, authorizations=2, summaries=2
     ),
     ("5_length_cut", "summarizing", "json", "none"): Moved(
-        "always-approve path", 5, authorizations=1
+        "always-approve path", 5, authorizations=1, summaries=1
     ),
     ("5_length_cut", "summarizing", "native", "none"): Moved(
-        "always-approve path", 5, authorizations=1
+        "always-approve path", 5, authorizations=1, summaries=1
     ),
     ("7_degraded", "working", "json", "none"): Moved(
         "user turn at step zero and unanswered request", (4, 1), authorizations=1
@@ -251,16 +283,16 @@ EXPECTED: Dict[Cell, Moved] = {
         "user turn at step zero and unanswered request", (4, 1), authorizations=1
     ),
     ("8_sixty_turn", "working", "json", "none"): Moved(
-        "always-approve path", 70, authorizations=54
+        "always-approve path", 70, authorizations=54, window=108
     ),
     ("8_sixty_turn", "working", "native", "none"): Moved(
-        "always-approve path", 61, authorizations=54
+        "always-approve path", 61, authorizations=54, window=108
     ),
     ("8_sixty_turn", "summarizing", "json", "none"): Moved(
-        "always-approve path", 103, authorizations=54
+        "always-approve path", 103, authorizations=54, summaries=85
     ),
     ("8_sixty_turn", "summarizing", "native", "none"): Moved(
-        "always-approve path", 103, authorizations=54
+        "always-approve path", 103, authorizations=54, summaries=85
     ),
     ("aliasing_planner_edits_its_list", "working", "json", "none"): Moved(
         "aliasing", 4, authorizations=3
@@ -275,22 +307,22 @@ EXPECTED: Dict[Cell, Moved] = {
         "aliasing", 4, authorizations=4
     ),
     ("8_sixty_turn", "summarizing", "json", "validator_approve"): Moved(
-        "pinned once", 5, authorizations=54
+        "pinned once", 5, authorizations=54, summaries=85
     ),
     ("8_sixty_turn", "summarizing", "json", "validator_rewrite"): Moved(
-        "pinned once", 5, authorizations=54
+        "pinned once", 5, authorizations=54, summaries=85
     ),
     ("8_sixty_turn", "working", "json", "validator_approve"): Moved(
-        "orphan rule and pinned once", (18, 5), authorizations=54
+        "orphan rule and pinned once", (18, 5), authorizations=54, window=108
     ),
     ("8_sixty_turn", "working", "json", "validator_rewrite"): Moved(
-        "orphan rule and pinned once", (18, 5), authorizations=54
+        "orphan rule and pinned once", (18, 5), authorizations=54, window=108
     ),
     ("8_sixty_turn", "working", "native", "validator_approve"): Moved(
-        "role gate", 15, authorizations=54
+        "role gate", 15, authorizations=54, window=108
     ),
     ("8_sixty_turn", "working", "native", "validator_rewrite"): Moved(
-        "role gate", 15, authorizations=54
+        "role gate", 15, authorizations=54, window=108
     ),
     ("4_parse_failure", "working", "json", "validator_approve"): Moved(
         "unanswered request", 1, authorizations=2
@@ -311,22 +343,22 @@ EXPECTED: Dict[Cell, Moved] = {
         "unanswered request", 6, authorizations=2
     ),
     ("4_parse_failure", "summarizing", "json", "validator_approve"): Moved(
-        "unanswered request", 1, authorizations=2
+        "unanswered request", 1, authorizations=2, summaries=2
     ),
     ("4_parse_failure", "summarizing", "json", "validator_rewrite"): Moved(
-        "unanswered request", 1, authorizations=2
+        "unanswered request", 1, authorizations=2, summaries=2
     ),
     ("4_parse_failure", "summarizing", "json", "validator_exhaust"): Moved(
-        "unanswered request", 6, authorizations=2
+        "unanswered request", 6, authorizations=2, summaries=2
     ),
     ("4_parse_failure", "summarizing", "native", "validator_approve"): Moved(
-        "unanswered request", 1, authorizations=2
+        "unanswered request", 1, authorizations=2, summaries=2
     ),
     ("4_parse_failure", "summarizing", "native", "validator_rewrite"): Moved(
-        "unanswered request", 1, authorizations=2
+        "unanswered request", 1, authorizations=2, summaries=2
     ),
     ("4_parse_failure", "summarizing", "native", "validator_exhaust"): Moved(
-        "unanswered request", 6, authorizations=2
+        "unanswered request", 6, authorizations=2, summaries=2
     ),
     ("5_length_cut", "working", "json", "validator_exhaust"): Moved(
         "unanswered request", 5, authorizations=1
@@ -347,10 +379,10 @@ EXPECTED: Dict[Cell, Moved] = {
         "unanswered request", 4, authorizations=2, refusals=1
     ),
     ("6_tool_failure", "summarizing", "json", "validator_exhaust"): Moved(
-        "unanswered request", 4, authorizations=2, refusals=1
+        "unanswered request", 4, authorizations=2, refusals=1, summaries=1
     ),
     ("6_tool_failure", "summarizing", "native", "validator_exhaust"): Moved(
-        "unanswered request", 4, authorizations=2, refusals=1
+        "unanswered request", 4, authorizations=2, refusals=1, summaries=1
     ),
     ("7_degraded", "working", "json", "validator_approve"): Moved(
         "unanswered request", 4, authorizations=1
@@ -389,13 +421,13 @@ EXPECTED: Dict[Cell, Moved] = {
         "unanswered request", 4, authorizations=1
     ),
     ("8_sixty_turn", "working", "json", "validator_exhaust"): Moved(
-        "unanswered request", 117, authorizations=54
+        "unanswered request", 117, authorizations=54, window=107
     ),
     ("8_sixty_turn", "summarizing", "json", "validator_exhaust"): Moved(
-        "unanswered request", 117, authorizations=54
+        "unanswered request", 117, authorizations=54, summaries=85
     ),
     ("8_sixty_turn", "summarizing", "native", "validator_exhaust"): Moved(
-        "unanswered request", 117, authorizations=54
+        "unanswered request", 117, authorizations=54, summaries=85
     ),
     ("9_rewind_reopen", "working", "json", "validator_exhaust"): Moved(
         authorizations=5
@@ -404,13 +436,13 @@ EXPECTED: Dict[Cell, Moved] = {
         authorizations=5
     ),
     ("9_rewind_reopen", "summarizing", "json", "validator_exhaust"): Moved(
-        authorizations=5
+        authorizations=5, summaries=2
     ),
     ("9_rewind_reopen", "summarizing", "native", "validator_exhaust"): Moved(
-        authorizations=5
+        authorizations=5, summaries=2
     ),
     ("8_sixty_turn", "working", "native", "validator_exhaust"): Moved(
-        "role gate and unanswered request", 25, authorizations=54
+        "role gate and unanswered request", 25, authorizations=54, window=107
     ),
     ("2_one_tool", "working", "json", "validator_approve"): Moved(authorizations=1),
     ("2_one_tool", "working", "json", "validator_rewrite"): Moved(authorizations=1),
@@ -447,16 +479,16 @@ EXPECTED: Dict[Cell, Moved] = {
     ("5_length_cut", "working", "native", "validator_approve"): Moved(authorizations=1),
     ("5_length_cut", "working", "native", "validator_rewrite"): Moved(authorizations=1),
     ("5_length_cut", "summarizing", "json", "validator_approve"): Moved(
-        authorizations=1
+        authorizations=1, summaries=1
     ),
     ("5_length_cut", "summarizing", "json", "validator_rewrite"): Moved(
-        authorizations=1
+        authorizations=1, summaries=1
     ),
     ("5_length_cut", "summarizing", "native", "validator_approve"): Moved(
-        authorizations=1
+        authorizations=1, summaries=1
     ),
     ("5_length_cut", "summarizing", "native", "validator_rewrite"): Moved(
-        authorizations=1
+        authorizations=1, summaries=1
     ),
     ("6_tool_failure", "working", "json", "validator_approve"): Moved(
         authorizations=2, refusals=1
@@ -471,22 +503,22 @@ EXPECTED: Dict[Cell, Moved] = {
         authorizations=2, refusals=1
     ),
     ("6_tool_failure", "summarizing", "json", "validator_approve"): Moved(
-        authorizations=2, refusals=1
+        authorizations=2, refusals=1, summaries=1
     ),
     ("6_tool_failure", "summarizing", "json", "validator_rewrite"): Moved(
-        authorizations=2, refusals=1
+        authorizations=2, refusals=1, summaries=1
     ),
     ("6_tool_failure", "summarizing", "native", "validator_approve"): Moved(
-        authorizations=2, refusals=1
+        authorizations=2, refusals=1, summaries=1
     ),
     ("6_tool_failure", "summarizing", "native", "validator_rewrite"): Moved(
-        authorizations=2, refusals=1
+        authorizations=2, refusals=1, summaries=1
     ),
     ("8_sixty_turn", "summarizing", "native", "validator_approve"): Moved(
-        authorizations=54
+        authorizations=54, summaries=85
     ),
     ("8_sixty_turn", "summarizing", "native", "validator_rewrite"): Moved(
-        authorizations=54
+        authorizations=54, summaries=85
     ),
     ("9_rewind_reopen", "working", "json", "validator_approve"): Moved(
         authorizations=5
@@ -501,16 +533,16 @@ EXPECTED: Dict[Cell, Moved] = {
         authorizations=5
     ),
     ("9_rewind_reopen", "summarizing", "json", "validator_approve"): Moved(
-        authorizations=5
+        authorizations=5, summaries=3
     ),
     ("9_rewind_reopen", "summarizing", "json", "validator_rewrite"): Moved(
-        authorizations=5
+        authorizations=5, summaries=3
     ),
     ("9_rewind_reopen", "summarizing", "native", "validator_approve"): Moved(
-        authorizations=5
+        authorizations=5, summaries=3
     ),
     ("9_rewind_reopen", "summarizing", "native", "validator_rewrite"): Moved(
-        authorizations=5
+        authorizations=5, summaries=3
     ),
 }
 
@@ -739,7 +771,8 @@ class _Cell:
         self.tmp = tmp
         self.bus = AgentEventBus()
         self.events: List[str] = []
-        self.bus.subscribe_all(lambda event: self.events.append(type(event).__name__))
+        self.summarizer_events: List[str] = []
+        self.bus.subscribe_all(self._heard)
         self.table: Dict[str, int] = {}
         self.plans: List[list] = []
         self.calls: List[list] = []
@@ -747,20 +780,29 @@ class _Cell:
         self.queues: Dict[str, List[Any]] = {"model": [], "summ": []}
         self.summaries = 0
         self.model = self._model("model", planner == "native")
-        self.summ = self._model("summ", False)
+        self.summ = self._model("summ", False, SUMMARIZER)
         self.counter = 0
         self.turns = 0
         self.agent: Optional[SimpleAgent] = None
         self.agents = 0
         self.files = 0
 
-    def _model(self, name: str, native: bool) -> ChatModel:
+    def _heard(self, event: Any) -> None:
+        name = type(event).__name__
+        if getattr(event, "model_name", None) == SUMMARIZER:
+            self.summarizer_events.append(name)
+        else:
+            self.events.append(name)
+
+    def _model(self, name: str, native: bool, model_name: str = "fake") -> ChatModel:
         capabilities = fake_capabilities(
             streaming=False, tool_calling=native, tool_results=native
         )
         return ChatModel(
             FakeAdapter(
-                lambda request: self._reply(name, request), capabilities=capabilities
+                lambda request: self._reply(name, request),
+                capabilities=capabilities,
+                description=ModelDescription("fake", model_name, "fake", {}),
             )
         )
 
@@ -933,6 +975,9 @@ class _Cell:
         decided = self.events.count(AUTHORIZATION_EVENT)
         if decided:
             observed["authorizations"] = decided
+        heard = self.summarizer_events
+        if heard:
+            observed["summarizer_requests"] = [len(heard), digest(heard)]
         return observed
 
 
@@ -1307,6 +1352,7 @@ def check_always_approve_path(
     """
     approving = observe(cell[0], cell[1], cell[2], "validator_approve")
     approving.pop("authorizations", None)
+    approving.pop("summarizer_requests", None)
     assert observed == approving
     assert len(differences(recorded, observed)["plans"]) == count
     refused = [i for i, a in enumerate(recorded["answers"]) if a == REFUSED]
@@ -1516,6 +1562,20 @@ def _without_authorizations(observed: Dict[str, Any], count: int) -> Dict[str, A
     return {key: value for key, value in observed.items() if key != "authorizations"}
 
 
+def _without_summarizer_requests(
+    observed: Dict[str, Any], count: int
+) -> Dict[str, Any]:
+    """The cell's run without its summarizer's model events, which are held to count.
+
+    Each request the summarizer sent is one call to it and is heard as one
+    ModelRequestEvent and one ModelInvocationEvent, in that order.
+    """
+    heard = SUMMARIZER_REQUEST * count
+    assert observed.get("summarizer_requests") == [len(heard), digest(heard)]
+    assert sum(1 for call in observed["calls"] if call[0] == "summ") == count
+    return {k: v for k, v in observed.items() if k != "summarizer_requests"}
+
+
 CHECKS: Dict[str, Callable[[Cell, Dict[str, Any], Dict[str, Any], Any], None]] = {
     "user turn at step zero": check_user_turn_at_step_zero,
     "user turn at step zero and unanswered request": (
@@ -1570,6 +1630,54 @@ def _as_framed_when_recorded(
     return as_recorded
 
 
+def _window_trims_unheard() -> Any:
+    """Leave the MemorySummarizedEvents out of a run's event digest."""
+    return patch.object(
+        sys.modules[__name__],
+        "RECORD_EVENTS",
+        RECORD_EVENTS | {"MemorySummarizedEvent"},
+    )
+
+
+def _window_as_recorded() -> Any:
+    """Read no group as pinned, so the window drops a pinned turn like any other.
+
+    The patch stands in for the window the cells were recorded with, which kept
+    no pinned turn.
+    """
+    return patch.object(session_log_module, "_pinned", lambda group: False)
+
+
+def _hold_the_window(
+    cell: Cell, observed: Dict[str, Any], window: int
+) -> Dict[str, Any]:
+    """The cell run with the window it was recorded with.
+
+    The run itself differs from that one only in its MemorySummarizedEvents and
+    in window planner inputs, each holding a user turn the recorded window had
+    dropped; the run as recorded is held to the rest.
+    """
+    with _window_trims_unheard():
+        unheard = observe(*cell)
+        with _window_as_recorded():
+            as_recorded = observe(*cell)
+    assert {**unheard, "events": None} == {**observed, "events": None}
+    assert observed["events"][0] > unheard["events"][0]
+    assert unheard["events"] == as_recorded["events"]
+    assert unheard["answers"] == as_recorded["answers"]
+    assert len(unheard["calls"]) == len(as_recorded["calls"])
+    found = differences(as_recorded, unheard)
+    assert found["plan_counts"][0] == found["plan_counts"][1]
+    assert len(found["plans"]) == window
+    before, after = _plans(as_recorded), _plans(unheard)
+    for i in found["plans"]:
+        assert before[i][:3] == after[i][:3]
+        assert any(
+            entry.endswith("u") and entry not in before[i][3] for entry in after[i][3]
+        )
+    return as_recorded
+
+
 @pytest.mark.parametrize("cell", cell_names(), ids="|".join)
 def test_a_cell_matches_its_recording_but_for_its_named_difference(cell: Cell):
     recorded = _recording()["|".join(cell)]
@@ -1579,12 +1687,28 @@ def test_a_cell_matches_its_recording_but_for_its_named_difference(cell: Cell):
         assert observed == recorded
         return
     moved = EXPECTED[cell]
+    if moved.window:
+        observed = _hold_the_window(cell, observed, moved.window)
+        with _window_trims_unheard(), _window_as_recorded():
+            _held_to_its_kinds(cell, recorded, observed, moved)
+        return
+    _held_to_its_kinds(cell, recorded, observed, moved)
+
+
+def _held_to_its_kinds(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], moved: Moved
+) -> None:
+    """Hold a named cell's run to its recording as its kinds say."""
     if moved.refusals:
         observed = _as_framed_when_recorded(cell, observed, moved.refusals)
     if moved.authorizations:
         observed = _without_authorizations(observed, moved.authorizations)
     else:
         assert "authorizations" not in observed
+    if moved.summaries:
+        observed = _without_summarizer_requests(observed, moved.summaries)
+    else:
+        assert "summarizer_requests" not in observed
     if moved.kind is None:
         assert observed == recorded
     else:

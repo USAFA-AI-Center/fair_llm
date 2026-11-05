@@ -13,7 +13,7 @@ import pytest
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import MemorySummarizedEvent
+from fairlib.core.events import CompactionFailedEvent, MemorySummarizedEvent
 from fairlib.core.message import (
     Message,
     Provenance,
@@ -146,8 +146,11 @@ class TestMidTurnCompaction:
         event = events[0]
         assert first in event.dropped
         assert current not in event.dropped
-        assert current in event.kept
-        assert event.summary.text
+        assert any(
+            SUMMARY_BANNER_OPEN in m.text
+            for m in event.messages
+            if m.provenance is Provenance.SUMMARY
+        )
         summarized = adapter.requests[-1].messages[-1].text
         assert "What is 7 * 13 - 4?" not in summarized
         assert "What is 12.5 * 8?" in summarized
@@ -195,7 +198,7 @@ class TestMidTurnCompaction:
         history = await memory.aget_history()
 
         assert history[0] is request
-        assert len(history) <= memory.max_history_length
+        assert len(history) <= 8
 
     @pytest.mark.asyncio
     async def test_pinned_messages_still_survive(self):
@@ -227,44 +230,6 @@ class TestMidTurnCompaction:
         assert pinned not in events[0].dropped
         assert events[0].dropped
 
-    def test_the_sync_placeholder_keeps_the_request(self):
-        memory = self._memory()
-        current = _user("current")
-        for message in (
-            _user("old"),
-            _final("old answer"),
-            current,
-            _call("a"),
-            _observation("1"),
-            _call("b"),
-            _observation("2"),
-            _call("c"),
-            _observation("3"),
-        ):
-            memory.add_message(message)
-
-        history = memory.get_history()
-
-        assert current in history
-        assert history[_genuine_requests(history)[-1]] is current
-
-    def test_the_sync_placeholder_of_a_single_long_turn_precedes_its_request(self):
-        """The sync placeholder summarizes nothing: the placeholder pair comes
-        first, then the request verbatim, then the verbatim tail."""
-        memory = self._memory()
-        request = _user("one long task")
-        memory.add_message(request)
-        for step in range(6):
-            memory.add_message(_call(f"step {step}"))
-            memory.add_message(_observation(str(step)))
-
-        history = memory.get_history()
-
-        assert [m.role for m in history[:2]] == ["user", "assistant"]
-        assert history[1].text == "...summary..."
-        assert history[2] is request
-        assert history[3:] == memory.history[-4:]
-
 
 @pytest.mark.asyncio
 async def test_a_sixty_five_turn_session_keeps_the_contract():
@@ -294,9 +259,9 @@ async def test_a_sixty_five_turn_session_keeps_the_contract():
     assert events
     for event in events:
         assert event.dropped
-        assert event.summary.text
+        assert any(m.provenance is Provenance.SUMMARY for m in event.messages)
         assert pinned not in event.dropped
-    assert len(memory.history) <= memory.max_history_length + 2
+    assert len(memory.history) <= 6 + 2
 
 
 def test_working_memory_trimming_keeps_the_request():
@@ -384,7 +349,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
 
     @pytest.mark.asyncio
     async def test_earlier_turns_precede_the_request_and_its_steps_follow_it(self):
-        from fairlib.modules.memory import summarization
+        from fairlib.modules.memory import compactors
 
         bus = AgentEventBus()
         events = []
@@ -400,7 +365,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
 
         at = history.index(q2)
         before, after = history[:at], history[at + 1 :]
-        assert [m.text for m in before][0] == summarization._SUMMARY_USER_PROMPT
+        assert [m.text for m in before][0] == compactors._SUMMARY_USER_PROMPT
         assert all(m.provenance is Provenance.SUMMARY for m in before)
         assert "BODY-1" in before[-1].text
         # The request's own summarized steps come after it, framed as steps
@@ -415,7 +380,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         # summary answers it and the steps acknowledgement continues it.
         assert [m.role for m in framed] == ["assistant", "user"]
         assert framed[0] is body
-        assert framed[1].text == summarization._STEPS_SUMMARY_ACK_PROMPT
+        assert framed[1].text == compactors._STEPS_SUMMARY_ACK_PROMPT
         assert "recap of our earlier conversation" not in " ".join(
             m.text for m in framed
         )
@@ -428,16 +393,15 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         assert "Q1" in earlier_text and "result" not in earlier_text
         assert "result 1" in steps_text and "result 3" in steps_text
         assert "Q1" not in steps_text and "Q2" not in steps_text
-        # One event per summary, each with its own dropped messages.
-        assert len(events) == 2
-        assert events[0].dropped == (q1, a1)
-        assert events[1].dropped == tuple(steps[:-2])
-        assert "BODY-1" in events[0].summary.text
-        assert "BODY-2" in events[1].summary.text
-        for event in events:
-            assert q2 not in event.dropped
-            assert q2 in event.kept
-            assert SUMMARY_BANNER_OPEN in event.summary.text
+        # One compaction for the read, dropping the earlier turn and the
+        # summarized steps and holding both summaries.
+        (event,) = events
+        assert all(m in event.dropped for m in (q1, a1, *steps[:-2]))
+        assert q2 not in event.dropped
+        bodies = [m.text for m in event.messages if m.provenance is Provenance.SUMMARY]
+        assert any("BODY-1" in text for text in bodies)
+        assert any("BODY-2" in text for text in bodies)
+        assert sum(SUMMARY_BANNER_OPEN in text for text in bodies) == 2
 
     @pytest.mark.asyncio
     async def test_a_pinned_step_stays_verbatim_between_the_request_and_its_summary(
@@ -473,9 +437,9 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         return bodies[0], bodies[1]
 
     @pytest.mark.asyncio
-    async def test_a_pinned_step_before_the_steps_summary_gets_the_steps_prompt(self):
-        """With no tail, the steps summary is asked for by the steps prompt, not the recap."""
-        from fairlib.modules.memory import summarization
+    async def test_a_pinned_step_keeps_its_observation_before_the_steps_summary(self):
+        """With no tail, the steps summary follows the pinned step's whole group."""
+        from fairlib.modules.memory import compactors
 
         memory = SummarizingMemory(
             ChatModel(_numbered_adapter()),
@@ -492,12 +456,13 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         recap_body, steps_body = self._summary_bodies(history)
         at = history.index(pinned)
         assert history[at - 1] is q2
-        assert history[at + 1].role == "user"
-        assert history[at + 1].text == summarization._STEPS_SUMMARY_USER_PROMPT
-        assert history[at + 2] is steps_body
+        # The pinned step keeps its whole group, its observation included, so
+        # the steps summary follows that observation as the assistant turn.
+        assert history[at + 1] is steps[3]
         assert history[at + 2 :] == [steps_body]
-        assert summarization._STEPS_SUMMARY_LEAD in steps_body.text
-        assert history[0].text == summarization._SUMMARY_USER_PROMPT
+        assert steps_body.role == "assistant"
+        assert compactors._STEPS_SUMMARY_LEAD in steps_body.text
+        assert history[0].text == compactors._SUMMARY_USER_PROMPT
         assert history[1] is recap_body
 
     @pytest.mark.asyncio
@@ -520,11 +485,10 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
 
     @pytest.mark.asyncio
     async def test_a_failed_second_summary_keeps_the_history_verbatim(self):
-        from fairlib.core.events import SummarizationReason
-
         bus = AgentEventBus()
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
+        bus.subscribe(CompactionFailedEvent, events.append)
         memory = self._memory(ChatModel(_numbered_adapter(fail_on=2)), bus)
         q1, a1, q2, steps = self._history()
         full = [q1, a1, q2, *steps]
@@ -535,4 +499,5 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
 
         assert history == full
         assert len(events) == 1
-        assert events[0].reason is SummarizationReason.ADAPTER_FAILURE_FALLBACK
+        assert isinstance(events[0], CompactionFailedEvent)
+        assert events[0].error_type == "AdapterError"

@@ -35,6 +35,8 @@ from fairlib.conformance.callables import (
 )
 from fairlib.conformance.communicators import SUITE as _COMMUNICATORS
 from fairlib.conformance.communicators import CommunicatorCase
+from fairlib.conformance.compactors import SUITE as _COMPACTORS
+from fairlib.conformance.compactors import CompactorCase
 from fairlib.conformance.cost_ledgers import SUITE as _COST_LEDGERS
 from fairlib.conformance.cost_ledgers import CostLedgerCase
 from fairlib.conformance.embedders import SUITE as _EMBEDDERS
@@ -66,6 +68,7 @@ _SUITES: Dict[type, Suite] = {
     CheckerCase: _CHECKERS,
     ChunkerCase: _CHUNKERS,
     CommunicatorCase: _COMMUNICATORS,
+    CompactorCase: _COMPACTORS,
     CostLedgerCase: _COST_LEDGERS,
     CrossEncoderScorerCase: _SCORERS,
     EmbedderCase: _EMBEDDERS,

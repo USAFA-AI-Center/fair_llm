@@ -3,26 +3,27 @@
 Pinned messages survive memory compaction verbatim, and each compaction is an event.
 
 Overview:
-    A budget-planning calculator agent with SummarizingMemory runs five
-    scripted turns, the first a pinned budget. The history limit is small,
-    so compaction fires; a subscriber prints each MemorySummarizedEvent,
-    and the stored history at the end still holds the budget word for word.
+    A budget-planning calculator agent with a SummarizingCompactor runs five
+    scripted turns, the first a pinned budget. The compactor's history limit
+    is small, so it compacts every few turns; a subscriber prints each
+    MemorySummarizedEvent, and the view at the end still holds the budget
+    word for word.
 
 Teaches:
     - Message(importance="pinned"): never folded into the summary;
         agent.arun accepts it as a turn
-    - SummarizingMemory(events=bus): summarizes old turns and emits a
-        MemorySummarizedEvent each time
-    - MemorySummarizedEvent: the messages dropped and kept, the summary, and
-        the reason
-    - SummarizationReason: why a pass ran; SUMMARY_TRUNCATED and
-        SUMMARY_EMPTY mark a pass that kept the history verbatim
+    - SimpleAgent(compactor=SummarizingCompactor(llm)): the agent asks the
+        compactor once per step, and the session log records its change
+    - MemorySummarizedEvent: the compactor's id, the cause, the messages
+        dropped, and the messages read in their place
+    - CompactionFailedEvent: a compaction that recorded nothing, such as a
+        cut-off summary, and why; the view stays verbatim
 
 You will see:
-    A [memory] notice at each compaction with its reason, the pinned
-    message it kept and the summary; the calculator calls; the totals the
-    prices imply beside the agent's answers; and the stored history with
-    the budget still marked [pinned].
+    A [memory] notice at each compaction with its cause, any pinned message
+    it carried and the summary exchange; the calculator calls; the totals the
+    prices imply beside the agent's answers; and the view with the budget
+    still marked [pinned].
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -39,39 +40,45 @@ import os
 from fairlib import (
     AgentEventBus,
     ChatModel,
+    CompactionFailedEvent,
     HuggingFaceAdapter,
     MemorySummarizedEvent,
     Message,
+    Provenance,
     ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SummarizationReason,
-    SummarizingMemory,
+    SummarizingCompactor,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
+    WorkingMemory,
 )
 
 
 def announce_compaction(event: MemorySummarizedEvent) -> None:
     """Print what one compaction did, read from the event alone."""
-    print(f"\n  [memory] compaction, reason {event.reason.name}")
-    if event.reason in (
-        SummarizationReason.SUMMARY_TRUNCATED,
-        SummarizationReason.SUMMARY_EMPTY,
-    ):
-        print("  [memory] no usable summary, so the history stays verbatim\n")
-        return
+    print(f"\n  [memory] {event.compactor_id} compaction, cause {event.cause}")
     print(
-        f"  [memory] {len(event.dropped)} older messages folded into the "
-        f"summary, {len(event.kept)} kept verbatim"
+        f"  [memory] {len(event.dropped)} older messages dropped, "
+        f"{len(event.messages)} read in their place"
     )
-    for message in event.kept:
+    for message in event.messages:
         if message.importance == "pinned":
-            print(f"  [memory] kept [pinned]: {message.text}")
-    summary = event.summary.text.replace("\n", " ")
-    print(f"  [memory] summary: {summary}\n")
+            print(f"  [memory] carried [pinned]: {message.text}")
+        elif message.provenance is Provenance.SUMMARY:
+            # The summary goes in as an exchange, so roles keep alternating:
+            # one message holds the summary, the other frames it.
+            text = message.text.replace("\n", " ")
+            print(f"  [memory] summary exchange, {message.role}: {text}")
+    print()
+
+
+def announce_failure(event: CompactionFailedEvent) -> None:
+    """Print a compaction that recorded nothing, so the view stays verbatim."""
+    print(f"\n  [memory] {event.compactor_id} recorded nothing: {event.error_type}")
+    print(f"  [memory] {event.reason}\n")
 
 
 def show_tool_call(event: ToolCallPostEvent) -> None:
@@ -79,8 +86,10 @@ def show_tool_call(event: ToolCallPostEvent) -> None:
     print(f"  [{event.tool_name}] {event.tool_input} -> {event.observation}")
 
 
-def build_agent(llm, memory: SummarizingMemory, bus: AgentEventBus) -> SimpleAgent:
-    """A calculator agent whose memory compacts every few turns."""
+def build_agent(
+    llm, compactor: SummarizingCompactor, bus: AgentEventBus
+) -> SimpleAgent:
+    """A calculator agent whose compactor summarizes every few turns."""
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     planner = ReActPlanner(llm, registry)
@@ -100,7 +109,8 @@ def build_agent(llm, memory: SummarizingMemory, bus: AgentEventBus) -> SimpleAge
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry, events=bus),
-        memory=memory,
+        memory=WorkingMemory(),
+        compactor=compactor,
         # Room for two calculator calls per turn even when a compaction
         # lands mid-turn.
         max_steps=8,
@@ -108,10 +118,10 @@ def build_agent(llm, memory: SummarizingMemory, bus: AgentEventBus) -> SimpleAge
     )
 
 
-def show_memory(memory: SummarizingMemory) -> None:
-    """Print the stored history with pinned messages marked."""
-    history = memory.stored_history()
-    print(f"\nMemory holds {len(history)} messages:")
+def show_view(agent: SimpleAgent) -> None:
+    """Print the messages the agent's view reads, pinned messages marked."""
+    history = agent.transcript.messages
+    print(f"\nThe view holds {len(history)} messages:")
     for index, message in enumerate(history):
         marker = "[pinned]" if message.importance == "pinned" else "        "
         preview = message.text[:80].replace("\n", " ")
@@ -122,7 +132,7 @@ async def main() -> None:
     # The 14B model carries a running total across turns where the 7B one
     # drifts, and greedy decoding (do_sample=False) gives the same arithmetic
     # on every run instead of a sampled one. The same budget bounds each
-    # summary the memory asks the model for.
+    # summary the compactor asks the model for.
     model = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
     print(f"Loading {model}...\n")
     llm = ChatModel(
@@ -131,16 +141,17 @@ async def main() -> None:
 
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, announce_compaction)
+    bus.subscribe(CompactionFailedEvent, announce_failure)
     bus.subscribe(ToolCallPostEvent, show_tool_call)
 
-    # max_history_length is small so compaction fires every few turns, and
+    # max_history_length is small so a compaction comes every few turns, and
     # the four kept messages cover a calculator call, its result and the
     # answer, so a compaction that lands mid-turn does not summarize away
     # the work of the turn in progress.
-    memory = SummarizingMemory(
-        llm=llm, max_history_length=10, messages_to_keep_at_end=4, events=bus
+    compactor = SummarizingCompactor(
+        llm, max_history_length=10, messages_to_keep_at_end=4
     )
-    agent = build_agent(llm, memory, bus)
+    agent = build_agent(llm, compactor, bus)
 
     # The budget is a pinned Message; every other turn is a plain string,
     # free to be summarized away.
@@ -174,7 +185,7 @@ async def main() -> None:
         f"{budget - spent} USD. Compare with the agent's last answers."
     )
 
-    show_memory(memory)
+    show_view(agent)
 
 
 if __name__ == "__main__":

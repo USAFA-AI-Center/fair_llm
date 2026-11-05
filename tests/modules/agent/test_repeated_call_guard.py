@@ -411,12 +411,20 @@ async def test_the_note_survives_a_log_reopened_on_a_store(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_the_summary_transcript_labels_the_note_a_correction():
-    from fairlib.modules.memory.summarization import _transcript_label
+    from fairlib.core.session_log import TranscriptView
+    from fairlib.modules.memory.compactors import SummarizingCompactor
+    from tests.fake_adapter import FakeAdapter
 
     agent = _agent([_turn(A), _turn(A)])
     assert await agent.arun("go") == "done"
     (note,) = _notes(await agent.memory.aget_history())
-    assert _transcript_label(note) == "correction"
+    summarizer = FakeAdapter("A summary.")
+    compactor = SummarizingCompactor(
+        ChatModel(summarizer), max_history_length=1, messages_to_keep_at_end=0
+    )
+    assert await compactor.compact(TranscriptView(agent.session_log)) is not None
+    transcripts = [request.messages[-1].text for request in summarizer.requests]
+    assert any(f"correction: {note.text}" in text for text in transcripts)
 
 
 @pytest.mark.asyncio

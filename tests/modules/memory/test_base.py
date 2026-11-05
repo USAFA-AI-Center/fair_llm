@@ -48,7 +48,9 @@ def test_working_memory_refuses_a_max_size_below_two_or_not_an_int(max_size):
     """A turn and its request are kept together, so the smallest history is two."""
     from fairlib.core.errors import ConfigurationError
 
-    with pytest.raises(ConfigurationError, match="WorkingMemory max_size"):
+    with pytest.raises(
+        ConfigurationError, match="max_size must be an int of at least 2"
+    ):
         WorkingMemory(max_size=max_size)
 
 

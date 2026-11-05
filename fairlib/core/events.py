@@ -54,6 +54,7 @@ __all__ = [
     "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
     "MemorySummarizedEvent",
+    "CompactionFailedEvent",
     "ModelInvocationEvent",
     "ModelInvocationOutcome",
     "ModelRequestEvent",
@@ -69,7 +70,6 @@ __all__ = [
     "StreamSource",
     "ConstrainedDecodingDeclinedEvent",
     "AddedNullsRemovedEvent",
-    "SummarizationReason",
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
     "AuthorizationEvent",
@@ -102,25 +102,6 @@ def defensive_copy(value: object) -> object:
         return copy.deepcopy(value)
     except Exception:
         return value
-
-
-class SummarizationReason(Enum):
-    """Why a MemorySummarizedEvent fired.
-
-    SUMMARY_TRUNCATED and SUMMARY_EMPTY mark a pass that kept the history
-    verbatim because a summary the model returned was cut off by its output
-    budget or held no text; the event then drops nothing.
-    """
-
-    MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
-    ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
-    CAPABILITY_DENIED = "capability_denied"
-    TOKEN_BUDGET_EXCEEDED = "token_budget_exceeded"
-    CHEAP_PASS_SUFFICIENT = "cheap_pass_sufficient"
-    PINNED_OBSERVATION_SNIPPED = "pinned_observation_snipped"
-    PLUGIN_DEGRADED = "plugin_degraded"
-    SUMMARY_TRUNCATED = "summary_truncated"
-    SUMMARY_EMPTY = "summary_empty"
 
 
 class LifecycleHookPoint(Enum):
@@ -188,12 +169,41 @@ class FairlibEvent:
 
 @dataclass(frozen=True)
 class MemorySummarizedEvent(FairlibEvent):
-    """One summarization pass: the messages dropped, the messages kept, and the summary."""
+    """Fired by SessionLog.compact after each compaction it records, a trim included.
 
-    dropped: tuple[Message, ...]
-    kept: tuple[Message, ...]
-    summary: Message
-    reason: SummarizationReason = SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
+    The Range record it follows is published just before it.
+
+    Attributes:
+        compactor_id: The id of the compactor that asked for the change.
+        cause: The Range's cause: "trim", "compaction", "snip" or "re-ground".
+        dropped: The messages the view read that it no longer reads.
+        messages: The messages the Range holds, which the view reads in the
+            span's place.
+    """
+
+    compactor_id: str
+    cause: str
+    dropped: Tuple[Message, ...]
+    messages: Tuple[Message, ...]
+
+
+@dataclass(frozen=True)
+class CompactionFailedEvent(FairlibEvent):
+    """Fired by SessionLog.compact when it records nothing for a compaction.
+
+    The compactor raised, returned what the log refuses, or the log moved
+    while it ran; the view reads as it did.
+
+    Attributes:
+        compactor_id: The id of the compactor that was asked.
+        error_type: The type name of what the compactor raised, or of the
+            typed error the refusal stands for.
+        reason: That error's text.
+    """
+
+    compactor_id: str
+    error_type: str
+    reason: str
 
 
 @dataclass(frozen=True)

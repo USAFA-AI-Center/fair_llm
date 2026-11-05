@@ -22,10 +22,13 @@ from fairlib.core.types import SessionStatus
 
 async def view_of(records: Sequence[LogRecord]) -> Tuple[Message, ...]:
     """The messages a log holding exactly records, at their own positions, reads."""
+    return TranscriptView(await log_of(records)).messages
+
+
+async def log_of(records: Sequence[LogRecord]) -> SessionLog:
+    """A log opened on a store holding exactly records, at their own positions."""
     if not records:
-        return TranscriptView(
-            await SessionLog.open(MinimalSessionStore(), "empty")
-        ).messages
+        return await SessionLog.open(MinimalSessionStore(), "empty")
     held = {record.position: record for record in records}
     session_id = records[0].session_id
     last = max(held)
@@ -42,4 +45,4 @@ async def view_of(records: Sequence[LogRecord]) -> Tuple[Message, ...]:
     gaps = [position for position in range(last + 1) if position not in held]
     if gaps:
         await store.drop(session_id, gaps)
-    return TranscriptView(await SessionLog.open(store, session_id)).messages
+    return await SessionLog.open(store, session_id)

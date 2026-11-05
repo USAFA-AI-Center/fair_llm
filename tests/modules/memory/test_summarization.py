@@ -6,17 +6,30 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
+import fairlib.modules.memory.compactors as comp_mod
 import fairlib.modules.memory.summarization as summ_mod
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
+from fairlib.core.events import CompactionFailedEvent, MemorySummarizedEvent
 from fairlib.core.message import (
     Message,
     Provenance,
     TextBlock,
 )
+from fairlib.modules.memory._compaction_text import SUMMARY_BANNER_OPEN
+from fairlib.modules.memory.compactors import SummarizingCompactor
 from tests.fake_adapter import FakeAdapter
+
+
+def _summary_of(event: MemorySummarizedEvent) -> Message:
+    """The summary message a compaction's event holds."""
+    return next(
+        m
+        for m in event.messages
+        if m.provenance is Provenance.SUMMARY and SUMMARY_BANNER_OPEN in m.text
+    )
+
 
 _SUMMARY = "This is a concise summary."
 
@@ -75,39 +88,6 @@ def test_get_history_under_limit_sync_does_not_summarize():
     assert len(adapter.requests) == 0  # sync path under limit should not call LLM
 
 
-def test_get_history_over_limit_sync_returns_placeholder_and_does_not_mutate_internal_history(
-    caplog,
-):
-    fake_llm = ChatModel(FakeAdapter(_SUMMARY))
-    mem = summ_mod.SummarizingMemory(
-        fake_llm, max_history_length=6, messages_to_keep_at_end=2
-    )
-
-    msgs = _mk_msgs(n_user_assistant_pairs=4)  # total 9 messages (> 6)
-    for m in msgs:
-        mem.add_message(m)
-
-    with caplog.at_level(logging.WARNING):
-        out = mem.get_history()
-
-    # The opening message has no special standing: the placeholder pair
-    # stands for it and the rest of the middle, and the request of the turn
-    # in progress (U4) sits in the kept tail.
-    assert len(out) == 2 + 2
-    assert msgs[0] not in out
-    assert out[0].role == "user"
-    assert out[1].role == "assistant" and out[1].text == "...summary..."
-    assert out[-2:] == msgs[-2:]  # last N intact
-
-    # Internal history is NOT mutated by sync get_history()
-    assert len(mem.history) == len(msgs) == 9
-
-    # Verify the warning was routed through the logging subsystem (not print)
-    assert any(
-        "sync mode is not fully implemented" in r.getMessage() for r in caplog.records
-    )
-
-
 @pytest.mark.asyncio
 async def test_aget_history_under_limit_async_does_not_call_llm():
     adapter = FakeAdapter(_SUMMARY)
@@ -152,7 +132,7 @@ async def test_aget_history_over_limit_summarizes_and_formats_correctly():
     # 3) Tail preserves the last 'messages_to_keep_at_end' messages verbatim
     assert out[-2:] == msgs[-2:]
     # 4) Length equals 2 (user+assistant summary) + keep_end
-    assert len(out) == 2 + mem.messages_to_keep_at_end
+    assert len(out) == 2 + mem._compactor.messages_to_keep_at_end
 
     # The LLM should have been called exactly once with a 2-message prompt:
     #   system instruction + user block of joined messages-to-summarize
@@ -184,7 +164,7 @@ async def test_aget_history_second_call_does_not_resummarize_if_within_limit():
 
     out1 = await mem.aget_history()
     # After summarization, history length is 2 + keep_end = 4, now under limit
-    assert len(out1) == 2 + mem.messages_to_keep_at_end
+    assert len(out1) == 2 + mem._compactor.messages_to_keep_at_end
     calls_after_first = len(adapter.requests)
 
     # Call again without adding new messages -> should NOT summarize again
@@ -462,7 +442,7 @@ class TestSummarizingMemoryBusEvents:
     """
 
     @pytest.mark.asyncio
-    async def test_c2_callback_fires_once_with_correct_payload(self):
+    async def test_the_event_fires_once_with_the_compaction(self):
         fake_llm = ChatModel(FakeAdapter("Summary content."))
         events = []
         bus = AgentEventBus()
@@ -495,14 +475,13 @@ class TestSummarizingMemoryBusEvents:
         # dropped excludes the pinned message
         dropped_contents = [m.text for m in event.dropped]
         assert "A1-PINNED" not in dropped_contents
-        # kept includes the pinned message
-        kept_contents = [m.text for m in event.kept]
+        # the messages the view reads include the pinned message
+        kept_contents = [m.text for m in event.messages]
         assert "A1-PINNED" in kept_contents
         # summary is a Message with the LLM's response wrapped (assistant role)
-        assert event.summary.role == "assistant"
-        assert "Summary content." in event.summary.text
-        # default reason
-        assert event.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
+        assert _summary_of(event).role == "assistant"
+        assert "Summary content." in _summary_of(event).text
+        assert event.cause == "compaction"
 
     @pytest.mark.asyncio
     async def test_c4_callback_does_not_fire_when_history_under_limit(self):
@@ -552,7 +531,7 @@ class TestSummarizingMemoryBusEvents:
         with caplog.at_level(logging.WARNING):
             out = await mem.aget_history()
 
-        assert len(out) == 2 + mem.messages_to_keep_at_end
+        assert len(out) == 2 + mem._compactor.messages_to_keep_at_end
         # Some log record should reference the subscriber failure with exc_info
         relevant = [r for r in caplog.records if "subscriber" in r.getMessage().lower()]
         assert relevant, "subscriber failure was not logged"
@@ -562,7 +541,7 @@ class TestSummarizingMemoryBusEvents:
 
     @pytest.mark.asyncio
     async def test_subscriber_mutation_does_not_corrupt_history(self):
-        """A subscriber cannot change a Message in event.kept or event.summary:
+        """A subscriber cannot change a Message the event holds:
         every field write and every metadata write is refused, so what the
         framework holds in self.history is untouched on the success path.
         """
@@ -572,8 +551,8 @@ class TestSummarizingMemoryBusEvents:
         refused = []
 
         def hostile_subscriber(event):
-            captured["kept_len"] = len(event.kept)
-            refused.extend(_attempt_tampering((*event.kept, event.summary)))
+            captured["kept_len"] = len(event.messages)
+            refused.extend(_attempt_tampering(event.messages))
 
         bus = AgentEventBus()
         bus.subscribe(MemorySummarizedEvent, hostile_subscriber)
@@ -590,41 +569,6 @@ class TestSummarizingMemoryBusEvents:
         await mem.aget_history()
 
         assert captured["kept_len"] > 0, "test sanity: subscriber must have run"
-        assert refused and all(refused), "a tampering write was accepted"
-        assert all(m.text != "TAMPERED" for m in mem.history)
-        assert all("tampered" not in m.metadata for m in mem.history)
-
-    @pytest.mark.asyncio
-    async def test_subscriber_mutation_isolation_on_adapter_failure_path(self):
-        """Same guarantee on the adapter_failure_fallback path, where event.kept
-        holds the verbatim self.history messages themselves.
-        """
-        raising_llm = ChatModel(
-            FakeAdapter(
-                AdapterError(
-                    "simulated provider failure", provider="fake", raw_output=None
-                )
-            )
-        )
-        refused = []
-
-        def hostile_subscriber(event):
-            refused.extend(_attempt_tampering(event.kept))
-
-        bus = AgentEventBus()
-        bus.subscribe(MemorySummarizedEvent, hostile_subscriber)
-        mem = summ_mod.SummarizingMemory(
-            raising_llm,
-            max_history_length=6,
-            messages_to_keep_at_end=2,
-            events=bus,
-        )
-        msgs = _mk_msgs(n_user_assistant_pairs=4)
-        for m in msgs:
-            mem.add_message(m)
-
-        await mem.aget_history()
-
         assert refused and all(refused), "a tampering write was accepted"
         assert all(m.text != "TAMPERED" for m in mem.history)
         assert all("tampered" not in m.metadata for m in mem.history)
@@ -664,15 +608,17 @@ class TestSummarizingMemoryEightyPercentWarning:
         with caplog.at_level(logging.WARNING):
             for i in range(7):
                 mem.add_message(_pin(f"P{i}"))
+            asyncio.run(mem.aget_history())
             # Up to 7 pinned, no warning yet (under 80% of 10 = 8.0)
             assert not any("pinned" in r.getMessage().lower() for r in caplog.records)
             # 8th pinned crosses the threshold
             mem.add_message(_pin("P7"))
+            asyncio.run(mem.aget_history())
 
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         pin_warnings = [w for w in warnings if "pinned" in w.getMessage().lower()]
         # Edge-trigger contract: exactly one warning fires at the crossing,
-        # not multiple, even though add_message was called eight times in total.
+        # not multiple, even though the view was read twice.
         assert len(pin_warnings) == 1
 
     def test_warning_does_not_fire_when_pinned_count_stays_below_threshold(
@@ -704,11 +650,15 @@ class TestSummarizingMemoryEightyPercentWarning:
             # First 7 keep us below 80%
             for i in range(7):
                 mem.add_message(_pin(f"P{i}"))
+            asyncio.run(mem.aget_history())
             # 8th crosses the edge -> 1 warning
             mem.add_message(_pin("P7"))
+            asyncio.run(mem.aget_history())
             # 9th and 10th also above the edge but should not re-fire
             mem.add_message(_pin("P8"))
+            asyncio.run(mem.aget_history())
             mem.add_message(_pin("P9"))
+            asyncio.run(mem.aget_history())
 
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         pin_warnings = [w for w in warnings if "pinned" in w.getMessage().lower()]
@@ -725,9 +675,12 @@ class TestSummarizingMemoryEightyPercentWarning:
         with caplog.at_level(logging.WARNING):
             for i in range(8):
                 mem.add_message(_pin(f"P{i}"))
+            asyncio.run(mem.aget_history())
             asyncio.run(mem.session_log.reset())
+            asyncio.run(mem.aget_history())
             for i in range(8):
                 mem.add_message(_pin(f"Q{i}"))
+            asyncio.run(mem.aget_history())
 
         pin_warnings = [
             r
@@ -746,36 +699,6 @@ class TestSummarizingMemorySyncPath:
     This test pins it for pinned histories.
     """
 
-    def test_sync_over_limit_does_not_honor_pinning_uses_placeholder(self, capsys):
-        fake_llm = ChatModel(FakeAdapter(_SUMMARY))
-        mem = summ_mod.SummarizingMemory(
-            fake_llm, max_history_length=6, messages_to_keep_at_end=2
-        )
-        msgs = [
-            _norm("system", role="system"),
-            _norm("U1"),
-            Message.assistant("PINNED", importance="pinned"),
-            _norm("U2"),
-            _norm("A2", role="assistant"),
-            _norm("U3"),
-            _norm("A3", role="assistant"),
-            _norm("U4"),
-            _norm("A4", role="assistant"),
-        ]
-        for m in msgs:
-            mem.add_message(m)
-
-        out = mem.get_history()
-
-        # Sync path returns placeholder layout: user/assistant stub + last N
-        assert len(out) == 2 + 2
-        # The placeholder is a user/assistant pair - pinning was not honored
-        assert out[0].role == "user"
-        assert out[1].role == "assistant"
-        assert out[1].text == "...summary..."
-        # Internal history is NOT mutated by sync get_history()
-        assert mem.history == msgs
-
 
 class TestSummarizingMemoryRecoveryPhaseD:
     """Phase D: when summarization LLM fails with AdapterError, aget_history
@@ -784,7 +707,7 @@ class TestSummarizingMemoryRecoveryPhaseD:
     """
 
     @pytest.mark.asyncio
-    async def test_d1_adapter_error_returns_verbatim_history_and_emits_event(self):
+    async def test_an_adapter_error_keeps_the_view_and_publishes_the_failure(self):
         raising_llm = ChatModel(
             FakeAdapter(
                 AdapterError(
@@ -795,6 +718,7 @@ class TestSummarizingMemoryRecoveryPhaseD:
         events = []
         bus = AgentEventBus()
         bus.subscribe(MemorySummarizedEvent, events.append)
+        bus.subscribe(CompactionFailedEvent, events.append)
         mem = summ_mod.SummarizingMemory(
             raising_llm,
             max_history_length=6,
@@ -811,46 +735,12 @@ class TestSummarizingMemoryRecoveryPhaseD:
         assert out == msgs
         # Internal history is unchanged
         assert mem.history == msgs
-        # Event fired with adapter_failure_fallback reason
+        # Nothing is recorded and the failure is published
         assert len(events) == 1
         event = events[0]
-        assert event.reason is SummarizationReason.ADAPTER_FAILURE_FALLBACK
-        # Summary is a placeholder Message
-        assert isinstance(event.summary, Message)
-        assert event.summary.role == "assistant"
-
-    @pytest.mark.asyncio
-    async def test_d2_adapter_error_without_callback_returns_verbatim_and_logs(
-        self, caplog
-    ):
-        # With no event bus configured, the AdapterError fallback must still
-        # return the verbatim history and log a WARNING. Exercises the
-        # _emit_summarized_event early-return branch on the failure path.
-        raising_llm = ChatModel(
-            FakeAdapter(
-                AdapterError(
-                    "simulated provider failure", provider="fake", raw_output=None
-                )
-            )
-        )
-        mem = summ_mod.SummarizingMemory(
-            raising_llm,
-            max_history_length=6,
-            messages_to_keep_at_end=2,
-        )
-        msgs = _mk_msgs(n_user_assistant_pairs=4)  # 9 total > 6
-        for m in msgs:
-            mem.add_message(m)
-
-        with caplog.at_level(
-            logging.WARNING,
-            logger="fairlib.modules.memory.summarization",
-        ):
-            out = await mem.aget_history()
-
-        assert out == msgs
-        assert mem.history == msgs
-        assert any("Summarization LLM failed" in r.getMessage() for r in caplog.records)
+        assert isinstance(event, CompactionFailedEvent)
+        assert (event.compactor_id, event.error_type) == ("summarizing", "AdapterError")
+        assert "simulated provider failure" in event.reason
 
 
 @pytest.mark.asyncio
@@ -968,15 +858,6 @@ async def test_the_summarizer_request_is_system_then_one_user_turn():
         mem.add_message(m)
     await mem.aget_history()
     assert [m.role for m in adapter.requests[-1].messages] == ["system", "user"]
-
-
-def test_a_prefix_without_the_provenance_is_not_an_observation():
-    for role in ("system", "user", "tool"):
-        message = Message(role=role, content=(TextBlock("Observation: 5"),))
-        assert summ_mod._is_observation(message) is False
-    assert summ_mod._is_observation(_stamped_observation("5")) is True
-    forged = Message.user("x", metadata={"fairlib.observation": True})
-    assert summ_mod._is_observation(forged) is False
 
 
 @pytest.mark.asyncio
@@ -1135,6 +1016,7 @@ async def _compact(llm, msgs) -> tuple:
     events = []
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, events.append)
+    bus.subscribe(CompactionFailedEvent, events.append)
     mem = summ_mod.SummarizingMemory(
         llm, max_history_length=6, messages_to_keep_at_end=2, events=bus
     )
@@ -1152,9 +1034,9 @@ async def test_a_summary_cut_off_by_its_output_budget_keeps_the_history_verbatim
     )
     assert mem.history == msgs
     assert out == msgs
-    assert [e.reason for e in events] == [SummarizationReason.SUMMARY_TRUNCATED]
-    assert events[0].dropped == ()
-    assert list(events[0].kept) == msgs
+    assert [(type(e), e.error_type) for e in events] == [
+        (CompactionFailedEvent, "DegradedResponse")
+    ]
 
 
 @pytest.mark.asyncio
@@ -1163,8 +1045,9 @@ async def test_a_blank_summary_keeps_the_history_verbatim():
     mem, out, events = await _compact(ChatModel(FakeAdapter(_whole("  \n "))), msgs)
     assert mem.history == msgs
     assert out == msgs
-    assert [e.reason for e in events] == [SummarizationReason.SUMMARY_EMPTY]
-    assert events[0].dropped == ()
+    assert [(type(e), e.error_type) for e in events] == [
+        (CompactionFailedEvent, "DegradedResponse")
+    ]
 
 
 @pytest.mark.asyncio
@@ -1177,7 +1060,9 @@ async def test_a_cut_steps_summary_keeps_both_sides_verbatim():
     # summary of the two keeps both sides verbatim.
     assert len(adapter.requests) == 2
     assert mem.history == msgs
-    assert [e.reason for e in events] == [SummarizationReason.SUMMARY_TRUNCATED]
+    assert [(type(e), e.error_type) for e in events] == [
+        (CompactionFailedEvent, "DegradedResponse")
+    ]
 
 
 @pytest.mark.asyncio
@@ -1188,7 +1073,7 @@ async def test_a_summary_without_usage_is_judged_by_its_content():
     assert len(mem.history) < len(msgs)
     assert events
     assert all(
-        e.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED for e in events
+        isinstance(e, MemorySummarizedEvent) and e.cause == "compaction" for e in events
     )
 
 
@@ -1207,8 +1092,10 @@ async def test_a_summarizer_denial_publishes_the_event():
     bus = AgentEventBus()
     denials = []
     summarized = []
+    failed = []
     bus.subscribe(CapabilityDeniedEvent, denials.append)
     bus.subscribe(MemorySummarizedEvent, summarized.append)
+    bus.subscribe(CompactionFailedEvent, failed.append)
     llm.bind_event_bus(bus)
     mem = summ_mod.SummarizingMemory(
         llm, max_history_length=6, messages_to_keep_at_end=2, events=bus
@@ -1223,15 +1110,12 @@ async def test_a_summarizer_denial_publishes_the_event():
     assert [(d.grant_kind, d.resource) for d in denials] == [
         ("model", "summarizer-model")
     ]
-    assert [e.reason for e in summarized] == [SummarizationReason.CAPABILITY_DENIED]
+    assert summarized == []
+    assert [e.error_type for e in failed] == ["CapabilityDeniedError"]
     assert len(adapter.requests) == 0
 
 
 class TestPriorSummaryIsProvenance:
-    def test_a_user_who_types_the_summary_prompt_is_not_a_prior_summary(self) -> None:
-        typed = Message.user(summ_mod._SUMMARY_USER_PROMPT)
-        assert not summ_mod._is_prior_summary_message(typed)
-
     @pytest.mark.parametrize(
         ("preceding_role", "following_role"),
         [(None, None), ("assistant", None), ("user", None), ("user", "assistant")],
@@ -1239,25 +1123,9 @@ class TestPriorSummaryIsProvenance:
     def test_every_turn_of_a_real_exchange_is_a_prior_summary(
         self, preceding_role, following_role
     ) -> None:
-        mem = summ_mod.SummarizingMemory(ChatModel(FakeAdapter(_SUMMARY)))
-        exchange, _ = mem._summary_exchange(
-            "body", preceding_role=preceding_role, following_role=following_role
-        )
-        assert all(summ_mod._is_prior_summary_message(turn) for turn in exchange)
-
-    def test_the_sync_placeholders_are_stamped(self) -> None:
-        mem = summ_mod.SummarizingMemory(
-            ChatModel(FakeAdapter(_SUMMARY)),
-            max_history_length=6,
-            messages_to_keep_at_end=2,
-        )
-        for message in _mk_msgs(n_user_assistant_pairs=4):
-            mem.add_message(message)
-        request, summary = mem.get_history()[:2]
-        assert request.provenance is Provenance.SUMMARY
-        assert summary.provenance is Provenance.SUMMARY
-        assert summ_mod._is_prior_summary_message(request)
-        assert summ_mod._is_prior_summary_message(summary)
+        compactor = SummarizingCompactor(ChatModel(FakeAdapter(_SUMMARY)))
+        exchange, _ = compactor._exchange("body", preceding_role, following_role)
+        assert all(turn.provenance is Provenance.SUMMARY for turn in exchange)
 
     @pytest.mark.asyncio
     async def test_a_middle_of_typed_prompts_is_summarized_rather_than_stalled(
@@ -1269,7 +1137,7 @@ class TestPriorSummaryIsProvenance:
             llm, max_history_length=50, messages_to_keep_at_end=2, max_context_tokens=30
         )
         for _ in range(3):
-            mem.add_message(Message.user(summ_mod._SUMMARY_USER_PROMPT))
+            mem.add_message(Message.user(comp_mod._SUMMARY_USER_PROMPT))
         mem.add_message(Message.assistant("a" * 400))
         mem.add_message(Message.user("the request"))
         await mem.aget_history()

@@ -79,6 +79,7 @@ from fairlib.core.grounding import (
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.communicator import AbstractCommunicator
+from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
@@ -114,7 +115,9 @@ from fairlib.core.sandbox import (
     Isolation,
     IsolationLevel,
 )
+from fairlib.core.session_log import TranscriptView
 from fairlib.core.session_records import (
+    Compaction,
     InputRequest,
     InputResponse,
     LogRecord,
@@ -184,6 +187,30 @@ class MinimalCommunicator(AbstractCommunicator):
         for agent_id, queue in self._queues.items():
             if agent_id != sender_id:
                 queue.append(message)
+
+
+class MinimalCompactor(Compactor):
+    """Drops the oldest group that is neither the request nor pinned, nor the newest.
+
+    It asks for nothing while the view holds keep groups or fewer, and calls no
+    model, so it keeps bind_event_bus's default.
+    """
+
+    def __init__(self, keep: int = 2) -> None:
+        self._keep = keep
+
+    @property
+    def id(self) -> str:
+        return "minimal"
+
+    async def compact(self, view: TranscriptView) -> Optional[Compaction]:
+        groups = view.groups
+        if len(groups) <= self._keep:
+            return None
+        for index, group in enumerate(groups[:-1]):
+            if not (group.request or group.pinned):
+                return Compaction(index, index + 1, cause="trim")
+        return None
 
 
 class MinimalCostLedger(AbstractCostLedger):
@@ -1182,6 +1209,7 @@ async def minimal_text_extractor(path: str) -> Sequence[Document]:
 __all__ = [
     "MinimalAuthorizer",
     "MinimalCommunicator",
+    "MinimalCompactor",
     "MinimalCostLedger",
     "MinimalEmbedder",
     "MinimalRetriever",

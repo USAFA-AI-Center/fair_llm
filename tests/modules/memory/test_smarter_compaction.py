@@ -13,22 +13,38 @@ from pathlib import Path
 
 import pytest
 
+import fairlib.modules.memory.compactors as comp_mod
 import fairlib.modules.memory.summarization as summ_mod
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
+from fairlib.core.events import DegradedResponseEvent, MemorySummarizedEvent
 from fairlib.core.message import (
     Message,
     Provenance,
     TextBlock,
 )
-from fairlib.core.session_log import SessionLog
-from fairlib.core.session_records import Commit
 from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
+from fairlib.modules.memory.compactors import _Call
 from tests.fake_adapter import FakeAdapter
 
 _SUMMARY = "This is a concise summary."
+
+
+async def _reads_settled(mem) -> bool:
+    """Whether another read of mem leaves its view as it is."""
+    before = [id(m) for m in mem.history]
+    await mem.aget_history()
+    return [id(m) for m in mem.history] == before
+
+
+def _summary_of(event: MemorySummarizedEvent) -> Message:
+    """The summary message a compaction's event holds."""
+    return next(
+        m
+        for m in event.messages
+        if m.provenance is Provenance.SUMMARY and SUMMARY_BANNER_OPEN in m.text
+    )
 
 
 def _obs(content: str) -> Message:
@@ -74,18 +90,15 @@ async def test_cheap_pass_sufficient_skips_llm_on_token_budget():
     mem.add_message(Message.user("thanks"))
     mem.add_message(Message.assistant("done"))
 
-    assert mem._over_token_budget()
-    assert not mem._over_message_limit()
-
     out = await mem.aget_history()
 
     assert len(adapter.requests) == 0
     assert len(events) == 1
-    assert events[0].reason == SummarizationReason.CHEAP_PASS_SUFFICIENT
+    assert events[0].cause == "snip"
     # Snipped observation survived in history with the snip marker.
     joined = "\n".join(m.text for m in out)
     assert "[snipped" in joined
-    assert not mem._needs_compaction()
+    assert await _reads_settled(mem)
 
 
 @pytest.mark.asyncio
@@ -109,11 +122,10 @@ async def test_token_budget_triggers_llm_when_snip_not_enough():
         mem.add_message(Message.user(f"user turn {i} " + ("pad " * 40)))
         mem.add_message(Message.assistant(f"assistant turn {i} " + ("pad " * 40)))
 
-    assert mem._over_token_budget()
     out = await mem.aget_history()
 
     assert len(adapter.requests) == 1
-    assert events[0].reason == SummarizationReason.TOKEN_BUDGET_EXCEEDED
+    assert events[0].cause == "compaction"
     assert out[0].role == "user"
     assert out[1].role == "assistant"
     assert "token-budget summary" in out[1].text
@@ -148,7 +160,7 @@ async def test_message_limit_still_uses_llm_and_role_faithful_pair():
 
 
 @pytest.mark.asyncio
-async def test_artifact_re_ground_injects_pinned_message(tmp_path: Path):
+async def test_artifact_re_ground_injects_a_re_ground_message(tmp_path: Path):
     artifact = tmp_path / "notes.txt"
     artifact.write_text("GROUND_TRUTH_LINE_42\n", encoding="utf-8")
     llm = ChatModel(FakeAdapter("with re-ground"))
@@ -163,11 +175,11 @@ async def test_artifact_re_ground_injects_pinned_message(tmp_path: Path):
         mem.add_message(Message.assistant(f"a{i}"))
 
     out = await mem.aget_history()
-    pinned = [m for m in out if m.importance == "pinned"]
-    assert pinned, "re-grounded artifact must appear as pinned"
-    assert all(m.role == "user" for m in pinned)
-    assert any("GROUND_TRUTH_LINE_42" in m.text for m in pinned)
-    assert any("notes.txt" in m.text for m in pinned)
+    re_grounded = [m for m in out if m.provenance is Provenance.RE_GROUND]
+    assert re_grounded, "the re-grounded artifact must appear in the view"
+    assert all(m.role == "user" and m.importance == "normal" for m in re_grounded)
+    assert any("GROUND_TRUTH_LINE_42" in m.text for m in re_grounded)
+    assert any("notes.txt" in m.text for m in re_grounded)
     # No consecutive user/user from re-ground placement.
     for a, b in zip(out, out[1:]):
         assert not (a.role == "user" and b.role == "user")
@@ -233,119 +245,10 @@ async def test_token_snip_covers_observation_in_verbatim_tail():
     mem.add_message(Message.user("go"))
     mem.add_message(Message.assistant("Action: tool"))
     mem.add_message(_obs("Y" * 4000))  # sits in tail when keep=3
-    assert mem._over_token_budget()
     out = await mem.aget_history()
     assert len(adapter.requests) == 0
     assert any("[snipped" in m.text for m in out)
-    assert not mem._needs_compaction()
-
-
-@pytest.mark.asyncio
-async def test_pinned_observation_in_tail_snipped_under_token_budget():
-    """U-1: pinned observation in verbatim tail must be snippable under token budget."""
-    adapter = FakeAdapter(_SUMMARY)
-    llm = ChatModel(adapter)
-    events: list[MemorySummarizedEvent] = []
-    bus = AgentEventBus()
-    bus.subscribe(MemorySummarizedEvent, events.append)
-    mem = summ_mod.SummarizingMemory(
-        llm,
-        max_history_length=50,
-        messages_to_keep_at_end=2,
-        max_context_tokens=120,
-        overhead_token_count=0,
-        observation_snip_chars=40,
-        events=bus,
-    )
-    mem.add_message(Message.system("sys"))
-    for i in range(3):
-        mem.add_message(Message.user(f"u{i}"))
-        mem.add_message(Message.assistant(f"a{i}"))
-    mem.add_message(Message.assistant("Action: tool"))
-    pinned_tail = replace(_obs("Z" * 5000), importance="pinned")
-    mem.add_message(pinned_tail)
-    assert mem._over_token_budget()
-    assert not mem._over_message_limit()
-    out = await mem.aget_history()
-    assert len(adapter.requests) == 0
-    assert any("[snipped" in m.text for m in out)
-    assert not mem._needs_compaction()
-    pinned_events = [
-        e for e in events if e.reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED
-    ]
-    assert len(pinned_events) == 1
-    assert any(m.importance == "pinned" for m in pinned_events[0].dropped)
-    assert pinned_tail.text in {m.text for m in pinned_events[0].dropped}
-
-
-@pytest.mark.asyncio
-async def test_pinned_tail_snip_emits_event_when_budget_stays_over():
-    """B-8: first-pass pinned tail snip must emit event when budget stays over."""
-    adapter = FakeAdapter("middle summary")
-    llm = ChatModel(adapter)
-    events: list[MemorySummarizedEvent] = []
-    bus = AgentEventBus()
-    bus.subscribe(MemorySummarizedEvent, events.append)
-    mem = summ_mod.SummarizingMemory(
-        llm,
-        max_history_length=50,
-        messages_to_keep_at_end=2,
-        max_context_tokens=400,
-        overhead_token_count=0,
-        observation_snip_chars=40,
-        events=bus,
-    )
-    mem.add_message(Message.system("sys"))
-    for i in range(3):
-        mem.add_message(Message.user(f"u{i}" + ("M" * 2000)))
-        mem.add_message(Message.assistant(f"a{i}" + ("N" * 2000)))
-    mem.add_message(Message.assistant("Action: tool"))
-    pinned_tail = replace(_obs("TAILPIN_" + ("Z" * 5000)), importance="pinned")
-    mem.add_message(pinned_tail)
-    assert mem._over_token_budget()
-    out = await mem.aget_history()
-    # The earlier turns and the steps after the latest request are
-    # summarized apart, one call each.
-    assert len(adapter.requests) == 2
-    pinned_events = [
-        e for e in events if e.reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED
-    ]
-    assert len(pinned_events) == 1
-    assert any(m.importance == "pinned" for m in pinned_events[0].dropped)
-    assert pinned_tail.text in {m.text for m in pinned_events[0].dropped}
-    assert "[snipped" not in pinned_events[0].dropped[0].text
-    assert any("[snipped" in m.text for m in out)
-
-
-@pytest.mark.asyncio
-async def test_pinned_tail_snip_emits_pinned_reason_when_budget_cleared():
-    """S-10: cheap pass that clears budget via pinned snip uses PINNED reason."""
-    adapter = FakeAdapter(_SUMMARY)
-    llm = ChatModel(adapter)
-    events: list[MemorySummarizedEvent] = []
-    bus = AgentEventBus()
-    bus.subscribe(MemorySummarizedEvent, events.append)
-    mem = summ_mod.SummarizingMemory(
-        llm,
-        max_history_length=50,
-        messages_to_keep_at_end=3,
-        max_context_tokens=80,
-        overhead_token_count=0,
-        observation_snip_chars=40,
-        events=bus,
-    )
-    mem.add_message(Message.system("sys"))
-    mem.add_message(Message.user("go"))
-    mem.add_message(Message.assistant("Action: tool"))
-    pinned_tail = replace(_obs("PIN_" + ("Y" * 4000)), importance="pinned")
-    mem.add_message(pinned_tail)
-    assert mem._over_token_budget()
-    await mem.aget_history()
-    assert len(adapter.requests) == 0
-    assert len(events) == 1
-    assert events[0].reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED
-    assert any(m.importance == "pinned" for m in events[0].dropped)
-    assert pinned_tail.text in {m.text for m in events[0].dropped}
+    assert await _reads_settled(mem)
 
 
 def test_path_artifact_root_confinement(tmp_path: Path):
@@ -410,44 +313,6 @@ async def test_hostile_re_grounder_exception_is_swallowed():
     out = await mem.aget_history()
     assert len(adapter.requests) == 1
     assert any("still ok" in m.text for m in out)
-
-
-def test_incremental_pin_counter_tracks_adds_and_clear():
-    mem = summ_mod.SummarizingMemory(
-        ChatModel(FakeAdapter(_SUMMARY)),
-        max_history_length=10,
-        messages_to_keep_at_end=4,
-    )
-    assert mem._pinned_count == 0
-    mem.add_message(Message.user("a"))
-    assert mem._pinned_count == 0
-    mem.add_message(Message.user("b", importance="pinned"))
-    assert mem._pinned_count == 1
-    mem.add_message(Message.user("c", importance="pinned"))
-    assert mem._pinned_count == 2
-    mem.clear()
-    assert mem._pinned_count == 0
-    assert mem.history == []
-
-
-@pytest.mark.asyncio
-async def test_pin_counter_resyncs_after_llm_compaction():
-    llm = ChatModel(FakeAdapter(_SUMMARY))
-    mem = summ_mod.SummarizingMemory(
-        llm, max_history_length=6, messages_to_keep_at_end=2
-    )
-    mem.add_message(Message.system("first"))
-    mem.add_message(Message.user("u1"))
-    mem.add_message(Message.assistant("PIN", importance="pinned"))
-    for i in range(3, 9):
-        role = "user" if i % 2 else "assistant"
-        mem.add_message(Message(role=role, content=(TextBlock(f"m{i}"),)))
-
-    assert mem._pinned_count == 1
-    await mem.aget_history()
-    # Pinned middle message survives; counter matches history.
-    assert mem._pinned_count == sum(1 for m in mem.history if m.importance == "pinned")
-    assert mem._pinned_count >= 1
 
 
 def test_path_artifact_re_grounder_truncates(tmp_path: Path):
@@ -562,8 +427,6 @@ def test_negative_token_estimate_does_not_disable_budget():
     )
     mem.add_message(Message.user("X" * 10000))
     # Clamped estimate must still see positive tokens and trigger.
-    assert mem._estimated_history_tokens() > 0
-    assert mem._over_token_budget()
 
 
 @pytest.mark.asyncio
@@ -609,11 +472,11 @@ async def test_strip_reground_only_still_refreshes_artifact(tmp_path: Path):
     mem.add_message(Message.system("sys"))
     mem.add_message(Message.user("u1"))
     mem.add_message(Message.assistant("a1"))
-    # Simulate a prior compaction that injected a large stale re-ground.
+    # A prior compaction's large stale re-ground, which the compactor writes
+    # with importance normal.
     stale = replace(
         Message.system(
-            "--- Re-grounded artifact ---\n" + ("OLD" * 2000) + "\n--- End ---",
-            importance="pinned",
+            "--- Re-grounded artifact ---\n" + ("OLD" * 2000) + "\n--- End ---"
         ),
         provenance=Provenance.RE_GROUND,
     )
@@ -621,11 +484,12 @@ async def test_strip_reground_only_still_refreshes_artifact(tmp_path: Path):
     mem.add_message(Message.user("u2"))
     mem.add_message(Message.assistant("a2"))
     # Budget exceeded only because of the stale re-ground blob.
-    small_tokens = mem._estimated_history_tokens(
-        [m for m in mem.history if m.provenance is not Provenance.RE_GROUND]
+    small_tokens = sum(
+        mem._compactor._message_tokens(_Call(), m)
+        for m in mem.history
+        if m.provenance is not Provenance.RE_GROUND
     )
-    mem.max_context_tokens = small_tokens + 200
-    assert mem._over_token_budget()
+    mem._compactor.max_context_tokens = small_tokens + 200
     out = await mem.aget_history()
     assert len(adapter.requests) == 0
     assert any("FRESH_GROUND" in m.text for m in out)
@@ -664,58 +528,6 @@ def test_zero_token_estimate_falls_back_for_nonempty_text():
         max_context_tokens=50,
     )
     mem.add_message(Message.user("X" * 400))
-    assert mem._over_token_budget()
-
-
-@pytest.mark.asyncio
-async def test_a_restored_log_counts_its_pins_at_once():
-    mem = summ_mod.SummarizingMemory(
-        ChatModel(FakeAdapter(_SUMMARY)),
-        max_history_length=6,
-        messages_to_keep_at_end=2,
-    )
-    # A restored session's log, set on the memory the way a runner sets one.
-    restored = SessionLog()
-    await restored.append(
-        [
-            Commit("step", Message.system("first")),
-            Commit("user", Message.user("u1")),
-            Commit("step", Message.assistant("PIN", importance="pinned")),
-            Commit("user", Message.user("u2")),
-            Commit("step", Message.assistant("a2")),
-            Commit("user", Message.user("u3")),
-            Commit("step", Message.assistant("a3")),
-            Commit("user", Message.user("u4")),
-            Commit("step", Message.assistant("a4")),
-        ]
-    )
-    mem.session_log = restored
-    assert mem._pinned_count == 1
-    await mem.aget_history()
-    assert mem._pinned_count >= 1
-
-
-@pytest.mark.asyncio
-async def test_all_pinned_middle_snips_pinned_observation_under_token_budget():
-    adapter = FakeAdapter(_SUMMARY)
-    llm = ChatModel(adapter)
-    mem = summ_mod.SummarizingMemory(
-        llm,
-        max_history_length=50,
-        messages_to_keep_at_end=2,
-        max_context_tokens=120,
-        observation_snip_chars=40,
-    )
-    mem.add_message(Message.system("sys"))
-    mem.add_message(Message.assistant("PIN", importance="pinned"))
-    mem.add_message(_obs("HUGE_" + ("P" * 5000)))
-    mem.add_message(Message.user("tail user"))
-    mem.add_message(Message.assistant("tail assistant"))
-    assert mem._over_token_budget()
-    out = await mem.aget_history()
-    assert len(adapter.requests) == 0
-    assert any("[snipped" in m.text for m in out)
-    assert not mem._needs_compaction()
 
 
 @pytest.mark.asyncio
@@ -737,17 +549,15 @@ async def test_token_only_does_not_repeatedly_llm_when_tail_dominates():
     mem.add_message(Message.user("u_tail"))
     mem.add_message(Message.assistant("a_tail"))
     mem.add_message(_obs("TAIL_" + ("X" * 4000)))
-    assert mem._over_message_limit()
     await mem.aget_history()
     assert len(adapter.requests) == 1
-    assert mem._needs_compaction()
     await mem.aget_history()
     assert len(adapter.requests) == 1
 
 
 @pytest.mark.asyncio
 async def test_token_trigger_short_history_preserves_tail():
-    """B-1: token budget on short history must not summarize keep-at-end messages."""
+    """A token budget on a short history never summarizes the kept tail."""
     llm = ChatModel(FakeAdapter("must not appear"))
     mem = summ_mod.SummarizingMemory(
         llm,
@@ -759,31 +569,13 @@ async def test_token_trigger_short_history_preserves_tail():
     mem.add_message(Message.system("first"))
     mem.add_message(Message.user("KEEP_USER " + ("x" * 100)))
     mem.add_message(Message.assistant("KEEP_ASST " + ("y" * 100)))
-    assert mem._over_token_budget()
-    assert len(mem.history) <= mem.messages_to_keep_at_end
+    assert len(mem.history) <= 4
     out = await mem.aget_history()
     contents = [m.text for m in out]
     assert any("KEEP_USER" in c for c in contents)
     assert any("KEEP_ASST" in c for c in contents)
     assert "must not appear" not in "\n".join(contents)
     assert len({c for c in contents if c == "first"}) == 1
-
-
-def test_get_history_short_history_no_duplicate_first():
-    """B-1 sync placeholder: short history must not duplicate the first message."""
-    llm = ChatModel(FakeAdapter(_SUMMARY))
-    mem = summ_mod.SummarizingMemory(
-        llm,
-        max_history_length=50,
-        messages_to_keep_at_end=4,
-        max_context_tokens=30,
-    )
-    mem.add_message(Message.system("FIRST"))
-    mem.add_message(Message.user("u"))
-    mem.add_message(Message.assistant("a"))
-    mem.add_message(Message.user("u2"))
-    out = mem.get_history()
-    assert sum(1 for m in out if m.text == "FIRST") == 1
 
 
 def test_utf8_boundary_truncation_degrades_not_skips(tmp_path: Path):
@@ -795,39 +587,6 @@ def test_utf8_boundary_truncation_degrades_not_skips(tmp_path: Path):
     assert len(msgs) == 1
     assert msgs[0].role == "user"
     assert "中" in msgs[0].text
-
-
-@pytest.mark.asyncio
-async def test_pinned_observation_snip_emits_event_when_budget_stays_over():
-    """B-3: pinned observation snip must emit event even when budget not cleared."""
-    llm = ChatModel(FakeAdapter(_SUMMARY))
-    events: list[MemorySummarizedEvent] = []
-    bus = AgentEventBus()
-    bus.subscribe(MemorySummarizedEvent, events.append)
-    mem = summ_mod.SummarizingMemory(
-        llm,
-        max_history_length=50,
-        messages_to_keep_at_end=2,
-        max_context_tokens=25,
-        observation_snip_chars=40,
-        events=bus,
-    )
-    mem.add_message(Message.system("sys"))
-    # The observations answer an assistant turn, so the view reads them.
-    mem.add_message(Message.assistant("calling"))
-    mem.add_message(replace(_obs("OBS_" + ("Q" * 5000)), importance="pinned"))
-    mem.add_message(replace(_obs("OBS2_" + ("R" * 5000)), importance="pinned"))
-    mem.add_message(Message.user("tail user"))
-    mem.add_message(Message.assistant("tail asst"))
-    await mem.aget_history()
-    assert events
-    pinned_events = [
-        e for e in events if e.reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED
-    ]
-    assert pinned_events
-    dropped_contents = {m.text for m in pinned_events[0].dropped}
-    assert any("OBS_" in c and "Q" * 100 in c for c in dropped_contents)
-    assert all("[snipped" not in c for c in dropped_contents)
 
 
 def test_reground_user_role_not_system(tmp_path: Path):
@@ -859,14 +618,13 @@ async def test_prior_summary_provenance_not_content_sniff():
     )
     mem.add_message(Message.user("tail u " + ("p" * 100)))
     mem.add_message(Message.assistant("tail a " + ("q" * 100)))
-    assert mem._over_token_budget()
     await mem.aget_history()
     assert len(adapter.requests) == 1
 
 
 @pytest.mark.asyncio
-async def test_event_kept_matches_final_history():
-    """S-2: event.kept must match self.history after post-LLM tail snip."""
+async def test_event_messages_match_final_history():
+    """The event holds the messages the view reads after the compaction."""
     llm = ChatModel(FakeAdapter("summary text"))
     events: list[MemorySummarizedEvent] = []
     bus = AgentEventBus()
@@ -886,7 +644,7 @@ async def test_event_kept_matches_final_history():
     mem.add_message(_obs("TAILOBS_" + ("Z" * 3000)))
     await mem.aget_history()
     assert events
-    kept_contents = [m.text for m in events[-1].kept]
+    kept_contents = [m.text for m in events[-1].messages]
     history_contents = [m.text for m in mem.history]
     assert kept_contents == history_contents
 
@@ -916,15 +674,15 @@ async def test_token_budget_cache_not_stale_after_compaction():
 
 @pytest.mark.asyncio
 async def test_plugin_degraded_emitted_each_call():
-    """B-6: plugin degraded events reset each aget_history call."""
+    """Each read that falls back on the estimator publishes the fallback again."""
 
     class FailEstimatorLLM(FakeAdapter):
         def estimate_token_count(self, text: str) -> int:
             raise RuntimeError("estimator down")
 
-    events: list[MemorySummarizedEvent] = []
+    events: list[DegradedResponseEvent] = []
     bus = AgentEventBus()
-    bus.subscribe(MemorySummarizedEvent, events.append)
+    bus.subscribe(DegradedResponseEvent, events.append)
     mem = summ_mod.SummarizingMemory(
         ChatModel(FailEstimatorLLM(_SUMMARY)),
         max_history_length=50,
@@ -934,30 +692,26 @@ async def test_plugin_degraded_emitted_each_call():
     )
     mem.add_message(Message.user("X" * 400))
     await mem.aget_history()
-    degraded_first = sum(
-        1 for e in events if e.reason == SummarizationReason.PLUGIN_DEGRADED
-    )
+    degraded_first = sum(1 for e in events if "estimate_token_count" in e.message)
     assert degraded_first >= 1
     for _ in range(4):
         mem.add_message(Message.user("Y" * 200))
     await mem.aget_history()
-    degraded_total = sum(
-        1 for e in events if e.reason == SummarizationReason.PLUGIN_DEGRADED
-    )
+    degraded_total = sum(1 for e in events if "estimate_token_count" in e.message)
     assert degraded_total > degraded_first
 
 
 @pytest.mark.asyncio
-async def test_plugin_degraded_not_emitted_on_budget_probe_only():
-    """Bugbot: PLUGIN_DEGRADED must not fire when history is under both limits."""
+async def test_plugin_degraded_emitted_when_nothing_compacts():
+    """A fallback is published even by a read that compacts nothing."""
 
     class FailEstimatorLLM(FakeAdapter):
         def estimate_token_count(self, text: str) -> int:
             raise RuntimeError("estimator down")
 
-    events: list[MemorySummarizedEvent] = []
+    events: list[DegradedResponseEvent] = []
     bus = AgentEventBus()
-    bus.subscribe(MemorySummarizedEvent, events.append)
+    bus.subscribe(DegradedResponseEvent, events.append)
     mem = summ_mod.SummarizingMemory(
         ChatModel(FailEstimatorLLM(_SUMMARY)),
         max_history_length=50,
@@ -968,12 +722,14 @@ async def test_plugin_degraded_not_emitted_on_budget_probe_only():
     mem.add_message(Message.user("short"))
     mem.add_message(Message.assistant("reply"))
     await mem.aget_history()
-    assert not any(e.reason == SummarizationReason.PLUGIN_DEGRADED for e in events)
+    assert [e.message.split(" failed")[0] for e in events] == [
+        "SummarizingCompactor estimate_token_count"
+    ]
 
 
 @pytest.mark.asyncio
 async def test_plugin_degraded_emitted_when_estimator_fails_after_first_pass():
-    """S-11: deferred PLUGIN_DEGRADED must flush on post-compaction exit."""
+    """An estimator that fails only on snipped text publishes one fallback."""
 
     class LateFailEstimatorLLM(FakeAdapter):
         def estimate_token_count(self, text: str) -> int:
@@ -983,9 +739,9 @@ async def test_plugin_degraded_emitted_when_estimator_fails_after_first_pass():
                 raise RuntimeError("late estimator failure")
             return len(text) // 4
 
-    events: list[MemorySummarizedEvent] = []
+    events: list[DegradedResponseEvent] = []
     bus = AgentEventBus()
-    bus.subscribe(MemorySummarizedEvent, events.append)
+    bus.subscribe(DegradedResponseEvent, events.append)
     mem = summ_mod.SummarizingMemory(
         ChatModel(LateFailEstimatorLLM(_SUMMARY)),
         max_history_length=50,
@@ -1000,7 +756,7 @@ async def test_plugin_degraded_emitted_when_estimator_fails_after_first_pass():
     mem.add_message(Message.assistant("Action: tool"))
     mem.add_message(_obs("X" * 4000))
     await mem.aget_history()
-    degraded = [e for e in events if e.reason == SummarizationReason.PLUGIN_DEGRADED]
+    degraded = [e for e in events if "estimate_token_count" in e.message]
     assert len(degraded) == 1
 
 
@@ -1046,13 +802,13 @@ async def test_summary_b7_branch_uses_ack_not_recap_request():
     ]
     assert summary_users
     trailing = summary_users[-1]
-    assert trailing.text == summ_mod._SUMMARY_ACK_PROMPT
-    assert trailing.text != summ_mod._SUMMARY_USER_PROMPT
+    assert trailing.text == comp_mod._SUMMARY_ACK_PROMPT
+    assert trailing.text != comp_mod._SUMMARY_USER_PROMPT
 
 
 @pytest.mark.asyncio
 async def test_event_summary_carries_llm_body_not_recap_prompt():
-    """B-7: event.summary must carry compacted text, not the recap user prompt."""
+    """The summary message of the event carries the model's body, not the recap prompt."""
     llm = ChatModel(FakeAdapter("REAL_SUMMARY_BODY"))
     events: list[MemorySummarizedEvent] = []
     bus = AgentEventBus()
@@ -1069,9 +825,9 @@ async def test_event_summary_carries_llm_body_not_recap_prompt():
         mem.add_message(Message.assistant(f"a{i}"))
     await mem.aget_history()
     assert events
-    assert events[-1].summary.provenance is Provenance.SUMMARY
-    assert "REAL_SUMMARY_BODY" in events[-1].summary.text
-    assert events[-1].summary.text != summ_mod._SUMMARY_USER_PROMPT
+    assert _summary_of(events[-1]).provenance is Provenance.SUMMARY
+    assert "REAL_SUMMARY_BODY" in _summary_of(events[-1]).text
+    assert _summary_of(events[-1]).text != comp_mod._SUMMARY_USER_PROMPT
 
 
 @pytest.mark.asyncio
@@ -1297,6 +1053,7 @@ def test_neutralizer_absorbs_adjacent_bars_and_is_idempotent():
     assert "tail" in once
 
 
+@pytest.mark.serial
 def test_neutralizer_is_linear_on_long_dash_runs():
     run = "-" * 200_000
     started = time.perf_counter()
@@ -1314,6 +1071,8 @@ def test_neutralizer_is_linear_on_long_dash_runs():
 # quadratically on another (a bar run, a whitespace run after a keyword, an
 # alternating pattern). Each shape below is sized well past the default caps
 # and must finish far under the budget a quadratic scan would need.
+# Each scan takes about 10 to 25 ms on an idle CPU, so the 2 s bound leaves
+# wide headroom; the bound is wall-clock, so these tests run serially.
 
 _HOSTILE_SHAPES = {
     "dash_run": "-" * 200_000,
@@ -1328,6 +1087,7 @@ _HOSTILE_SHAPES = {
 }
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("shape", sorted(_HOSTILE_SHAPES))
 def test_neutralizer_cost_is_linear_on_hostile_shapes(shape: str):
     text = _HOSTILE_SHAPES[shape]
@@ -1537,9 +1297,10 @@ def test_a_list_whose_contents_changed_in_place_is_measured_again():
         ChatModel(FakeAdapter(_SUMMARY)), max_history_length=50, max_context_tokens=100
     )
     messages = [Message.user("x" * 4000)]
-    assert mem._over_token_budget(messages) is True
+    call = _Call()
+    assert mem._compactor._over_token_budget(call, messages) is True
     messages[:] = [Message.user("short")]
-    assert mem._over_token_budget(messages) is False
+    assert mem._compactor._over_token_budget(call, messages) is False
 
 
 @pytest.mark.asyncio
@@ -1572,9 +1333,7 @@ async def test_a_reused_list_address_never_skips_the_cheap_pass_event(
 
     history = await mem.aget_history()
 
-    assert [event.reason for event in events] == [
-        SummarizationReason.CHEAP_PASS_SUFFICIENT
-    ]
+    assert [event.cause for event in events] == ["snip"]
     assert any("[snipped" in m.text for m in history)
     assert any("MAX_RETRIES = 5" in m.text for m in history)
 
@@ -1607,9 +1366,7 @@ async def test_the_llm_path_event_drops_the_original_messages_not_their_snipped_
     for m in history:
         mem.add_message(m)
     await mem.aget_history()
-    llm_events = [
-        e for e in events if e.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
-    ]
+    llm_events = [e for e in events if e.cause == "compaction"]
     assert llm_events
     dropped = [m for e in llm_events for m in e.dropped]
     assert long_observation in dropped

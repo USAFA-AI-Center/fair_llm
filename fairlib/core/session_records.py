@@ -751,6 +751,49 @@ class Range(_RecordStamp, FairlibEvent):
 
 
 @dataclass(frozen=True)
+class Compaction:
+    """One change a Compactor asks of a view: a span of its groups and what reads there.
+
+    start and stop index TranscriptView.groups, start included and stop not,
+    so the span takes whole groups; equal, they name the place before group
+    start. messages are what the view reads in the span's place, in order,
+    and may be empty; a message carried from the span is the same object. A
+    request or pinned group of the span they do not carry reads after them.
+    cause names the change on the Range SessionLog.compact records for it.
+
+    Raises:
+        ConfigurationError: When start or stop is not an int from 0, stop is
+            below start, messages is not a list or tuple of Message, or cause
+            is outside the Range vocabulary.
+    """
+
+    start: int
+    stop: int
+    messages: Tuple[Message, ...] = ()
+    cause: RangeCause = "compaction"
+
+    def __post_init__(self) -> None:
+        for name in ("start", "stop"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ConfigurationError(
+                    f"Compaction.{name} must be a group index, an int from 0; "
+                    f"got {type_name(value)}."
+                )
+        if self.stop < self.start:
+            raise ConfigurationError(
+                f"Compaction runs backwards: {self.start} to {self.stop}."
+            )
+        object.__setattr__(
+            self, "messages", _tuple_of(self.messages, Message, "Compaction.messages")
+        )
+        if not exact_isinstance(self.cause, str) or self.cause not in _RANGE_CAUSES:
+            raise ConfigurationError(
+                f"Compaction.cause must be one of {sorted(_RANGE_CAUSES)}."
+            )
+
+
+@dataclass(frozen=True)
 class Rewound(_RecordStamp, FairlibEvent):
     """The view returns to what it was when the log stood at to_position.
 

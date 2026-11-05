@@ -1,9 +1,9 @@
 # <NOT_REVIEWED>
 """Tests for fairlib.core.events — the typed event payloads.
 
-The MemorySummarizedEvent dataclass is the canonical observability hook for
-SummarizingMemory. The full event-bus on SimpleAgent routes this
-same payload through a generic subscription API.
+MemorySummarizedEvent is what a subscriber reads of each compaction a session
+log records; the event bus on SimpleAgent routes it through the generic
+subscription API.
 """
 
 import dataclasses
@@ -14,7 +14,6 @@ from fairlib.core.events import (
     MemorySummarizedEvent,
     ResponseRepeatEvent,
     ScheduledGroup,
-    SummarizationReason,
     ToolBatchScheduledEvent,
     Verdict,
 )
@@ -66,98 +65,31 @@ class TestToolBatchScheduledEvent:
             group.parallel = False  # type: ignore[misc]
 
 
-class TestMemorySummarizedEventConstruction:
-    """B1: dataclass constructs with required fields."""
+class TestMemorySummarizedEvent:
+    """The event names the compactor, the Range's cause, what left the view and what reads there."""
 
-    def test_minimal_construction(self):
+    def test_construction_carries_the_change(self):
+        dropped = (_msg(content="dropped-1"), _msg(content="dropped-2"))
+        summary = Message.system("summary of both")
         event = MemorySummarizedEvent(
-            dropped=(_msg(content="dropped-1"),),
-            kept=(_msg(content="kept-1"),),
-            summary=Message.system("summary text"),
+            compactor_id="summarizing",
+            cause="compaction",
+            dropped=dropped,
+            messages=(summary,),
         )
-        assert len(event.dropped) == 1
-        assert len(event.kept) == 1
-        assert event.summary.text == "summary text"
+        assert event.compactor_id == "summarizing"
+        assert event.cause == "compaction"
+        assert event.dropped == dropped
+        assert event.messages[0] is summary
 
-    def test_default_reason_is_max_history_length_exceeded(self):
-        event = MemorySummarizedEvent(
-            dropped=(),
-            kept=(),
-            summary=Message.system("s"),
-        )
-        assert event.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
-
-    def test_explicit_reason_is_preserved(self):
-        event = MemorySummarizedEvent(
-            dropped=(),
-            kept=(),
-            summary=Message.system("s"),
-            reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
-        )
-        assert event.reason is SummarizationReason.ADAPTER_FAILURE_FALLBACK
-
-
-class TestMemorySummarizedEventImmutability:
-    """B2: the event is frozen so subscribers cannot mutate shared state."""
+    def test_a_trim_reads_no_messages(self):
+        event = MemorySummarizedEvent("window", "trim", (_msg(),), ())
+        assert event.messages == ()
 
     def test_event_is_frozen(self):
-        event = MemorySummarizedEvent(
-            dropped=(_msg(),),
-            kept=(_msg(),),
-            summary=Message.system("s"),
-        )
+        event = MemorySummarizedEvent("window", "trim", (_msg(),), ())
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.reason = "tampered"  # type: ignore[misc]
-
-    def test_dropped_is_tuple_not_list(self):
-        # tuples are immutable — subscribers cannot append to or reorder
-        # the dropped/kept slices a memory implementation handed them.
-        event = MemorySummarizedEvent(
-            dropped=(_msg(),),
-            kept=(),
-            summary=Message.system("s"),
-        )
-        assert isinstance(event.dropped, tuple)
-
-    def test_kept_is_tuple_not_list(self):
-        event = MemorySummarizedEvent(
-            dropped=(),
-            kept=(_msg(),),
-            summary=Message.system("s"),
-        )
-        assert isinstance(event.kept, tuple)
-
-
-class TestMemorySummarizedEventPayload:
-    """B3: dropped/kept hold Message instances; summary is a Message."""
-
-    def test_payload_contents_round_trip(self):
-        d1 = _msg(content="dropped-1")
-        d2 = _msg(content="dropped-2")
-        k1 = _msg(content="kept-1")
-        s = Message.system("summary of d1 and d2")
-
-        event = MemorySummarizedEvent(
-            dropped=(d1, d2),
-            kept=(k1,),
-            summary=s,
-        )
-
-        assert event.dropped == (d1, d2)
-        assert event.kept == (k1,)
-        assert event.summary is s
-
-    def test_dropped_can_be_empty(self):
-        # Edge case: a future memory implementation might fire the event
-        # to signal compression even when nothing was structurally dropped
-        # (e.g., a placeholder summary on adapter failure).
-        event = MemorySummarizedEvent(
-            dropped=(),
-            kept=(_msg(),),
-            summary=Message.system("<summary unavailable>"),
-            reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
-        )
-        assert event.dropped == ()
+            event.cause = "tampered"  # type: ignore[misc]
 
 
 class TestMemorySummarizedEventPublicAPI:

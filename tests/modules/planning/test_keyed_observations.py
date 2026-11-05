@@ -24,7 +24,7 @@ from fairlib.core.message import (
     ToolCallBlock,
     observation_text,
 )
-from fairlib.core.session_log import _readable
+from fairlib.core.session_log import TranscriptView, _readable
 from fairlib.core.session_records import Commit
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -36,10 +36,11 @@ from fairlib.core.types import (
     ToolCallContext,
     ToolOutput,
 )
-from fairlib.modules.memory.summarization import _is_observation
+from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.memory.compactors import SummarizingCompactor
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.dispatching import dispatch_batch
-from tests.fake_adapter import result_block
+from tests.fake_adapter import FakeAdapter, result_block
 
 
 class _MinimalPlanner(AbstractPlanner):
@@ -193,15 +194,34 @@ def _keyed_observation(text: str, call_id: str) -> Message:
     )
 
 
-def test_is_observation_recognizes_the_provenance_only():
-    assert _is_observation(_keyed_observation("42", "c1"))
-    assert not _is_observation(
-        Message.system(observation_text("echo_tool", "legacy stored"))
+@pytest.mark.asyncio
+async def test_the_summary_transcript_labels_by_the_provenance_only():
+    """Only a stamped observation reads "observation"; any other reads its role."""
+    memory = WorkingMemory()
+    for message in (
+        Message.user("q"),
+        _calling("c1"),
+        _keyed_observation("42", "c1"),
+        Message.system(observation_text("echo_tool", "legacy stored")),
+        Message.system("just a note"),
+        Message.assistant("reply"),
+        Message.user("next"),
+    ):
+        memory.add_message(message)
+    summarizer = FakeAdapter("A summary.")
+    compactor = SummarizingCompactor(
+        ChatModel(summarizer), max_history_length=1, messages_to_keep_at_end=0
     )
-    assert not _is_observation(Message.system("just a note"))
-    assert not _is_observation(
-        Message(role="tool", content=(TextBlock("unstamped tool msg"),))
-    )
+    assert await compactor.compact(TranscriptView(memory.session_log)) is not None
+    (request,) = summarizer.requests
+    lines = request.messages[-1].text.splitlines()
+    assert "observation: 42" in lines
+    assert '<observation tool="echo_tool">' in lines[lines.index("observation: 42") + 1]
+    assert lines[lines.index("observation: 42") + 1].startswith("system: ")
+    assert "system: just a note" in lines
+    assert [line for line in lines if line.startswith("observation: ")] == [
+        "observation: 42"
+    ]
 
 
 def test_sanitize_keeps_paired_keyed_observations_and_drops_orphans():
@@ -219,36 +239,45 @@ def test_sanitize_keeps_paired_keyed_observations_and_drops_orphans():
         Message.assistant("reply"),
     ]
     cleaned = _readable(orphaned)
-    assert all(not _is_observation(m) for m in cleaned)
+    assert all(m.provenance is not Provenance.OBSERVATION for m in cleaned)
     assert len(cleaned) == 2
 
 
 @pytest.mark.asyncio
 async def test_summarization_walk_back_covers_keyed_observations():
-    # The keep-at-end boundary must walk back over a keyed observation run to
-    # its assistant head, exactly as it does for the user-role text shape.
+    # The kept tail takes a keyed observation run whole with its assistant
+    # head, exactly as it does for the user-role text shape.
     from fairlib.modules.memory.summarization import SummarizingMemory
 
     memory = SummarizingMemory(
-        ChatModel(ScriptedAdapter([])), messages_to_keep_at_end=2
+        ChatModel(FakeAdapter("A summary.")),
+        max_history_length=6,
+        messages_to_keep_at_end=2,
     )
+    calling = _calling("c1", "c2")
+    first = _keyed_observation("result 1", "c1")
+    second = _keyed_observation("result 2", "c2")
+    earlier = [Commit("step", Message.system("[first]"))]
+    for turn in range(3):
+        earlier += [
+            Commit("user", Message.user(f"old {turn}")),
+            Commit("step", Message.assistant(f"answer {turn}")),
+        ]
     await memory.session_log.append(
         [
-            Commit("step", Message.system("[first]")),
+            *earlier,
             Commit("user", Message.user("q")),
-            Commit("step", _calling("c1", "c2"), call_ids=("c1", "c2")),
-            Commit(
-                "observation", _keyed_observation("result 1", "c1"), call_ids=("c1",)
-            ),
-            Commit(
-                "observation", _keyed_observation("result 2", "c2"), call_ids=("c2",)
-            ),
+            Commit("step", calling, call_ids=("c1", "c2")),
+            Commit("observation", first, call_ids=("c1",)),
+            Commit("observation", second, call_ids=("c2",)),
         ]
     )
-    assert len(memory.history) == 5
-    # Without the walk-back the boundary would land inside the observation
-    # run (index 3); it must retreat to the assistant head (index 2).
-    assert memory._verbatim_tail_start() == 2
+    assert len(memory.history) == 11
+    history = await memory.aget_history()
+    # The boundary two messages from the end falls inside the observation
+    # run; the tail keeps the run whole from its assistant head.
+    assert history[-3:] == [calling, first, second]
+    assert len(history) < 11
 
 
 def test_sanitize_mixed_text_and_keyed_history():
@@ -274,5 +303,5 @@ def test_sanitize_mixed_text_and_keyed_history():
         Message.assistant("reply"),
     ]
     cleaned = _readable(orphan_mix)
-    assert all(not _is_observation(m) for m in cleaned)
+    assert all(m.provenance is not Provenance.OBSERVATION for m in cleaned)
     assert len(cleaned) == 2

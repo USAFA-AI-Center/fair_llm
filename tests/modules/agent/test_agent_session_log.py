@@ -16,13 +16,16 @@ from fairlib.core.errors import (
     MaxStepsExceeded,
     PlannerParseError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ActionVerificationEvent,
     LifecycleHookEvent,
+    MemorySummarizedEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     Verdict,
 )
+from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.lifecycle_hooks import (
     CallableLifecycleHooks,
     HookResult,
@@ -43,7 +46,14 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.session_log import SessionLog, TranscriptView
-from fairlib.core.session_records import Commit, Range, Reset, Rewound, Status
+from fairlib.core.session_records import (
+    Commit,
+    Compaction,
+    Range,
+    Reset,
+    Rewound,
+    Status,
+)
 from fairlib.core.sqlite_session_store import SqliteSessionStore
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -1090,3 +1100,103 @@ class TestTheAgentTakesALogAtConstruction:
             "b",
             "two",
         ]
+
+
+class _Recording(Compactor):
+    """Records each ask and each bind; drops the oldest group past keep groups."""
+
+    id = "recording"
+
+    def __init__(self, order: List[str], keep: int = 100) -> None:
+        self.order = order
+        self.keep = keep
+        self.bound: List[Optional[AgentEventBus]] = []
+
+    async def compact(self, view: TranscriptView) -> Optional[Compaction]:
+        self.order.append(f"compact {len(view.messages)}")
+        groups = view.groups
+        if len(groups) > self.keep and not groups[0].request:
+            return Compaction(0, 1)
+        return None
+
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        self.bound.append(events)
+
+
+class _OrderedPlanner(_ScriptPlanner):
+    def __init__(self, plans: Sequence[_Plan], order: List[str]) -> None:
+        super().__init__(plans)
+        self.order = order
+
+    async def aplan(self, messages, user_input=None, **kwargs) -> _Plan:
+        self.order.append(f"plan {len(messages)}")
+        return await super().aplan(messages, user_input, **kwargs)
+
+
+def _compacting_agent(
+    plans: Sequence[_Plan], order: List[str], compactor: Compactor
+) -> SimpleAgent:
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    return SimpleAgent(
+        ChatModel(ScriptedAdapter([])),
+        _OrderedPlanner(plans, order),
+        WorkingMemory(),
+        tool_executor=ToolExecutor(registry),
+        compactor=compactor,
+    )
+
+
+class TestTheAgentCompactsOncePerStep:
+    def test_with_no_compactor_the_agent_holds_none(self):
+        assert _agent([]).compactor is None
+
+    @pytest.mark.parametrize("compactor", [object(), "window", WorkingMemory()])
+    def test_a_compactor_that_is_not_a_compactor_is_refused(self, compactor):
+        with pytest.raises(ConfigurationError, match="compactor"):
+            _agent([], compactor=compactor)
+
+    @pytest.mark.asyncio
+    async def test_it_asks_the_compactor_once_before_each_plan(self):
+        order: List[str] = []
+        compactor = _Recording(order)
+        agent = _compacting_agent([_call("x"), FinalAnswer("done")], order, compactor)
+        assert await agent.arun("go") == "done"
+        assert order == ["compact 1", "plan 1", "compact 3", "plan 3"]
+
+    @pytest.mark.asyncio
+    async def test_it_binds_the_run_bus_into_the_compactor_for_the_run_only(self):
+        order: List[str] = []
+        compactor = _Recording(order)
+        agent = _compacting_agent([FinalAnswer("done")], order, compactor)
+        await agent.arun("go")
+        assert compactor.bound == [agent.events, None]
+        failing = _compacting_agent(
+            [ConfigurationError("broken planner")], [], compactor
+        )
+        with pytest.raises(FairlibError):
+            await failing.arun("go")
+        assert compactor.bound[2:] == [failing.events, None]
+
+    @pytest.mark.asyncio
+    async def test_its_compaction_is_recorded_and_published_on_the_agent_bus(self):
+        order: List[str] = []
+        agent = _compacting_agent(
+            [_call("x"), FinalAnswer("done")], order, _Recording(order, keep=1)
+        )
+        heard: List[MemorySummarizedEvent] = []
+        agent.events.subscribe(MemorySummarizedEvent, heard.append)
+        await agent.session_log.append([Commit("user", Message.user("old"))])
+        await agent.session_log.append([Commit("step", Message.assistant("older"))])
+        assert await agent.arun("go") == "done"
+        ranges = [r for r in agent.session_log.records if isinstance(r, Range)]
+        assert ranges and {r.compactor_id for r in ranges} == {"recording"}
+        assert [e.compactor_id for e in heard] == ["recording"] * len(ranges)
+        assert "old" not in [m.text for m in agent.transcript.messages]
+
+    def test_build_worker_manager_gives_the_manager_its_compactor(self):
+        compactor = _Recording([])
+        manager = build_worker_manager(
+            ChatModel(ScriptedAdapter([])), [_EchoTool()], compactor=compactor
+        )
+        assert manager.compactor is compactor

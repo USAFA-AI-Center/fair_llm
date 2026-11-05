@@ -11,7 +11,7 @@ from typing import List
 
 import pytest
 
-from fairlib import AgentEventBus, MemorySummarizedEvent, SummarizationReason
+from fairlib import AgentEventBus, MemorySummarizedEvent
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.message import (
     Message,
@@ -49,7 +49,7 @@ class TestBusRouting:
         await memory.aget_history()
 
         assert len(received) == 1
-        assert received[0].reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
+        assert received[0].cause == "compaction"
 
     @pytest.mark.asyncio
     async def test_no_bus_means_no_event_emission(self):

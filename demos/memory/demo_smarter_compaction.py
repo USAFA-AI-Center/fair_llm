@@ -1,30 +1,40 @@
 # <NOT_REVIEWED>
 """
-SummarizingMemory keeps a live agent's history inside a token budget.
+A SummarizingCompactor keeps a live agent's view inside a token budget.
 
 Overview:
-    A file-reading agent answers four questions under a tight budget. A huge
-    build.log observation is snipped without the model, the conversation is
-    later summarized by the model, and after each compaction a re-grounder
-    of the demo's own re-reads config.py and the release ticket, which the
-    memory pins into history. The last question about both is answerable
-    though the agent never read either.
+    A file-reading agent answers four questions under a tight budget. The
+    agent asks its compactor once before each step: a huge build.log
+    observation is snipped without the model, the conversation is later
+    summarized by the model, and after each compaction a re-grounder of the
+    demo's own re-reads config.py and the release ticket into the view. The
+    last question about both is answerable though the agent never read
+    either. A last compaction, forced with a summarizer allowed 8 tokens,
+    records nothing.
 
 Teaches:
-    - SummarizingMemory: compacts by token budget and message count, snipping
-        long observations before it summarizes
-    - SummarizingMemory(max_summary_chars=, generation_options=): the cap on
-        the summary kept, and the options of the summarizer's own model calls
+    - SimpleAgent(compactor=SummarizingCompactor(...)): one compaction at
+        most per step, by token budget and message count, snipping long
+        observations before it summarizes
+    - SummarizingCompactor(max_summary_chars=, generation_options=): the cap
+        on the summary kept, and the options of the summarizer's own calls
     - PathArtifactReGrounder(max_chars_per_file=): re-reads files after each
         compaction, keeping at most that many characters of each
     - AbstractArtifactReGrounder: implement refresh to return the messages to
-        re-inject; the memory pins and marks them
-    - MemorySummarizedEvent: one event per compaction, with reason and summary
+        re-inject; the compactor marks them
+    - MemorySummarizedEvent: one event per compaction, with its cause, the
+        messages dropped and the messages read in their place
+    - session_log.compact(compactor, view): a compaction asked for directly;
+        a cut-off summary records nothing and publishes CompactionFailedEvent
+    - compactor.bind_event_bus(bus): routes a compactor's own model calls to
+        a bus when it runs outside an agent's run
 
 You will see:
-    Each MemorySummarizedEvent and the history after each turn; the point is the
-    last answer, which gives MAX_RETRIES from the re-grounded config.py and the
-    status from the re-grounded release ticket.
+    Each step and the compaction before it, and the view after each turn; the
+    point is the last answer, which gives MAX_RETRIES from the re-grounded
+    config.py and the status from the re-grounded release ticket. Then the
+    forced compaction's request, its reply cut off at 8 tokens, its
+    CompactionFailedEvent, and a view that reads as it did.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -46,11 +56,15 @@ from typing import Sequence
 from fairlib import (
     AbstractArtifactReGrounder,
     AgentEventBus,
+    AgentStepEvent,
     ChatModel,
+    CompactionFailedEvent,
     HuggingFaceAdapter,
     MaxStepsExceeded,
     MemorySummarizedEvent,
     Message,
+    ModelInvocationEvent,
+    ModelRequestEvent,
     PathArtifactReGrounder,
     PlannerParseError,
     Provenance,
@@ -58,10 +72,11 @@ from fairlib import (
     ReadFileTool,
     RoleDefinition,
     SimpleAgent,
-    SummarizingMemory,
+    SummarizingCompactor,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
+    WorkingMemory,
 )
 
 # qwen25-14b by default: after compaction the 7B model sometimes answers the
@@ -113,9 +128,9 @@ class ReleaseReGrounder(AbstractArtifactReGrounder):
 
     def refresh(self) -> Sequence[Message]:
         messages = list(self.files.refresh())
-        # A user message: the memory adds it after the conversation began,
-        # where the message-role contract accepts no system message. The
-        # memory pins and marks it, so it is not pinned here.
+        # A user message: the compactor adds it after the conversation
+        # began, where the message-role contract accepts no system message.
+        # The compactor marks it as re-grounded.
         messages.append(
             Message.user(
                 f"Release ticket {self.ticket['id']} from the tracker: "
@@ -126,23 +141,50 @@ class ReleaseReGrounder(AbstractArtifactReGrounder):
 
 
 def on_compaction(event: MemorySummarizedEvent) -> None:
-    """Print one compaction: why it fired, what it did, and the summary."""
+    """Print one compaction: its cause, what it dropped, and what reads in its place."""
     print(
-        f"  [memory] compacted reason={event.reason.value} "
-        f"dropped={len(event.dropped)} kept={len(event.kept)}"
+        f"  [memory] {event.compactor_id} compacted, cause={event.cause} "
+        f"dropped={len(event.dropped)} in their place={len(event.messages)}"
     )
+    verb = "snipped" if event.cause == "snip" else "dropped"
     for message in event.dropped[:1]:
         print(
-            f"           dropped/snipped message was {len(message.text)} chars "
-            f"({message.role})"
+            f"           {verb} message was {len(message.text)} chars ({message.role})"
         )
-    for message in event.kept:
-        if "[snipped" in message.text:
+    for message in event.messages:
+        if event.cause == "snip" and "[snipped" in message.text:
             print(f"           snipped observation now:\n{message.text}")
-    print(f"           summary:\n{event.summary.text}")
-    for message in event.kept:
-        if message.provenance is Provenance.RE_GROUND:
-            print(f"           re-grounded ({message.role}, pinned):\n{message.text}")
+        elif message.provenance is Provenance.SUMMARY:
+            print(f"           summary exchange ({message.role}):\n{message.text}")
+        elif message.provenance is Provenance.RE_GROUND:
+            print(f"           re-grounded ({message.role}):\n{message.text}")
+
+
+def on_compaction_failed(event: CompactionFailedEvent) -> None:
+    """Print a compaction that recorded nothing; the view reads as it did."""
+    print(f"  [memory] {event.compactor_id} recorded nothing: {event.error_type}")
+    print(f"           {event.reason}")
+
+
+def on_model_request(event: ModelRequestEvent) -> None:
+    """Print the roles of one request the summarizer sent."""
+    print(f"  [model] request to {event.model_name}, roles {', '.join(event.roles)}")
+
+
+def on_model_call(event: ModelInvocationEvent) -> None:
+    """Print how one summarizer call ended and why the model stopped."""
+    if event.usage is None:
+        print(f"  [model] {event.outcome.name}, no usage reported")
+        return
+    print(
+        f"  [model] {event.outcome.name}, {event.usage.completion_tokens} tokens "
+        f"out, done_reason={event.usage.done_reason}"
+    )
+
+
+def on_step(event: AgentStepEvent) -> None:
+    """Print each step; a compaction before it is printed just above."""
+    print(f"  [step {event.step}] the planner reads {event.history_length} messages")
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -154,15 +196,13 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     )
 
 
-async def show_layout(memory: SummarizingMemory, overhead: int) -> None:
-    """Print the history the next planner step would see, one line per message."""
-    history = await memory.aget_history()
-    tokens = overhead + sum(
-        memory.llm.estimate_token_count(message.text) for message in history
-    )
+def show_layout(agent: SimpleAgent, llm: ChatModel, overhead: int, budget: int) -> None:
+    """Print the view the next planner step would see, one line per message."""
+    history = agent.transcript.messages
+    tokens = overhead + sum(llm.estimate_token_count(m.text) for m in history)
     print(
-        f"  history: {len(history)} messages, about {tokens} tokens with overhead "
-        f"(budget {memory.max_context_tokens})"
+        f"  view: {len(history)} messages, about {tokens} tokens with overhead "
+        f"(budget {budget})"
     )
     for message in history:
         tags = []
@@ -200,19 +240,19 @@ async def main() -> None:
         # The system prompt and the tool catalog are sent on every step but
         # live outside memory, so the budget counts them as overhead.
         overhead = llm.estimate_token_count(planner.render_system_prompt())
+        budget = overhead + 1200
         bus = AgentEventBus()
-        memory = SummarizingMemory(
+        compactor = SummarizingCompactor(
             llm,
             max_history_length=10,
             messages_to_keep_at_end=3,
-            max_context_tokens=overhead + 1200,
+            max_context_tokens=budget,
             overhead_token_count=overhead,
             observation_snip_chars=600,
             # The summary body is cut to 100 characters, so a long summary
             # loses its end: the cap trades recall for budget.
             max_summary_chars=100,
             generation_options={"max_tokens": 160},
-            events=bus,
             artifact_re_grounder=ReleaseReGrounder(
                 PathArtifactReGrounder(
                     [root / "config.py"], max_chars_per_file=200, root=root
@@ -221,24 +261,27 @@ async def main() -> None:
             ),
         )
         print(
-            f"Memory: max_history_length=10, max_context_tokens={overhead + 1200} "
+            f"Compactor: max_history_length=10, max_context_tokens={budget} "
             f"(overhead {overhead} measured from the system prompt), "
             "observation_snip_chars=600, max_summary_chars=100, summarizer "
             "max_tokens=160, re-grounding config.py (200 chars) and the "
             "release ticket\n"
         )
 
-        # The memory and the agent share one bus, so compaction events arrive
-        # on the same subscription surface as the tool calls.
+        # The agent's session log publishes each compaction on the agent's
+        # bus, the same subscription surface as the steps and tool calls.
         agent = SimpleAgent(
             llm=llm,
             planner=planner,
             tool_executor=ToolExecutor(registry),
-            memory=memory,
+            memory=WorkingMemory(),
+            compactor=compactor,
             max_steps=6,
             events=bus,
         )
         bus.subscribe(MemorySummarizedEvent, on_compaction)
+        bus.subscribe(CompactionFailedEvent, on_compaction_failed)
+        bus.subscribe(AgentStepEvent, on_step)
         bus.subscribe(ToolCallPostEvent, on_tool_call)
 
         for turn in TURNS:
@@ -247,8 +290,30 @@ async def main() -> None:
                 print(f"Agent: {await agent.arun(turn)}")
             except (PlannerParseError, MaxStepsExceeded) as exc:
                 print(f"Agent: (typed signal from the loop: {type(exc).__name__})")
-            await show_layout(memory, overhead)
+            show_layout(agent, llm, overhead, budget)
             print()
+
+        # A compaction asked for directly, by a summarizer allowed 8 tokens:
+        # its summary is cut off, so the log records nothing and the view
+        # reads as it did. The call runs outside a run, so the agent has not
+        # bound its bus; binding the compactor to it shows the summarizer's
+        # request and its cut-off reply, and binding None detaches it again.
+        print("Forcing one compaction with a summarizer allowed 8 tokens:")
+        cramped = SummarizingCompactor(
+            llm,
+            max_history_length=2,
+            messages_to_keep_at_end=1,
+            generation_options={"max_tokens": 8},
+        )
+        bus.subscribe(ModelRequestEvent, on_model_request)
+        bus.subscribe(ModelInvocationEvent, on_model_call)
+        cramped.bind_event_bus(bus)
+        before = len(agent.transcript.messages)
+        await agent.session_log.compact(cramped, agent.transcript)
+        cramped.bind_event_bus(None)
+        print(
+            f"  view: {before} messages before, {len(agent.transcript.messages)} after"
+        )
 
 
 if __name__ == "__main__":

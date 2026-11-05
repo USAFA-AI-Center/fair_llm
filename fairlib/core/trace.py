@@ -26,6 +26,7 @@ from fairlib.core.events import (
     AuthorizationEvent,
     BoundedRunEvent,
     ChatTemplateFallbackEvent,
+    CompactionFailedEvent,
     ConstrainedDecodingDeclinedEvent,
     DegradedResponseEvent,
     DraftRejectedEvent,
@@ -95,7 +96,9 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     ToolBatchScheduledEvent,
     LoopGuardTrippedEvent,
     ResponseRepeatEvent,
+    # Each compaction the log records, a trim included, and each it refused.
     MemorySummarizedEvent,
+    CompactionFailedEvent,
     # Stream start and end give per-call accounting; the per-token
     # ModelStreamChunkEvent is not traced because it would repeat the
     # model output the committed messages already carry.

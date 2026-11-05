@@ -24,6 +24,7 @@ from fairlib.core.events import (
     BoundedRunEvent,
     ChatTemplateFallbackEvent,
     ChatTemplateFallbackReason,
+    CompactionFailedEvent,
     ConstrainedDecodingDeclinedEvent,
     DegradedResponseEvent,
     DraftRejectedEvent,
@@ -139,7 +140,15 @@ def _samples() -> dict[type, Any]:
             previous="a", current="a", similarity=1.0, threshold=0.9, attempt=2
         ),
         MemorySummarizedEvent(
-            dropped=(Message.user("old"),), kept=(Message.user("new"),), summary=summary
+            compactor_id="summarizing",
+            cause="compaction",
+            dropped=(Message.user("old"),),
+            messages=(summary,),
+        ),
+        CompactionFailedEvent(
+            compactor_id="summarizing",
+            error_type="DegradedResponse",
+            reason="the summary was cut off",
         ),
         ModelStreamStartEvent(stream_id=1, source=StreamSource.PLANNER),
         ModelStreamEndEvent(

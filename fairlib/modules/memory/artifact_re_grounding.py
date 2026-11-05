@@ -4,7 +4,7 @@
 Concrete artifact re-grounders for post-compaction refresh.
 
 PathArtifactReGrounder re-reads registered filesystem paths and returns
-pinned user-role messages so SummarizingMemory can inject fresh ground truth
+pinned user-role messages so SummarizingCompactor can inject fresh ground truth
 after a destructive compaction instead of trusting the summary alone. User role
 keeps untrusted file bytes out of the system-prompt channel, and it is the
 only role the message-role contract accepts for a message injected after the

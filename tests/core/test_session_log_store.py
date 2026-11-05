@@ -8,7 +8,7 @@ store only through the contract.
 import asyncio
 import json
 from pathlib import Path
-from typing import Any, Awaitable, Callable, List
+from typing import Any, Awaitable, Callable, List, Optional
 
 import pytest
 
@@ -19,12 +19,15 @@ from fairlib.core.errors import (
     PositionConflict,
 )
 from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.file_session_store import FileSessionStore
+from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.message import Message, Provenance
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import (
     Commit,
+    Compaction,
     InputRequest,
     Pending,
     PendingCall,
@@ -346,7 +349,16 @@ class _HeldStore(MinimalSessionStore):
         await self._wait_then(lambda: parent(session_id, positions))
 
 
-async def _cancel_while_held(store: _HeldStore, write: Awaitable[None]) -> None:
+class _DropFirst(Compactor):
+    """Trims the oldest group."""
+
+    id = "drop-first"
+
+    async def compact(self, view: TranscriptView) -> Optional[Compaction]:
+        return Compaction(0, 1, cause="trim") if view.groups else None
+
+
+async def _cancel_while_held(store: _HeldStore, write: Awaitable[Any]) -> None:
     """Start write, cancel it twice while the store holds it, then release the store."""
     caller = asyncio.ensure_future(write)
     await asyncio.wait_for(store.entered.wait(), 5)
@@ -408,6 +420,48 @@ class TestACancelDuringAStoreWrite:
         assert log.position == 1
         assert seen == list(before)
         assert await store.read("job-7") == before
+
+    @pytest.mark.asyncio
+    async def test_a_compaction_the_store_finishes_is_published_with_its_event(
+        self,
+    ) -> None:
+        store = _HeldStore()
+        log = await SessionLog.open(store, "job-7")
+        bus = AgentEventBus()
+        seen: List[Any] = []
+        bus.subscribe_all(seen.append)
+        log.bind_event_bus(bus)
+        await _two_turns(log)
+        store.hold = True
+
+        await _cancel_while_held(store, log.compact(_DropFirst(), TranscriptView(log)))
+
+        assert isinstance(log.records[-1], Range)
+        assert log.records == await store.read("job-7")
+        assert seen[-2] is log.records[-1]
+        assert isinstance(seen[-1], MemorySummarizedEvent)
+        assert seen[-1].compactor_id == "drop-first"
+
+    @pytest.mark.asyncio
+    async def test_a_compaction_the_store_refuses_records_and_publishes_nothing(
+        self,
+    ) -> None:
+        store = _HeldStore()
+        log = await SessionLog.open(store, "job-7")
+        bus = AgentEventBus()
+        seen: List[Any] = []
+        bus.subscribe_all(seen.append)
+        log.bind_event_bus(bus)
+        await _two_turns(log)
+        before, published = log.records, len(seen)
+        store.hold = True
+        store.refuse = True
+
+        await _cancel_while_held(store, log.compact(_DropFirst(), TranscriptView(log)))
+
+        assert log.records == before
+        assert await store.read("job-7") == before
+        assert len(seen) == published
 
     @pytest.mark.asyncio
     async def test_a_drop_the_store_finishes_reaches_the_log(self) -> None:

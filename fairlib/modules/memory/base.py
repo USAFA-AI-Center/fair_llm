@@ -6,17 +6,16 @@ from typing import List, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.limits import exact_int, exact_isinstance, type_name
+from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import Message, Provenance
 from fairlib.core.session_log import (
     SessionLog,
     TranscriptView,
     _fold_messages,
-    _rewrite,
-    _trimmed,
 )
-from fairlib.core.session_records import Commit, RangeCause, Reset
+from fairlib.core.session_records import Commit, Reset
 from fairlib.core.types import Taint
+from fairlib.modules.memory.compactors import WindowCompactor, _window
 
 
 def _commit_of(message: Message, taint: Taint = Taint.UNKNOWN) -> Commit:
@@ -109,14 +108,6 @@ class _LogView(AbstractMemory):
         """Empty the view: append a Reset."""
         self.session_log._append_in_process([Reset()])
 
-    async def _write_history(
-        self, messages: Sequence[Message], cause: RangeCause
-    ) -> None:
-        """Make the view read messages, appending the Range that does it."""
-        change = _rewrite(self.session_log.records, messages, cause)
-        if change is not None:
-            await self.session_log.append([change])
-
 
 class WorkingMemory(_LogView):
     """
@@ -125,31 +116,34 @@ class WorkingMemory(_LogView):
     """
 
     def __init__(self, max_size: int = 20):
-        """Hold a window of about max_size messages.
+        """Hold a window of about max_size messages through a WindowCompactor.
 
         max_size is a target: a trim removes whole groups, a step with its
         observations among them, oldest first, and never the request of the
-        turn in progress or the newest group, so a window too small for those
-        reads over its size.
+        turn in progress, a pinned group or the newest group, so a window too
+        small for those reads over its size.
 
         Raises:
             ConfigurationError: max_size is not a whole number of at least 2.
         """
         super().__init__()
-        self.max_size: int = exact_int(max_size, "WorkingMemory max_size", minimum=2)
+        self._window = WindowCompactor(max_size)
+
+    @property
+    def max_size(self) -> int:
+        """The window's target size."""
+        return self._window.max_size
 
     def add_message(self, message: Message):
         """Commit message to the log, then trim the view to the window."""
         super().add_message(message)
-        trim = _trimmed(self.session_log.records, self.max_size)
+        trim = _window(TranscriptView(self.session_log).groups, self.max_size)
         if trim is not None:
-            self.session_log._append_in_process([trim])
+            self.session_log._compact_in_process(trim, self._window.id)
 
     async def trim(self) -> None:
-        """Append the trim Range that brings the view to the window, if one is due."""
-        trim = _trimmed(self.session_log.records, self.max_size)
-        if trim is not None:
-            await self.session_log.append([trim])
+        """Ask the window for the trim the view is due, through SessionLog.compact."""
+        await self.session_log.compact(self._window, TranscriptView(self.session_log))
 
 
 async def _hold_window(memory: AbstractMemory) -> None:

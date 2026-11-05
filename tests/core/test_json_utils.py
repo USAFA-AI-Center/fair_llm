@@ -296,14 +296,12 @@ class TestSafeJsonLoadsDeepNesting:
 
 
 def test_plain_data_writes_enum_members_as_values_keys_included():
-    from fairlib.core.events import SummarizationReason
+    from fairlib.core.events import LifecycleHookPoint
     from fairlib.core.json_utils import plain_data
 
-    value = {
-        SummarizationReason.CAPABILITY_DENIED: [SummarizationReason.PLUGIN_DEGRADED]
-    }
-    assert plain_data(value) == {"capability_denied": ["plugin_degraded"]}
-    assert json.dumps(plain_data(value)) == '{"capability_denied": ["plugin_degraded"]}'
+    value = {LifecycleHookPoint.PRE_TOOL: [LifecycleHookPoint.PRE_MODEL]}
+    assert plain_data(value) == {"pre_tool": ["pre_model"]}
+    assert json.dumps(plain_data(value)) == '{"pre_tool": ["pre_model"]}'
 
 
 def test_plain_data_expands_dataclasses_and_read_only_mappings():
@@ -458,7 +456,7 @@ def test_a_message_that_cannot_be_copied_is_refused_typed_as_a_turn():
 def test_plain_data_can_keep_a_dataclass_as_a_leaf():
     from dataclasses import dataclass
 
-    from fairlib.core.events import SummarizationReason
+    from fairlib.core.events import LifecycleHookPoint
     from fairlib.core.json_utils import plain_data
 
     @dataclass
@@ -467,11 +465,11 @@ def test_plain_data_can_keep_a_dataclass_as_a_leaf():
 
     point = Point(1)
     kept = plain_data(
-        {"p": point, "r": SummarizationReason.CAPABILITY_DENIED},
+        {"p": point, "r": LifecycleHookPoint.PRE_TOOL},
         copy_leaves=False,
         expand_dataclasses=False,
     )
-    assert kept == {"p": point, "r": "capability_denied"}
+    assert kept == {"p": point, "r": "pre_tool"}
     assert kept["p"] is point
 
 

@@ -21,12 +21,28 @@ from typing import (
     Set,
     Tuple,
     Union,
+    cast,
 )
 
-from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
+from fairlib.core.errors import (
+    ConfigurationError,
+    InvalidAgentInputError,
+    PositionConflict,
+)
 from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import (
+    CompactionFailedEvent,
+    FairlibEvent,
+    MemorySummarizedEvent,
+)
+from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.session_store import AbstractSessionStore
-from fairlib.core.limits import exact_isinstance, type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
 from fairlib.core.message import (
     Message,
     Provenance,
@@ -38,6 +54,7 @@ from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Answered,
     Commit,
+    Compaction,
     InputRequest,
     LogRecord,
     Pending,
@@ -144,20 +161,42 @@ def _answered_call_id(message: Message) -> Optional[str]:
     return None
 
 
+def _is_observation(message: Message) -> bool:
+    """Whether message is a tool's result: by its provenance, its role "tool" or a result block."""
+    return (
+        message.provenance is Provenance.OBSERVATION
+        or message.role == "tool"
+        or any(isinstance(block, ToolResultBlock) for block in message.content)
+    )
+
+
+def _introduces(note: Message, following: Message) -> bool:
+    """Whether note is a correction that opens the request following it."""
+    return (
+        note.provenance is Provenance.CORRECTION
+        and following.role == "user"
+        and following.provenance is None
+        and not _is_observation(following)
+    )
+
+
 @dataclass
 class _Group:
     """An atomic group of the view, which a Range takes or leaves whole.
 
     A group is a step with its observations, a summary exchange, or one other
-    turn. positions holds the log position each message reads from; a Range's
-    literal messages read from its from_position. taint is the strongest taint
-    of the records its messages read from.
+    turn, with the corrections that follow it. positions holds the log position
+    each message reads from; a Range's literal messages read from its
+    from_position. taint is the strongest taint of the records its messages
+    read from. opens marks a correction that opens the turn after it, which
+    joins it.
     """
 
     messages: List[Message]
     positions: List[int]
     summary: bool = False
     taint: Taint = Taint.CLEAN
+    opens: bool = False
 
 
 def _answers(group: _Group, observation: Message) -> bool:
@@ -169,7 +208,7 @@ def _answers(group: _Group, observation: Message) -> bool:
     assistant turn.
     """
     for message in reversed(group.messages):
-        if message.provenance is Provenance.OBSERVATION:
+        if _is_observation(message):
             continue
         if message.role != "assistant":
             return False
@@ -181,30 +220,47 @@ def _answers(group: _Group, observation: Message) -> bool:
     return False
 
 
+def _join(group: _Group, position: int, message: Message, taint: Taint) -> None:
+    group.messages.append(message)
+    group.positions.append(position)
+    group.taint = max(group.taint, taint)
+
+
 def _place(
     groups: List[_Group],
     position: int,
     message: Message,
     taint: Taint = Taint.CLEAN,
+    *,
+    opens: bool = False,
 ) -> None:
     """Place one message the records do not pair, under the one orphan rule.
 
-    An observation joins the group whose call it answers and is left out when
-    there is none. A summary exchange reads as one group. Any other message is a
-    group of its own. A group takes the taint of a message it takes when that
-    is stronger.
+    An observation, by its provenance, its role or its result block, joins the
+    group whose call it answers and is left out when there is none. A
+    correction joins the group before it, or opens the turn after it when
+    opens says it introduces that turn. A summary exchange reads as one group.
+    Any other message is a group of its own. A group takes the taint of a
+    message it takes when that is stronger.
     """
-    if message.provenance is Provenance.OBSERVATION:
-        if groups and _answers(groups[-1], message):
-            groups[-1].messages.append(message)
-            groups[-1].positions.append(position)
-            groups[-1].taint = max(groups[-1].taint, taint)
+    last = groups[-1] if groups else None
+    if _is_observation(message):
+        if last is not None and not last.opens and _answers(last, message):
+            _join(last, position, message, taint)
+        return
+    if opens:
+        groups.append(_Group([message], [position], taint=taint, opens=True))
+        return
+    if last is not None and last.opens:
+        _join(last, position, message, taint)
+        last.opens = False
+        return
+    if last is not None and message.provenance is Provenance.CORRECTION:
+        _join(last, position, message, taint)
         return
     summary = message.provenance is Provenance.SUMMARY
-    if summary and groups and groups[-1].summary:
-        groups[-1].messages.append(message)
-        groups[-1].positions.append(position)
-        groups[-1].taint = max(groups[-1].taint, taint)
+    if summary and last is not None and last.summary:
+        _join(last, position, message, taint)
         return
     groups.append(_Group([message], [position], summary, taint))
 
@@ -213,7 +269,9 @@ def _readable_at(messages: Sequence[Message]) -> List[int]:
     """Return the indices of the messages the view reads, an orphan's left out."""
     groups: List[_Group] = []
     for index, message in enumerate(messages):
-        _place(groups, index, message)
+        following = messages[index + 1] if index + 1 < len(messages) else None
+        opens = following is not None and _introduces(message, following)
+        _place(groups, index, message, opens=opens)
     return [index for group in groups for index in group.positions]
 
 
@@ -224,18 +282,29 @@ def _readable(messages: Sequence[Message]) -> List[Message]:
 
 def _fold_groups(records: Sequence[LogRecord]) -> List[_Group]:
     """Return the atomic groups the records fold to, in order."""
-    return _fold(records)[0]
+    return _fold_all(records).groups
 
 
-def _fold(records: Sequence[LogRecord]) -> Tuple[List[_Group], List[Range]]:
-    """Return the atomic groups the records fold to, in order, and the Ranges in effect.
+@dataclass(frozen=True)
+class _Folded:
+    """One fold of a log: what is left after the Ranges, its groups, and the Ranges in effect."""
+
+    items: List[_Item]
+    groups: List[_Group]
+    ranges: List[Range]
+
+
+def _fold_all(records: Sequence[LogRecord]) -> _Folded:
+    """Fold the records to their groups, in order, and the Ranges in effect.
 
     A step reads only when every call has an observation, and then with them in
     call order, wherever the log holds them, so a step with an unsettled call is
     not in the view and the first observation of a call stands. An observation
     whose call id names no step in the view, and a Range's literal messages, are
     placed by the one orphan rule (_place), so an observation whose call is not
-    in the view is left out, whichever memory or compactor made the view.
+    in the view is left out, whichever memory or compactor made the view. A
+    correction appended just before a user turn, in the same append, opens
+    that turn; a literal correction opens the request literal after it.
     """
     items, ranges = _items_after_ranges(_in_scope(records))
     step_call_ids = {
@@ -253,9 +322,15 @@ def _fold(records: Sequence[LogRecord]) -> Tuple[List[_Group], List[Range]]:
         ):
             observations.setdefault(item.call_ids[0], item)
     groups: List[_Group] = []
-    for position, item, taint in items:
+    for index, (position, item, taint) in enumerate(items):
+        following = items[index + 1][1] if index + 1 < len(items) else None
         if isinstance(item, Message):
-            _place(groups, position, item, taint)
+            opens = (
+                isinstance(following, Message)
+                and items[index + 1][0] == position
+                and _introduces(item, following)
+            )
+            _place(groups, position, item, taint, opens=opens)
         elif item.kind == "step" and item.call_ids:
             if all(call_id in observations for call_id in item.call_ids):
                 answers = [observations[call_id] for call_id in item.call_ids]
@@ -267,8 +342,15 @@ def _fold(records: Sequence[LogRecord]) -> Tuple[List[_Group], List[Range]]:
                     )
                 )
         elif item.kind != "observation" or item.call_ids[0] not in step_call_ids:
-            _place(groups, position, item.message, taint)
-    return groups, ranges
+            opens = (
+                item.kind == "correction"
+                and not item.boundary
+                and isinstance(following, Commit)
+                and following.kind == "user"
+                and following.position == position + 1
+            )
+            _place(groups, position, item.message, taint, opens=opens)
+    return _Folded(items, groups, ranges)
 
 
 def _strongest(groups: Sequence[_Group], ranges: Sequence[Range]) -> Taint:
@@ -300,34 +382,6 @@ def _request_group(groups: Sequence[_Group]) -> Optional[int]:
     return None
 
 
-def _trimmed(records: Sequence[LogRecord], max_size: int) -> Optional[Range]:
-    """Return the trim Range that brings the view within max_size, or None.
-
-    A trim removes groups oldest first and never removes the request of the
-    turn in progress or the newest group, so a window too small to hold them
-    reads over its size by that much: max_size is a target.
-    """
-    groups = _fold_groups(records)
-    size = sum(len(group.messages) for group in groups)
-    if size <= max_size:
-        return None
-    request = _request_group(groups)
-    kept = [True] * len(groups)
-    for index in range(len(groups) - 1):
-        if size <= max_size:
-            break
-        if index != request:
-            kept[index] = False
-            size -= len(groups[index].messages)
-    view = [
-        message
-        for group, keep in zip(groups, kept)
-        if keep
-        for message in group.messages
-    ]
-    return _rewrite(records, view, "trim")
-
-
 def _same(group: _Group, messages: Sequence[Message], at: int) -> bool:
     """Whether messages hold group's messages, the same objects, from index at."""
     end = at + len(group.messages)
@@ -341,6 +395,7 @@ def _rewrite(
     messages: Sequence[Message],
     cause: RangeCause,
     compactor_id: Optional[str] = None,
+    folded: Optional[_Folded] = None,
 ) -> Optional[Range]:
     """Return the Range that makes the view read messages, or None when it does.
 
@@ -349,14 +404,19 @@ def _rewrite(
     and holds the rest of messages literally, but for an orphan the view would
     leave out, so the log never stores one a later Range could put back in the
     view. A group that shares a position with a covered one is covered too and
-    its messages written again, so a Range never takes part of a group.
+    its messages written again, so a Range never takes part of a group. A Range
+    that covers a group reaches back over the earlier Ranges in effect that the
+    view reads nothing of before it, and so replaces them: however many trims
+    a log holds, the Ranges in effect stay few.
 
     The Range takes the strongest taint of the groups and the Ranges in effect
     it covers, so a summary or a trim never lowers the view's taint. One that
     re-grounds, or holds a re-grounded message, reads UNTRUSTED: it holds file
-    text.
+    text. folded is the fold of records when the caller holds it.
     """
-    groups, ranges = _fold(records)
+    if folded is None:
+        folded = _fold_all(records)
+    groups, ranges = folded.groups, folded.ranges
     head, taken = 0, 0
     while head < len(groups) and _same(groups[head], messages, taken):
         taken += len(groups[head].messages)
@@ -390,6 +450,10 @@ def _rewrite(
             tail += 1
         else:
             break
+    if covered:
+        low = _reach_back(
+            folded, low, max(groups[head - 1].positions) + 1 if head else 0
+        )
     literal = tuple(messages[i] for i in range(taken, left) if i in readable)
     taint = _strongest(
         groups[head:tail],
@@ -400,6 +464,79 @@ def _rewrite(
     ):
         taint = Taint.UNTRUSTED
     return Range(low, high, cause, literal, compactor_id, taint=taint)
+
+
+def _reach_back(folded: _Folded, low: int, floor: int) -> int:
+    """Return where a Range starting at low may start instead, reaching back to floor at most.
+
+    It reaches the earliest Range in effect with nothing the fold still holds
+    between it and low, so it covers only what the view no longer reads.
+    """
+    for position, _, _ in folded.items:
+        if floor <= position < low:
+            floor = position + 1
+    return min(
+        (
+            effect.from_position
+            for effect in folded.ranges
+            if floor <= effect.from_position < low
+        ),
+        default=low,
+    )
+
+
+def _pinned(group: _Group) -> bool:
+    """Whether the group holds a message whose importance is pinned."""
+    return any(message.importance == "pinned" for message in group.messages)
+
+
+def _carries(messages: Sequence[Message], kept: Sequence[Message]) -> bool:
+    """Whether messages hold every message of kept, the same objects, in their order."""
+    at = 0
+    for message in kept:
+        while at < len(messages) and messages[at] is not message:
+            at += 1
+        if at == len(messages):
+            return False
+        at += 1
+    return True
+
+
+def _kept(groups: Sequence[_Group], compaction: Compaction) -> List[Message]:
+    """The request and pinned groups of the span that compaction's messages do not carry.
+
+    Each is whole and in its order. A group the messages carry, the same
+    objects in order, is placed by them.
+    """
+    request = _request_group(groups)
+    return [
+        message
+        for index in range(compaction.start, compaction.stop)
+        if (index == request or _pinned(groups[index]))
+        and not _carries(compaction.messages, groups[index].messages)
+        for message in groups[index].messages
+    ]
+
+
+def _compactor_id(compactor: Compactor) -> str:
+    """Read compactor.id, refusing one that is not a non-empty str.
+
+    Raises:
+        ConfigurationError: When reading the id raises or gives anything but
+            a non-empty str.
+    """
+    try:
+        name = compactor.id
+    except Exception as exc:  # a plugin's property, rendered by name
+        raise ConfigurationError(
+            f"Reading the compactor's id raised {exception_type_name(exc)}: "
+            f"{exception_text(exc)}"
+        ) from None
+    if not exact_isinstance(name, str) or not name:
+        raise ConfigurationError(
+            f"A compactor's id must be a non-empty str; got {type_name(name)}."
+        )
+    return name
 
 
 def _scope_end(records: Sequence[LogRecord]) -> int:
@@ -597,6 +734,8 @@ class SessionLog:
         # The positions below position no record holds: dropped by a purge, or
         # absent from what a store read back.
         self._dropped: Set[int] = set()
+        # One fold of the records, kept until the next write or drop.
+        self._folded: Optional[_Folded] = None
 
     @classmethod
     async def open(cls, store: AbstractSessionStore, session_id: str) -> "SessionLog":
@@ -698,6 +837,157 @@ class SessionLog:
         """Publish every later record on bus, in place of any bus bound before."""
         self._bus = bus
 
+    async def compact(
+        self, compactor: Compactor, view: "TranscriptView"
+    ) -> Optional[Range]:
+        """Ask compactor for one change to view and record it as one Range, or nothing.
+
+        The Range is named by compactor.id and covers the span's groups whole,
+        widened to any group sharing a position with them; it keeps the
+        strongest taint of what it covers. A request or pinned group in the
+        span that the messages do not carry, the same objects in order, reads
+        whole, in its order, after them. Once the Range is appended,
+        MemorySummarizedEvent follows it on the bus. None, or a change that
+        leaves the view as it reads, records nothing. A raise, a return that
+        is not a Compaction, a span past the view, a tool's result among the
+        messages with no provenance, a span reaching an unfinished step, a log
+        that moved while compactor ran, or a store refusing the Range records
+        nothing and publishes CompactionFailedEvent instead. A cancel during
+        the store's write records and announces what the store wrote, as
+        append does.
+
+        Raises:
+            ConfigurationError: When compactor is not a Compactor, its id is
+                not a non-empty str, view is not a TranscriptView of this
+                log, or the store refuses the Range. Whatever else the store
+                raises but PositionConflict is raised too, after the event.
+        """
+        if not exact_isinstance(compactor, Compactor):
+            raise ConfigurationError(
+                f"compact takes a Compactor; got {type_name(compactor)}."
+            )
+        if not exact_isinstance(view, TranscriptView) or view._session_log is not self:
+            raise ConfigurationError(
+                "compact takes a TranscriptView of this log as its view."
+            )
+        compactor_id = _compactor_id(compactor)
+        position = self.position
+        folded = self._fold_now()
+        try:
+            compaction = await compactor.compact(view)
+            if compaction is None:
+                return None
+            change = self._change_of(compaction, position, folded, compactor_id)
+        # A compactor is a plugin: whatever it raises, and every refusal of
+        # what it returned, records nothing and is published, typed by name.
+        except Exception as exc:
+            self._emit(
+                CompactionFailedEvent(
+                    compactor_id, exception_type_name(exc), exception_text(exc)
+                )
+            )
+            return None
+        if change is None:
+            return None
+        entry, dropped = change
+        summarized = MemorySummarizedEvent(
+            compactor_id, entry.cause, dropped, entry.messages
+        )
+        stamped = self._stamped([entry])
+        try:
+            await self._write_stamped(stamped)
+        except asyncio.CancelledError:
+            # The store may finish the write under a cancel; the Range it
+            # wrote is held and published, so its event follows it.
+            if self._records and self._records[-1] is stamped[0]:
+                self._emit(summarized)
+            raise
+        except Exception as exc:
+            self._emit(
+                CompactionFailedEvent(
+                    compactor_id, exception_type_name(exc), exception_text(exc)
+                )
+            )
+            if exact_isinstance(exc, PositionConflict):
+                return None
+            raise
+        self._emit(summarized)
+        return cast(Range, stamped[0])
+
+    def _fold_now(self) -> _Folded:
+        """The fold of the records as they stand, folded once per write."""
+        if self._folded is None:
+            self._folded = _fold_all(self._records)
+        return self._folded
+
+    def _change_of(
+        self,
+        compaction: object,
+        position: int,
+        folded: _Folded,
+        compactor_id: str,
+    ) -> Optional[Tuple[Range, Tuple[Message, ...]]]:
+        """Return the Range compaction asks of the view folded at position, and what it drops.
+
+        None when the view would read as it does.
+
+        Raises:
+            ConfigurationError: When compaction is not a Compaction, spans past
+                the view, or holds a tool's result with no provenance.
+            PositionConflict: When the log is no longer at position.
+            InvalidAgentInputError: When the Range would reach an unfinished step.
+        """
+        if not exact_isinstance(compaction, Compaction):
+            raise ConfigurationError(
+                f"compact returned {type_name(compaction)}, not a Compaction or None."
+            )
+        if self.position != position:
+            raise PositionConflict(self._session_id, position, self.position)
+        groups = folded.groups
+        if compaction.stop > len(groups):
+            raise ConfigurationError(
+                f"The compaction spans groups {compaction.start} to "
+                f"{compaction.stop} of a view of {len(groups)}."
+            )
+        kept = _kept(groups, compaction)
+        held = {id(message) for message in kept}
+        replacement = [m for m in compaction.messages if id(m) not in held]
+        carried = {id(message) for message in (*replacement, *kept)}
+        in_view = {id(message) for group in groups for message in group.messages}
+        for message in compaction.messages:
+            if (
+                id(message) not in in_view
+                and _is_observation(message)
+                and message.provenance is None
+            ):
+                raise ConfigurationError(
+                    "The compaction's messages hold a tool's result with no "
+                    "provenance; an observation keeps Provenance.OBSERVATION."
+                )
+        flat = [
+            *(m for group in groups[: compaction.start] for m in group.messages),
+            *replacement,
+            *kept,
+            *(m for group in groups[compaction.stop :] for m in group.messages),
+        ]
+        entry = _rewrite(
+            self._records, flat, compaction.cause, compactor_id, folded=folded
+        )
+        if entry is None:
+            return None
+        self._refuse_a_range_over_an_unfinished_step(entry, ())
+        dropped = tuple(
+            message
+            for group in groups[compaction.start : compaction.stop]
+            for message in group.messages
+            if id(message) not in carried
+        )
+        return entry, dropped
+
+    def _emit(self, event: FairlibEvent) -> None:
+        if self._bus is not None:
+            self._bus.emit(event)
+
     async def append(self, records: Sequence[LogRecord]) -> None:
         """Write records as one atomic append, and publish each after the write.
 
@@ -720,7 +1010,10 @@ class SessionLog:
             PositionConflict: When the store's next position is not the one
                 this log expects: another log wrote the session.
         """
-        stamped = self._stamped(records)
+        await self._write_stamped(self._stamped(records))
+
+    async def _write_stamped(self, stamped: List[LogRecord]) -> None:
+        """Write records append has stamped, the store first, then hold and publish them."""
 
         def hold() -> None:
             self._write(stamped)
@@ -753,6 +1046,28 @@ class SessionLog:
         stamped = self._stamped(records)
         self._write(stamped)
         self._publish(stamped)
+
+    def _compact_in_process(self, compaction: Compaction, compactor_id: str) -> None:
+        """Record compaction as compact does, for a log bound to no store.
+
+        A memory's sync add_message holds its window here, under the same
+        guards and with the same event.
+
+        Raises:
+            ConfigurationError: When the log is bound to a store, or the
+                compaction breaks a guard compact holds.
+            InvalidAgentInputError: When the Range would reach an unfinished step.
+        """
+        change = self._change_of(
+            compaction, self.position, self._fold_now(), compactor_id
+        )
+        if change is None:
+            return
+        entry, dropped = change
+        self._append_in_process([entry])
+        self._emit(
+            MemorySummarizedEvent(compactor_id, entry.cause, dropped, entry.messages)
+        )
 
     def _publish(self, stamped: Sequence[LogRecord]) -> None:
         if self._bus is not None:
@@ -980,6 +1295,7 @@ class SessionLog:
 
     def _write(self, stamped: Sequence[LogRecord]) -> None:
         """Hold one append's records, or the records a store holds. The one place records enter the log."""
+        self._folded = None
         self._records.extend(stamped)
         for record in stamped:
             if record.boundary:
@@ -993,6 +1309,7 @@ class SessionLog:
         The boundaries and the call ids stay: a boundary is still one, and a
         call that ran keeps its id.
         """
+        self._folded = None
         gone = set(positions)
         kept = [record for record in self._records if record.position not in gone]
         self._records.clear()
@@ -1000,11 +1317,26 @@ class SessionLog:
         self._dropped.update(gone)
 
 
+@dataclass(frozen=True)
+class ViewGroup:
+    """One atomic group of a view, which a Compaction takes or leaves whole.
+
+    messages are the group's messages as the view reads them. request marks
+    the group holding the request of the turn in progress, and pinned a group
+    holding a message whose importance is "pinned".
+    """
+
+    messages: Tuple[Message, ...]
+    request: bool = False
+    pinned: bool = False
+
+
 class TranscriptView:
     """The messages a session's records fold to, read with no model call.
 
     It holds nothing, so each read folds the log's records as they stand and
-    returns a tuple no reader can change the log through.
+    returns a tuple no reader can change the log through. The log keeps one
+    fold until its next write, so reads between writes fold once.
     """
 
     def __init__(self, session_log: SessionLog) -> None:
@@ -1013,7 +1345,21 @@ class TranscriptView:
     @property
     def messages(self) -> Tuple[Message, ...]:
         """The view now."""
-        return _fold_messages(self._session_log.records)
+        return tuple(
+            message
+            for group in self._session_log._fold_now().groups
+            for message in group.messages
+        )
+
+    @property
+    def groups(self) -> Tuple[ViewGroup, ...]:
+        """The view now as its atomic groups, in order: what a Compaction spans."""
+        groups = self._session_log._fold_now().groups
+        request = _request_group(groups)
+        return tuple(
+            ViewGroup(tuple(group.messages), index == request, _pinned(group))
+            for index, group in enumerate(groups)
+        )
 
     @property
     def records(self) -> Tuple[LogRecord, ...]:
@@ -1027,4 +1373,5 @@ class TranscriptView:
         A Range in effect counts whether or not it left a message, so a trim or
         a summary never lowers it.
         """
-        return _strongest(*_fold(self._session_log.records))
+        folded = self._session_log._fold_now()
+        return _strongest(folded.groups, folded.ranges)

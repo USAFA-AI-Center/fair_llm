@@ -39,6 +39,9 @@ _EMBEDDED_IMPORT = re.compile(
 # I/O. Each key is file::qualname and each value is a one-line reason. It stays
 # apart from the allowed list, which must end empty while this need not.
 SYNC_BY_CONTRACT: dict[str, str] = {
+    "compactor.py::Compactor.bind_event_bus": (
+        "No I/O by its docstring: it replaces the bus the compactor's model calls reach."
+    ),
     "model_adapter.py::AbstractModelAdapter.control_token_texts": (
         "No I/O by its docstring: a declaration read before a request is built."
     ),

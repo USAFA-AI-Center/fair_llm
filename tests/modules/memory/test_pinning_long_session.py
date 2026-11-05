@@ -12,8 +12,14 @@ import pytest
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import MemorySummarizedEvent
-from fairlib.core.message import DoneReason, Message, Usage, current_request_index
+from fairlib.core.events import CompactionFailedEvent, MemorySummarizedEvent
+from fairlib.core.message import (
+    DoneReason,
+    Message,
+    Provenance,
+    Usage,
+    current_request_index,
+)
 from fairlib.modules.memory.summarization import SummarizingMemory
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
@@ -85,7 +91,7 @@ async def test_e1_pinned_answer_submission_in_returned_history_after_summarizati
 
 
 @pytest.mark.asyncio
-async def test_e2_event_kept_contains_pinned_dropped_does_not():
+async def test_the_event_holds_the_pinned_message_and_never_drops_it():
     """E2: A MemorySummarizedEvent subscriber receives an event whose kept
     tuple includes the pinned message and whose dropped tuple does not.
     """
@@ -108,17 +114,17 @@ async def test_e2_event_kept_contains_pinned_dropped_does_not():
     event = received_events[0]
     assert isinstance(event, MemorySummarizedEvent)
 
-    kept_contents = [m.text for m in event.kept]
+    kept_contents = [m.text for m in event.messages]
     dropped_contents = [m.text for m in event.dropped]
 
-    assert _PINNED_CONTENT in kept_contents, "pinned message must be in event.kept"
+    assert _PINNED_CONTENT in kept_contents, "pinned message must be in event.messages"
     assert _PINNED_CONTENT not in dropped_contents, (
         "pinned message must NOT be in event.dropped"
     )
 
 
 @pytest.mark.asyncio
-async def test_e_pinned_content_not_in_summary_content():
+async def test_the_pinned_content_is_not_in_the_summary():
     """The pinned message content must not appear inside the LLM-generated
     summary content. This pins the inverse of the kept/dropped split - the
     summary cannot contain the pinned text either, because the pinned text
@@ -140,7 +146,9 @@ async def test_e_pinned_content_not_in_summary_content():
     await mem.aget_history()
 
     event = received_events[0]
-    assert _PINNED_CONTENT not in event.summary.text
+    summaries = [m for m in event.messages if m.provenance is Provenance.SUMMARY]
+    assert summaries
+    assert all(_PINNED_CONTENT not in m.text for m in summaries)
 
 
 @pytest.mark.asyncio
@@ -248,7 +256,7 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     # The pinned turn survives verbatim, in the event's kept and not dropped.
     assert [m.text for m in out if m.importance == "pinned"] == [_PINNED_CONTENT]
     (event,) = events
-    assert _PINNED_CONTENT in [m.text for m in event.kept]
+    assert _PINNED_CONTENT in [m.text for m in event.messages]
     assert _PINNED_CONTENT not in [m.text for m in event.dropped]
     # The summarizer read observations and the correction by their provenance,
     # never as system text, and never read the pinned turn.
@@ -273,8 +281,6 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
 
 @pytest.mark.asyncio
 async def test_a_length_cut_summary_keeps_a_60_turn_session_verbatim_until_a_whole_one():
-    from fairlib.core.events import SummarizationReason
-
     llm = ChatModel(
         ScriptedAdapter(
             [
@@ -293,6 +299,7 @@ async def test_a_length_cut_summary_keeps_a_60_turn_session_verbatim_until_a_who
     received_events = []
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, received_events.append)
+    bus.subscribe(CompactionFailedEvent, received_events.append)
     mem = SummarizingMemory(
         llm,
         max_history_length=50,
@@ -308,8 +315,8 @@ async def test_a_length_cut_summary_keeps_a_60_turn_session_verbatim_until_a_who
     # submission and the latest request among them, stays verbatim.
     assert out == session
     assert mem.history == session
-    assert [e.reason for e in received_events] == [
-        SummarizationReason.SUMMARY_TRUNCATED
+    assert [(type(e), e.error_type) for e in received_events] == [
+        (CompactionFailedEvent, "DegradedResponse")
     ]
 
     out = await mem.aget_history()
@@ -317,4 +324,4 @@ async def test_a_length_cut_summary_keeps_a_60_turn_session_verbatim_until_a_who
     pinned_in_out = [m for m in out if m.importance == "pinned"]
     assert [m.text for m in pinned_in_out] == [_PINNED_CONTENT]
     assert session[-2] in out and session[-1] in out
-    assert received_events[-1].reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
+    assert received_events[-1].cause == "compaction"

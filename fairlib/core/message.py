@@ -571,12 +571,12 @@ class Message:
     """
 
     importance: Literal["pinned", "normal"] = "normal"
-    """Pinned messages survive summarization verbatim in SummarizingMemory.
+    """A pinned message's group survives compaction verbatim.
 
-    Honored by SummarizingMemory.aget_history; the synchronous get_history
-    fallback logs a warning and does not pin. WorkingMemory ignores it. The
-    framework does not police over-pinning beyond a warning when pinned
-    messages exceed 80 percent of max_history_length.
+    SessionLog.compact refuses a change that drops or alters a pinned group,
+    so WindowCompactor and SummarizingCompactor carry it whole. The framework
+    does not police over-pinning beyond SummarizingCompactor's warning when
+    pinned messages reach 80 percent of its max_history_length.
     """
 
     usage: Optional["Usage"] = None

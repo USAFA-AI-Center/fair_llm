@@ -8,9 +8,10 @@ import pytest
 from fairlib.conformance.partners import MinimalSessionStore
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.message import Message, Provenance
 from fairlib.core.session_log import SessionLog, TranscriptView
-from fairlib.core.session_records import Commit, LogRecord, Range, Reset
+from fairlib.core.session_records import Commit, Compaction, LogRecord, Range, Reset
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.summarization import SummarizingMemory
 from tests.fake_adapter import FakeAdapter
@@ -119,6 +120,18 @@ class TestSummarizingMemoryCompacts:
         assert "history" not in vars(memory)
 
 
+class _Once(Compactor):
+    """A compactor asking for one fixed change."""
+
+    id = "once"
+
+    def __init__(self, change: Compaction) -> None:
+        self.change = change
+
+    async def compact(self, view: TranscriptView) -> Compaction:
+        return self.change
+
+
 class TestARewriteStoresNoOrphan:
     @pytest.mark.asyncio
     async def test_an_orphan_left_out_of_a_rewrite_never_reads_after_a_later_one(self):
@@ -135,15 +148,18 @@ class TestARewriteStoresNoOrphan:
                 Commit("step", Message.assistant("a1")),
             ]
         )
-        user, _, observation, answer = memory.history
-        await memory._write_history([user, observation, answer], "snip")
+        log = memory.session_log
+        _, _, observation, _ = memory.history
+        await log.compact(
+            _Once(Compaction(1, 2, (observation,), "snip")), TranscriptView(log)
+        )
         assert [m.text for m in memory.history] == ["u0", "a1"]
-        for record in memory.session_log.records:
+        for record in log.records:
             if isinstance(record, Range):
                 assert observation not in record.messages
         summary = Message.assistant("SUM", provenance=Provenance.SUMMARY)
-        await memory._write_history([summary, answer], "compaction")
-        assert [m.text for m in memory.history] == ["SUM", "a1"]
+        await log.compact(_Once(Compaction(1, 2, (summary,))), TranscriptView(log))
+        assert [m.text for m in memory.history] == ["u0", "SUM"]
 
 
 class TestAStoreBoundLogTakesNoSyncWrite:
