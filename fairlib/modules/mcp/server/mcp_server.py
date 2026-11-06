@@ -85,7 +85,7 @@ from fairlib.core.mcp_specs import (
     MCPPromptSpec,
     MCPResourceSpec,
 )
-from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
 from fairlib.core.tool_input_schema import input_json_schema
 
 logger = get_logger(__name__)
@@ -211,13 +211,7 @@ class MCPServer:
 
             missing_extra_error(extra="mcp", purpose="MCPServer", package="mcp")
 
-        if not exact_isinstance(tool_executor, ToolExecutor):
-            raise ConfigurationError(
-                "MCPServer takes the ToolExecutor that dispatches its "
-                f"tool calls, not a {type_name(tool_executor)}; wrap a registry "
-                "in one, for example "
-                "MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace())))"
-            )
+        tool_executor = checked_tool_executor(tool_executor, "MCPServer")
         if tool_executor.security_manager is None:
             raise ConfigurationError(
                 "MCPServer refuses an executor with no security manager: an MCP "

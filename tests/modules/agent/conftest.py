@@ -34,6 +34,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import synthetic_tool_observation
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelNeeds, SideEffect, TextResult, ToolCallResult
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
@@ -47,10 +48,11 @@ def emit_batch_tool_events(executor_mock, calls, results, *, step, call_indices)
     """Emit the per-call pre/post pair a real executor emits, if a bus is bound.
 
     The executor owns tool-event emission (the agent binds its bus into the
-    executor at construction). A spec'd executor mock must emulate that to keep
-    the loop's tool-event contract observable in tests, the same way the batch
-    bridge already emulates the executor's result-wrapping. The bound bus is
-    captured by the bind_event_bus side effect wired in _make_components.
+    executor at construction). An executor whose dispatch is stubbed must
+    emulate that to keep the loop's tool-event contract observable in tests,
+    the same way the batch bridge already emulates the executor's
+    result-wrapping. The bound bus is captured by the bind_event_bus side
+    effect wired in _make_components.
     """
     bus = getattr(executor_mock, "_bound_event_bus", None)
     if bus is None:
@@ -190,7 +192,7 @@ def _make_components():
             max_actions_per_turn=None,
             model_needs=ModelNeeds(),
         ),
-        "tool_executor": MagicMock(spec=ToolExecutor),
+        "tool_executor": ToolExecutor(ToolRegistry()),
         "memory": WorkingMemory(max_size=1000),
         "llm_adapter": adapter,
         "llm": ChatModel(adapter),
@@ -212,12 +214,12 @@ def _make_components():
     components["planner"].format_turn_for_memory = MagicMock(
         return_value=Message.assistant("turn")
     )
+    # A real ToolExecutor, since an agent takes nothing else, whose dispatch
+    # members are replaced below. Capture the bus the agent binds in at
+    # construction so the batch bridge can emit tool events the way the real
+    # executor does. The executor starts busless, so the agent binds its own
+    # bus in here.
     executor = components["tool_executor"]
-    # Capture the bus the agent binds in at construction so the batch bridge
-    # can emit tool events the way the real executor does. The mock starts
-    # busless, so the agent binds its own bus in here.
-    executor.event_bus = None
-    executor.security_manager = None
     executor._bound_event_bus = None
 
     def _capture_bus(bus):
@@ -237,13 +239,19 @@ def _make_components():
     # No dispatch surrounds a test's run, so the taint a loop passes is the
     # taint it reads, as the real executor answers outside any dispatch.
     executor.effective_taint = MagicMock(side_effect=lambda taint: taint)
+    executor.refresh_tools = AsyncMock(return_value=None)
+    executor.aexecute = AsyncMock()
     executor.aexecute_batch = AsyncMock(side_effect=_bridge_aexecute_to_batch(executor))
     return components
 
 
 @pytest.fixture
 def mock_components():
-    """Spec'd mocks for the planner and executor, a model over a FakeAdapter, a real memory."""
+    """The parts a test agent is built from.
+
+    A spec'd planner mock, a ToolExecutor with stubbed dispatch, a model over a
+    FakeAdapter, and a real memory.
+    """
     return _make_components()
 
 

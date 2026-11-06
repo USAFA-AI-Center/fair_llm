@@ -611,3 +611,48 @@ def test_an_integer_setting_is_read_exactly(site, tmp_path, monkeypatch) -> None
     for value in _BAD_INTS:
         with pytest.raises(ConfigurationError):
             _int_site(site, value, tmp_path, monkeypatch)
+
+
+class _RaisingRepr:
+    def __repr__(self) -> str:
+        raise RuntimeError("repr refused")
+
+    def __str__(self) -> str:
+        raise RuntimeError("str refused")
+
+
+class _NamelessMeta(type):
+    @property
+    def __name__(cls):  # type: ignore[override]
+        raise RuntimeError("hostile __name__")
+
+
+class _Nameless(_RaisingRepr, metaclass=_NamelessMeta):
+    pass
+
+
+class _LyingText(str):
+    def __len__(self) -> int:
+        return 0
+
+
+def test_object_text_renders_through_the_named_conversion() -> None:
+    from fairlib.core.limits import object_text
+
+    assert object_text(12) == "12"
+    assert object_text("plain", repr) == "'plain'"
+    text = object_text(_LyingText("abc"))
+    assert type(text) is str and len(text) == 3
+
+
+def test_object_text_reads_a_raising_conversion_as_a_fixed_word() -> None:
+    from fairlib.core.limits import object_text
+
+    assert object_text(_RaisingRepr()) == "<unrenderable _RaisingRepr>"
+    assert object_text(_RaisingRepr(), repr) == "<unrenderable _RaisingRepr>"
+
+
+def test_object_text_survives_a_type_whose_name_raises() -> None:
+    from fairlib.core.limits import object_text
+
+    assert object_text(_Nameless(), repr) == "<unrenderable object>"

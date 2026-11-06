@@ -197,7 +197,6 @@ def test_an_object_that_only_claims_the_agent_class_is_refused(claimant):
         ("the-declared-id", "the-declared-id"),
         (None, "echo_worker"),
         ("", "echo_worker"),
-        (7, "echo_worker"),
     ],
 )
 def test_the_summary_names_the_declared_agent_id_or_the_tool(agent_id, shown):
@@ -209,6 +208,23 @@ def test_the_summary_names_the_declared_agent_id_or_the_tool(agent_id, shown):
         )
     )
     assert result.worker_agent_id == shown
+
+
+def test_an_agent_id_that_is_not_a_str_is_refused_at_wiring():
+    worker = _EchoWorker()
+    worker.agent_id = 7
+    with pytest.raises(ConfigurationError, match="_EchoWorker.agent_id") as refused:
+        _tool(worker)
+    assert "got int" in str(refused.value)
+
+
+def test_an_agent_id_set_to_another_type_after_wiring_is_refused_before_the_run():
+    worker = _EchoWorker()
+    tool = _tool(worker)
+    worker.agent_id = 7
+    with pytest.raises(ConfigurationError, match="_EchoWorker.agent_id"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="go"), call_context(tool)))
+    assert worker.seen == []
 
 
 def test_a_declared_agent_id_that_fails_to_read_is_not_hidden():
@@ -257,6 +273,114 @@ def test_same_worker_delegations_serialize():
     assert overlap["max"] == 1, "same-worker delegations must serialize"
 
 
+def test_a_delegation_while_the_worker_runs_on_another_loop_is_refused():
+    """A worker runs on one loop at a time: a second thread's loop is refused, typed."""
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+    holders = {"now": 0, "peak": 0}
+    guard = threading.Lock()
+
+    class _HeldWorker(AbstractAgent):
+        async def arun(self, user_input):
+            with guard:
+                holders["now"] += 1
+                holders["peak"] = max(holders["peak"], holders["now"])
+            entered.set()
+            try:
+                for _ in range(500):
+                    if release.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                return f"done:{user_input}"
+            finally:
+                with guard:
+                    holders["now"] -= 1
+
+    worker = _HeldWorker()
+    first = _tool(worker, name="first")
+    second = _tool(worker, name="second")
+    outcome = {}
+
+    def _hold():
+        outcome["first"] = asyncio.run(
+            first.acall(WorkerSubtaskInput(subtask="a"), call_context(first))
+        )
+
+    holder = threading.Thread(target=_hold)
+    holder.start()
+    try:
+        assert entered.wait(5)
+        with pytest.raises(ToolInvocationError, match="another event loop") as refused:
+            asyncio.run(
+                second.acall(WorkerSubtaskInput(subtask="b"), call_context(second))
+            )
+    finally:
+        release.set()
+        holder.join(5)
+    assert not holder.is_alive()
+    assert refused.value.tool_name == "second"
+    assert outcome["first"].render() == "done:a"
+    assert holders["peak"] == 1
+    again = asyncio.run(
+        second.acall(WorkerSubtaskInput(subtask="c"), call_context(second))
+    )
+    assert again.render() == "done:c"
+
+
+def test_a_delegation_cancelled_while_it_waits_leaves_the_running_one_alone():
+    """Only a delegation that held the worker cleans up after it."""
+
+    class _Memory:
+        def __init__(self):
+            self.cleared = 0
+
+        def clear(self):
+            self.cleared += 1
+
+    class _HeldWorker(AbstractAgent):
+        def __init__(self):
+            self.memory = _Memory()
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+            self.cleared_at_answer = {}
+
+        async def arun(self, user_input):
+            self.entered.set()
+            await asyncio.wait_for(self.release.wait(), 5)
+            self.cleared_at_answer[user_input] = self.memory.cleared
+            return f"done:{user_input}"
+
+    async def _run():
+        worker = _HeldWorker()
+        tool = _tool(worker)
+        first = asyncio.create_task(
+            tool.acall(WorkerSubtaskInput(subtask="a"), call_context(tool))
+        )
+        await asyncio.wait_for(worker.entered.wait(), 5)
+        waiter = asyncio.create_task(
+            tool.acall(WorkerSubtaskInput(subtask="b"), call_context(tool))
+        )
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not waiter.done()
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(waiter, 5)
+        worker.release.set()
+        result = await asyncio.wait_for(first, 5)
+        again = await asyncio.wait_for(
+            tool.acall(WorkerSubtaskInput(subtask="c"), call_context(tool)), 5
+        )
+        return worker, result, again
+
+    worker, result, again = asyncio.run(_run())
+    assert result.render() == "done:a"
+    assert worker.cleared_at_answer == {"a": 1, "c": 3}
+    assert again.render() == "done:c"
+
+
 def test_delegation_cycle_raises_typed_error():
     # A worker whose delegation chain reaches its own tool again is a
     # cycle: each level would get a fresh step budget, so no existing
@@ -303,6 +427,24 @@ def test_non_str_worker_return_raises_contract_error():
 
     with pytest.raises(ToolInvocationError, match="a str final answer"):
         asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
+
+
+def test_a_non_str_return_whose_repr_raises_is_still_refused_typed():
+    class _Hostile:
+        def __repr__(self):
+            raise RuntimeError("repr refused")
+
+    class _HostileWorker(AbstractAgent):
+        async def arun(self, user_input):
+            return _Hostile()
+
+    tool = _tool(_HostileWorker(), name="hostile")
+
+    with pytest.raises(
+        ToolInvocationError, match="returned _Hostile from arun"
+    ) as refused:
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
+    assert refused.value.raw_output == "<unrenderable _Hostile>"
 
 
 def test_non_str_return_surfaces_as_failed_result_through_executor():
@@ -980,7 +1122,6 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
             self.tool_executor = ToolExecutor(
                 registry, SecurityManager(LocalWorkspace(), capability_bag=None)
             )
-            self.planner = type("P", (), {"tool_registry": registry})()
 
         async def arun(self, user_input):
             return "mid"
@@ -1140,7 +1281,6 @@ def test_a_worker_bag_with_no_parent_bag_is_refused_for_a_nested_worker():
             registry = ToolRegistry()
             registry.register_tool(inner)
             self.tool_executor = ToolExecutor(registry)
-            self.planner = type("P", (), {"tool_registry": registry})()
 
         async def arun(self, user_input):
             return "mid"
@@ -1176,7 +1316,6 @@ def test_a_nested_worker_is_stamped_with_its_delegators_id():
             registry = ToolRegistry()
             registry.register_tool(inner)
             self.tool_executor = ToolExecutor(registry)
-            self.planner = type("P", (), {"tool_registry": registry})()
 
         async def arun(self, user_input):
             return "mid"
@@ -1421,3 +1560,193 @@ def test_the_delegation_lock_holds_across_event_loops():
     for _ in range(3):
         asyncio.run(contended())
     assert worker.max_in_flight == 1
+
+
+# The worker's declared members are checked by type where the tool reads them.
+
+
+class _DeclaresMembers(AbstractAgent):
+    """A worker whose declared tool_executor and llm a row sets to any value."""
+
+    def __init__(self, *, tool_executor=None, llm=None):
+        self.tool_executor = tool_executor
+        self.llm = llm
+        self.seen = []
+
+    async def arun(self, user_input, *, resume=False):
+        self.seen.append(user_input)
+        return "done"
+
+
+class _ClaimsToolExecutor:
+    """Says it is a ToolExecutor through __class__."""
+
+    @property
+    def __class__(self):  # type: ignore[override]
+        return ToolExecutor
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (ToolRegistry(), "ToolRegistry"),
+        (object(), "object"),
+        (_ClaimsToolExecutor(), "_ClaimsToolExecutor"),
+    ],
+    ids=["registry", "object", "claims_executor"],
+)
+def test_a_worker_executor_of_another_type_is_refused_at_construction(value, shown):
+    with pytest.raises(ConfigurationError) as refused:
+        _tool(_DeclaresMembers(tool_executor=value))
+    assert f"_DeclaresMembers.tool_executor takes a ToolExecutor; got {shown}." in str(
+        refused.value
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [(FakeAdapter("a reply"), "FakeAdapter"), (object(), "object")],
+)
+def test_a_worker_model_of_another_type_is_refused_at_construction(value, shown):
+    with pytest.raises(ConfigurationError) as refused:
+        _tool(_DeclaresMembers(llm=value))
+    assert f"_DeclaresMembers.llm takes a ChatModel; got {shown}" in str(refused.value)
+
+
+def test_a_worker_with_no_executor_and_no_model_is_taken():
+    worker = _DeclaresMembers()
+    tool = _tool(worker)
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
+    assert worker.seen == ["x"]
+
+
+def test_an_executor_swapped_after_construction_is_refused_where_it_is_read():
+    """The members are plain attributes, so each read checks the type again."""
+    from fairlib.core.capability_bag import CapabilityBag
+
+    worker = _DeclaresMembers(tool_executor=ToolExecutor(ToolRegistry()))
+    tool = _tool(worker, parent_bag=CapabilityBag.from_grants(tools=["x"]))
+    worker.tool_executor = ToolRegistry()
+    with pytest.raises(ConfigurationError, match="got ToolRegistry"):
+        tool.effective_child_bag()
+    with pytest.raises(ConfigurationError, match="got ToolRegistry"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
+    assert worker.seen == []
+
+
+def test_a_failed_bag_restore_still_ends_the_delegation_chain():
+    """The chain and the hold close even when restoring the worker raises."""
+    from fairlib.core.capability_bag import CapabilityBag
+
+    executor = ToolExecutor(ToolRegistry())
+
+    class _Swapping(_DeclaresMembers):
+        async def arun(self, user_input, *, resume=False):
+            self.seen.append(user_input)
+            if len(self.seen) == 1:
+                self.tool_executor = ToolRegistry()
+            return "done"
+
+    worker = _Swapping(tool_executor=executor)
+    tool = _tool(worker, parent_bag=CapabilityBag.from_grants(tools=["x"]))
+
+    async def _run():
+        with pytest.raises(ConfigurationError, match="got ToolRegistry"):
+            await tool.acall(WorkerSubtaskInput(subtask="a"), call_context(tool))
+        worker.tool_executor = executor
+        return await asyncio.wait_for(
+            tool.acall(WorkerSubtaskInput(subtask="b"), call_context(tool)), 5
+        )
+
+    assert asyncio.run(_run()).render() == "done"
+    assert worker.seen == ["a", "b"]
+
+
+def test_a_model_swapped_after_construction_is_refused_where_it_is_read():
+    from fairlib.core.capability_bag import CapabilityBag
+
+    worker = _DeclaresMembers(llm=ChatModel(ScriptedAdapter([])))
+    tool = _tool(worker, parent_bag=CapabilityBag.from_grants(tools=["x"]))
+    worker.llm = FakeAdapter("a reply")
+    with pytest.raises(ConfigurationError, match="wrap it, as ChatModel"):
+        tool.effective_child_bag()
+
+
+class _ClaimsStr:
+    """Says it is a str through __class__, and has no str methods."""
+
+    @property
+    def __class__(self):  # type: ignore[override]
+        return str
+
+
+def test_an_answer_that_only_claims_to_be_a_str_is_refused_naming_its_type():
+    class _Answers(AbstractAgent):
+        async def arun(self, user_input, *, resume=False):
+            return _ClaimsStr()
+
+    tool = _tool(_Answers())
+    with pytest.raises(ToolInvocationError) as refused:
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
+    assert "returned _ClaimsStr from arun" in str(refused.value)
+
+
+class _BlankThatLies(str):
+    """A blank str whose strip and str say it holds text."""
+
+    def strip(self, chars=None):
+        return "text"
+
+    def __str__(self):
+        return "text"
+
+
+def test_an_answer_is_read_as_its_plain_text():
+    """A str subclass cannot pass a blank answer off as one with text."""
+
+    class _Answers(AbstractAgent):
+        async def arun(self, user_input, *, resume=False):
+            return _BlankThatLies("   ")
+
+    tool = _tool(_Answers())
+    with pytest.raises(ToolInvocationError, match="empty final answer"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
+
+
+def test_a_custom_workers_nested_workers_are_found_through_its_executor():
+    """A team's security manager reaches a worker nested under a custom agent."""
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
+
+    inner_worker = _DeclaresMembers(tool_executor=ToolExecutor(ToolRegistry()))
+    inner = _tool(inner_worker, name="inner_worker")
+    registry = ToolRegistry()
+    registry.register_tool(inner)
+    mid = _tool(_DeclaresMembers(tool_executor=ToolExecutor(registry)), name="mid")
+    build_worker_manager(
+        ChatModel(ScriptedAdapter([])),
+        [mid],
+        security_manager=SecurityManager(LocalWorkspace()),
+    )
+    assert inner_worker.tool_executor.security_manager is not None
+
+
+def test_a_team_build_refuses_a_worker_executor_swapped_after_construction():
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
+
+    worker = _DeclaresMembers(tool_executor=ToolExecutor(ToolRegistry()))
+    tool = _tool(worker)
+    worker.tool_executor = ToolRegistry()
+    with pytest.raises(ConfigurationError) as refused:
+        build_worker_manager(
+            ChatModel(ScriptedAdapter([])),
+            [tool],
+            security_manager=SecurityManager(LocalWorkspace()),
+        )
+    assert (
+        "_DeclaresMembers.tool_executor takes a ToolExecutor; got ToolRegistry."
+        in str(refused.value)
+    )

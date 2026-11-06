@@ -145,7 +145,6 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
 async def test_agent_batch_applies_synthetic_when_observation_is_none(
     mock_components, build_agent
 ):
-    mock_components["tool_executor"].event_bus = None
     agent = build_agent(mock_components)
     post_events: List[ToolCallPostEvent] = []
     agent.events.subscribe(ToolCallPostEvent, post_events.append)

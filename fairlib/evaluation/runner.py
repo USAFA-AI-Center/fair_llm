@@ -108,7 +108,7 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts.schema_render import example_placeholder
-from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_executor import checked_tool_executor
 from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
 from fairlib.core.types import CheckContext, CheckResult, TaskSpec, _plain_name
@@ -406,10 +406,15 @@ def _tool_fields(agent: AbstractAgent) -> Optional[Dict[str, FrozenSet[str]]]:
     ToolExecutor, or a tool's input schema has no JSON Schema. The
     row then records placeholder_inputs as None (shown as "-"), never as a
     measured 0.
+
+    Raises:
+        ConfigurationError: When the agent's tool_executor is neither None nor
+            a ToolExecutor.
     """
-    executor = agent.tool_executor
-    if not isinstance(executor, ToolExecutor):
+    declared = agent.tool_executor
+    if declared is None:
         return None
+    executor = checked_tool_executor(declared, f"{type_name(agent)}.tool_executor")
     fields: Dict[str, FrozenSet[str]] = {}
     for name, tool in executor.tool_registry.get_all_tools().items():
         try:
@@ -786,9 +791,10 @@ async def _run_task(
     built and unsubscribed when the run and its checker are done. A failure
     of the run, or of the checker, is a recorded result (its type and text
     on the row, and a warning); a failure to build the workspace or the
-    agent, or a refused agent (_built_agent, _agent_bus), is the harness's
-    own and propagates. task_timeout_seconds bounds the build, the run and the
-    check, each on its own, and wall_seconds on the result is the run alone.
+    agent, or a refused agent (_built_agent, _agent_bus, _tool_fields), is
+    the harness's own and propagates. task_timeout_seconds bounds the build,
+    the run and the check, each on its own, and wall_seconds on the result is
+    the run alone.
     """
     counted: List[FairlibEvent] = []
     with tempfile.TemporaryDirectory(prefix="fairlib-eval-") as tmp:

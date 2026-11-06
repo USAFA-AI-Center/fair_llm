@@ -161,7 +161,6 @@ async def test_agent_batch_verifies_each_succeeded_outcome(agent_components):
         calls.append(ctx.tool_name)
         return VerificationResult.approve()
 
-    agent_components["tool_executor"].event_bus = None
     agent = _build_agent(agent_components, action_verifier=track_calls)
 
     batch = ToolCallBatch(
@@ -290,7 +289,6 @@ async def test_a_stateful_verifier_object_is_called_once_per_successful_outcome(
     """An object with an async __call__ is a verifier as it stands; a failed
     outcome in the same batch is not verified."""
     verifier = _CountingVerifier()
-    agent_components["tool_executor"].event_bus = None
     agent = _build_agent(agent_components, action_verifier=verifier)
 
     batch = ToolCallBatch(

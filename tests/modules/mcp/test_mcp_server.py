@@ -334,16 +334,16 @@ def test_the_executor_is_a_required_argument() -> None:
 
 
 @pytest.mark.parametrize(
-    "value",
-    [None, ToolRegistry(), object()],
+    ("value", "shown"),
+    [(None, "NoneType"), (ToolRegistry(), "ToolRegistry"), (object(), "object")],
     ids=["none", "a-registry", "an-object"],
 )
-def test_a_value_that_is_not_an_executor_is_refused(value: object) -> None:
-    with pytest.raises(ConfigurationError, match="ToolExecutor") as info:
+def test_a_value_that_is_not_an_executor_is_refused(value: object, shown: str) -> None:
+    with pytest.raises(ConfigurationError) as info:
         MCPServer(value)
-    assert str(info.value).endswith(
-        "; wrap a registry in one, for example "
-        "MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace())))"
+    assert str(info.value) == (
+        f"MCPServer takes a ToolExecutor; got {shown}. fairlib owns dispatch, so "
+        "an adopter passes tools, as ToolExecutor(registry)."
     )
 
 

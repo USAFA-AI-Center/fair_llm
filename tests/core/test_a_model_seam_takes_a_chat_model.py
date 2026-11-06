@@ -204,6 +204,16 @@ _SEAMS = {
         lambda llm, _: _traced(llm),
         takes_none=True,
     ),
+    "WorkerAgentTool": _Seam(
+        "_HoldsModel.llm",
+        lambda value, _: WorkerAgentTool(
+            _HoldsModel(value, AgentEventBus()), name="Worker", description="Works."
+        ),
+        lambda llm, _: WorkerAgentTool(
+            _HoldsModel(llm, AgentEventBus()), name="Worker", description="Works."
+        ),
+        takes_none=True,
+    ),
     "CostBudget.estimate_call_usd": _Seam(
         "CostBudget",
         lambda value, _: CostBudget().estimate_call_usd(value, _MESSAGES),  # type: ignore[arg-type]

@@ -680,6 +680,21 @@ def _declared_output(tool: AbstractTool, tool_name: str, result: object) -> Tool
     return result
 
 
+def checked_tool_executor(value: object, owner: str) -> "ToolExecutor":
+    """Return value when it is a ToolExecutor; a caller that reads an executor runs this first.
+
+    Raises:
+        ConfigurationError: When it is not, naming owner and the type got, and saying
+            how to build one.
+    """
+    if exact_isinstance(value, ToolExecutor):
+        return value
+    raise ConfigurationError(
+        f"{owner} takes a ToolExecutor; got {type_name(value)}. fairlib owns "
+        "dispatch, so an adopter passes tools, as ToolExecutor(registry)."
+    )
+
+
 class ToolExecutor:
     """
     Finds and runs the tools an agent decides to use.
@@ -770,9 +785,10 @@ class ToolExecutor:
     ):
         """
         Args:
-            tool_registry: An object that holds all the tools available to the
-                           agent. This is how the executor finds the correct
-                           tool to run.
+            tool_registry: The ToolRegistry that holds all the tools available
+                           to the agent. This is how the executor finds the
+                           correct tool to run. Anything else is refused with
+                           ConfigurationError.
             security_manager: The SecurityManager that screens inputs and governs
                               grants, egress and bounded runs, or None for none.
                               Anything else is refused with ConfigurationError.
@@ -790,6 +806,11 @@ class ToolExecutor:
                     agent. Defaults to limits.observation.max_result_chars;
                     0 means unlimited.
         """
+        if not exact_isinstance(tool_registry, ToolRegistry):
+            raise ConfigurationError(
+                f"ToolExecutor takes a ToolRegistry; got {type_name(tool_registry)}. "
+                "Register the tools on a ToolRegistry and pass it."
+            )
         self._tool_registry = tool_registry
         self.security_manager = security_manager
         # Which tool instances have started under which run id. The tool is

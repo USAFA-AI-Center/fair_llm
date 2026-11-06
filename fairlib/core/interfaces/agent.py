@@ -22,17 +22,18 @@ if TYPE_CHECKING:
 class AbstractAgent(abc.ABC):
     """An agent: given one user turn, it returns the final answer.
 
-    arun is the one abstract member. The attributes declare what this agent has,
-    and each default says it has none. An implementation sets the ones it has as
-    plain attributes, on the class or in its constructor.
+    arun is the one abstract member. The attributes declare what this agent has, and
+    each default says it has none. An implementation sets the ones it has as plain
+    attributes, on the class or in its constructor. A declared attribute holding a value
+    of another type is refused with ConfigurationError where fairlib reads it.
 
     A loop that dispatches tools through a ToolExecutor opens one run around its
     dispatches, resumed runs included, before the first model call (async with
-    self.tool_executor.run():), and calls self.tool_executor.refresh_tools(step)
-    before each step's planner call. It reads the first result's security_refusal
-    (ToolCallResult) and raises it before it renders any observation of that
-    batch, dispatching no retry after it, so a refused call never reaches the
-    model. An agent that declares a bus publishes one AgentStepEvent per step.
+    self.tool_executor.run():), and calls self.tool_executor.refresh_tools(step) before
+    each step's planner call. It reads the first result's security_refusal
+    (ToolCallResult) and raises it before it renders any observation of that batch,
+    dispatching no retry after it, so a refused call never reaches the model. An agent
+    that declares a bus publishes one AgentStepEvent per step.
     """
 
     events: Optional[AgentEventBus] = None

@@ -12,7 +12,8 @@ observations, events, and guards applying to delegation unchanged.
 
 The adapter handles three hazards of agents as tools. A worker agent is not
 reentrant (its memory is shared state), so delegations to one worker
-serialize on a lock shared by every adapter wrapping it. A delegation chain
+serialize on a lock shared by every adapter wrapping it, and one from another
+event loop while the worker runs is refused. A delegation chain
 that reaches the same worker tool again (a manager wired as its own worker,
 directly or through another manager) would recurse without bound, so the
 adapter tracks the active chain in a context variable and fails a cycle
@@ -21,16 +22,15 @@ and returns only a provenance-tagged WorkerSummaryResult, so the
 worker's internal transcript cannot pollute the parent's context.
 """
 
+import asyncio
 import threading
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import (
-    Any,
     FrozenSet,
     Iterable,
     Iterator,
-    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -43,13 +43,13 @@ from pydantic import BaseModel, Field
 
 from fairlib.core._loop_lock import LoopLock
 from fairlib.core.capability_bag import CapabilityBag, attenuate
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import (
     CapabilityAttenuationError,
     ConfigurationError,
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.tools import AbstractTool
@@ -60,6 +60,7 @@ from fairlib.core.limits import (
     exact_str,
     exception_text,
     limit,
+    object_text,
     type_name,
 )
 from fairlib.core.log import get_logger
@@ -70,7 +71,7 @@ from fairlib.core.security_context import (
     set_security_manager,
 )
 from fairlib.core.security_manager import SecurityManager
-from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
 from fairlib.core.types import (
     SideEffect,
     ToolCallContext,
@@ -87,13 +88,60 @@ _DELEGATION_CHAIN: ContextVar[FrozenSet[int]] = ContextVar(
     "worker_delegation_chain", default=frozenset()
 )
 
-# One delegation lock per WORKER AGENT, shared by every adapter that wraps it, so
-# wrapping one agent under two tool names cannot run it concurrently. A worker
-# can outlive an event loop, as two asyncio.run calls over one team do, so the
-# lock is a LoopLock; a weak key lets the worker go, and the thread lock keeps
-# the map whole for teams run on loops in several threads.
-_WORKER_LOCKS: "WeakKeyDictionary[AbstractAgent, LoopLock]" = WeakKeyDictionary()
-_WORKER_LOCKS_GUARD = threading.Lock()
+# One delegation hold per WORKER AGENT, shared by every adapter that wraps it, so
+# wrapping one agent under two tool names cannot run it concurrently. A weak key
+# lets the worker go, and the thread lock keeps the map whole for teams run on
+# loops in several threads.
+_WORKER_HOLDS: "WeakKeyDictionary[AbstractAgent, _WorkerHold]" = WeakKeyDictionary()
+_WORKER_HOLDS_GUARD = threading.Lock()
+
+
+class _WorkerHold:
+    """The delegations of one worker agent: their lock, and the loop they run on.
+
+    A worker can outlive an event loop, as two asyncio.run calls over one team
+    do, so the lock is a LoopLock, and its entries on two loops do not meet.
+    The loop and the count of entries on it, waiting ones included, keep the
+    worker on one loop at a time: an entry from another loop while one is
+    live is refused. The loop is dropped when its count reaches zero, and the
+    count of a loop that closed with entries left is spent.
+    """
+
+    def __init__(self) -> None:
+        self.lock = LoopLock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._entries = 0
+
+    def claim(self, tool_name: str) -> asyncio.AbstractEventLoop:
+        """Count one entry on the running loop and return it, or refuse one from another live loop.
+
+        Raises:
+            ToolInvocationError: When the worker holds entries on another
+                event loop that is not closed.
+        """
+        loop = asyncio.get_running_loop()
+        with _WORKER_HOLDS_GUARD:
+            held = self._loop
+            if held is None or held.is_closed():
+                self._loop, self._entries = loop, 0
+            elif held is not loop:
+                raise ToolInvocationError(
+                    f"Worker tool '{tool_name}' delegates to a worker agent "
+                    "that is running a delegation on another event loop; a "
+                    "worker agent runs on one loop at a time, so each "
+                    "thread's team holds workers of its own.",
+                    tool_name=tool_name,
+                )
+            self._entries += 1
+        return loop
+
+    def release(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Uncount one entry that claim counted on loop."""
+        with _WORKER_HOLDS_GUARD:
+            if self._loop is loop:
+                self._entries -= 1
+                if not self._entries:
+                    self._loop = None
 
 
 class _NoBagRestore:
@@ -127,19 +175,30 @@ def _host_workspace() -> AbstractWorkspace:
 _BagRestoreToken = Union[SecurityManager, _NoBagRestore, None]
 
 
-def _worker_lock(worker: AbstractAgent) -> LoopLock:
-    """The delegation lock for a worker agent, made on first use."""
-    with _WORKER_LOCKS_GUARD:
-        lock = _WORKER_LOCKS.get(worker)
-        if lock is None:
-            lock = _WORKER_LOCKS[worker] = LoopLock()
-        return lock
+def _worker_hold(worker: AbstractAgent) -> _WorkerHold:
+    """The delegation hold for a worker agent, made on first use."""
+    with _WORKER_HOLDS_GUARD:
+        hold = _WORKER_HOLDS.get(worker)
+        if hold is None:
+            hold = _WORKER_HOLDS[worker] = _WorkerHold()
+        return hold
 
 
 def _agent_id(agent: AbstractAgent, fallback: str) -> str:
-    """Stable string id for provenance: the declared agent_id, else fallback."""
+    """Stable string id for provenance: the declared agent_id, else fallback.
+
+    Raises:
+        ConfigurationError: When the declared agent_id is neither None nor a str.
+    """
     declared = agent.agent_id
-    return (exact_str(declared) if exact_isinstance(declared, str) else "") or fallback
+    if declared is None:
+        return fallback
+    if not exact_isinstance(declared, str):
+        raise ConfigurationError(
+            f"{type_name(agent)}.agent_id must be a str, or None to let the "
+            f"tool name stand in; got {type_name(declared)}."
+        )
+    return exact_str(declared) or fallback
 
 
 class WorkerSubtaskInput(BaseModel):
@@ -174,7 +233,8 @@ class WorkerAgentTool(AbstractTool):
     agent instance is not reentrant (one memory, one loop), so delegations
     to the same worker serialize on a per-worker lock - shared by every
     adapter wrapping that agent - even when the turn's other delegations
-    overlap.
+    overlap. A worker runs on one event loop at a time: a delegation from
+    another loop while the worker holds one is refused.
 
     Isolation: each acall clears the worker's memory before arun, applies
     capability attenuation when a parent bag is set, and optionally posts
@@ -195,7 +255,8 @@ class WorkerAgentTool(AbstractTool):
     binding when its child bag grants outside the bag of the run delegating
     to it, cross acall unchanged, settle the call and end the manager's run
     instead of reaching its model. The raises acall adds are a delegation
-    cycle, a worker whose arun violates the str return contract, a
+    cycle, a delegation while the worker runs on another event loop, a
+    worker whose arun violates the str return contract, a
     worker_bag with no parent_bag, a parent_bag with no worker_bag over a
     worker a tool source feeds, and the delegation-bag refusals: a
     worker_bag that widens parent_bag, and a child bag outside the
@@ -229,7 +290,10 @@ class WorkerAgentTool(AbstractTool):
             worker: The agent to delegate to. Any AbstractAgent works; a
                 SimpleAgent is the usual worker, and a manager
                 built by build_worker_manager works too (recursion is
-                composition; wire it with isolation).
+                composition; wire it with isolation). Its tool_executor and
+                llm are None or a ToolExecutor and a ChatModel, and its
+                agent_id None or a str; anything else is refused with
+                ConfigurationError here and where the tool reads it.
             name: The tool name the manager's planner dispatches on. Must
                 be unique within the manager's registry.
             description: What this worker is for, presented to the manager
@@ -265,6 +329,11 @@ class WorkerAgentTool(AbstractTool):
             )
         self._validate_input_schema(input_schema)
         self.worker = worker
+        # Refused here, at wiring, as well as at each read: the members are
+        # plain attributes an adopter may set again.
+        self._worker_executor()
+        self._worker_model()
+        _agent_id(worker, name)
         self.name = name
         self.description = description
         self.side_effect = side_effect
@@ -335,9 +404,33 @@ class WorkerAgentTool(AbstractTool):
             )
         return subtask
 
+    def _worker_executor(self) -> Optional[ToolExecutor]:
+        """The worker's declared tool_executor, or None for a worker with none.
+
+        Raises:
+            ConfigurationError: When it holds anything but a ToolExecutor.
+        """
+        executor = self.worker.tool_executor
+        if executor is None:
+            return None
+        return checked_tool_executor(
+            executor, f"{type_name(self.worker)}.tool_executor"
+        )
+
+    def _worker_model(self) -> Optional[ChatModel]:
+        """The worker's declared llm, or None for a worker with none.
+
+        Raises:
+            ConfigurationError: When it holds anything but a ChatModel.
+        """
+        llm = self.worker.llm
+        if llm is None:
+            return None
+        return checked_chat_model(llm, f"{type_name(self.worker)}.llm")
+
     def _worker_model_id(self) -> Optional[str]:
         """Resolve the worker LLM model id for default spawn grants."""
-        llm = self.worker.llm
+        llm = self._worker_model()
         if llm is None:
             return None
         try:
@@ -373,17 +466,9 @@ class WorkerAgentTool(AbstractTool):
         # tools, each granted by name and by its required_capability tag
         # (CapabilityBag.for_tools), plus the worker's own LLM model id.
         # Paths and hosts stay empty (least privilege) unless worker_bag is set.
-        executor = self.worker.tool_executor
-        registry = (
-            getattr(executor, "tool_registry", None) if executor is not None else None
-        )
-        if registry is None and executor is not None:
-            logger.warning(
-                "Worker tool '%s': executor has no tool_registry; "
-                "default child bag tools will be empty (fail-closed).",
-                self.name,
-            )
-        if isinstance(registry, ToolRegistry) and registry.sources:
+        executor = self._worker_executor()
+        registry = executor.tool_registry if executor is not None else None
+        if registry is not None and registry.sources:
             raise ConfigurationError(
                 f"Worker tool '{self.name}' runs under a parent bag with no "
                 "worker_bag, and a tool source feeds its worker's registry. The "
@@ -391,12 +476,9 @@ class WorkerAgentTool(AbstractTool):
                 "a source's tools are read only inside the worker's run. Pass "
                 "worker_bag= naming the grants the worker needs."
             )
-        tools: Iterable[Any] = ()
-        if registry is not None:
-            get_all = getattr(registry, "get_all_tools", None)
-            registered = get_all() if callable(get_all) else None
-            if isinstance(registered, Mapping):
-                tools = registered.values()
+        tools: Iterable[AbstractTool] = (
+            registry.get_all_tools().values() if registry is not None else ()
+        )
         model_id = self._worker_model_id()
         requested = CapabilityBag.for_tools(
             tools, models=[model_id] if model_id else None
@@ -444,7 +526,7 @@ class WorkerAgentTool(AbstractTool):
         workers (no tool_executor) still run under the attenuated bag.
         When an executor exists, its prior manager is returned for restore.
         """
-        executor = self.worker.tool_executor
+        executor = self._worker_executor()
         if executor is None:
             ambient = current_security_manager()
             if ambient is not None:
@@ -461,11 +543,10 @@ class WorkerAgentTool(AbstractTool):
                 # No manager to copy a bus from: the fresh one publishes on
                 # the worker's executor bus, the bus the worker agent binds
                 # on a manager its executor holds when it is built.
-                bus = getattr(executor, "event_bus", None)
                 child_manager = SecurityManager(
                     _host_workspace(),
                     capability_bag=child,
-                    events=bus if isinstance(bus, AgentEventBus) else None,
+                    events=executor.event_bus,
                 )
             executor.security_manager = child_manager
             return previous, child_manager
@@ -548,7 +629,7 @@ class WorkerAgentTool(AbstractTool):
         """Restore the worker executor's prior security manager after a run."""
         if isinstance(previous, _NoBagRestore):
             return
-        executor = self.worker.tool_executor
+        executor = self._worker_executor()
         if executor is None:
             return
         executor.security_manager = previous
@@ -583,6 +664,80 @@ class WorkerAgentTool(AbstractTool):
             },
         )
         await self.communicator.asend_message(self.parent_agent_id, message)
+
+    async def _run_worker(
+        self,
+        tool_input: BaseModel,
+        child_manager: Optional[SecurityManager],
+        worker_agent_id: str,
+    ) -> WorkerSummaryResult:
+        """Run the held worker on the subtask under child_manager; condense its answer.
+
+        Raises:
+            ToolInvocationError: When the answer is not a non-empty str.
+        """
+        # Ambient contextvar is the single source of truth for the delegation:
+        # model/path/host guards read it even when the worker has no
+        # tool_executor to install onto. It is bound before the subtask is
+        # composed, so on a refused binding the worker never runs (no model
+        # call, no tool, no subtask composed or logged); acall's finally
+        # restores the worker executor's manager and clears the worker's memory.
+        with self._child_scope(child_manager):
+            self._clear_worker_memory()
+            subtask = self._compose_task(tool_input)
+            # The full subtask travels on the audited event channel
+            # (ToolCallPreEvent); the log line is a trace.
+            logger.info(
+                "Delegating to worker tool '%s': %s",
+                self.name,
+                subtask,
+            )
+            answer = await self.worker.arun(subtask)
+        if not exact_isinstance(answer, str):
+            raise ToolInvocationError(
+                f"Worker '{self.name}' returned "
+                f"{type_name(answer)} from arun; a delegation is one "
+                f"call, so a worker's arun returns a str final answer, "
+                f"and a NeedsInput cannot cross it.",
+                tool_name=self.name,
+                raw_output=bounded(
+                    object_text(answer, repr),
+                    limit("limits", "agent", "max_worker_raw_output_chars"),
+                ),
+            )
+        # A str subclass can lie in strip; its plain text is the answer.
+        answer = exact_str(answer)
+        if not answer.strip():
+            raise ToolInvocationError(
+                f"Worker '{self.name}' returned an empty final answer; "
+                f"a delegation must yield a non-empty result for the "
+                f"manager to observe.",
+                tool_name=self.name,
+                raw_output=bounded(
+                    repr(answer),
+                    limit("limits", "agent", "max_worker_raw_output_chars"),
+                ),
+            )
+        delegation_id = uuid.uuid4().hex
+        result = WorkerSummaryResult(
+            summary=answer,
+            worker_name=self.name,
+            ok=True,
+            parent_agent_id=self.parent_agent_id,
+            worker_agent_id=worker_agent_id,
+            delegation_id=delegation_id,
+        )
+        # Summary post is observability only: never discard a completed
+        # delegation or mark the failure retryable.
+        try:
+            await self._post_summary(result)
+        except Exception:
+            logger.exception(
+                "Worker tool '%s': communicator summary post failed; "
+                "returning completed delegation result anyway.",
+                self.name,
+            )
+        return result
 
     async def acall(
         self, tool_input: BaseModel, context: ToolCallContext
@@ -627,77 +782,33 @@ class WorkerAgentTool(AbstractTool):
                 "running the delegation anyway.",
                 self.name,
             )
+        # Delegations to one worker agent serialize on a hold keyed by the
+        # agent, not the adapter, so two adapters over the same agent share it.
+        # It is claimed before anything touches the worker, so a refusal from
+        # another loop leaves the delegation running there alone.
+        hold = _worker_hold(self.worker)
+        loop = hold.claim(self.name)
         token = _DELEGATION_CHAIN.set(chain | {id(self)})
-        previous_sm: _BagRestoreToken = _NO_BAG_RESTORE
         try:
-            # Delegations to one worker agent serialize on a lock keyed by the
-            # agent, not the adapter, so two adapters over the same agent share it.
-            async with _worker_lock(self.worker):
-                previous_sm, child_manager = self._install_child_bag()
-                # Ambient contextvar is the single source of truth for the
-                # delegation: model/path/host guards read it even when the
-                # worker has no tool_executor to install onto. It is bound
-                # before the subtask is composed, so on a refused binding the
-                # worker never runs (no model call, no tool, no subtask
-                # composed or logged); the finally restores the worker
-                # executor's manager and clears the worker's memory.
-                with self._child_scope(child_manager):
-                    self._clear_worker_memory()
-                    subtask = self._compose_task(tool_input)
-                    # The full subtask travels on the audited event channel
-                    # (ToolCallPreEvent); the log line is a trace.
-                    logger.info(
-                        "Delegating to worker tool '%s': %s",
-                        self.name,
-                        subtask,
-                    )
-                    answer = await self.worker.arun(subtask)
-                if not isinstance(answer, str):
-                    raise ToolInvocationError(
-                        f"Worker '{self.name}' returned "
-                        f"{type(answer).__name__} from arun; a delegation is one "
-                        f"call, so a worker's arun returns a str final answer, "
-                        f"and a NeedsInput cannot cross it.",
-                        tool_name=self.name,
-                        raw_output=bounded(
-                            repr(answer),
-                            limit("limits", "agent", "max_worker_raw_output_chars"),
-                        ),
-                    )
-                if not answer.strip():
-                    raise ToolInvocationError(
-                        f"Worker '{self.name}' returned an empty final answer; "
-                        f"a delegation must yield a non-empty result for the "
-                        f"manager to observe.",
-                        tool_name=self.name,
-                        raw_output=bounded(
-                            repr(answer),
-                            limit("limits", "agent", "max_worker_raw_output_chars"),
-                        ),
-                    )
-                delegation_id = uuid.uuid4().hex
-                result = WorkerSummaryResult(
-                    summary=answer,
-                    worker_name=self.name,
-                    ok=True,
-                    parent_agent_id=self.parent_agent_id,
-                    worker_agent_id=worker_agent_id,
-                    delegation_id=delegation_id,
-                )
-                # Summary post is observability only: never discard a completed
-                # delegation or mark the failure retryable.
+            async with hold.lock:
+                previous_sm: _BagRestoreToken = _NO_BAG_RESTORE
                 try:
-                    await self._post_summary(result)
-                except Exception:
-                    logger.exception(
-                        "Worker tool '%s': communicator summary post failed; "
-                        "returning completed delegation result anyway.",
-                        self.name,
+                    previous_sm, child_manager = self._install_child_bag()
+                    return await self._run_worker(
+                        tool_input, child_manager, worker_agent_id
                     )
-                return result
+                finally:
+                    # Only a delegation that held the worker cleans it up: one
+                    # cancelled while it waits must not clear the memory of
+                    # the run holding the worker. Clearing always runs, so a
+                    # failed or successful run leaves no transcript residue on
+                    # a shared worker instance.
+                    try:
+                        self._clear_worker_memory()
+                    finally:
+                        self._restore_bag(previous_sm)
         finally:
-            # Always clear so a failed or successful run cannot leave
-            # transcript residue on a shared worker instance.
-            self._clear_worker_memory()
-            self._restore_bag(previous_sm)
-            _DELEGATION_CHAIN.reset(token)
+            try:
+                _DELEGATION_CHAIN.reset(token)
+            finally:
+                hold.release(loop)

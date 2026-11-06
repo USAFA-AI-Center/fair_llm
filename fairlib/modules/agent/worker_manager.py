@@ -28,11 +28,12 @@ from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.context_provider import ContextProvider
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.limits import type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.security_context import _bag_of
 from fairlib.core.security_manager import SecurityManager, checked_security_manager
-from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, _host_workspace
@@ -97,7 +98,7 @@ def _propagate_security_manager(
         if worker_id in visited:
             continue
         visited.add(worker_id)
-        executor = getattr(tool.worker, "tool_executor", None)
+        executor, nested = _executor_and_nested(tool)
         if executor is None:
             # Bare AbstractAgent workers have no executor to pre-install onto;
             # WorkerAgentTool.acall binds the attenuated child via
@@ -134,30 +135,32 @@ def _propagate_security_manager(
                         "forwarded to it.",
                         tool.name,
                     )
-        nested: list[AbstractTool] = []
-        worker_planner = getattr(tool.worker, "planner", None)
-        tool_registry = (
-            worker_planner.tool_registry if worker_planner is not None else None
-        )
-        if tool_registry is not None:
-            for nested_tool in tool_registry.get_all_tools().values():
-                if isinstance(nested_tool, WorkerAgentTool):
-                    nested.append(nested_tool)
         if nested:
             _propagate_security_manager(nested, security_manager, visited=visited)
 
 
-def _nested_worker_tools(tool: WorkerAgentTool) -> list[AbstractTool]:
-    """WorkerAgentTools registered under a worker's planner registry."""
-    nested: list[AbstractTool] = []
-    worker_planner = getattr(tool.worker, "planner", None)
-    tool_registry = worker_planner.tool_registry if worker_planner is not None else None
-    if tool_registry is None:
-        return nested
-    for nested_tool in tool_registry.get_all_tools().values():
-        if isinstance(nested_tool, WorkerAgentTool):
-            nested.append(nested_tool)
-    return nested
+def _executor_and_nested(
+    tool: WorkerAgentTool,
+) -> Tuple[Optional[ToolExecutor], List[AbstractTool]]:
+    """The declared tool_executor of tool's worker, and the WorkerAgentTools registered with it.
+
+    A worker with no executor has none, and no nested workers.
+
+    Raises:
+        ConfigurationError: When tool_executor holds anything but a ToolExecutor.
+    """
+    executor = tool.worker.tool_executor
+    if executor is None:
+        return None, []
+    executor = checked_tool_executor(
+        executor, f"{type_name(tool.worker)}.tool_executor"
+    )
+    nested: List[AbstractTool] = [
+        nested_tool
+        for nested_tool in executor.tool_registry.get_all_tools().values()
+        if isinstance(nested_tool, WorkerAgentTool)
+    ]
+    return executor, nested
 
 
 def _worker_ceilings(
@@ -231,7 +234,7 @@ def _worker_ceilings(
             )
         visited[id(tool)] = (capability_bag, parent_agent_id)
         walked.append((tool, capability_bag, parent_agent_id))
-        below = _nested_worker_tools(tool)
+        _, below = _executor_and_nested(tool)
         if not below:
             continue
         held = tool.parent_bag if tool.parent_bag is not None else capability_bag

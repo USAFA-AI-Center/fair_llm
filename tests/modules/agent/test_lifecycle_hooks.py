@@ -628,7 +628,6 @@ async def test_batch_veto_emits_no_tool_events_when_executor_owns_bus(
     bus.subscribe(ToolCallPreEvent, pre_events.append)
     bus.subscribe(ToolCallPostEvent, post_events.append)
     bus.subscribe(LifecycleHookEvent, hook_events.append)
-    agent_components["tool_executor"].event_bus = bus
 
     hooks = CallableLifecycleHooks(pre_tool=block_first)
     agent = _build_agent(agent_components, events=bus, lifecycle_hooks=hooks)

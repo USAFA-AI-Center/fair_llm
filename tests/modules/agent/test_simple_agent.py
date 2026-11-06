@@ -181,6 +181,25 @@ def test_an_executor_bound_to_another_bus_is_refused_at_assignment():
     assert agent.tool_executor is kept
 
 
+def test_an_object_that_only_claims_the_executor_class_is_refused_at_assignment():
+    """The setter reads the real type, not a __class__ the object reports."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.tool_executor import ToolExecutor
+
+    class _Impostor:
+        @property
+        def __class__(self):
+            return ToolExecutor
+
+    agent = _real_agent()
+    kept = agent.tool_executor
+    with pytest.raises(
+        ConfigurationError, match="SimpleAgent takes a ToolExecutor; got _Impostor"
+    ):
+        agent.tool_executor = _Impostor()
+    assert agent.tool_executor is kept
+
+
 def test_an_assigned_executor_is_bound_to_the_agents_bus():
     from fairlib.core.tool_executor import ToolExecutor
 

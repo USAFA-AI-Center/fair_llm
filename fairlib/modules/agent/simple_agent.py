@@ -126,7 +126,7 @@ from fairlib.core.session_records import (
     Status,
 )
 from fairlib.core.streaming import consume_model_stream
-from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
 from fairlib.core.tool_observations import (
     repeated_call_note,
     synthetic_tool_observation,
@@ -760,12 +760,7 @@ class SimpleAgent(AbstractAgent):
             executor = ToolExecutor(
                 planner_reg if planner_reg is not None else ToolRegistry()
             )
-        if not isinstance(executor, ToolExecutor):
-            raise ConfigurationError(
-                "SimpleAgent takes a ToolExecutor, not a "
-                f"{type_name(executor)}: fairlib owns dispatch, so an adopter "
-                "passes tools, for example ToolExecutor(registry)."
-            )
+        executor = checked_tool_executor(executor, "SimpleAgent")
         # An executor already bound to a different bus is a conflict, not a
         # fallback: its tool events would land where no subscriber sees them.
         exec_bus = executor.event_bus
@@ -973,10 +968,10 @@ class SimpleAgent(AbstractAgent):
         Raises:
             InvalidAgentInputError: when user_input is a ResumeInput or a
                 Message whose role is not "user", or when validator is set and
-                max_retries < 0. max_retries is not validated when
-                validator is None. Also when the security manager's input
-                screen rejects the user turn, before any run starts and
-                before anything is written.
+                max_retries is not a non-negative int. max_retries is not
+                validated when validator is None. Also when the security
+                manager's input screen rejects the user turn, before any run
+                starts and before anything is written.
             PlannerParseError: when the planner fails to produce a
                 parsable response on two consecutive attempts during
                 the first ReAct cycle. Not raised from validator
@@ -1125,9 +1120,10 @@ class SimpleAgent(AbstractAgent):
         similarity_threshold: float = 0.95,
         generation_options: Optional[Mapping[str, Any]] = None,
     ) -> str:
-        if validator is not None and max_retries < 0:
+        if validator is not None and (type(max_retries) is not int or max_retries < 0):
             raise InvalidAgentInputError(
-                f"max_retries must be >= 0, got {max_retries}."
+                "max_retries must be a non-negative int, got a value of type "
+                f"{type_name(max_retries)}."
             )
 
         active_verifier = (

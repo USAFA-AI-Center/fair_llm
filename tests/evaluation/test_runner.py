@@ -936,7 +936,7 @@ def test_placeholder_copies_that_cannot_be_judged_are_recorded_as_none() -> None
     from fairlib.evaluation import runner
 
     class _NoExecutor:
-        tool_executor = object()
+        tool_executor = None
 
     assert runner._tool_fields(_NoExecutor()) is None
     result = runner._task_result(
@@ -1347,6 +1347,37 @@ def test_an_agent_without_a_tool_executor_reports_unjudged_placeholders(
     values = [part.strip() for part in lines[2].strip("|").split("|")]
     assert values[header.index("placeholder_inputs")] == "-"
     assert values[header.index("success")] == "1/1"
+
+
+class _WrongExecutorAgent(_NoExecutorAgent):
+    """An agent whose declared tool_executor holds a value of another type."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tool_executor = object()
+        self.runs = 0
+
+    async def arun(self, user_input, **kwargs) -> str:
+        self.runs += 1
+        return "49"
+
+
+def test_a_tool_executor_of_another_type_is_refused_before_the_run(
+    tmp_path: Path,
+) -> None:
+    built: List[_WrongExecutorAgent] = []
+
+    class _Builder:
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+            built.append(_WrongExecutorAgent())
+            return built[-1]
+
+    with pytest.raises(
+        ConfigurationError,
+        match="_WrongExecutorAgent.tool_executor takes a ToolExecutor; got object",
+    ):
+        _run_with(_Builder(), [task_by_id("T01")], tmp_path)
+    assert len(built) == 1 and built[0].runs == 0
 
 
 async def _change_is_correct(context: CheckContext) -> CheckResult:

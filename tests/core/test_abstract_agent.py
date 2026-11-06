@@ -15,6 +15,7 @@ import fairlib
 import fairlib.core.interfaces.agent as agent_contract
 import fairlib.core.trace
 import fairlib.evaluation.runner as evaluation_runner
+import fairlib.modules.agent.worker_manager as worker_manager_module
 import fairlib.modules.agent.worker_tool as worker_tool_module
 from fairlib.conformance.partners import MinimalSessionStore, ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
@@ -244,16 +245,33 @@ class TestTheContract:
             assert word not in source
 
     def test_a_declared_member_is_read_plainly(self) -> None:
-        """A declared member is there on every agent, so a getattr hides a broken one."""
-        for module in (worker_tool_module, evaluation_runner):
+        """A declared member is there on every agent, so a getattr hides a broken one.
+
+        The executor's and the registry's members are public on those concrete
+        owners, and planner is no agent member, so none of them is probed either.
+        """
+        probed = {
+            "tool_executor",
+            "llm",
+            "events",
+            "agent_id",
+            "session_log",
+            "role_description",
+            "planner",
+            "tool_registry",
+            "get_all_tools",
+            "event_bus",
+        }
+        for module in (worker_tool_module, worker_manager_module, evaluation_runner):
             for node in ast.walk(ast.parse(inspect.getsource(module))):
                 if (
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
-                    and node.func.id == "getattr"
+                    and node.func.id in ("getattr", "hasattr")
+                    and len(node.args) > 1
                     and isinstance(node.args[1], ast.Constant)
                 ):
-                    assert node.args[1].value not in ("tool_executor", "llm")
+                    assert node.args[1].value not in probed, module.__name__
 
 
 class TestGenerationOptionsReachACustomAgent:

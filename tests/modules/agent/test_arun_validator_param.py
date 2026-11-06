@@ -700,6 +700,26 @@ async def test_negative_max_retries_raises_invalid_input(mock_components, build_
         await agent.arun("hello", validator=_validator, max_retries=-1)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("max_retries", "shown"),
+    [("2", "type str"), (-(10**5000), "type int")],
+    ids=["str", "huge_negative"],
+)
+async def test_a_max_retries_that_is_not_a_non_negative_int_is_refused_by_its_type(
+    mock_components, build_agent, max_retries, shown
+):
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "x")
+
+    async def _validator(response):
+        return Verdict.approve()
+
+    with pytest.raises(InvalidAgentInputError, match="non-negative int") as refused:
+        await agent.arun("hello", validator=_validator, max_retries=max_retries)
+    assert shown in str(refused.value)
+
+
 # -- Error propagation ----------------------------
 
 

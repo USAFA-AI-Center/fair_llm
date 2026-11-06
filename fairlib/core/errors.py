@@ -59,10 +59,10 @@ from fairlib.core.limits import (
     _EXCEPTION_TEXT_CHARS,
     bounded,
     exact_isinstance,
-    exact_str,
     exception_text,
     exception_type_name,
     limit,
+    object_text,
     type_name,
 )
 from fairlib.core.text_hygiene import collapse_untrusted_text
@@ -845,11 +845,7 @@ def _partial_output(value: object, cap: Optional[int]) -> Optional[str]:
     """A stream's partial output as an exact str cut to cap, None when not captured."""
     if value is None:
         return None
-    try:
-        text = exact_str(value)
-    except Exception:  # a hostile __str__ must not break the error being built
-        text = f"<unrenderable {type_name(value)}>"
-    return bounded(text, cap)
+    return bounded(object_text(value), cap)
 
 
 def _checked_bound(bound: object) -> "Bound":

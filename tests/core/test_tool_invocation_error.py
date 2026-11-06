@@ -452,3 +452,24 @@ def test_classify_carries_the_partial_output_and_never_into_the_text():
         "the output", bound=Bound.OUTPUT, limit=8.0, stdout="y" * 64, output_bytes=8
     )
     assert wide.stdout == "yyyyy..."
+
+
+def test_a_partial_output_whose_str_raises_reads_as_a_fixed_word() -> None:
+    from fairlib.core.errors import ResourceBoundExceededError
+    from fairlib.core.sandbox import Bound
+
+    class _Hostile:
+        def __str__(self) -> str:
+            raise RuntimeError("str refused")
+
+        __repr__ = __str__
+
+    err = ResourceBoundExceededError(
+        "cpu",
+        bound=Bound.CPU,
+        limit=1.0,
+        stdout=_Hostile(),  # type: ignore[arg-type]
+        stderr="tail",
+    )
+    assert err.stdout == "<unrenderable _Hostile>"
+    assert err.stderr == "tail"

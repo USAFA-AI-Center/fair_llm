@@ -23,7 +23,7 @@ way, refusing what it does not keep.
 """
 
 import math
-from typing import Mapping, Optional, TypeGuard, TypeVar, cast, overload
+from typing import Callable, Mapping, Optional, TypeGuard, TypeVar, cast, overload
 
 __all__ = [
     "bounded",
@@ -37,6 +37,7 @@ __all__ = [
     "limit",
     "limit_float",
     "named_limits",
+    "object_text",
     "optional_float",
     "optional_int",
     "optional_str",
@@ -384,6 +385,21 @@ def exception_text(exc: BaseException) -> str:
     except Exception:  # a hostile __str__ must not break the caller's error path
         return f"<unrenderable {exception_type_name(exc)}>"
     return bounded(text, _EXCEPTION_TEXT_CHARS)
+
+
+def object_text(value: object, convert: Callable[[object], str] = exact_str) -> str:
+    """Return convert(value) as an exact str, never raising an Exception.
+
+    An object a plugin, a tool or a worker hands over renders through its own
+    __str__, __repr__ or __format__, and one of those can raise. Such an
+    object reads as "<unrenderable T>", T being its type's name (type_name).
+    convert is exact_str unless the caller names another conversion, such as
+    repr. The text is not bounded; a caller that caps it uses bounded.
+    """
+    try:
+        return exact_str(convert(value))
+    except Exception:  # a hostile conversion must not break the caller's error path
+        return f"<unrenderable {type_name(value)}>"
 
 
 def bounded(text: object, cap: Optional[int]) -> str:
