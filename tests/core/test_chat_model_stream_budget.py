@@ -28,6 +28,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    ModelInvocationEvent,
     ModelRequestEvent,
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
@@ -160,14 +161,16 @@ def _bare(model: ChatModel, budget: CostBudget, **options: Any) -> List[Message]
 
 
 class _Heard:
-    """A bus for a consumed stream, with the events it heard."""
+    """A bus for a consumed stream and its model, with the events it heard."""
 
     def __init__(self) -> None:
         self.bus = AgentEventBus()
         self.starts: List[ModelStreamStartEvent] = []
         self.ends: List[ModelStreamEndEvent] = []
+        self.records: List[ModelInvocationEvent] = []
         self.bus.subscribe(ModelStreamStartEvent, self.starts.append)
         self.bus.subscribe(ModelStreamEndEvent, self.ends.append)
+        self.bus.subscribe(ModelInvocationEvent, self.records.append)
 
 
 class _Interrupt(BaseException):
@@ -199,6 +202,8 @@ class _RaisesOnAChunk(AgentEventBus):
 def _consume(
     model: ChatModel, budget: Optional[CostBudget], heard: _Heard, **options: Any
 ) -> streaming.StreamResult:
+    model.bind_event_bus(heard.bus)
+
     async def run() -> streaming.StreamResult:
         with cost_budget_scope(budget):
             return await asyncio.wait_for(
@@ -552,7 +557,7 @@ class TestAStreamThatFailsAfterAChunk:
         assert failure.usage == usage
 
     @pytest.mark.parametrize("steps, charged, usage, _", _AFTER_A_CHUNK)
-    def test_a_consumed_one_ends_carrying_what_it_was_charged(
+    def test_a_consumed_one_records_what_it_was_charged(
         self, steps: Any, charged: float, usage: Usage, _: Any
     ) -> None:
         heard = _Heard()
@@ -560,24 +565,27 @@ class TestAStreamThatFailsAfterAChunk:
         with pytest.raises(DegradedResponse):
             _consume(ChatModel(FakeAdapter(steps())), budget, heard)
         (end,) = heard.ends
+        (record,) = heard.records
         assert end.finish_reason is StreamFinishReason.DEGRADED
-        assert end.usage == usage
+        assert record.usage == usage
         assert budget.session_spent_usd == charged
         assert (
-            asyncio.run(budget.cost_usd(end.usage, floor_usd=ESTIMATE_USD)) == charged
+            asyncio.run(budget.cost_usd(record.usage, floor_usd=ESTIMATE_USD))
+            == charged
         )
         assert (budget.charges, budget.releases) == (1, 0)
 
     @pytest.mark.parametrize("steps, _, __, usage", _AFTER_A_CHUNK)
-    def test_a_consumed_one_with_no_budget_ends_carrying_what_the_chunks_said(
+    def test_a_consumed_one_with_no_budget_records_what_the_chunks_said(
         self, steps: Any, _: Any, __: Any, usage: Optional[Usage]
     ) -> None:
         heard = _Heard()
         with pytest.raises(DegradedResponse):
             _consume(ChatModel(FakeAdapter(steps())), None, heard)
         (end,) = heard.ends
+        (record,) = heard.records
         assert end.finish_reason is StreamFinishReason.DEGRADED
-        assert end.usage == usage
+        assert record.usage == usage
 
     @pytest.mark.parametrize(
         "events, charged, usage",
@@ -614,7 +622,8 @@ class TestAStreamThatFailsAfterAChunk:
             _consume(model, None, heard)
         assert caught.value.usage is None
         (end,) = heard.ends
-        assert end.usage is None
+        (record,) = heard.records
+        assert record.usage is None
 
     @pytest.mark.parametrize("ledgered", [False, True], ids=["no ledger", "a ledger"])
     def test_by_its_timeout_again_and_again_is_refused_at_a_ceiling(
@@ -662,7 +671,7 @@ class TestAStreamThatFailsAfterAChunk:
 
     @pytest.mark.parametrize("steps, charged, usage, bare", _BREAKS_AFTER_A_CHUNK)
     @pytest.mark.parametrize("budgeted", [True, False], ids=["a budget", "no budget"])
-    def test_by_a_contract_break_consumed_ends_carrying_what_it_was_charged(
+    def test_by_a_contract_break_consumed_records_what_it_was_charged(
         self,
         budgeted: bool,
         steps: Tuple[Any, ...],
@@ -675,8 +684,9 @@ class TestAStreamThatFailsAfterAChunk:
         with pytest.raises(AdapterError):
             _consume(ChatModel(FakeAdapter(steps)), budget, heard)
         (end,) = heard.ends
+        (record,) = heard.records
         assert end.finish_reason is StreamFinishReason.ERROR
-        assert end.usage == (usage if budgeted else bare)
+        assert record.usage == (usage if budgeted else bare)
         if budget is not None:
             assert budget.session_spent_usd == charged
             assert (budget.charges, budget.releases) == (1, 0)
@@ -823,15 +833,16 @@ class TestAStreamThatFailsBeforeAChunk:
             assert _day_total(ledger) == 0.0
 
     @pytest.mark.parametrize("steps", _BEFORE_A_CHUNK)
-    def test_a_consumed_one_ends_carrying_nothing(self, steps: Any) -> None:
+    def test_a_consumed_one_records_nothing(self, steps: Any) -> None:
         heard = _Heard()
         budget = _Counted()
         with pytest.raises(DegradedResponse):
             _consume(ChatModel(FakeAdapter(steps())), budget, heard)
         (end,) = heard.ends
+        (record,) = heard.records
         assert end.finish_reason is StreamFinishReason.DEGRADED
         assert end.chunk_count == 0
-        assert end.usage is None
+        assert record.usage is None
         assert budget.session_spent_usd == 0.0
 
     def test_by_its_timeout_hands_its_hold_back(self) -> None:
@@ -1299,11 +1310,12 @@ class TestWhatAConsumedStreamPublishes:
             _consume(ChatModel(failing()), _Counted(), heard)
         (start,) = heard.starts
         (end,) = heard.ends
+        (record,) = heard.records
         assert end.stream_id == start.stream_id
         assert end.finish_reason is StreamFinishReason.DEGRADED
         assert end.chunk_count == 0
         assert end.total_chars == 0
-        assert end.usage == usage
+        assert record.usage == usage
 
     @pytest.mark.parametrize(
         "model, budget, options, raised",
@@ -1479,11 +1491,14 @@ class TestWhatAConsumedStreamPublishes:
     def _cancelled(
         self, adapter: _Hangs, budget: Optional[CostBudget], heard: _Heard
     ) -> None:
+        model = ChatModel(adapter)
+        model.bind_event_bus(heard.bus)
+
         async def run() -> None:
             with cost_budget_scope(budget):
                 task = asyncio.create_task(
                     consume_model_stream(
-                        ChatModel(adapter),
+                        model,
                         HELLO,
                         events=heard.bus,
                         source=StreamSource.PLANNER,
@@ -1504,19 +1519,21 @@ class TestWhatAConsumedStreamPublishes:
         ],
         ids=["a charge at the hold", "a charge at a usage"],
     )
-    def test_a_cancelled_end_carries_what_it_was_charged(
+    def test_a_cancelled_stream_records_what_it_was_charged(
         self, events: Tuple[Any, ...], usage: Usage, charged: float
     ) -> None:
         heard = _Heard()
         budget = _Counted()
         self._cancelled(_Hangs(*events), budget, heard)
         (end,) = heard.ends
+        (record,) = heard.records
         assert end.finish_reason is StreamFinishReason.CANCELLED
-        assert end.usage == usage
+        assert record.usage == usage
         assert budget.session_spent_usd == charged
         assert (budget.charges, budget.releases) == (1, 0)
         assert (
-            asyncio.run(budget.cost_usd(end.usage, floor_usd=ESTIMATE_USD)) == charged
+            asyncio.run(budget.cost_usd(record.usage, floor_usd=ESTIMATE_USD))
+            == charged
         )
 
     @pytest.mark.parametrize(
@@ -1524,23 +1541,25 @@ class TestWhatAConsumedStreamPublishes:
         [((TextDelta("Hel"),), None), ((TextDelta("Hel"), UsageDelta(SO_FAR)), SO_FAR)],
         ids=["no usage seen", "a usage seen"],
     )
-    def test_a_cancelled_end_with_no_budget_in_force_says_no_hold_was_charged(
+    def test_a_cancelled_stream_with_no_budget_in_force_records_no_hold(
         self, events: Tuple[Any, ...], usage: Optional[Usage]
     ) -> None:
         heard = _Heard()
         self._cancelled(_Hangs(*events), None, heard)
         (end,) = heard.ends
+        (record,) = heard.records
         assert end.finish_reason is StreamFinishReason.CANCELLED
-        assert end.usage == usage
+        assert record.usage == usage
 
-    def test_a_cancelled_end_where_the_hold_was_0_stands_for_a_charge_of_0(
+    def test_a_cancelled_stream_where_the_hold_was_0_records_a_charge_of_0(
         self,
     ) -> None:
         budget = CostBudget()
         heard = _Heard()
         self._cancelled(_Hangs(TextDelta("Hel")), budget, heard)
         (end,) = heard.ends
-        assert end.usage == Usage()
+        (record,) = heard.records
+        assert record.usage == Usage()
         assert budget.session_spent_usd == 0.0
 
     def test_a_cancel_during_the_first_pull_publishes_no_stream_event(self) -> None:
@@ -1581,7 +1600,7 @@ class TestWhatAConsumedStreamPublishes:
             (
                 lambda: _RaisesOnStart(ValueError),
                 (ModelFinished(Message.assistant("")),),
-                Usage(),
+                None,
                 ESTIMATE_USD,
             ),
         ],
@@ -1590,21 +1609,25 @@ class TestWhatAConsumedStreamPublishes:
             "a chunk event at a usage",
             "a start event at the hold",
             "a start event at a usage",
-            "a start event after a stream with no chunk",
+            "a start event after a stream that completed with no chunk",
         ],
     )
-    def test_an_error_on_the_consumers_side_ends_carrying_what_it_was_charged(
-        self, bus: Any, steps: Tuple[Any, ...], usage: Usage, charged: float
+    def test_an_error_on_the_consumers_side_records_what_it_was_charged(
+        self, bus: Any, steps: Tuple[Any, ...], usage: Optional[Usage], charged: float
     ) -> None:
         budget = _Counted()
         raising = bus()
         heard: List[ModelStreamEndEvent] = []
+        records: List[ModelInvocationEvent] = []
         raising.subscribe(ModelStreamEndEvent, heard.append)
+        raising.subscribe(ModelInvocationEvent, records.append)
+        model = ChatModel(FakeAdapter(steps))
+        model.bind_event_bus(raising)
 
         async def run() -> None:
             with cost_budget_scope(budget), pytest.raises(ValueError):
                 await consume_model_stream(
-                    ChatModel(FakeAdapter(steps)),
+                    model,
                     HELLO,
                     events=raising,
                     source=StreamSource.PLANNER,
@@ -1612,12 +1635,17 @@ class TestWhatAConsumedStreamPublishes:
 
         asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))
         (end,) = heard
+        (record,) = records
         assert end.finish_reason is StreamFinishReason.ERROR
-        assert end.usage == usage
+        assert record.usage == usage
         assert budget.session_spent_usd == charged
+        assert (
+            asyncio.run(budget.cost_usd(record.usage, floor_usd=ESTIMATE_USD))
+            == charged
+        )
         assert (budget.charges, budget.releases) == (1, 0)
 
-    def test_a_failure_after_a_usage_delta_ends_carrying_what_it_was_charged(
+    def test_a_failure_after_a_usage_delta_records_what_it_was_charged(
         self,
     ) -> None:
         heard = _Heard()
@@ -1626,8 +1654,9 @@ class TestWhatAConsumedStreamPublishes:
         with pytest.raises(DegradedResponse):
             _consume(ChatModel(FakeAdapter(steps)), budget, heard)
         (end,) = heard.ends
+        (record,) = heard.records
         assert end.finish_reason is StreamFinishReason.DEGRADED
-        assert end.usage == SO_FAR
+        assert record.usage == SO_FAR
         assert budget.session_spent_usd == SO_FAR_USD
 
     def test_its_digest_equals_the_calls_request_event(self) -> None:

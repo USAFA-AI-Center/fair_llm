@@ -1093,12 +1093,13 @@ class TestSettle:
             (ConfigurationError("the read holds no vocabulary"), "ConfigurationError"),
         ],
     )
+    @pytest.mark.parametrize("entry", ENTRIES)
     def test_a_failed_settle_is_one_failed_invocation_and_no_request(
-        self, failure: Exception, error_type: str
+        self, failure: Exception, error_type: str, entry: str
     ) -> None:
         watched = _Watched(_ReadsFirst(failure))
         with pytest.raises((DegradedResponse, ConfigurationError)):
-            _call("ainvoke", watched.model, HELLO)
+            _call(entry, watched.model, HELLO)
         assert watched.of(ModelRequestEvent) == []
         invocations = watched.of(ModelInvocationEvent)
         assert [event.outcome for event in invocations] == [
@@ -1108,14 +1109,6 @@ class TestSettle:
         assert invocations[0].usage is None
         assert invocations[0].request_digest == DIGEST_UNAVAILABLE
         assert invocations[0].message_count == 0
-
-    def test_a_failed_settle_on_a_stream_entry_publishes_no_invocation(
-        self: str,
-    ) -> None:
-        watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))
-        with pytest.raises(DegradedResponse):
-            _call("astream", watched.model, HELLO)
-        assert watched.events == []
 
     def test_a_success_publishes_one_invocation_for_the_call(self) -> None:
         watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))

@@ -368,34 +368,6 @@ class TestModelInvocationEventPublicAPI:
         assert ExportedOutcome is ModelInvocationOutcome
 
 
-class TestModelStreamEndEventUsage:
-    def test_usage_defaults_to_none_and_carries_a_record(self):
-        from fairlib.core.events import (
-            ModelStreamEndEvent,
-            StreamFinishReason,
-            StreamSource,
-        )
-        from fairlib.core.message import Usage
-
-        bare = ModelStreamEndEvent(
-            stream_id=1,
-            source=StreamSource.PLANNER,
-            finish_reason=StreamFinishReason.COMPLETED,
-            chunk_count=1,
-            total_chars=3,
-        )
-        assert bare.usage is None
-        full = ModelStreamEndEvent(
-            stream_id=1,
-            source=StreamSource.PLANNER,
-            finish_reason=StreamFinishReason.COMPLETED,
-            chunk_count=1,
-            total_chars=3,
-            usage=Usage(completion_tokens=2),
-        )
-        assert full.usage.completion_tokens == 2
-
-
 def _bounded_run_event(**overrides):
     from fairlib.core.events import BoundedRunEvent
     from fairlib.core.sandbox import ComputeBounds, IsolationLevel

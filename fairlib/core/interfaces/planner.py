@@ -9,6 +9,7 @@ from fairlib.core.types import ModelNeeds
 if TYPE_CHECKING:
     from fairlib.core.chat_model import ChatModel
     from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.prompts.models import PromptCapture, PromptContent
     from fairlib.core.tool_registry import ToolRegistry
 
@@ -166,6 +167,19 @@ class AbstractPlanner(abc.ABC):
         raise PromptConfigurationUnsupportedError(
             "Planner does not support prompt configuration apply."
         )
+
+    def stream_filter(self) -> Optional["AbstractStreamFilter"]:
+        """The filter that recovers the answer text from this planner's streamed replies.
+
+        A planner that streams its model calls passes it to consume_model_stream,
+        so a chat surface reads ModelStreamAnswerEvent and builds no filter. Return
+        a fresh AbstractStreamFilter on every call, built from the planner's
+        configuration alone, with no I/O and no event: fed any split of a reply and
+        finished, it gives the final answer text aplan reads from that reply, and
+        nothing for one that calls tools. None, the default, states that its replies
+        hold no answer region to stream.
+        """
+        return None
 
     @abc.abstractmethod
     def format_turn_for_memory(

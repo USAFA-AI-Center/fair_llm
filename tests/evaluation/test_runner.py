@@ -21,7 +21,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.message import DoneReason
+from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.session_records import InputRequest, NeedsInput
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -46,6 +46,7 @@ from tests.evaluation.conftest import (
     scripted_adapter,
     scripted_chat_model,
 )
+from tests.fake_adapter import FakeAdapter
 from tests.modules.mal.adapter_access import adapter_of
 
 
@@ -312,6 +313,54 @@ def test_a_tool_that_declares_no_capability_is_granted_by_name(
     )
     assert "5" in str(observation)
     assert "not granted" not in str(observation)
+
+
+class StreamingCalculatorBuilder:
+    """Builds the calculator agent with a planner that streams each call."""
+
+    def __init__(self, llm: ChatModel) -> None:
+        self.llm = llm
+
+    async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+        registry = ToolRegistry()
+        registry.register_tool(SafeCalculatorTool())
+        return SimpleAgent(
+            llm=self.llm,
+            planner=ReActPlanner(
+                self.llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=True
+            ),
+            tool_executor=ToolExecutor(registry),
+            memory=WorkingMemory(),
+            max_steps=6,
+        )
+
+
+def test_a_streamed_call_is_counted_by_its_record(tmp_path: Path) -> None:
+    def usage(prompt: int, completion: int) -> Usage:
+        return Usage(prompt_tokens=prompt, completion_tokens=completion)
+
+    adapter = FakeAdapter(
+        [
+            Message.assistant(_call("100 - 3 * 17"), usage=usage(10, 3)),
+            Message.assistant(_final("49"), usage=usage(12, 5)),
+        ]
+    )
+    llm = ChatModel(adapter)
+    asyncio.run(
+        arun_cell(
+            StreamingCalculatorBuilder(llm),
+            [task_by_id("T01")],
+            out_dir=tmp_path,
+            label="streamed",
+        )
+    )
+
+    assert adapter.streamed == [True, True]
+    (row,) = _lines(cell_directory(tmp_path, "streamed") / "tasks.jsonl")
+    assert row["success"] is True
+    assert row["model_calls"] == 2
+    assert row["prompt_tokens"] == 22
+    assert row["completion_tokens"] == 8
 
 
 def test_each_call_holds_the_step_event_of_its_own_step(tmp_path: Path) -> None:

@@ -267,11 +267,11 @@ def test_unicode_whitespace_parity_is_chunking_independent():
     assert whole == charwise == "hi"
 
 
-def test_used_filter_is_inert():
+def test_a_closed_answer_takes_later_feeds_as_nothing_until_finish():
     stream_filter = KVFinalAnswerStreamFilter()
-    stream_filter.feed(FINAL_TURN)
-    stream_filter.finish()
+    assert stream_filter.feed(FINAL_TURN) == ANSWER
     assert stream_filter.feed("tool_input: again\n") == ""
+    assert stream_filter.finish() == ""
 
 
 PROSE_PREFIXED_FINAL = (

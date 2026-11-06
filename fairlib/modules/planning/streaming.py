@@ -4,15 +4,14 @@
 
 A raw planner stream carries the whole completion (the thought, the tool
 name, the tool input), but a chat surface should render only the
-final-answer text. The planner that opens a PLANNER stream states the
-stream's wire format on ModelStreamStartEvent.reply_format, and
-final_answer_stream_filter(reply_format) builds the filter for that one
-stream: KVFinalAnswerStreamFilter for KEY_VALUE, JsonFinalAnswerStreamFilter
-for JSON_ACTION, and None when the planner states none (the consumer prints
-the returned answer). VALIDATOR_REWRITE streams carry plain answer text and
-must not pass through a filter at all; route streams by their StreamSource.
-The format-neutral contract is
-fairlib.core.interfaces.streaming.AbstractStreamFilter.
+final-answer text. ReActPlanner supplies the filter for each streamed call
+(ReActPlanner.stream_filter): KVFinalAnswerStreamFilter for a key-value
+text-path call, JsonFinalAnswerStreamFilter for a JSON_ACTION or a
+constrained call. consume_model_stream feeds it and publishes the text it
+confirms as ModelStreamAnswerEvent. The format-neutral contract is
+fairlib.core.interfaces.streaming.AbstractStreamFilter; each filter here
+serves one stream and refuses a feed or a finish after its finish with
+ConfigurationError.
 
 JsonFinalAnswerStreamFilter reads one language: a reply whose first
 non-whitespace character is "{", holding the action object of a reply at
@@ -48,10 +47,10 @@ treated as malformed and yields nothing more.
 from enum import Enum, auto
 from typing import List, Optional, Tuple, Union, assert_never
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.json_utils import MAX_JSON_DEPTH
-from fairlib.core.limits import limit
-from fairlib.core.types import ReplyFormat
+from fairlib.core.limits import limit, type_name
 from fairlib.modules.planning.key_value_reply import (
     KEY_VALUE_LABELS,
     fold_label_case,
@@ -90,6 +89,15 @@ _JSON_ESCAPES = {
     "t": "\t",
 }
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _refuse_if_finished(finished: bool, stream_filter: AbstractStreamFilter) -> None:
+    """Refuse a feed or a finish on a filter whose one stream has finished."""
+    if finished:
+        raise ConfigurationError(
+            f"{type_name(stream_filter)} has finished its stream; "
+            "a filter serves one stream, so build a new one for the next."
+        )
 
 
 class _StringReader:
@@ -274,11 +282,12 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
     arrives, within limits.planner.max_stream_hold_chars. A reply whose
     first non-whitespace character is not "{", a malformed reply, one that
     nests deeper than MAX_JSON_DEPTH, or one whose action names another
-    tool streams nothing. One instance serves exactly one stream: create it
-    at stream start and call finish() at the end event.
+    tool streams nothing. One instance serves exactly one stream: a feed or
+    a finish after its finish raises ConfigurationError.
     """
 
     def __init__(self) -> None:
+        self._finished = False
         self._done = False
         self._started = False
         self._stack: List[_Frame] = []
@@ -295,6 +304,7 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
         self._hold_cap = limit("limits", "planner", "max_stream_hold_chars")
 
     def feed(self, delta: str) -> str:
+        _refuse_if_finished(self._finished, self)
         out: List[str] = []
         index = 0
         while index < len(delta) and not self._done:
@@ -308,6 +318,8 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
 
     def finish(self) -> str:
         """End of stream: a text held for a name that never arrived is dropped."""
+        _refuse_if_finished(self._finished, self)
+        self._finished = True
         self._done = True
         self._held = []
         self._held_chars = 0
@@ -464,23 +476,6 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
             self._done = True
 
 
-def final_answer_stream_filter(
-    reply_format: Optional[ReplyFormat],
-) -> Optional[AbstractStreamFilter]:
-    """The filter for one planner stream, chosen from the format its start event states.
-
-    KEY_VALUE builds KVFinalAnswerStreamFilter (the key-value
-    text-path parse); JSON_ACTION builds JsonFinalAnswerStreamFilter. None,
-    a stream whose producer states no format, gets no filter: the consumer
-    prints the answer the run returns.
-    """
-    if reply_format is ReplyFormat.KEY_VALUE:
-        return KVFinalAnswerStreamFilter()
-    if reply_format is ReplyFormat.JSON_ACTION:
-        return JsonFinalAnswerStreamFilter()
-    return None
-
-
 class _FilterState(Enum):
     PRE_THOUGHT = auto()  # waiting for a Thought: line
     SCANNING = auto()  # saw Thought:; waiting for a binding Action:
@@ -494,15 +489,16 @@ class _FilterState(Enum):
 class KVFinalAnswerStreamFilter(AbstractStreamFilter):
     """Passes through only the final-answer text of one KV planner stream.
 
-    One instance serves exactly one stream: create it at stream start and
-    call finish() at the end event. A used filter is inert. It matches the
-    key-value parse, which accepts Thought: after a prose
-    preamble. A partial line is held as the pieces fed until its newline
+    One instance serves exactly one stream: a feed or a finish after its
+    finish raises ConfigurationError. It matches the key-value parse, which
+    accepts Thought: after a prose preamble. A partial line is held as the
+    pieces fed until its newline
     arrives, so each fed character is read a bounded number of times
     whatever the length of the line.
     """
 
     def __init__(self) -> None:
+        self._finished = False
         # The text after the tool_input: marker not yet read (STREAMING).
         self._buffer = ""
         # The partial line held until its newline: the pieces fed (none
@@ -519,6 +515,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         self._object: Optional[_TextObjectBody] = None
 
     def feed(self, delta: str) -> str:
+        _refuse_if_finished(self._finished, self)
         if self._state is _FilterState.DONE:
             return ""
         out: list[str] = []
@@ -544,6 +541,8 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
 
     def finish(self) -> str:
         """Flush the tail: resolve a held partial line at end-of-stream."""
+        _refuse_if_finished(self._finished, self)
+        self._finished = True
         out: list[str] = []
         if self._state is _FilterState.STREAMING:
             if self._buffer:

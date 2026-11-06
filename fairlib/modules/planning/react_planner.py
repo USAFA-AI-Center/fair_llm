@@ -82,6 +82,7 @@ from fairlib.core.generation_options import (
     current_generation_options,
 )
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
     bounded,
@@ -134,6 +135,10 @@ from fairlib.modules.planning.key_value_reply import (
     missing_key_value_labels,
 )
 from fairlib.modules.planning.parse_helpers import names_final_answer
+from fairlib.modules.planning.streaming import (
+    JsonFinalAnswerStreamFilter,
+    KVFinalAnswerStreamFilter,
+)
 
 logger = get_logger(__name__)
 
@@ -873,8 +878,9 @@ class ReActPlanner(AbstractPlanner):
         The call's path is
         decided first (_call_path): a constrained call also carries the
         action schema as response_schema and no boundary stop, a text call
-        adds the boundary stop (_with_boundary_stop); a streamed call states
-        its reply_format on the start event. A parse failure carries the
+        adds the boundary stop (_with_boundary_stop); a streamed call runs
+        the filter for its path (_filter_for), so its answer text is
+        published as ModelStreamAnswerEvent. A parse failure carries the
         usage of the call that produced the text, so a caller can tell a
         truncated turn from a malformed one. A step the parser reads is
         returned carrying that usage, so the agent can judge a tool call
@@ -901,7 +907,7 @@ class ReActPlanner(AbstractPlanner):
                 source=StreamSource.PLANNER,
                 step=step,
                 generation_options=options,
-                reply_format=self._wire_format(path),
+                stream_filter=self._filter_for(path),
             )
             content = streamed.text
             usage = streamed.usage
@@ -922,6 +928,23 @@ class ReActPlanner(AbstractPlanner):
         if usage is None:
             return dataclasses.replace(planned, raw_text=content)
         return dataclasses.replace(planned, usage=usage, raw_text=content)
+
+    def stream_filter(self) -> AbstractStreamFilter:
+        """A fresh filter for the path a call would take now (_filter_for).
+
+        The path is read with announce off, so asking fires no
+        ConstrainedDecodingDeclinedEvent.
+
+        Raises:
+            ConfigurationError: As _call_path.
+        """
+        return self._filter_for(self._call_path())
+
+    def _filter_for(self, path: _CallPath) -> AbstractStreamFilter:
+        """A fresh filter for a call on path: key-value on a key-value text path, JSON otherwise."""
+        if self._wire_format(path) is ReplyFormat.KEY_VALUE:
+            return KVFinalAnswerStreamFilter()
+        return JsonFinalAnswerStreamFilter()
 
     # The call path: constrained or text.
 
@@ -1027,7 +1050,7 @@ class ReActPlanner(AbstractPlanner):
         )
 
     def _wire_format(self, path: _CallPath) -> ReplyFormat:
-        """The wire format a call on path asks for, stated on its stream start event.
+        """The wire format a call on path asks for.
 
         A constrained call asks for the JSON action object; a text-path call
         for the configured reply format.

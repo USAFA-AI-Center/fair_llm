@@ -1,9 +1,10 @@
 # <NOT_REVIEWED>
-"""Per-call accounting for one-shot model calls.
+"""Per-call accounting for model calls.
 
-ModelInvocation is what ChatModel wraps around one call: it times the call,
-digests the request, and emits exactly one ModelInvocationEvent on exit when
-given an emit target, which an ainvoke with a bound bus is and a stream never is.
+ModelInvocation is what ChatModel wraps around one call, an ainvoke or a
+stream: it times the call, digests the request, and emits exactly one
+ModelInvocationEvent on exit when given an emit target, which a call on a model
+with a bound bus is.
 With no target it costs nothing beyond a clock read and resolves nothing, so a
 model used outside an agent never pays for observability it did not ask for. The
 run's CostBudget reserves against the exact transported messages on enter and
@@ -234,8 +235,9 @@ class ModelInvocation:
     """Async context manager timing one model call and emitting its accounting event.
 
     The caller passes the reply through completed() so its usage record rides on
-    the event. An exception leaving the block is recorded as a FAILED outcome with
-    its type name and re-raised.
+    the event, and a stream passes each chunk through delivering(). An exception
+    leaving the block is recorded as a FAILED outcome with its type name and
+    re-raised; a stream a chunk reached records what it was charged.
 
     Accounting never fails or masks the call it describes, by
     construction: every read of caller or adapter data (the request
@@ -358,8 +360,14 @@ class ModelInvocation:
             if error is not None:
                 outcome = ModelInvocationOutcome.FAILED
                 error_type: Optional[str] = exception_type_name(error)
-                # The billed reply's usage, settled above, or None.
+                # The billed reply's usage, settled above, or None. A stream a
+                # chunk reached was charged however it ended, so it states that
+                # charge, with a usage of no token count for its reservation.
                 usage: Optional[Usage] = billed
+                if usage is None and self._delivering:
+                    usage = stream_charge(
+                        self._usage, budgeted=self._budget is not None
+                    )
             else:
                 outcome = ModelInvocationOutcome.COMPLETED
                 error_type = None

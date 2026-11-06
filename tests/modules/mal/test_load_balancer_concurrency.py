@@ -380,13 +380,11 @@ def test_one_invocation_event_per_concurrent_call(mode, stubs):
     adapter.bind_event_bus(bus)
     call_ids = list(range(24))
     within(10, lambda: _call_all(adapter, mode, call_ids, bus=bus))
-    # A stream is accounted by its end event, and a whole call by its invocation.
-    heard_events = stream_ends if mode == "stream" else invocations
-    assert sorted(e.request_digest for e in heard_events) == sorted(
+    # Every call, a stream or a whole call, is accounted by its invocation.
+    assert sorted(e.request_digest for e in invocations) == sorted(
         request_digest(_request(i)) for i in call_ids
     )
     assert len(stream_ends) == (24 if mode == "stream" else 0)
-    assert len(invocations) == (0 if mode == "stream" else 24)
 
 
 @pytest.mark.parametrize("mode", MODES)

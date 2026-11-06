@@ -668,7 +668,8 @@ class TestEventsAndBudget:
         watched = _Watched(_Transport([_transient(), "the reply"]), max_retries=1)
         _astream(watched.model)
         assert len(watched.of(ModelRequestEvent)) == 1
-        assert watched.of(ModelInvocationEvent) == []
+        (invocation,) = watched.of(ModelInvocationEvent)
+        assert invocation.outcome is ModelInvocationOutcome.COMPLETED
 
     def test_one_failed_invocation_when_the_attempts_run_out(
         self, quick_backoff: None

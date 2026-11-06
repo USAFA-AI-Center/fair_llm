@@ -3,7 +3,8 @@
 
 consume_model_stream is the one implementation behind every streaming model
 call (planner turns and the validator rewrite), so the event contract its
-docstring states, a start, contiguous chunk deltas and an end, is written once.
+docstring states, a start, contiguous chunk deltas, the answer text a stream
+filter confirms and an end, is written once.
 """
 
 import asyncio
@@ -20,27 +21,31 @@ from typing import (
     Optional,
 )
 
-from fairlib.core.budget import current_cost_budget
 from fairlib.core.chat_model import ChatModel, checked_chat_model
-from fairlib.core.errors import DegradedResponse
+from fairlib.core.errors import ConfigurationError, DegradedResponse, FairlibError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     FairlibEvent,
+    ModelStreamAnswerEvent,
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
     StreamFinishReason,
     StreamSource,
 )
+from fairlib.core.interfaces.streaming import AbstractStreamFilter
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
-    failure_usage,
     reply_usage,
     request_digest,
     resolve_model_identity,
-    stream_charge,
 )
-from fairlib.core.types import ReplyFormat
 
 # Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)
@@ -67,6 +72,33 @@ class StreamResult(NamedTuple):
     usage: Optional[Usage]
 
 
+def _confirmed(stream_filter: AbstractStreamFilter, delta: Optional[str]) -> str:
+    """The text one feed of delta, or the finish when delta is None, confirmed.
+
+    The filter is adopter code: an exception that is not a fairlib error, a
+    DegradedResponse (a filter reads the reply, it cannot degrade it), or a
+    result that is not a str, is refused with ConfigurationError naming the
+    member.
+    """
+    member = "finish" if delta is None else "feed"
+    name = f"{type_name(stream_filter)}.{member}"
+    try:
+        text = stream_filter.finish() if delta is None else stream_filter.feed(delta)
+    except Exception as exc:  # noqa: BLE001 - a stream filter is adopter code
+        if exact_isinstance(exc, FairlibError) and not exact_isinstance(
+            exc, DegradedResponse
+        ):
+            raise
+        raise ConfigurationError(
+            f"{name} raised {exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+    if not exact_isinstance(text, str):
+        raise ConfigurationError(
+            f"{name} returned {type_name(text)}, not the answer text it confirmed."
+        )
+    return text
+
+
 async def consume_model_stream(
     llm: ChatModel,
     messages: List[Message],
@@ -75,21 +107,28 @@ async def consume_model_stream(
     source: StreamSource,
     step: Optional[int] = None,
     generation_options: Optional[Mapping[str, Any]] = None,
-    reply_format: Optional[ReplyFormat] = None,
+    stream_filter: Optional[AbstractStreamFilter] = None,
 ) -> StreamResult:
     """Consume llm.astream to exhaustion, emitting typed stream events, and return the result.
 
     generation_options are the call's options (max_tokens, temperature,
     response_schema, ...), forwarded to the adapter as keyword arguments on
     the stream.
-    reply_format is the wire format the caller asked the model to write;
-    the start event carries it, so a consumer picks the stream's filter
-    from the event (None when the caller states none).
+    stream_filter is the filter the planner supplies for this call
+    (AbstractPlanner.stream_filter), or None. Each chunk's text is fed to it,
+    and each non-empty text it confirms is published as a
+    ModelStreamAnswerEvent right after that chunk's event; on a COMPLETED
+    stream its finish tail is published before the end event. A stream that
+    ends any other way is never finished. A filter that raises an exception
+    that is not a fairlib error, raises a DegradedResponse, or returns
+    anything but a str, is refused with ConfigurationError and the stream
+    ends ERROR. The returned text is the raw reply either way.
 
     When events is None the model is still consumed via astream but nothing
-    is emitted. The start event fires once the first chunk has come, or when
-    the first pull raises a DegradedResponse (a failed settle among them),
-    which then has its DEGRADED end with a chunk_count of 0. A gate refusal, a
+    is emitted and no filter is fed. The start event fires once the first
+    chunk has come, or when the first pull raises a DegradedResponse (a failed
+    settle among them), which then has its DEGRADED end with a chunk_count of
+    0. A gate refusal, a
     BudgetExceededError, a cancellation and anything else that is not a
     DegradedResponse before the first chunk publish no stream event, since
     nothing was sent. After a start, one end event follows unless a BaseException
@@ -99,13 +138,12 @@ async def consume_model_stream(
     chunk with no content.
 
     A DegradedResponse emits end(DEGRADED), discards the partial text, and
-    propagates; the end event carries its usage, which is what the stream was
-    charged, and None when the stream was released uncharged. Cancellation
-    emits end(CANCELLED) and re-raises; any other exception emits end(ERROR)
-    and propagates unwrapped. A first chunk in hand has reached this caller, so
-    from there the stream is charged however it ends, and the end event carries
-    what it was charged (ModelStreamEndEvent.usage). ChatModel.astream does the
-    charging, and this reads only whether a budget is in force.
+    propagates. Cancellation emits end(CANCELLED) and re-raises; any other
+    exception emits end(ERROR) and propagates unwrapped. A first chunk in hand
+    has reached this caller, so from there the stream is charged however it
+    ends. ChatModel.astream does the charging and publishes the call's one
+    ModelInvocationEvent on the model's bound buses, which states what it was
+    charged; this publishes no accounting of its own.
 
     When events is not None, the start and end events carry the model's
     model_name and provider, resolved from describe_config through
@@ -115,9 +153,19 @@ async def consume_model_stream(
     refusal bind_event_bus makes. With events None nothing is resolved.
 
     Raises:
-        ConfigurationError: When llm is not a ChatModel.
+        ConfigurationError: When llm is not a ChatModel, or stream_filter is
+            neither None nor an AbstractStreamFilter, before the model is
+            called.
     """
     checked_chat_model(llm, "consume_model_stream")
+    if stream_filter is not None and not exact_isinstance(
+        stream_filter, AbstractStreamFilter
+    ):
+        raise ConfigurationError(
+            "consume_model_stream takes an AbstractStreamFilter or None as "
+            f"stream_filter, not {type_name(stream_filter)}."
+        )
+    answer_filter = stream_filter if events is not None else None
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
     identity: Dict[str, Any] = {}
@@ -128,14 +176,20 @@ async def consume_model_stream(
             "provider": provider,
             "request_digest": request_digest(messages),
         }
-    start_event = functools.partial(
-        ModelStreamStartEvent, reply_format=reply_format, **identity
-    )
+    start_event = functools.partial(ModelStreamStartEvent, **identity)
     end_event = functools.partial(ModelStreamEndEvent, **identity)
 
     def _emit(event: FairlibEvent) -> None:
         if events is not None:
             events.emit(event)
+
+    def _answer(text: str) -> None:
+        if text:
+            _emit(
+                ModelStreamAnswerEvent(
+                    stream_id=stream_id, source=source, text=text, step=step
+                )
+            )
 
     first_chunk: Message | _StreamEnd
     try:
@@ -144,7 +198,7 @@ async def consume_model_stream(
             first_chunk = await iterator.__anext__()
         except StopAsyncIteration:
             first_chunk = _STREAM_EXHAUSTED
-    except DegradedResponse as exc:
+    except DegradedResponse:
         _emit(start_event(stream_id=stream_id, source=source, step=step))
         _emit(
             end_event(
@@ -154,7 +208,6 @@ async def consume_model_stream(
                 chunk_count=0,
                 total_chars=0,
                 step=step,
-                usage=failure_usage(exc),
             )
         )
         raise
@@ -187,10 +240,14 @@ async def consume_model_stream(
                     # a subscriber lets a BaseException escape mid-delivery.
                     chunk_count += 1
                     _emit(event)
+                    if answer_filter is not None:
+                        _answer(_confirmed(answer_filter, content))
                 try:
                     chunk = await iterator.__anext__()
                 except StopAsyncIteration:
                     chunk = _STREAM_EXHAUSTED
+            if answer_filter is not None:
+                _answer(_confirmed(answer_filter, None))
         finally:
             # Close the generator so adapter cleanup runs when a consumer-side
             # failure abandons it between yields; a close error never masks
@@ -209,11 +266,10 @@ async def consume_model_stream(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
-                usage=stream_charge(usage, budgeted=current_cost_budget() is not None),
             )
         )
         raise
-    except DegradedResponse as exc:
+    except DegradedResponse:
         _emit(
             end_event(
                 stream_id=stream_id,
@@ -222,7 +278,6 @@ async def consume_model_stream(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
-                usage=failure_usage(exc),
             )
         )
         raise
@@ -235,7 +290,6 @@ async def consume_model_stream(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
-                usage=stream_charge(usage, budgeted=current_cost_budget() is not None),
             )
         )
         raise
@@ -249,7 +303,6 @@ async def consume_model_stream(
             chunk_count=chunk_count,
             total_chars=len(text),
             step=step,
-            usage=usage,
         )
     )
     return StreamResult(text, usage)

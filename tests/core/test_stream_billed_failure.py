@@ -11,6 +11,7 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    ModelInvocationEvent,
     ModelStreamEndEvent,
     StreamFinishReason,
     StreamSource,
@@ -59,7 +60,10 @@ def _run(failure: DegradedResponse):
     with cost_budget_scope(budget):
         bus = AgentEventBus()
         ends: List[ModelStreamEndEvent] = []
+        records: List[ModelInvocationEvent] = []
         bus.subscribe(ModelStreamEndEvent, ends.append)
+        bus.subscribe(ModelInvocationEvent, records.append)
+        llm.bind_event_bus(bus)
         with pytest.raises(DegradedResponse) as caught:
             asyncio.run(
                 consume_model_stream(
@@ -70,7 +74,7 @@ def _run(failure: DegradedResponse):
                 )
             )
         assert caught.value is failure
-        return budget, ends
+        return budget, ends, records
 
 
 def test_a_billed_failure_after_the_first_chunk_is_charged_once():
@@ -80,11 +84,11 @@ def test_a_billed_failure_after_the_first_chunk_is_charged_once():
         provider="fake",
         usage=_BILLED,
     )
-    budget, ends = _run(failure)
+    budget, ends, records = _run(failure)
     assert budget.consumed == 1
     assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
     assert budget.reserved_usd == 0.0
-    assert [(e.finish_reason, e.usage) for e in ends] == [
+    assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
         (StreamFinishReason.DEGRADED, _BILLED)
     ]
 
@@ -93,10 +97,10 @@ def test_a_failure_stating_no_usage_after_the_first_chunk_is_charged_its_hold():
     failure = DegradedResponse.for_kind(
         DegradedResponse.Kind.MALFORMED_RESPONSE, "the stream broke", provider="fake"
     )
-    budget, ends = _run(failure)
+    budget, ends, records = _run(failure)
     assert budget.consumed == 1
     assert budget.session_spent_usd == pytest.approx(0.1)
     assert budget.reserved_usd == 0.0
-    assert [(e.finish_reason, e.usage) for e in ends] == [
+    assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
         (StreamFinishReason.DEGRADED, Usage())
     ]

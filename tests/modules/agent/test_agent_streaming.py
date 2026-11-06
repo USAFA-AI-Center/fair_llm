@@ -15,6 +15,8 @@ from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    ModelInvocationEvent,
+    ModelInvocationOutcome,
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
@@ -247,30 +249,31 @@ async def test_a_rewrite_reply_holding_no_text_is_the_empty_string():
 
 
 class TestStreamEventIdentity:
-    """Stream start and end name the model and join its request by digest."""
+    """Stream start, end and the call's record name the model and join its request by digest."""
 
     @pytest.mark.asyncio
     async def test_start_and_end_carry_the_model_identity_and_the_request_digest(self):
-        from fairlib.core.events import ModelRequestEvent
+        from fairlib.core.events import ModelInvocationEvent, ModelRequestEvent
         from fairlib.core.streaming import consume_model_stream
 
         model = ChatModel(ScriptedAdapter(["ready."]))
         bus = AgentEventBus()
-        starts, ends, requests = [], [], []
+        starts, ends, requests, records = [], [], [], []
         bus.subscribe(ModelStreamStartEvent, starts.append)
         bus.subscribe(ModelStreamEndEvent, ends.append)
         bus.subscribe(ModelRequestEvent, requests.append)
+        bus.subscribe(ModelInvocationEvent, records.append)
         model.bind_event_bus(bus)
         messages = [Message.user("hi")]
         result = await consume_model_stream(
             model, messages, events=bus, source=StreamSource.PLANNER, step=0
         )
         assert result.text == "ready."
-        (start,), (end,), (request,) = starts, ends, requests
-        for event in (start, end):
+        (start,), (end,), (request,), (record,) = starts, ends, requests, records
+        for event in (start, end, record):
             assert (event.model_name, event.provider) == ("scripted", "scripted")
             assert event.request_digest == request.request_digest
-        assert end.usage is not None and end.usage.done_reason is not None
+        assert record.usage is not None and record.usage.done_reason is not None
 
     @pytest.mark.asyncio
     async def test_without_a_bus_nothing_is_resolved(self):
@@ -327,3 +330,31 @@ async def test_a_streamed_approved_rewrite_is_stored_with_its_usage():
     assert stored.role == "assistant"
     assert "Better answer." in stored.text
     assert stored.usage == usage
+
+
+@pytest.mark.asyncio
+async def test_each_streamed_planner_step_publishes_one_invocation():
+    usage = Usage(prompt_tokens=11, completion_tokens=4, model="scripted")
+    llm = scripted_stream_model(
+        usage=usage,
+        astream_scripts=[["complete nonsense with no action"], [KV_COMPLETION]],
+    )
+    bus = AgentEventBus()
+    starts: List[ModelStreamStartEvent] = []
+    invocations: List[ModelInvocationEvent] = []
+    bus.subscribe(ModelStreamStartEvent, starts.append)
+    bus.subscribe(ModelInvocationEvent, invocations.append)
+    agent = make_agent(llm, planner_stream=True, bus=bus)
+
+    answer = await agent.arun("hi")
+
+    assert answer == "The answer is 42."
+    assert [start.step for start in starts] == [0, 1]
+    assert [event.request_digest for event in invocations] == [
+        start.request_digest for start in starts
+    ]
+    assert [event.outcome for event in invocations] == [
+        ModelInvocationOutcome.COMPLETED,
+        ModelInvocationOutcome.COMPLETED,
+    ]
+    assert [event.usage for event in invocations] == [usage, usage]

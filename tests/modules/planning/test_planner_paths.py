@@ -29,7 +29,7 @@ from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ConstrainedDecodingDeclinedEvent,
-    ModelStreamChunkEvent,
+    ModelStreamAnswerEvent,
     ModelStreamStartEvent,
     PlannerParseErrorEvent,
     ToolCallPreEvent,
@@ -45,9 +45,7 @@ from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning import react_planner
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.streaming import (
-    JsonFinalAnswerStreamFilter,
     KVFinalAnswerStreamFilter,
-    final_answer_stream_filter,
 )
 from tests.fake_adapter import FakeAdapter
 from tests.modules.planning.scripted_model import (
@@ -662,63 +660,76 @@ def test_closed_tools_on_a_closed_object_route_carry_the_schema(route):
     assert wire()
 
 
-# What each stream states, and the filter it gets.
+# The filter each planner supplies, and the answer text its streams publish.
 
 
 def _streamed(kind: str, model: Any, **kwargs: Any) -> tuple:
     bus = AgentEventBus()
     starts: List[ModelStreamStartEvent] = []
-    chunks: List[str] = []
+    answers: List[str] = []
     bus.subscribe(ModelStreamStartEvent, starts.append)
-    bus.subscribe(ModelStreamChunkEvent, lambda event: chunks.append(event.text))
+    bus.subscribe(ModelStreamAnswerEvent, lambda event: answers.append(event.text))
     planner = _planner(kind, model, stream=True, **kwargs)
     step = _plan(planner, bus)
-    (start,) = starts
-    return start, "".join(chunks), step
+    assert len(starts) == 1
+    return planner, "".join(answers), step
 
 
 @pytest.mark.parametrize(
-    ("kind", "constrained", "expected"),
+    ("kind", "constrained"),
     [
-        ("key_value", False, ReplyFormat.KEY_VALUE),
-        ("key_value", True, ReplyFormat.JSON_ACTION),
-        ("json_action", False, ReplyFormat.JSON_ACTION),
-        ("json_action", True, ReplyFormat.JSON_ACTION),
-        ("json_action_batch", False, ReplyFormat.JSON_ACTION),
-        ("json_action_batch", True, ReplyFormat.JSON_ACTION),
+        ("key_value", False),
+        ("key_value", True),
+        ("json_action", False),
+        ("json_action", True),
+        ("json_action_batch", False),
+        ("json_action_batch", True),
     ],
 )
-def test_each_planner_stream_states_its_reply_format(kind, constrained, expected):
+def test_each_planner_stream_publishes_its_answer_text(kind, constrained):
     answer = {"text": "Hi.\nBye."}
     if kind == "key_value" and not constrained:
         reply = _kv_reply("final_answer", json.dumps(answer))
     else:
         reply = _json_reply(kind, "final_answer", answer)
     model = schema_reply_model(reply)
-    start, raw, step = _streamed(kind, model, constrained_decoding=constrained)
-    assert start.reply_format is expected
-    stream_filter = final_answer_stream_filter(start.reply_format)
-    assert stream_filter is not None
-    streamed = stream_filter.feed(raw) + stream_filter.finish()
+    _, streamed, step = _streamed(kind, model, constrained_decoding=constrained)
     assert streamed == step.text == "Hi.\nBye."
 
 
-def test_a_declined_call_states_the_text_format_it_used():
+def test_a_declined_call_streams_through_the_text_format_filter():
     model = schema_reply_model(
         _kv_reply("final_answer", '{"text": "ok"}'), refusal="no"
     )
-    start, _, _ = _streamed("key_value", model)
-    assert start.reply_format is ReplyFormat.KEY_VALUE
+    planner, streamed, step = _streamed("key_value", model)
+    assert type(planner.stream_filter()) is KVFinalAnswerStreamFilter
+    assert streamed == step.text == "ok"
 
 
-def test_a_stream_that_states_no_format_gets_no_filter():
-    assert final_answer_stream_filter(None) is None
-    assert isinstance(
-        final_answer_stream_filter(ReplyFormat.KEY_VALUE), KVFinalAnswerStreamFilter
-    )
-    assert isinstance(
-        final_answer_stream_filter(ReplyFormat.JSON_ACTION), JsonFinalAnswerStreamFilter
-    )
+def test_a_tool_call_stream_publishes_no_answer_text():
+    model = schema_reply_model(_kv_reply("calc", '{"expression": "1+1"}'))
+    _, streamed, step = _streamed("key_value", model, constrained_decoding=False)
+    assert isinstance(step, ToolCallBatch)
+    assert streamed == ""
+
+
+def test_the_stream_filter_announces_nothing():
+    model = schema_reply_model("unused", refusal="no")
+    planner = _planner("key_value", model)
+    bus = AgentEventBus()
+    declined: List[ConstrainedDecodingDeclinedEvent] = []
+    bus.subscribe(ConstrainedDecodingDeclinedEvent, declined.append)
+    planner.bind_event_bus(bus)
+    assert type(planner.stream_filter()) is KVFinalAnswerStreamFilter
+    assert declined == []
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_each_call_gets_a_fresh_filter(kind):
+    planner = _planner(kind, schema_reply_model("unused"))
+    first = planner.stream_filter()
+    assert first is not None
+    assert first is not planner.stream_filter()
 
 
 # The settled text the constrained path leaves alone.

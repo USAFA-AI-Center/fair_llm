@@ -26,7 +26,7 @@ from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ModelStreamEndEvent, StreamSource
+from fairlib.core.events import ModelInvocationEvent, StreamSource
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.model_events import (
     ModelEvent,
@@ -537,7 +537,7 @@ def test_an_already_bound_budget_is_measured_by_its_delta():
         assert report.invariant_breaches == ()
 
 
-def test_the_stream_entry_counts_stream_end_events():
+def test_the_stream_entry_counts_one_invocation_event_per_call():
     report = _run(ChatModel(_Fake()), concurrency=4, entry="astream")
     assert report.events == 32
     assert report.outcomes == {"reply": 32}
@@ -1124,7 +1124,8 @@ def test_a_stream_a_cancel_ended_owes_what_the_budget_charged_it(events):
     )
     recorder = load_module._Recorder(1)
     bus = AgentEventBus()
-    bus.subscribe(ModelStreamEndEvent, recorder.hear_stream_end)
+    bus.subscribe(ModelInvocationEvent, recorder.hear_invocation)
+    model.bind_event_bus(bus)
 
     async def run() -> float:
         with cost_budget_scope(budget):
@@ -1140,7 +1141,7 @@ def test_a_stream_a_cancel_ended_owes_what_the_budget_charged_it(events):
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 10)
-        return await load_module._owed(budget, model, "astream", recorder, [messages])
+        return await load_module._owed(budget, model, recorder, [messages])
 
     owed = within(30, lambda: asyncio.run(run()))
     assert budget.session_spent_usd > 0.0

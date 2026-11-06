@@ -8,10 +8,10 @@ The LoadReport it returns holds the throughput, the latency percentiles,
 the time to the first content of a stream, the outcomes by DegradedResponse
 kind, the peak count of calls in flight, the model's declared
 guaranteed_concurrent_calls, and the invariants every run holds exactly:
-each call ends in a reply or a typed error, each publishes one event
-(a ModelInvocationEvent on ainvoke, a ModelStreamEndEvent on a stream)
-carrying its own request's digest, the budget spends what those events owe
-and holds no reservation after, and no call fails at a level of 16 or less.
+each call ends in a reply or a typed error, each publishes one
+ModelInvocationEvent, on either entry, carrying its own request's digest,
+the budget spends what those events owe and holds no reservation after, and
+no call fails at a level of 16 or less.
 LoadReport.compare measures a run against a baseline's margin.
 A prompt is written only as its digest.
 
@@ -60,8 +60,6 @@ from fairlib.core.events import (
     ModelInvocationEvent,
     ModelInvocationOutcome,
     ModelStreamChunkEvent,
-    ModelStreamEndEvent,
-    StreamFinishReason,
     StreamSource,
 )
 from fairlib.core.limits import exact_isinstance, type_name
@@ -220,8 +218,8 @@ class LoadReport:
     (None on the other entries), and ttft_simulated marks a model that does
     not stream, whose first content is its whole reply. peak_in_flight is the
     most calls the run had in flight at once; declared_floor is the model's
-    guaranteed_concurrent_calls. events counts the calls' events
-    (ModelInvocationEvent, or ModelStreamEndEvent on astream); spent_usd is
+    guaranteed_concurrent_calls. events counts the calls'
+    ModelInvocationEvents; spent_usd is
     what the budget charged during the run, owed_usd what those events owe,
     and reserved_usd what the budget still held after it. A report merged
     from repetitions carries reps and spread, the coefficient of variation
@@ -472,7 +470,6 @@ class _Recorder:
         self.peak = 0
         self.results: List[Optional[_Call]] = [None] * calls
         self.invocations: List[ModelInvocationEvent] = []
-        self.stream_ends: List[ModelStreamEndEvent] = []
 
     def take(self) -> Optional[int]:
         """The next call's index, or None when every call has been handed out or the run stopped."""
@@ -497,9 +494,6 @@ class _Recorder:
 
     def hear_invocation(self, event: ModelInvocationEvent) -> None:
         self.invocations.append(event)
-
-    def hear_stream_end(self, event: ModelStreamEndEvent) -> None:
-        self.stream_ends.append(event)
 
 
 _INTERRUPTED = "interrupted"
@@ -579,7 +573,6 @@ class _Driver:
 
         bus = AgentEventBus()
         bus.subscribe(ModelStreamChunkEvent, chunk)
-        bus.subscribe(ModelStreamEndEvent, self.recorder.hear_stream_end)
         result = await consume_model_stream(
             self.model,
             messages,
@@ -602,7 +595,6 @@ def _percentile(values: Sequence[float], q: int) -> Optional[float]:
 async def _owed(
     budget: CostBudget,
     model: ChatModel,
-    entry: str,
     recorder: _Recorder,
     requests: Sequence[List[Message]],
 ) -> float:
@@ -611,8 +603,9 @@ async def _owed(
     A completed call owes what CostBudget.cost_usd answers for its usage, over
     the reserve floor (the estimate the budget reserved for its request). A
     failed call, and so any stream that delivered a chunk and did not complete, owes
-    the same when its event carries a usage (the usage it was charged on), and nothing
-    when it carries none (it was released uncharged).
+    the same when its event carries a usage (the usage it was charged on, one with
+    no token count standing for the floor), and nothing when it carries none (it was
+    released uncharged).
     """
     owed = 0.0
     floors: Dict[str, float] = {}
@@ -620,19 +613,10 @@ async def _owed(
         digest = request_digest(messages)
         if digest not in floors:
             floors[digest] = await budget.estimate_call_usd(model, messages)
-    if entry != "astream":
-        for event in recorder.invocations:
-            if (
-                event.outcome is ModelInvocationOutcome.COMPLETED
-                or event.usage is not None
-            ):
-                floor = floors.get(event.request_digest, 0.0)
-                owed += await budget.cost_usd(event.usage, floor_usd=floor)
-        return owed
-    for end in recorder.stream_ends:
-        floor = floors.get(end.request_digest or "", 0.0)
-        if end.finish_reason is StreamFinishReason.COMPLETED or end.usage is not None:
-            owed += await budget.cost_usd(end.usage, floor_usd=floor)
+    for event in recorder.invocations:
+        if event.outcome is ModelInvocationOutcome.COMPLETED or event.usage is not None:
+            floor = floors.get(event.request_digest, 0.0)
+            owed += await budget.cost_usd(event.usage, floor_usd=floor)
     return owed
 
 
@@ -679,18 +663,15 @@ def _breaches(
     ended = sum(outcomes.values())
     if ended != calls:
         found.append(f"{calls} calls ended with {ended} outcome(s)")
-    event_name = (
-        "ModelStreamEndEvent" if profile.entry == "astream" else "ModelInvocationEvent"
-    )
     if events != calls:
         found.append(
-            f"{calls} {profile.entry} calls published {events} {event_name}(s); "
-            "one per call is the contract"
+            f"{calls} {profile.entry} calls published {events} "
+            "ModelInvocationEvent(s); one per call is the contract"
         )
     elif not digests_match:
         found.append(
-            f"the {event_name}s of {calls} {profile.entry} calls do not carry each "
-            "request's digest once"
+            f"the ModelInvocationEvents of {calls} {profile.entry} calls do not "
+            "carry each request's digest once"
         )
     if not math.isclose(spent, owed, rel_tol=_BUDGET_REL_TOL, abs_tol=_BUDGET_ABS_TOL):
         found.append(
@@ -779,7 +760,7 @@ async def run_load(
         model.unbind_event_bus(bus)
     spent = budget.session_spent_usd - spent_before
     reserved = budget.reserved_usd - reserved_before
-    owed = await _owed(budget, model, profile.entry, recorder, requests)
+    owed = await _owed(budget, model, recorder, requests)
     return _report(
         profile,
         route or str(description.model_name),
@@ -817,10 +798,7 @@ def _report(
         if results
         else 0.0
     )
-    if profile.entry == "astream":
-        heard = [end.request_digest or "" for end in recorder.stream_ends]
-    else:
-        heard = [event.request_digest for event in recorder.invocations]
+    heard = [event.request_digest for event in recorder.invocations]
     expected = Counter(request_digest(messages) for messages in requests)
     records = tuple(
         {

@@ -660,9 +660,6 @@ class ModelNeeds:
 class ReplyFormat(Enum):
     """The wire format a planner's model call is asked to write.
 
-    The planner that opens a PLANNER stream states it on the start event,
-    so a consumer chooses the stream filter for that stream from the event
-    (final_answer_stream_filter) and never reads the planner's class.
     KEY_VALUE: the Thought / Action / tool_name / tool_input lines.
     JSON_ACTION: one JSON object holding a thought and the action, or the
     actions, the planner parses.

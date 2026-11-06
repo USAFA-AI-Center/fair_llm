@@ -316,15 +316,16 @@ class TestLoadBalancer:
         assert len(seen) == 1
         assert seen[0].provider == "load_balancer"
 
-    def test_ainvoke_emits_one_event_and_a_stream_none(self):
+    def test_ainvoke_and_a_stream_each_emit_one_event(self):
         with _lb_adapter() as adapter:
             bus, seen = _bus()
             adapter.bind_event_bus(bus)
             asyncio.run(adapter.ainvoke(_MESSAGES))
             assert len(seen) == 1
             chunks = collected(adapter.astream(_MESSAGES))
-            assert len(seen) == 1
+            assert len(seen) == 2
             assert chunks[-1].usage.completion_tokens == 1
+            assert seen[1].usage == chunks[-1].usage
 
 
 # Ollama
@@ -416,7 +417,7 @@ class TestOllama:
         assert chunks[-1].usage.prompt_tokens is None
         assert chunks[-1].usage.completion_tokens is None
 
-    def test_streams_emit_no_invocation_event(self):
+    def test_a_stream_emits_one_invocation_event(self):
         adapter = _ollama_adapter(lines=[{"message": {"content": "ready."}}])
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
@@ -425,7 +426,7 @@ class TestOllama:
             return [chunk async for chunk in adapter.astream(_MESSAGES)]
 
         asyncio.run(_collect())
-        assert seen == []
+        assert [event.outcome.value for event in seen] == ["completed"]
 
 
 # The day ledger on the async paths

@@ -166,10 +166,11 @@ breaker:
 
 # --- Streaming Configuration ---
 # Stream model calls through the agent loop as typed events
-# (ModelStreamStartEvent / ModelStreamChunkEvent / ModelStreamEndEvent) so a
-# consumer can render tokens as they arrive. Disabled by default - the run's
-# return value is identical either way; streaming only changes how the model
-# call is consumed and observed.
+# (ModelStreamStartEvent / ModelStreamChunkEvent / ModelStreamAnswerEvent /
+# ModelStreamEndEvent) so a consumer can render tokens, or the final-answer
+# text the planner's filter recovers, as they arrive. Disabled by default -
+# the run's return value is identical either way; streaming only changes how
+# the model call is consumed and observed.
 streaming:
   enabled: false
 

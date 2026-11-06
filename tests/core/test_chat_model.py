@@ -621,11 +621,12 @@ class TestOneRequestEvent:
         assert request.request_digest
         assert request.request_digest == event.request_digest
 
-    def test_one_event_on_a_stream_and_no_invocation_event(self) -> None:
+    def test_one_event_on_a_stream_and_one_invocation_event(self) -> None:
         bound = _Bound(_hello())
         asyncio.run(bound.stream())
         assert len(bound.requests) == 1
-        assert bound.invocations == []
+        (invocation,) = bound.invocations
+        assert invocation.request_digest == bound.requests[0].request_digest
 
     def test_the_event_comes_before_the_first_chunk(self) -> None:
         bound = _Bound(_hello())

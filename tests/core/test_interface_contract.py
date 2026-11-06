@@ -75,6 +75,15 @@ SYNC_BY_CONTRACT: dict[str, str] = {
     "planner.py::AbstractPlanner.format_turn_for_memory": (
         "Pure by contract: a function of the step and the planner's configuration."
     ),
+    "planner.py::AbstractPlanner.stream_filter": (
+        "Pure by contract: a fresh filter built from the planner's configuration."
+    ),
+    "streaming.py::AbstractStreamFilter.feed": (
+        "No I/O by its docstring: an incremental text transform over one delta."
+    ),
+    "streaming.py::AbstractStreamFilter.finish": (
+        "No I/O by its docstring: it releases the text the filter held back."
+    ),
 }
 
 MODULE = "<module>"

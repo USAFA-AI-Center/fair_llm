@@ -67,8 +67,6 @@ planner.py::AbstractPlanner.capture_prompt_configuration::sync-method
 planner.py::AbstractPlanner.format_turn_for_memory::method-docstring
 planner.py::AbstractPlanner.max_actions_per_turn::method-docstring
 planner.py::AbstractPlanner::class-docstring
-streaming.py::AbstractStreamFilter.feed::sync-method
-streaming.py::AbstractStreamFilter.finish::sync-method
 tools.py::<module>::file-length
 tools.py::AbstractTool.acall::method-docstring
 tools.py::AbstractTool.bounded_construction::sync-method

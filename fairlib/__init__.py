@@ -109,6 +109,7 @@ from fairlib.core.events import (
     ModelRequestEvent,
     ChatTemplateFallbackEvent,
     ChatTemplateFallbackReason,
+    ModelStreamAnswerEvent,
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
@@ -310,7 +311,6 @@ _LAZY_LOAD_MAP = {
     "CheckpointWorkRunner": "fairlib.modules.orchestration",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
-    "final_answer_stream_filter": "fairlib.modules.planning.streaming",
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
     "WindowCompactor": "fairlib.modules.memory.compactors",
@@ -557,6 +557,7 @@ __all__ = [
     "ModelRequestEvent",
     "ChatTemplateFallbackEvent",
     "ChatTemplateFallbackReason",
+    "ModelStreamAnswerEvent",
     "ModelStreamChunkEvent",
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
@@ -742,7 +743,6 @@ __all__ = [
     "CheckpointWorkRunner",
     # Planners
     "ReActPlanner",
-    "final_answer_stream_filter",
     # Memory & RAG Components
     "WorkingMemory",
     "WindowCompactor",
@@ -1106,7 +1106,6 @@ if TYPE_CHECKING:
 
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from fairlib.modules.planning.streaming import final_answer_stream_filter
 
     # Memory & RAG Components
     from fairlib.modules.memory.base import WorkingMemory

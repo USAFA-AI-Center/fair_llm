@@ -804,16 +804,17 @@ def _stream_budget():
 
 
 def _consumed(adapter):
-    """Consume astream with a budget and a bus; the budget, end events and failure."""
+    """Consume astream with a budget and a bus; the budget, invocation records and failure."""
     from fairlib.core.event_bus import AgentEventBus
-    from fairlib.core.events import ModelStreamEndEvent, StreamSource
+    from fairlib.core.events import ModelInvocationEvent, StreamSource
     from fairlib.core.streaming import consume_model_stream
 
     budget = _stream_budget()
     with cost_budget_scope(budget):
         bus = AgentEventBus()
-        ends = []
-        bus.subscribe(ModelStreamEndEvent, ends.append)
+        records = []
+        bus.subscribe(ModelInvocationEvent, records.append)
+        adapter.bind_event_bus(bus)
         with pytest.raises(DegradedResponse) as caught:
             asyncio.run(
                 consume_model_stream(
@@ -823,7 +824,7 @@ def _consumed(adapter):
                     source=StreamSource.PLANNER,
                 )
             )
-        return budget, ends, caught.value
+        return budget, records, caught.value
 
 
 def test_a_stream_yields_the_usage_it_read_before_failing():
@@ -848,10 +849,10 @@ def test_an_async_stream_that_fails_after_its_usage_is_charged_it_once():
             yield chunk
 
     client.aio.models.generate_content_stream = AsyncMock(return_value=agen())
-    budget, ends, _ = _consumed(adapter)
+    budget, records, _ = _consumed(adapter)
     assert budget.session_spent_usd == pytest.approx(0.011)
     assert budget.reserved_usd == 0.0
-    assert [(e.usage.prompt_tokens, e.usage.completion_tokens) for e in ends] == [
+    assert [(e.usage.prompt_tokens, e.usage.completion_tokens) for e in records] == [
         (9, 1)
     ]
 
@@ -864,7 +865,7 @@ def test_an_async_stream_stalled_past_the_chunk_deadline_is_charged_its_usage():
         await asyncio.sleep(10)
 
     client.aio.models.generate_content_stream = AsyncMock(return_value=agen())
-    budget, ends, failure = _consumed(adapter)
+    budget, _, failure = _consumed(adapter)
     assert failure.kind is DegradedResponse.Kind.TIMEOUT
     assert budget.session_spent_usd == pytest.approx(0.011)
     assert budget.reserved_usd == 0.0

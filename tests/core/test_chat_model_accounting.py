@@ -10,6 +10,7 @@ import asyncio
 import contextvars
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, List, Optional, Tuple
 
@@ -659,3 +660,186 @@ class TestConcurrentCalls:
                     future.result(timeout=BOUND_SECONDS * 2) for future in futures
                 ]
         self._check(replies, requests, heard, budget, gate)
+
+
+class _HangsAfter(_Yields):
+    """Yields its steps, then waits until its call is cancelled or closed."""
+
+    async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        self.generated += 1
+        for step in self.steps:
+            yield step
+        await asyncio.Event().wait()
+        yield _finish()
+
+
+_DELIVERED = [
+    pytest.param((TextDelta("a"),), None, id="a chunk with no usage"),
+    pytest.param((TextDelta("a"), UsageDelta(SO_FAR)), SO_FAR, id="a usage so far"),
+]
+
+
+def _closed_after(model: ChatModel, chunks: int) -> None:
+    """Iterate a bare astream for chunks chunks, then close it."""
+
+    async def main() -> None:
+        stream = model.astream(HELLO)
+        async with aclosing(stream):
+            seen = 0
+            async for _ in stream:
+                seen += 1
+                if seen == chunks:
+                    break
+
+    asyncio.run(asyncio.wait_for(main(), BOUND_SECONDS))
+
+
+def _cancelled_after(model: ChatModel, chunks: int) -> None:
+    """Iterate a bare astream in a task for chunks chunks, then cancel the task."""
+
+    async def main() -> None:
+        reached = asyncio.Event()
+
+        async def drain() -> None:
+            seen = 0
+            async for _ in model.astream(HELLO):
+                seen += 1
+                if seen == chunks:
+                    reached.set()
+
+        task = asyncio.ensure_future(drain())
+        await asyncio.wait_for(reached.wait(), BOUND_SECONDS)
+        task.cancel()
+        await asyncio.wait({task}, timeout=BOUND_SECONDS)
+        assert task.cancelled()
+
+    asyncio.run(asyncio.wait_for(main(), BOUND_SECONDS * 2))
+
+
+def _charged(budget: CostBudget, model: ChatModel, usage: Optional[Usage]) -> float:
+    """What a record carrying usage says the budget charged for HELLO."""
+
+    async def price() -> float:
+        floor = await budget.estimate_call_usd(model, HELLO)
+        return await budget.cost_usd(usage, floor_usd=floor)
+
+    return asyncio.run(price())
+
+
+class TestAStreamPublishesOneInvocationEvent:
+    def test_a_completed_stream_publishes_one_with_its_usage(self) -> None:
+        model = ChatModel(_Yields(TextDelta("Hel"), TextDelta("lo"), _finish()))
+        heard = _Heard(model)
+        _call("astream", model, HELLO)
+        (event,) = heard.invocations
+        (request,) = heard.requests
+        assert event.outcome is ModelInvocationOutcome.COMPLETED
+        assert event.usage == USAGE
+        assert event.error_type is None
+        assert event.request_digest == request.request_digest
+        assert event.message_count == len(HELLO)
+        assert (event.provider, event.model_name) == ("scripted", "scripted")
+
+    def test_a_consumed_stream_publishes_one_and_nothing_more(self) -> None:
+        model = ChatModel(_Yields(TextDelta("Hel"), _finish()))
+        heard = _Heard(model)
+        asyncio.run(
+            asyncio.wait_for(
+                consume_model_stream(
+                    model, HELLO, events=heard.bus, source=StreamSource.PLANNER
+                ),
+                BOUND_SECONDS,
+            )
+        )
+        (event,) = heard.invocations
+        assert event.outcome is ModelInvocationOutcome.COMPLETED
+        assert event.usage == USAGE
+
+    def test_a_failure_before_a_chunk_publishes_one_failed_with_no_usage(
+        self,
+    ) -> None:
+        budget = _RecordingBudget()
+        model = ChatModel(_Yields(ConnectionError("down")))
+        heard = _Heard(model)
+        with cost_budget_scope(budget), pytest.raises(DegradedResponse):
+            _call("astream", model, HELLO)
+        (event,) = heard.invocations
+        assert event.outcome is ModelInvocationOutcome.FAILED
+        assert event.error_type == "DegradedResponse"
+        assert event.usage is None
+        assert budget.settled_once(0.0)
+
+    @pytest.mark.parametrize("steps, so_far", _DELIVERED)
+    def test_a_failure_after_a_chunk_states_what_it_was_charged(
+        self, steps: Tuple[Any, ...], so_far: Optional[Usage]
+    ) -> None:
+        budget = _RecordingBudget()
+        model = ChatModel(_Yields(*steps, ConnectionError("down")))
+        heard = _Heard(model)
+        with cost_budget_scope(budget), pytest.raises(DegradedResponse):
+            _call("astream", model, HELLO)
+        (event,) = heard.invocations
+        assert event.outcome is ModelInvocationOutcome.FAILED
+        assert event.usage == (so_far or Usage())
+        assert _charged(budget, model, event.usage) == budget.session_spent_usd
+
+    @pytest.mark.parametrize("steps, so_far", _DELIVERED)
+    @pytest.mark.parametrize("budgeted", [True, False], ids=["budget", "no budget"])
+    def test_a_stream_closed_after_a_chunk_states_what_it_was_charged(
+        self, steps: Tuple[Any, ...], so_far: Optional[Usage], budgeted: bool
+    ) -> None:
+        budget = _RecordingBudget()
+        model = ChatModel(_HangsAfter(*steps))
+        heard = _Heard(model)
+        with cost_budget_scope(budget if budgeted else None):
+            _closed_after(model, len(steps))
+        (event,) = heard.invocations
+        assert event.outcome is ModelInvocationOutcome.FAILED
+        assert event.error_type == "GeneratorExit"
+        if budgeted:
+            assert event.usage == (so_far or Usage())
+            assert _charged(budget, model, event.usage) == budget.session_spent_usd
+            assert budget.reserved_usd == 0.0
+        else:
+            assert event.usage == so_far
+
+    @pytest.mark.parametrize("steps, so_far", _DELIVERED)
+    @pytest.mark.parametrize("budgeted", [True, False], ids=["budget", "no budget"])
+    def test_a_stream_cancelled_after_a_chunk_states_what_it_was_charged(
+        self, steps: Tuple[Any, ...], so_far: Optional[Usage], budgeted: bool
+    ) -> None:
+        budget = _RecordingBudget()
+        model = ChatModel(_HangsAfter(*steps))
+        heard = _Heard(model)
+        with cost_budget_scope(budget if budgeted else None):
+            _cancelled_after(model, len(steps))
+        (event,) = heard.invocations
+        assert event.outcome is ModelInvocationOutcome.FAILED
+        assert event.error_type == "CancelledError"
+        if budgeted:
+            assert event.usage == (so_far or Usage())
+            assert _charged(budget, model, event.usage) == budget.session_spent_usd
+            assert budget.reserved_usd == 0.0
+        else:
+            assert event.usage == so_far
+
+    def test_concurrent_streams_each_have_their_event_and_their_charge(
+        self,
+    ) -> None:
+        count = TestConcurrentCalls.COUNT
+        gate = ConcurrencyGate(count, wait_seconds=BOUND_SECONDS)
+        model = ChatModel(_Held(gate))
+        heard = _Heard(model)
+        budget = _RecordingBudget()
+        requests = [[Message.user(f"call {index}")] for index in range(count)]
+
+        async def text(request: List[Message]) -> Message:
+            parts = [chunk.text async for chunk in model.astream(request)]
+            return Message.assistant("".join(parts))
+
+        async def main() -> List[Message]:
+            return list(await asyncio.gather(*(text(r) for r in requests)))
+
+        with cost_budget_scope(budget):
+            replies = asyncio.run(asyncio.wait_for(main(), BOUND_SECONDS * 2))
+        TestConcurrentCalls()._check(replies, requests, heard, budget, gate)

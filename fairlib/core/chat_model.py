@@ -300,11 +300,10 @@ class ChatModel:
 
     Every call first awaits the adapter's settle, so the gates read what it settled.
     A raw failure of it becomes a provider-tagged DegradedResponse of its kind. A
-    failed settle on ainvoke publishes one failed ModelInvocationEvent with the
-    digest DIGEST_UNAVAILABLE and a message count of 0, publishes no
-    ModelRequestEvent, and runs no budget accounting, so a budget out of room does
-    not hide the failure. A failed settle on astream raises at the first chunk, with
-    no budget accounting either.
+    failed settle publishes one failed ModelInvocationEvent with the digest
+    DIGEST_UNAVAILABLE and a message count of 0, publishes no ModelRequestEvent, and
+    runs no budget accounting, so a budget out of room does not hide the failure. On
+    astream it raises at the first chunk.
 
     The gates run on every entry before prepare, in this order: the context-window
     warning, the capability gate, the option rule over the run's and the call's
@@ -339,9 +338,11 @@ class ChatModel:
     path.
 
     Every call is observable on every bound bus. It publishes one ModelRequestEvent,
-    holding the roles the provider receives, and an ainvoke one ModelInvocationEvent
-    with its accounting; the two share request_digest. A reply the provider billed
-    and the adapter refused is charged the usage its DegradedResponse carries.
+    holding the roles the provider receives, and one ModelInvocationEvent with its
+    accounting, on ainvoke and astream alike; the two share request_digest. A stream
+    a chunk reached states on it what it was charged, however it ended. A reply the
+    provider billed and the adapter refused is charged the usage its
+    DegradedResponse carries.
     One instance serves concurrent calls from several tasks, several threads, or
     both; each sends its own request, ends in its own outcome and takes its own budget
     step.
@@ -360,7 +361,7 @@ class ChatModel:
     same rule, and from the same count. A DegradedResponse that ends a call with no usage
     of its own carries the last UsageDelta, so the call is charged it. A retry_after is
     waited no longer than limits.mal.max_retry_after_seconds when that is set. One call
-    publishes one ModelRequestEvent, runs prepare once, is charged once and, on ainvoke,
+    publishes one ModelRequestEvent, runs prepare once, is charged once and
     publishes one ModelInvocationEvent, whatever the attempts; each resend publishes
     ModelRetryEvent before its wait.
 
@@ -666,7 +667,9 @@ class ChatModel:
         reservation. Under a budget a DegradedResponse then says so on its usage, a
         Usage with no token count standing for the reservation. One ended before any
         chunk reached the caller hands its reservation back. Nothing reads the
-        provider's stream on after a close.
+        provider's stream on after a close. On a model with a bound bus the stream
+        publishes one ModelInvocationEvent as it ends, as ainvoke does, whose usage
+        is that charge.
 
         Raises:
             ConfigurationError: When a gate refuses the request.
@@ -674,14 +677,27 @@ class ChatModel:
             DegradedResponse: When the provider call fails, before or during iteration.
         """
         call = self._guard.call(per_wait=True)
-        await self._adapter_settled(call)
+        try:
+            await self._adapter_settled(call)
+        except FairlibError as failure:
+            # As on ainvoke: no request was built, nothing was sent and no
+            # budget is held, so the block reads no message.
+            async with ModelInvocation(
+                self._emit_event if self._observed() else None,
+                identity=self._invocation_identity,
+                messages=[],
+                measured=(DIGEST_UNAVAILABLE, 0),
+                started=call.started,
+            ):
+                raise failure
         request = self._request(messages, kwargs)
         async with ModelInvocation(
-            None,
-            identity=None,
+            self._emit_event if self._observed() else None,
+            identity=self._invocation_identity,
             messages=messages,
             budget=current_cost_budget(),
             llm=self,
+            measured=(request.request_digest, len(request.messages)),
         ) as invocation:
             joined = _Joined()
             async with aclosing(

@@ -53,3 +53,8 @@ def test_the_contract_names_no_reply_format() -> None:
     source = inspect.getsource(planner_module)
     assert "reply_format" not in source
     assert "ReplyFormat" not in source
+
+
+def test_a_planner_that_does_not_stream_supplies_no_filter() -> None:
+    assert "stream_filter" not in AbstractPlanner.__abstractmethods__
+    assert _LinePlanner().stream_filter() is None

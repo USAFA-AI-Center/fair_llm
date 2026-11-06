@@ -99,13 +99,15 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # Each compaction the log records, a trim included, and each it refused.
     MemorySummarizedEvent,
     CompactionFailedEvent,
-    # Stream start and end give per-call accounting; the per-token
-    # ModelStreamChunkEvent is not traced because it would repeat the
-    # model output the committed messages already carry.
+    # Stream start and end say how each stream ran and ended; the per-token
+    # ModelStreamChunkEvent and the ModelStreamAnswerEvent its filter
+    # confirms are not traced because they would repeat the model output
+    # the committed messages already carry.
     ModelStreamStartEvent,
     ModelStreamEndEvent,
-    # One-shot calls get the same per-call accounting; the event carries a
-    # request digest and counts, never the request or reply text.
+    # Every model call, streamed or not, gets its per-call accounting; the
+    # event carries a request digest and counts, never the request or reply
+    # text.
     ModelInvocationEvent,
     # The role order each request reached its provider in, joined to the
     # accounting by request digest; it carries the rendered prompt text only

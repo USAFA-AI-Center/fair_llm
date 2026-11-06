@@ -24,7 +24,6 @@ from fairlib.core.sandbox import (
     isolation_satisfies,
 )
 from fairlib.core.types import (
-    ReplyFormat,
     SessionStatus,
     SideEffect,
     Taint,
@@ -59,6 +58,7 @@ __all__ = [
     "ModelInvocationOutcome",
     "ModelRequestEvent",
     "ModelRetryEvent",
+    "ModelStreamAnswerEvent",
     "ModelStreamChunkEvent",
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
@@ -442,9 +442,9 @@ class BreakerStateChangeEvent(FairlibEvent):
 class StreamSource(Enum):
     """Which model call produced a stream.
 
-    PLANNER streams carry the planner's raw wire format and need the filter
-    final_answer_stream_filter builds from ModelStreamStartEvent.reply_format;
-    VALIDATOR_REWRITE streams are plain answer text and must not be filtered.
+    PLANNER streams carry the planner's raw reply, and the answer text the
+    planner's stream filter recovers from it arrives as ModelStreamAnswerEvent;
+    VALIDATOR_REWRITE streams are plain answer text and are not filtered.
     """
 
     PLANNER = "planner"
@@ -483,9 +483,6 @@ class ModelStreamStartEvent(FairlibEvent):
         provider: The adapter's provider label, alike.
         request_digest: Hex digest of the request messages, equal to the
             stream's ModelRequestEvent digest, alike.
-        reply_format: The wire format the call asked for, stated by the
-            planner that opened the stream; None for a stream whose
-            producer states none (every VALIDATOR_REWRITE stream).
     """
 
     stream_id: int
@@ -494,7 +491,6 @@ class ModelStreamStartEvent(FairlibEvent):
     model_name: Optional[str] = None
     provider: Optional[str] = None
     request_digest: Optional[str] = None
-    reply_format: Optional[ReplyFormat] = None
 
 
 @dataclass(frozen=True)
@@ -520,8 +516,35 @@ class ModelStreamChunkEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
+class ModelStreamAnswerEvent(FairlibEvent):
+    """Answer text the stream's filter confirmed; joining a stream's texts in order gives its answer.
+
+    It fires only for a stream run with the filter its planner supplies, right
+    after the chunk that confirmed the text, and once more before the end of a
+    COMPLETED stream for the tail the filter released. A stream that ends any
+    other way stops short of its answer, so a chat surface drops what it showed.
+    It is kept out of the run trace, as the chunks are.
+
+    Attributes:
+        stream_id: The stream this text belongs to.
+        source: Which model call produced the stream.
+        text: The confirmed answer text, always non-empty.
+        step: The agent loop step when known; None otherwise.
+    """
+
+    stream_id: int
+    source: StreamSource
+    text: str
+    step: Optional[int] = None
+
+
+@dataclass(frozen=True)
 class ModelStreamEndEvent(FairlibEvent):
     """A model stream terminated; carries counts, not content.
+
+    What the stream was charged is on the ModelInvocationEvent the model
+    publishes for the same call on each bus bound to it, under the same
+    request_digest.
 
     Attributes:
         stream_id: The stream that ended.
@@ -530,13 +553,6 @@ class ModelStreamEndEvent(FairlibEvent):
         chunk_count: Number of chunk events emitted.
         total_chars: Length of the accumulated text; 0 unless COMPLETED.
         step: The agent loop step when known; None otherwise.
-        usage: For a COMPLETED stream, the provider usage record its final
-            chunk carried, or None when it reported none. For any other, what
-            the stream was charged: a DEGRADED stream's DegradedResponse.usage, or
-            a CANCELLED or ERROR stream's last usage its chunks carried, a usage
-            with no token count when the reserve floor was charged, and None only
-            when the stream was released uncharged, which takes a failure before a
-            first chunk, or no budget was in force.
         model_name: The model the adapter reports in describe_config, when
             a bus observes the stream; None otherwise.
         provider: The adapter's provider label, alike.
@@ -549,17 +565,17 @@ class ModelStreamEndEvent(FairlibEvent):
     chunk_count: int
     total_chars: int
     step: Optional[int] = None
-    usage: Optional[Usage] = None
     model_name: Optional[str] = None
     provider: Optional[str] = None
     request_digest: Optional[str] = None
 
 
 class ModelInvocationOutcome(Enum):
-    """How a one-shot model call ended.
+    """How a model call ended.
 
-    COMPLETED: the adapter returned a reply. FAILED: an exception left the
-    adapter; error_type on the event names its type.
+    COMPLETED: the adapter returned a reply, or a stream ran to its end. FAILED:
+    an exception left the call, a stream's close or cancellation among them;
+    error_type on the event names its type.
     """
 
     COMPLETED = "completed"
@@ -568,10 +584,10 @@ class ModelInvocationOutcome(Enum):
 
 @dataclass(frozen=True)
 class ModelInvocationEvent(FairlibEvent):
-    """One one-shot model call (ainvoke) finished; carries accounting, never content.
+    """One model call finished; carries accounting, never content.
 
-    Every adapter emits exactly one of these per one-shot provider call,
-    wherever the call started: a planner turn, a validator rewrite, a
+    Every model publishes exactly one of these per call, an ainvoke or a
+    stream, wherever the call started: a planner turn, a validator rewrite, a
     summarizer or a direct call.
     The request is represented by a digest so a subscriber can correlate
     calls without seeing what was sent. The event names the model, not the
@@ -591,9 +607,13 @@ class ModelInvocationEvent(FairlibEvent):
             when they cannot be serialized or the call failed before its request
             was built.
         message_count: Number of messages in the request; 0 when none was built.
-        usage: The reply's provider usage record; None when the provider
-            reports none, and on a failure unless it carries the usage of a
-            reply the provider billed (DegradedResponse.usage).
+        usage: What the call was charged. The reply's provider usage record,
+            None when the provider reports none. On a failure, the usage of a
+            reply the provider billed (DegradedResponse.usage), else None,
+            except a stream a chunk reached, which is charged however it ends:
+            the last usage its chunks carried, a usage with no token count when
+            a budget charged its reservation, and None only when no budget was
+            in force and no chunk carried a usage.
         error_type: The typed error class name on failure; None otherwise.
     """
 
@@ -625,8 +645,8 @@ class ModelRequestEvent(FairlibEvent):
     is assistant), a system instruction the provider takes outside its
     message list counts as one leading system turn, and a message the
     adapter folded into another does not appear. request_digest equals the
-    ModelInvocationEvent digest of the same one-shot call, so a subscriber
-    joins the two.
+    ModelInvocationEvent digest of the same call, so a subscriber joins the
+    two.
 
     rendered is what the provider receives, filled only under capture
     (capture_rendered_prompt=True, off by default: the text carries tool

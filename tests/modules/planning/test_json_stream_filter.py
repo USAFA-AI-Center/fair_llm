@@ -12,6 +12,7 @@ import pytest
 
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import ConfigurationError
 from fairlib.modules.planning.streaming import (
     JsonFinalAnswerStreamFilter,
     KVFinalAnswerStreamFilter,
@@ -277,12 +278,46 @@ def test_a_reply_nested_deeper_than_the_json_depth_cap_streams_nothing():
     assert len(stream_filter._stack) <= MAX_JSON_DEPTH
 
 
-def test_the_filter_factory_is_exported_from_fairlib():
-    import fairlib
-    from fairlib.modules.planning import streaming
+# One stream per filter: once finished, a filter is spent.
 
-    assert "final_answer_stream_filter" in fairlib.__all__
-    assert fairlib.final_answer_stream_filter is streaming.final_answer_stream_filter
+_FINAL_REPLIES = {
+    JsonFinalAnswerStreamFilter: '{"thought": "t", "action": {"tool_name": '
+    '"final_answer", "tool_input": {"text": "ok"}}}',
+    KVFinalAnswerStreamFilter: "Thought: t\nAction:\ntool_name: final_answer\n"
+    'tool_input: {"text": "ok"}\n',
+}
+
+
+@pytest.mark.parametrize("filter_class", list(_FINAL_REPLIES))
+def test_a_finished_filter_refuses_a_feed(filter_class):
+    stream_filter = filter_class()
+    assert _run(stream_filter, [_FINAL_REPLIES[filter_class]]) == "ok"
+    with pytest.raises(ConfigurationError, match="finished"):
+        stream_filter.feed("more")
+
+
+@pytest.mark.parametrize("filter_class", list(_FINAL_REPLIES))
+def test_a_finished_filter_refuses_a_second_finish(filter_class):
+    stream_filter = filter_class()
+    stream_filter.feed("Thought: ")
+    assert stream_filter.finish() == ""
+    with pytest.raises(ConfigurationError, match="finished"):
+        stream_filter.finish()
+
+
+@pytest.mark.parametrize("filter_class", list(_FINAL_REPLIES))
+def test_a_finished_filter_refuses_an_empty_feed(filter_class):
+    stream_filter = filter_class()
+    stream_filter.finish()
+    with pytest.raises(ConfigurationError, match="finished"):
+        stream_filter.feed("")
+
+
+def test_a_closed_json_answer_takes_later_feeds_as_nothing_until_finish():
+    stream_filter = JsonFinalAnswerStreamFilter()
+    assert stream_filter.feed(_FINAL_REPLIES[JsonFinalAnswerStreamFilter]) == "ok"
+    assert stream_filter.feed(" trailing") == ""
+    assert stream_filter.finish() == ""
 
 
 @pytest.mark.parametrize(

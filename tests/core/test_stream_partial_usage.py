@@ -3,8 +3,8 @@
 
 A streaming adapter yields the usage it has read so far on content-less
 chunks; ChatModel.astream charges the last usage it delivered when the stream
-ends in a DegradedResponse that carries none, and the end event consume_model_stream
-publishes carries the charge.
+ends in a DegradedResponse that carries none, and the ModelInvocationEvent the
+stream publishes carries the charge.
 """
 
 import asyncio
@@ -16,7 +16,12 @@ from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ModelStreamEndEvent, StreamFinishReason, StreamSource
+from fairlib.core.events import (
+    ModelInvocationEvent,
+    ModelStreamEndEvent,
+    StreamFinishReason,
+    StreamSource,
+)
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.model_events import (
     ModelEvent,
@@ -86,12 +91,15 @@ def _partial(usage: Usage) -> UsageDelta:
 
 
 def _consume(llm: ChatModel) -> tuple:
-    """Stream llm through consume_model_stream; the budget, end events and outcome."""
+    """Stream llm through consume_model_stream; the budget, end events, records and outcome."""
     budget = _budget()
     with cost_budget_scope(budget):
         bus = AgentEventBus()
         ends: List[ModelStreamEndEvent] = []
+        records: List[ModelInvocationEvent] = []
         bus.subscribe(ModelStreamEndEvent, ends.append)
+        bus.subscribe(ModelInvocationEvent, records.append)
+        llm.bind_event_bus(bus)
         outcome: Optional[BaseException] = None
         try:
             asyncio.run(
@@ -101,12 +109,12 @@ def _consume(llm: ChatModel) -> tuple:
             )
         except DegradedResponse as exc:
             outcome = exc
-        return budget, ends, outcome
+        return budget, ends, records, outcome
 
 
 def test_a_typed_failure_after_partial_usage_charges_that_usage_once():
     llm = _scripted([_text("par"), _partial(_PARTIAL), _text("tial")], "raise")
-    budget, ends, outcome = _consume(llm)
+    budget, ends, records, outcome = _consume(llm)
     assert type(outcome) is DegradedResponse
     assert budget.session_spent_usd == pytest.approx(_PARTIAL_USD)
     assert budget.reserved_usd == 0.0
@@ -115,12 +123,12 @@ def test_a_typed_failure_after_partial_usage_charges_that_usage_once():
 
 def test_a_stall_past_the_per_chunk_deadline_after_usage_charges_it():
     llm = _scripted([_text("par"), _partial(_PARTIAL)], "stall")
-    budget, ends, outcome = _consume(llm)
+    budget, ends, records, outcome = _consume(llm)
     assert outcome is not None
     assert outcome.kind is DegradedResponse.Kind.TIMEOUT  # type: ignore[attr-defined]
     assert budget.session_spent_usd == pytest.approx(_PARTIAL_USD)
     assert budget.reserved_usd == 0.0
-    assert [(e.finish_reason, e.usage) for e in ends] == [
+    assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
         (StreamFinishReason.DEGRADED, _PARTIAL)
     ]
 
@@ -135,33 +143,33 @@ def test_a_completed_stream_is_charged_its_final_usage_not_a_partial():
         "complete",
         final=_FINAL,
     )
-    budget, ends, outcome = _consume(llm)
+    budget, ends, records, outcome = _consume(llm)
     assert outcome is None
     assert budget.session_spent_usd == pytest.approx(_FINAL_USD)
     assert budget.reserved_usd == 0.0
-    assert [(e.finish_reason, e.usage) for e in ends] == [
+    assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
         (StreamFinishReason.COMPLETED, _FINAL)
     ]
 
 
 def test_a_failed_stream_that_yielded_no_usage_is_charged_its_hold():
     llm = _scripted([_text("par")], "raise")
-    budget, ends, outcome = _consume(llm)
+    budget, ends, records, outcome = _consume(llm)
     assert type(outcome) is DegradedResponse
     assert budget.session_spent_usd == pytest.approx(0.1)
     assert budget.reserved_usd == 0.0
-    assert [(e.finish_reason, e.usage) for e in ends] == [
+    assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
         (StreamFinishReason.DEGRADED, Usage())
     ]
 
 
-def test_a_stream_that_failed_before_any_chunk_ends_with_no_usage_on_its_event():
+def test_a_stream_that_failed_before_any_chunk_states_no_usage_on_its_record():
     llm = _scripted([], "raise")
-    budget, ends, outcome = _consume(llm)
+    budget, ends, records, outcome = _consume(llm)
     assert type(outcome) is DegradedResponse
     assert budget.session_spent_usd == 0.0
     assert budget.reserved_usd == 0.0
-    assert [(e.finish_reason, e.usage) for e in ends] == [
+    assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
         (StreamFinishReason.DEGRADED, None)
     ]
 
@@ -172,7 +180,10 @@ def test_a_cancelled_stream_after_partial_usage_is_charged_it():
     with cost_budget_scope(budget):
         bus = AgentEventBus()
         ends: List[ModelStreamEndEvent] = []
+        records: List[ModelInvocationEvent] = []
         bus.subscribe(ModelStreamEndEvent, ends.append)
+        bus.subscribe(ModelInvocationEvent, records.append)
+        llm.bind_event_bus(bus)
 
         async def main() -> None:
             task = asyncio.ensure_future(
@@ -188,16 +199,16 @@ def test_a_cancelled_stream_after_partial_usage_is_charged_it():
         asyncio.run(main())
         assert budget.session_spent_usd == pytest.approx(_PARTIAL_USD)
         assert budget.reserved_usd == 0.0
-        assert [(e.finish_reason, e.usage) for e in ends] == [
-            (StreamFinishReason.CANCELLED, _PARTIAL)
-        ]
+        assert [
+            (e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)
+        ] == [(StreamFinishReason.CANCELLED, _PARTIAL)]
 
 
-def test_the_end_event_and_the_failure_both_carry_the_charge():
+def test_the_invocation_event_and_the_failure_both_carry_the_charge():
     llm = _scripted([_text("par"), _partial(_PARTIAL)], "raise")
-    _, ends, outcome = _consume(llm)
+    _, ends, records, outcome = _consume(llm)
     assert outcome.usage == _PARTIAL  # type: ignore[union-attr]
-    assert [(e.finish_reason, e.usage) for e in ends] == [
+    assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
         (StreamFinishReason.DEGRADED, _PARTIAL)
     ]
 

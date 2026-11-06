@@ -12,7 +12,7 @@ from fairlib.core.budget import cost_budget_scope
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ModelStreamEndEvent, StreamSource
+from fairlib.core.events import ModelInvocationEvent, ModelStreamEndEvent, StreamSource
 from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
 from fairlib.core.model_events import ModelRequest
 from fairlib.core.streaming import StreamResult, consume_model_stream
@@ -110,13 +110,17 @@ def test_the_streaming_branch_carries_usage_from_the_final_chunk():
     assert step.usage == _USAGE
 
 
-def test_consume_model_stream_returns_text_and_usage_and_ends_with_usage():
+def test_consume_model_stream_returns_text_and_usage_and_records_the_usage():
     bus = AgentEventBus()
     ends = []
+    records = []
     bus.subscribe(ModelStreamEndEvent, ends.append)
+    bus.subscribe(ModelInvocationEvent, records.append)
+    model = _model_with_usage("hello world")
+    model.bind_event_bus(bus)
     result = asyncio.run(
         consume_model_stream(
-            _model_with_usage("hello world"),
+            model,
             [Message.user("hi")],
             events=bus,
             source=StreamSource.PLANNER,
@@ -124,7 +128,7 @@ def test_consume_model_stream_returns_text_and_usage_and_ends_with_usage():
     )
     assert result == StreamResult("hello world", _USAGE)
     assert len(ends) == 1
-    assert ends[0].usage == _USAGE
+    assert [record.usage for record in records] == [_USAGE]
 
 
 def test_consume_model_stream_settles_bound_cost_budget():
@@ -222,14 +226,15 @@ def test_a_reply_whose_usage_read_raises_is_a_typed_failure():
 
 def test_a_stream_chunk_with_a_usage_it_cannot_vouch_for_keeps_the_text_only():
     bus = AgentEventBus()
-    ends = []
-    bus.subscribe(ModelStreamEndEvent, ends.append)
+    records = []
+    bus.subscribe(ModelInvocationEvent, records.append)
     model = ChatModel(
         FakeAdapter(
             Message.assistant("hello", usage="not-a-usage"),
             capabilities=fake_capabilities(streaming=False),
         )
     )
+    model.bind_event_bus(bus)
     result = asyncio.run(
         consume_model_stream(
             model,
@@ -239,7 +244,7 @@ def test_a_stream_chunk_with_a_usage_it_cannot_vouch_for_keeps_the_text_only():
         )
     )
     assert result == StreamResult("hello", None)
-    assert ends[0].usage is None
+    assert [record.usage for record in records] == [None]
 
 
 def _delegating_stream_model(inner: ChatModel, inner_budget: Any) -> ChatModel:
