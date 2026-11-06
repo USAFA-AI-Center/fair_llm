@@ -11,7 +11,8 @@ import pytest
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.file_cost_ledger import FileCostLedger
-from fairlib.modules.orchestration import FileWorkQueue
+from fairlib.core.types import JobRecord
+from fairlib.modules.orchestration import FileJobStore
 
 pytest.importorskip("fcntl")
 
@@ -28,12 +29,16 @@ def _ledger_user(root: Path) -> tuple[Path, object]:
     )
 
 
-def _queue_user(root: Path) -> tuple[Path, object]:
-    queue = FileWorkQueue(root / "q")
-    return root / "q" / ".queue.lock", lambda: asyncio.run(queue.enqueue({"goal": "x"}))
+def _job_store_user(root: Path) -> tuple[Path, object]:
+    store = FileJobStore(root / "q")
+    return root / "q" / ".jobs.lock", lambda: asyncio.run(
+        store.add(JobRecord(job_id="j", payload={"goal": "x"}))
+    )
 
 
-@pytest.mark.parametrize("user", [_ledger_user, _queue_user], ids=["ledger", "queue"])
+@pytest.mark.parametrize(
+    "user", [_ledger_user, _job_store_user], ids=["ledger", "job-store"]
+)
 def test_the_lock_open_refuses_a_planted_symlink(tmp_path: Path, user) -> None:
     lock_path, use = user(tmp_path)
     target = tmp_path / "victim"

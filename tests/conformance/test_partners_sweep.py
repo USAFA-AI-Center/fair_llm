@@ -38,10 +38,6 @@ _SUITE_IMPORTS: Mapping[str, Set[str]] = {
         "fairlib.core.tool_executor",
         "fairlib.core.tool_registry",
     },
-    "work_queues.py": {
-        "fairlib.modules.orchestration.limits",
-        "fairlib.modules.orchestration.runner",
-    },
 }
 
 

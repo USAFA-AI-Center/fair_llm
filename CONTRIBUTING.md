@@ -135,7 +135,7 @@ it ships:
 | Model adapters | `check_conformance` with a `ModelAdapterCase`; `probe_live_adapter` tries one on its real transport, apart from the suite | `tests/conformance/test_model_adapter_conformance.py`, `tests/modules/mal/conformance/` (every shipped adapter, on a recording fake transport) |
 | Tools | `check_conformance` with a `ToolCase` | `tests/conformance/test_tool_conformance.py`, `tests/modules/action/tools/test_shipped_tools_conform.py` |
 | Vector stores | `check_conformance` with a `VectorStoreCase` | `tests/modules/memory/conformance/` |
-| Work queues | `check_conformance` with a `WorkQueueCase` | `tests/conformance/test_work_queue_conformance.py` (`MinimalWorkQueue` and `FileWorkQueue`) |
+| Job stores | `check_conformance` with a `JobStoreCase` | `tests/conformance/test_job_store_conformance.py` (`MinimalJobStore`) |
 | Authorizers | `check_conformance` with an `AuthorizerCase` | `tests/conformance/test_authorizer_conformance.py` (`MinimalAuthorizer`) |
 | Workspaces | `check_conformance` with a `WorkspaceCase` | `tests/conformance/test_workspace_conformance.py` (`MinimalWorkspace` and `LocalWorkspace`; marked `serial`) |
 
@@ -150,7 +150,7 @@ it ships:
 - A new tool implements `AbstractTool` from `fairlib/core/interfaces/tools.py`
   and passes `check_conformance(ToolCase(make=...))`. Its description for the model is
   generated from its schemas, never written by hand.
-- A new vector store, work queue or authorizer passes its suite the same way.
+- A new vector store, job store or authorizer passes its suite the same way.
 - A workspace backend implements `AbstractWorkspace` from
   `fairlib/core/interfaces/workspace.py` (`MinimalWorkspace`, in
   `fairlib.conformance.partners`, is a starting copy), passes

@@ -33,6 +33,7 @@ from fairlib.conformance.compactors import CompactorCase
 from fairlib.conformance.context_providers import ContextProviderCase
 from fairlib.conformance.cost_ledgers import CostLedgerCase
 from fairlib.conformance.embedders import EmbedderCase
+from fairlib.conformance.job_stores import JobStoreCase
 from fairlib.conformance.model_adapters import (
     ConcurrencyGate,
     ModelAdapterCase,
@@ -46,7 +47,6 @@ from fairlib.conformance.stream_filters import StreamFilterCase
 from fairlib.conformance.tool_sources import ToolSourceCase
 from fairlib.conformance.tools import ToolCase
 from fairlib.conformance.vector_stores import VectorStoreCase
-from fairlib.conformance.work_queues import WorkQueueCase
 from fairlib.conformance.workspaces import WorkspaceCase
 
 __all__ = [
@@ -68,6 +68,7 @@ __all__ = [
     "EmbedderCase",
     "GroundedContextBuilderCase",
     "InputScreenCase",
+    "JobStoreCase",
     "ModelAdapterCase",
     "ModelScenario",
     "PlannerCase",
@@ -81,7 +82,6 @@ __all__ = [
     "ToolSourceCase",
     "ValidatorCase",
     "VectorStoreCase",
-    "WorkQueueCase",
     "WorkspaceCase",
     "check_conformance",
     "probe_live_adapter",

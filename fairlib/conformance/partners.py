@@ -23,10 +23,7 @@ import sys
 import tempfile
 import threading
 import time
-import uuid
 from collections import deque
-from collections.abc import Sequence as SequenceABC
-from dataclasses import replace
 from pathlib import Path
 from typing import (
     Any,
@@ -37,7 +34,6 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
-    Set,
     Tuple,
     Union,
     cast,
@@ -51,7 +47,7 @@ from fairlib.core.errors import (
     DegradedResponse,
     DocumentProcessingError,
     DuplicateJobError,
-    LeaseLostError,
+    JobConflict,
     PlannerParseError,
     PositionConflict,
     ResourceBoundExceededError,
@@ -62,14 +58,6 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     FairlibEvent,
-    JobClaimedEvent,
-    JobCompletedEvent,
-    JobDeadLetterEvent,
-    JobParkedEvent,
-    JobReclaimedEvent,
-    JobReleasedEvent,
-    JobRestartEvent,
-    JobResumedEvent,
     Verdict,
 )
 from fairlib.core.grounding import (
@@ -87,7 +75,7 @@ from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
-from fairlib.core.interfaces.orchestration import AbstractWorkQueue
+from fairlib.core.interfaces.orchestration import AbstractJobStore
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
@@ -125,7 +113,6 @@ from fairlib.core.model_events import (
     UsageDelta,
 )
 from fairlib.core.model_invocation import reply_usage
-from fairlib.core.persistence import strict_json_data
 from fairlib.core.prompts.builders import PromptBuilder
 from fairlib.core.sandbox import (
     Bound,
@@ -138,8 +125,6 @@ from fairlib.core.sandbox import (
 from fairlib.core.session_log import TranscriptView
 from fairlib.core.session_records import (
     Compaction,
-    InputRequest,
-    InputResponse,
     LogRecord,
     record_from_dict,
 )
@@ -362,166 +347,22 @@ class MinimalSessionStore(AbstractSessionStore):
         return tuple(found[:most])
 
 
-def _items(items: object) -> tuple:
-    """items as a tuple when it is a sequence other than a str; () when it is not."""
-    if exact_isinstance(items, str) or not exact_isinstance(items, SequenceABC):
-        return ()
-    return tuple(cast(Sequence, items))
+class MinimalJobStore(AbstractJobStore):
+    """A dict of job records in this process, listed in the order they came.
 
-
-class MinimalWorkQueue(AbstractWorkQueue):
-    """A dict of job records in this process, claimed in the order they came.
-
-    Nothing here awaits, so on one event loop each call runs to its end before
-    the next begins. A lease has no clock: it holds until minimal_lease_expiry
-    ends it, and the next claim takes the job back. A retry waits no backoff.
-    With max_attempts above 0, a job back to pending with its attempts spent
-    is FAILED instead.
+    Nothing here awaits, so on one event loop each call runs to its end
+    before the next begins, and a swap is atomic.
     """
 
-    def __init__(self, max_attempts: int = 0) -> None:
-        self._max_attempts = max_attempts
+    def __init__(self) -> None:
         self._jobs: Dict[str, JobRecord] = {}
-        # The lease tokens whose time has run out.
-        self._expired: Set[Optional[str]] = set()
-        self._events: Optional[AgentEventBus] = None
 
-    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
-        self._events = events
-
-    def _emit(self, event: FairlibEvent) -> None:
-        if self._events is not None:
-            self._events.emit(event)
-
-    async def enqueue(
-        self, payload: Mapping[str, Any], *, job_id: Optional[str] = None
-    ) -> JobRecord:
-        job_id = job_id or uuid.uuid4().hex
-        if job_id in self._jobs:
-            raise DuplicateJobError(f"job {job_id!r} is queued already.", job_id=job_id)
-        data = strict_json_data(dict(payload), what="enqueue payload")
-        self._jobs[job_id] = JobRecord(job_id=job_id, payload=data)
-        return self._jobs[job_id]
-
-    async def claim(self, *, worker_id: str) -> Optional[JobRecord]:
-        for job in list(self._jobs.values()):
-            if job.status is JobStatus.CLAIMED and job.lease_token in self._expired:
-                self._emit(JobReclaimedEvent(job.job_id, job.worker_id, job.attempt))
-                self._back_to_pending(job, "lease expired")
-        for job in self._jobs.values():
-            if job.status is JobStatus.PENDING:
-                claimed = replace(
-                    job,
-                    status=JobStatus.CLAIMED,
-                    # The first claim after a resume charges no attempt.
-                    attempt=job.attempt if job.resumed else job.attempt + 1,
-                    worker_id=worker_id,
-                    lineage=job.lineage + (worker_id,),
-                    lease_token=uuid.uuid4().hex,
-                )
-                self._jobs[job.job_id] = claimed
-                self._emit(JobClaimedEvent(job.job_id, worker_id, claimed.attempt))
-                return claimed
-        return None
-
-    async def confirm_claim(
-        self, job_id: str, *, worker_id: str, lease_token: str
-    ) -> None:
-        self._live(job_id, worker_id, lease_token)
-
-    async def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
-        self._live(job_id, worker_id, lease_token)
-
-    async def complete(
-        self,
-        job_id: str,
-        *,
-        succeeded: bool,
-        error: Optional[str] = None,
-        worker_id: str,
-        lease_token: str,
-        result: Optional[str] = None,
-    ) -> JobRecord:
-        if result is not None and not (succeeded and exact_isinstance(result, str)):
-            raise ConfigurationError("complete takes a text result for a success only.")
-        job = self._live(job_id, worker_id, lease_token)
-        done = replace(
-            job,
-            status=JobStatus.SUCCEEDED if succeeded else JobStatus.FAILED,
-            last_error=error,
-            lease_token=None,
-            restart_reason=None,
-            restart_backoff_seconds=None,
-            result=result,
-            requests=(),
-            responses=(),
-            resumed=False,
-        )
-        self._jobs[job_id] = done
-        self._emit(
-            JobCompletedEvent(job_id, worker_id, done.attempt, succeeded, error, result)
-        )
-        return done
-
-    async def release(
-        self,
-        job_id: str,
-        *,
-        worker_id: str,
-        lease_token: str,
-        error: Optional[str] = None,
-    ) -> JobRecord:
-        job = self._live(job_id, worker_id, lease_token)
-        self._emit(JobReleasedEvent(job_id, worker_id, job.attempt, error))
-        return self._back_to_pending(job, error or "released")
-
-    async def park(
-        self,
-        job_id: str,
-        *,
-        worker_id: str,
-        lease_token: str,
-        requests: Sequence[InputRequest],
-    ) -> JobRecord:
-        asked = _items(requests)
-        if not asked or not all(exact_isinstance(r, InputRequest) for r in asked):
-            raise ConfigurationError("park takes one or more InputRequest.")
-        if len({request.request_id for request in asked}) != len(asked):
-            raise ConfigurationError("park requests share a request_id.")
-        job = self._live(job_id, worker_id, lease_token)
-        waiting = replace(
-            job,
-            status=JobStatus.WAITING,
-            worker_id=None,
-            lease_token=None,
-            restart_reason=None,
-            restart_backoff_seconds=None,
-            requests=asked,
-            responses=(),
-            resumed=False,
-        )
-        self._jobs[job_id] = waiting
-        self._emit(JobParkedEvent(job_id, worker_id, job.attempt, len(asked)))
-        return waiting
-
-    async def resume(
-        self, job_id: str, responses: Sequence[InputResponse]
-    ) -> JobRecord:
-        job = self._jobs.get(job_id)
-        if job is None or job.status is not JobStatus.WAITING:
-            raise ConfigurationError(f"job {job_id!r} is not waiting on answers.")
-        answers = _items(responses)
-        if not answers or not all(exact_isinstance(a, InputResponse) for a in answers):
-            raise ConfigurationError("resume takes one or more InputResponse.")
-        asked = {request.request_id for request in job.requests}
-        if any(answer.request_id not in asked for answer in answers):
-            raise ConfigurationError(f"job {job_id!r} was not parked on that request.")
-        pending = replace(
-            job, status=JobStatus.PENDING, responses=answers, resumed=True
-        )
-        self._jobs[job_id] = pending
-        self._emit(JobResumedEvent(job_id, job.attempt, len(answers)))
-        return pending
+    async def add(self, record: JobRecord) -> None:
+        if record.job_id in self._jobs:
+            raise DuplicateJobError(
+                f"job {record.job_id!r} is held already.", job_id=record.job_id
+            )
+        self._jobs[record.job_id] = record
 
     async def get(self, job_id: str) -> Optional[JobRecord]:
         return self._jobs.get(job_id)
@@ -533,52 +374,11 @@ class MinimalWorkQueue(AbstractWorkQueue):
             job for job in self._jobs.values() if status is None or job.status is status
         ]
 
-    def _live(self, job_id: str, worker_id: str, lease_token: str) -> JobRecord:
-        """The job when this worker's token is its live claim; LeaseLostError when not."""
-        job = self._jobs.get(job_id)
-        if (
-            job is None
-            or job.status is not JobStatus.CLAIMED
-            or job.worker_id != worker_id
-            or job.lease_token != lease_token
-        ):
-            raise LeaseLostError(
-                f"{worker_id!r} holds no live claim on job {job_id!r}.", job_id=job_id
-            )
-        return job
-
-    def _back_to_pending(self, job: JobRecord, reason: str) -> JobRecord:
-        """Return a claimed job to pending, or fail it once its attempts are spent."""
-        if 0 < self._max_attempts <= job.attempt:
-            dead = replace(
-                job,
-                status=JobStatus.FAILED,
-                last_error=reason,
-                lease_token=None,
-                requests=(),
-                responses=(),
-                resumed=False,
-            )
-            self._jobs[job.job_id] = dead
-            self._emit(JobDeadLetterEvent(job.job_id, job.attempt, reason))
-            return dead
-        pending = replace(
-            job,
-            status=JobStatus.PENDING,
-            worker_id=None,
-            lease_token=None,
-            restart_reason=reason,
-            restart_backoff_seconds=0.0,
-            resumed=False,
-        )
-        self._jobs[job.job_id] = pending
-        self._emit(JobRestartEvent(job.job_id, job.attempt, reason, 0.0))
-        return pending
-
-
-async def minimal_lease_expiry(queue: MinimalWorkQueue, job_id: str) -> None:
-    """Ends the lease of the live claim on job_id, as time would; the expire of its case."""
-    queue._expired.add(queue._jobs[job_id].lease_token)
+    async def swap(self, record: JobRecord, *, revision: int) -> None:
+        held = self._jobs.get(record.job_id)
+        if held is None or held.revision != revision:
+            raise JobConflict(record.job_id, revision)
+        self._jobs[record.job_id] = record
 
 
 class MinimalEmbedder(AbstractEmbedder):
@@ -1472,6 +1272,7 @@ __all__ = [
     "MinimalContextProvider",
     "MinimalCostLedger",
     "MinimalEmbedder",
+    "MinimalJobStore",
     "MinimalNativePlanner",
     "MinimalPlanner",
     "MinimalRetriever",
@@ -1480,7 +1281,6 @@ __all__ = [
     "MinimalTool",
     "MinimalToolSource",
     "MinimalVectorStore",
-    "MinimalWorkQueue",
     "MinimalWorkspace",
     "ScriptedAdapter",
     "minimal_action_verifier",
@@ -1493,5 +1293,4 @@ __all__ = [
     "minimal_text_extractor",
     "minimal_input_screen",
     "minimal_validator",
-    "minimal_lease_expiry",
 ]

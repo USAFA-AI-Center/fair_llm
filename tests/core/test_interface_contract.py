@@ -66,9 +66,6 @@ SYNC_BY_CONTRACT: dict[str, str] = {
     "model_adapter.py::AbstractModelAdapter.response_schema_refusal": (
         "No I/O by its docstring: an answer read before a request is built."
     ),
-    "orchestration.py::AbstractWorkQueue.bind_event_bus": (
-        "No I/O by its docstring: it replaces the bus the queue emits on."
-    ),
     "planner.py::AbstractPlanner.bind_event_bus": (
         "No I/O by its docstring: it replaces the bus the planner emits on."
     ),

@@ -34,7 +34,8 @@ from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import Commit
 from fairlib.core.trace import AgentRunTrace
 from fairlib.core.types import Taint
-from fairlib.modules.orchestration.queue import FileWorkQueue
+from fairlib.core.work_queue import WorkQueue
+from fairlib.modules.orchestration import FileJobStore
 from tests.core.torn_writes import torn_writes
 
 
@@ -178,9 +179,7 @@ def _trace(**metadata: object) -> AgentRunTrace:
 
 @pytest.mark.asyncio
 async def test_the_queue_refuses_a_tuple_payload_naming_the_key(tmp_path: Path) -> None:
-    from fairlib.modules.orchestration.queue import FileWorkQueue
-
-    queue = FileWorkQueue(tmp_path / "q")
+    queue = WorkQueue(FileJobStore(tmp_path / "q"))
     with pytest.raises(ConfigurationError, match=r"\$\.pair"):
         await queue.enqueue({"pair": (1, 2)}, job_id="j1")
     assert await queue.list_jobs() == []
@@ -317,12 +316,11 @@ def test_is_storage_id_answers_what_checked_storage_id_accepts(
 async def test_a_queue_job_write_that_fails_mid_write_leaves_the_previous_file(
     tmp_path: Path,
 ) -> None:
-    queue = FileWorkQueue(tmp_path / "queue")
+    queue = WorkQueue(FileJobStore(tmp_path / "queue"))
     await queue.enqueue({"n": 1}, job_id="j1")
     claimed = await queue.claim(worker_id="w")
     assert claimed is not None and claimed.lease_token is not None
-    path = tmp_path / "queue" / "claimed" / "j1.json"
-    pending = tmp_path / "queue" / "pending" / "j1.json"
+    path = tmp_path / "queue" / "jobs" / "j1.json"
     before = path.read_bytes()
 
     with torn_writes(), pytest.raises(OSError):
@@ -331,8 +329,7 @@ async def test_a_queue_job_write_that_fails_mid_write_leaves_the_previous_file(
         )
 
     assert path.read_bytes() == before
-    assert not pending.exists()
-    assert _temps(path.parent) == [] and _temps(pending.parent) == []
+    assert _temps(path.parent) == []
 
 
 def test_a_budget_ledger_write_that_fails_mid_write_leaves_the_previous_file(

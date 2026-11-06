@@ -883,7 +883,7 @@ class PersistenceLimits(BaseModel):
 
     max_document_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Bytes a persisted JSON file may hold when it is read: a session, day
-    ledger and its deferred side files, work-queue job, claim marker, or FAISS
+    ledger and its deferred side files, a FileJobStore job, or a FAISS
     mapping. A longer file is refused with
     ConfigurationError naming it, after at most one byte past the cap is
     read. 0 = unlimited."""

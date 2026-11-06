@@ -86,6 +86,7 @@ from fairlib.core.errors import (
     DayLedgerBusyError,
     LeaseLostError,
     PositionConflict,
+    JobConflict,
     DuplicateJobError,
     WorkQueueBusyError,
 )
@@ -306,11 +307,12 @@ _LAZY_LOAD_MAP = {
     "strict_json_data": "fairlib.core.persistence",
     "write_text_atomic": "fairlib.core.persistence",
     # Orchestration
-    "AbstractWorkQueue": "fairlib.core.interfaces.orchestration",
+    "AbstractJobStore": "fairlib.core.interfaces.orchestration",
+    "WorkQueue": "fairlib.core.work_queue",
     "JobRecord": "fairlib.core.types",
     "JobStatus": "fairlib.core.types",
-    "FileWorkQueue": "fairlib.modules.orchestration",
-    "CheckpointWorkRunner": "fairlib.modules.orchestration",
+    "FileJobStore": "fairlib.modules.orchestration",
+    "JobRunner": "fairlib.modules.orchestration",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "ReplyFormat": "fairlib.modules.planning.react_planner",
@@ -443,8 +445,8 @@ _LAZY_LOAD_MAP = {
     "StreamFilterCase": "fairlib.conformance",
     "PlannerCase": "fairlib.conformance",
     "CostLedgerCase": "fairlib.conformance",
-    "WorkQueueCase": "fairlib.conformance",
     "SessionStoreCase": "fairlib.conformance",
+    "JobStoreCase": "fairlib.conformance",
     "WorkspaceCase": "fairlib.conformance",
     "PricingCase": "fairlib.conformance",
     "ModelAdapterCase": "fairlib.conformance",
@@ -523,6 +525,7 @@ __all__ = [
     "DayLedgerBusyError",
     "LeaseLostError",
     "PositionConflict",
+    "JobConflict",
     "DuplicateJobError",
     "WorkQueueBusyError",
     "CapabilityAttenuationError",
@@ -745,11 +748,12 @@ __all__ = [
     "strict_json_data",
     "write_text_atomic",
     # Orchestration
-    "AbstractWorkQueue",
+    "AbstractJobStore",
+    "WorkQueue",
     "JobRecord",
     "JobStatus",
-    "FileWorkQueue",
-    "CheckpointWorkRunner",
+    "FileJobStore",
+    "JobRunner",
     # Planners
     "ReActPlanner",
     # Memory & RAG Components
@@ -876,8 +880,8 @@ __all__ = [
     "StreamFilterCase",
     "PlannerCase",
     "CostLedgerCase",
-    "WorkQueueCase",
     "SessionStoreCase",
+    "JobStoreCase",
     "WorkspaceCase",
     "PricingCase",
     "ModelAdapterCase",
@@ -1010,6 +1014,7 @@ if TYPE_CHECKING:
         DayLedgerBusyError,
         LeaseLostError,
         PositionConflict,
+        JobConflict,
         DuplicateJobError,
         WorkQueueBusyError,
     )
@@ -1112,9 +1117,10 @@ if TYPE_CHECKING:
     from fairlib.core.persistence import strict_json_data, write_text_atomic
 
     # Orchestration
-    from fairlib.core.interfaces.orchestration import AbstractWorkQueue
+    from fairlib.core.interfaces.orchestration import AbstractJobStore
     from fairlib.core.types import JobRecord, JobStatus
-    from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
+    from fairlib.core.work_queue import WorkQueue
+    from fairlib.modules.orchestration import FileJobStore, JobRunner
 
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
@@ -1260,8 +1266,8 @@ if TYPE_CHECKING:
         StreamFilterCase,
         PlannerCase,
         CostLedgerCase,
-        WorkQueueCase,
         SessionStoreCase,
+        JobStoreCase,
         WorkspaceCase,
         PricingCase,
         ModelAdapterCase,

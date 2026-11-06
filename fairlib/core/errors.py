@@ -92,6 +92,7 @@ __all__ = [
     "DuplicateJobError",
     "WorkQueueBusyError",
     "PositionConflict",
+    "JobConflict",
     "CapabilityDeniedError",
     "GrantKind",
     "CapabilityAttenuationError",
@@ -982,7 +983,7 @@ class LeaseLostError(FairlibError):
 
 
 class DuplicateJobError(FairlibError):
-    """Raised when enqueue reuses a job_id that already exists in the queue."""
+    """Raised when a job store's add, or WorkQueue.enqueue, names a job_id the store holds."""
 
     def __init__(self, message: str, *, job_id: str) -> None:
         super().__init__(message)
@@ -990,7 +991,26 @@ class DuplicateJobError(FairlibError):
 
 
 class WorkQueueBusyError(FairlibError):
-    """Raised when the work-queue flock cannot be acquired within the wait bound."""
+    """Raised when FileJobStore cannot take its flock within the wait bound."""
+
+
+class JobConflict(FairlibError):
+    """Raised by a job store's swap when it holds no record of the job at the revision named.
+
+    Nothing was written. Another writer swapped first, or the store holds no
+    such job; the caller reads the record again and decides.
+
+    Attributes:
+        job_id: The job the swap named.
+        revision: The revision the swap expected the held record to be at.
+    """
+
+    def __init__(self, job_id: str, revision: int) -> None:
+        super().__init__(
+            f"Job {job_id!r} is not held at revision {revision}; nothing was written."
+        )
+        self.job_id = job_id
+        self.revision = revision
 
 
 class PositionConflict(FairlibError):

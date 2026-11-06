@@ -6,23 +6,28 @@ Overview:
     A calculator job is queued. The first worker claims it, and the host
     running it dies mid-job once the session holds its first step. A dead
     worker releases nothing, so the job stays claimed until its lease runs
-    out. The next claim reclaims it, sets aside a corrupt job file it meets
-    in the queue, and a second worker opens the log the dead worker left and
+    out. The next claim reclaims it, the job store sets aside a corrupt job
+    file it meets, and a second worker opens the log the dead worker left and
     finishes the job. A last job is claimed by workers that die before
     running it, until its attempts are spent and it is dead-lettered.
 
 Teaches:
-    - FileWorkQueue and CheckpointWorkRunner: run_one claims a job, renews
-        its lease while the agent works, and runs the agent on the job's
-        SessionLog opened over the store, so a job claimed again continues
-        the records the dead worker left
+    - WorkQueue(FileJobStore(root)): the queue fairlib drives over a job
+        store that keeps each job record as a file, so workers in any
+        number of processes on this host share it; bind_event_bus sends
+        the queue's job events to a bus
+    - JobRunner.run_one(agent): claims a job, renews its lease while the
+        agent works, and runs the agent on the job's SessionLog opened over
+        the session store, so a job claimed again continues the records the
+        dead worker left
     - The claim lease (limits.orchestration.claim_lease_seconds): a claim no
         worker renews expires, and the next claim reclaims the job
         (JobReclaimedEvent, then JobRestartEvent)
     - max_attempts (limits.orchestration.max_attempts): a job reclaimed after
         its last attempt is marked failed (JobDeadLetterEvent)
-    - JobQuarantinedEvent: a job file the queue cannot read is moved into
-        corrupt/ and the queue goes on to the next job
+    - JobQuarantinedEvent: a job file the store cannot read is moved into
+        corrupt/ and the queue goes on to the next job; FileJobStore sends
+        it to the bus given as events=
     - FileSessionStore: holds each job's session log on disk, written on
         every append; a later worker opens the same log by the job id
     - agent.transcript.messages: the resumed agent's messages, the restored
@@ -54,13 +59,12 @@ from pathlib import Path
 from fairlib import (
     AgentEventBus,
     ChatModel,
-    CheckpointWorkRunner,
     Commit,
     CostBudget,
     CostRates,
     FairlibEvent,
+    FileJobStore,
     FileSessionStore,
-    FileWorkQueue,
     HuggingFaceAdapter,
     JobClaimedEvent,
     JobCompletedEvent,
@@ -68,6 +72,7 @@ from fairlib import (
     JobQuarantinedEvent,
     JobReclaimedEvent,
     JobRestartEvent,
+    JobRunner,
     ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
@@ -78,6 +83,7 @@ from fairlib import (
     ToolRegistry,
     TranscriptView,
     WorkingMemory,
+    WorkQueue,
     settings_overlay,
 )
 
@@ -153,7 +159,8 @@ async def main() -> None:
     }
     with tempfile.TemporaryDirectory() as tmp, settings_overlay(orchestration):
         root = Path(tmp)
-        queue = FileWorkQueue(root / "queue", events=bus)
+        queue = WorkQueue(FileJobStore(root / "queue", events=bus))
+        queue.bind_event_bus(bus)
         sessions = FileSessionStore(root / "sessions")
         await queue.enqueue(
             {"goal": "Calculate 6 * 7, then add 8 to the result."},
@@ -164,7 +171,7 @@ async def main() -> None:
         # worker-a claims job-calc and dies mid-job.
         print(f"Loading {MODEL_NAME} for worker-a...")
         agent_a = build_agent(budget)
-        runner_a = CheckpointWorkRunner(queue, worker_id="worker-a", sessions=sessions)
+        runner_a = JobRunner(queue, worker_id="worker-a", sessions=sessions)
         worker_a = asyncio.create_task(runner_a.run_one(agent_a))
 
         # The job's log writes the store on every append. The request lands
@@ -193,15 +200,15 @@ async def main() -> None:
         for message in TranscriptView(left_behind).messages:
             print(f"  [{message.role}] {message.text}")
 
-        # A job file that is not JSON lands in the queue's pending folder.
-        broken = root / "queue" / "pending" / "job-broken.json"
+        # A job file that is not JSON lands among the store's job files.
+        broken = root / "queue" / "jobs" / "job-broken.json"
         broken.write_text("{not json", encoding="utf-8")
         print(f"\nWrote a corrupt job file: {broken.name}")
 
         # worker-b claims once worker-a's lease runs out.
         print(f"\nLoading {MODEL_NAME} for worker-b...")
         agent_b = build_agent(budget)
-        runner_b = CheckpointWorkRunner(queue, worker_id="worker-b", sessions=sessions)
+        runner_b = JobRunner(queue, worker_id="worker-b", sessions=sessions)
         await asyncio.sleep(LEASE_SECONDS + 0.1)
         print("worker-a's lease has run out; worker-b claims:")
         finished = await runner_b.run_one(agent_b)

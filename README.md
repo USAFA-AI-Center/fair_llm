@@ -668,9 +668,9 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/persistence/demo_save_load_single_agent.py`: Saves an agent with a tool of its own to a YAML file with `save_agent_config`, edits the role in the file, shows `load_agent` refusing the unknown tool, and loads it back through `AgentFactory(llm, tool_classes=)`, reading the result as an `AgentConfigDocument`.
   * `demos/persistence/demo_save_load_multi_agent.py`: Saves a manager and its calculator and calculus workers to one file with `save_multi_agent_config` and loads the team back with `load_multi_agent`, and reads the file back as a `MultiAgentConfigDocument` with `AgentFactory.read_document`.
-  * `demos/persistence/demo_orchestration_layer.py`: A leased work queue survives its workers: a job whose worker dies mid-run is reclaimed when the lease expires and resumed from the session store by `CheckpointWorkRunner`, a corrupt job file is quarantined, a job that spends `max_attempts` is dead-lettered, and `CostBudget` totals the spend; caps set through `limits.orchestration` with `settings_overlay` (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/persistence/demo_orchestration_layer.py`: A leased work queue survives its workers: `WorkQueue(FileJobStore(root))` with `bind_event_bus`, a job whose worker dies mid-run is reclaimed when the lease expires and resumed from the session store by `JobRunner`, a corrupt job file is quarantined by the store, a job that spends `max_attempts` is dead-lettered, and `CostBudget` totals the spend; caps set through `limits.orchestration` with `settings_overlay` (`FAIR_LLM_DEMO_MODEL`).
   * `demos/persistence/demo_session_crash_recovery.py`: An agent on a `SessionLog` opened over a `SqliteSessionStore` is cancelled mid-run, the way a host dies; a later process opens the same file, marks the session interrupted with `SessionRegistry.recover_interrupted`, reads its `status`, tags it with `annotate`, finds it with `search`, and continues it with a new agent over `SessionLog.open`.
-  * `demos/persistence/demo_work_queue.py`: Write your own work queue by implementing `AbstractWorkQueue` (an in-memory dict, its ten members coroutines, `park` and `resume` holding a job `WAITING` on a person's answers, its job events on the bus `bind_event_bus` attaches), run one job from it with `CheckpointWorkRunner.run_one`, and catch the `LeaseLostError` a stalled worker gets when its lease expired and another claim took the job (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/persistence/demo_work_queue.py`: Write your own job store by implementing `AbstractJobStore` (an in-memory dict, its four members coroutines, `swap` refusing a stale revision with `JobConflict`), prove it with `check_conformance(JobStoreCase(...))`, drive it with `WorkQueue` (the lease, the attempts and the restart backoff, its job events on the bus `bind_event_bus` attaches), run one job from it with `JobRunner.run_one`, and catch the `LeaseLostError` a stalled worker gets when its lease expired and another claim took the job (`FAIR_LLM_DEMO_MODEL`).
 
 ### multi_agent
 
@@ -873,7 +873,7 @@ policy.
 
 Contributions are welcome. CONTRIBUTING.md in the source distribution says how a
 change is designed (interface first), the per-PR design checklist, the
-conformance suites a new adapter, tool, vector store, work queue, authorizer
+conformance suites a new adapter, tool, vector store, job store, authorizer
 or workspace passes, the checks you run (`make qa-fast`, `make qa`) and the ones the
 maintainer runs, and how to sign off your commits. Everyone taking part
 follows the code of conduct (CODE_OF_CONDUCT.md, Contributor Covenant 2.1).

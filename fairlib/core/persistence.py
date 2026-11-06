@@ -313,9 +313,9 @@ def _read_json_document_no_follow(
 
     The file is opened by _open_regular_no_follow, so a symbolic link at
     the path, or anything that is not a regular file, is refused before a
-    byte is read. The day ledger, its deferred side files and the work
-    queue's claim markers are read this way: a link planted at one of those
-    paths never makes fairlib read, or later replace, the file it names.
+    byte is read. The day ledger and its deferred side files are read this
+    way: a link planted at one of those paths never makes fairlib read, or
+    later replace, the file it names.
     With dir_fd, path is a name inside the directory that descriptor holds
     open, so the directory is not looked up by path again.
 

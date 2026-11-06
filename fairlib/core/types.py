@@ -867,8 +867,14 @@ class JobRecord:
 
     requests are the questions the run was parked on, responses the answers
     resume took for them, and resumed marks the record resume returns and
-    the first claim after it. AbstractWorkQueue.claim states how long each
-    holds.
+    the first claim after it. WorkQueue.claim states how long each holds.
+
+    revision counts the writes of the record, 0 when it is added. Every
+    write WorkQueue makes adds one: a claim, each renew, a complete, release
+    or park, a reclaim and a resume, so a claim's revision grows with its
+    renewals. A job store swaps a record only at the revision it holds.
+    lease_expires_at is the wall time, in seconds since the epoch, at which
+    the live claim's lease runs out, and None when no claim is live.
     """
 
     job_id: str
@@ -878,8 +884,8 @@ class JobRecord:
     worker_id: Optional[str] = None
     last_error: Optional[str] = None
     lineage: tuple[str, ...] = ()
-    # Monotonic claim fence: reclaim issues a new token; prior workers must
-    # stop when confirm_claim / complete rejects the stale token.
+    # Claim fence: each claim issues a new token, and WorkQueue refuses a
+    # renew, complete, release or park that names an earlier one.
     lease_token: Optional[str] = None
     # Set when the job returns to pending after a crash/reclaim; consumed once.
     restart_reason: Optional[str] = None
@@ -888,6 +894,8 @@ class JobRecord:
     requests: "tuple[InputRequest, ...]" = ()
     responses: "tuple[InputResponse, ...]" = ()
     resumed: bool = False
+    revision: int = 0
+    lease_expires_at: Optional[float] = None
 
 
 class SessionStatus(Enum):

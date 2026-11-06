@@ -58,6 +58,29 @@ def marked_block(
     return GroundedContext(sources=tuple(sources), prompt_block="\n".join(lines))
 
 
+CLOCK_START = 1_000_000.0
+
+
+class Clock:
+    """The work queue driver's clock, moved by hand from CLOCK_START."""
+
+    def __init__(self) -> None:
+        self.now = CLOCK_START
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """Puts the work queue driver on a Clock the test moves by hand."""
+    from fairlib.core import work_queue
+
+    held = Clock()
+    monkeypatch.setattr(work_queue, "_now", held)
+    return held
+
+
 @pytest.fixture
 def hygiene_on(restore_settings_singleton):
     """Turn every text_hygiene switch on for one test.

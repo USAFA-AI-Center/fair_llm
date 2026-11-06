@@ -43,6 +43,8 @@ from fairlib.conformance.cost_ledgers import SUITE as _COST_LEDGERS
 from fairlib.conformance.cost_ledgers import CostLedgerCase
 from fairlib.conformance.embedders import SUITE as _EMBEDDERS
 from fairlib.conformance.embedders import EmbedderCase
+from fairlib.conformance.job_stores import SUITE as _JOB_STORES
+from fairlib.conformance.job_stores import JobStoreCase
 from fairlib.conformance.model_adapters import SUITE as _MODEL_ADAPTERS
 from fairlib.conformance.model_adapters import ModelAdapterCase
 from fairlib.conformance.planners import SUITE as _PLANNERS
@@ -60,8 +62,6 @@ from fairlib.conformance.tools import SUITE as _TOOLS
 from fairlib.conformance.tools import ToolCase
 from fairlib.conformance.vector_stores import SUITE as _VECTOR_STORES
 from fairlib.conformance.vector_stores import VectorStoreCase
-from fairlib.conformance.work_queues import SUITE as _WORK_QUEUES
-from fairlib.conformance.work_queues import WorkQueueCase
 from fairlib.conformance.workspaces import SUITE as _WORKSPACES
 from fairlib.conformance.workspaces import WorkspaceCase
 from fairlib.core.errors import ConfigurationError
@@ -81,6 +81,7 @@ _SUITES: Dict[type, Suite] = {
     EmbedderCase: _EMBEDDERS,
     GroundedContextBuilderCase: _GROUNDED_CONTEXT_BUILDERS,
     InputScreenCase: _INPUT_SCREENS,
+    JobStoreCase: _JOB_STORES,
     ModelAdapterCase: _MODEL_ADAPTERS,
     PlannerCase: _PLANNERS,
     PricingCase: _PRICINGS,
@@ -93,7 +94,6 @@ _SUITES: Dict[type, Suite] = {
     ToolSourceCase: _TOOL_SOURCES,
     ValidatorCase: _VALIDATORS,
     VectorStoreCase: _VECTOR_STORES,
-    WorkQueueCase: _WORK_QUEUES,
     WorkspaceCase: _WORKSPACES,
 }
 

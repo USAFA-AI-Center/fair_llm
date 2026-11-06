@@ -42,11 +42,12 @@ from fairlib.core.session_records import (
 )
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
 from fairlib.core.types import JobStatus, ModelNeeds
+from fairlib.core.work_queue import WorkQueue
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.orchestration.queue import FileWorkQueue
-from fairlib.modules.orchestration.runner import CheckpointWorkRunner
+from fairlib.modules.orchestration.file_job_store import FileJobStore
+from fairlib.modules.orchestration.job_runner import JobRunner
 from tests.evaluation.conftest import scripted_chat_model
 from tests.tool_context import call_context
 
@@ -811,10 +812,8 @@ class TestACallerRefusesAPause:
 
     @pytest.mark.asyncio
     async def test_the_work_runner_fails_the_job_typed(self, tmp_path: Path) -> None:
-        queue = FileWorkQueue(tmp_path / "queue")
-        runner = CheckpointWorkRunner(
-            queue, worker_id="w", sessions=MinimalSessionStore()
-        )
+        queue = WorkQueue(FileJobStore(tmp_path / "queue"))
+        runner = JobRunner(queue, worker_id="w", sessions=MinimalSessionStore())
         await queue.enqueue({"goal": "Deploy the build"}, job_id="job")
         finished = await runner.run_one(_Pauses())
         assert finished is not None

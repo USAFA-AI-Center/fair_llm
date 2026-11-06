@@ -4,9 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
-import shutil
 from pathlib import Path
 from typing import Optional
 
@@ -26,16 +24,18 @@ from fairlib.core.events import (
 )
 from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.orchestration import AbstractWorkQueue
 from fairlib.core.message import Message
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import Commit, InputRequest, InputResponse
 from fairlib.core.types import JobRecord, JobStatus
-from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
+from fairlib.core.work_queue import WorkQueue
+from fairlib.modules.orchestration import FileJobStore, JobRunner
+from tests.conftest import CLOCK_START, Clock
 
 # A backoff no other sleep in a run uses, so a recorded sleep of this length
 # is the runner's restart backoff and nothing else.
 _BACKOFF = 47.0
+_LEASE = 30.0
 
 _ASK = InputRequest(
     prompt="Deploy the build to production?",
@@ -80,6 +80,13 @@ class _Answers(AbstractAgent):
         return "done"
 
 
+def _file_queue(root: Path, events: Optional[AgentEventBus] = None) -> WorkQueue:
+    """A WorkQueue over a FileJobStore at root, both reporting to events."""
+    queue = WorkQueue(FileJobStore(root, events=events))
+    queue.bind_event_bus(events)
+    return queue
+
+
 def _bus_with(*kinds) -> tuple[AgentEventBus, list]:
     bus = AgentEventBus()
     heard: list = []
@@ -88,7 +95,7 @@ def _bus_with(*kinds) -> tuple[AgentEventBus, list]:
     return bus, heard
 
 
-async def _claimed(queue: FileWorkQueue, job_id: str, worker: str = "w1") -> JobRecord:
+async def _claimed(queue: WorkQueue, job_id: str, worker: str = "w1") -> JobRecord:
     await queue.enqueue({"goal": "Deploy the build"}, job_id=job_id)
     job = await queue.claim(worker_id=worker)
     assert job is not None and job.job_id == job_id
@@ -96,7 +103,7 @@ async def _claimed(queue: FileWorkQueue, job_id: str, worker: str = "w1") -> Job
 
 
 async def _parked(
-    queue: FileWorkQueue, job_id: str, requests=(_ASK,), worker: str = "w1"
+    queue: WorkQueue, job_id: str, requests=(_ASK,), worker: str = "w1"
 ) -> JobRecord:
     job = await _claimed(queue, job_id, worker)
     return await queue.park(
@@ -105,13 +112,6 @@ async def _parked(
 
 
 # The contract and the values it names.
-
-
-def test_park_and_resume_are_abstract_coroutines_of_the_contract():
-    for member in ("park", "resume"):
-        assert member in AbstractWorkQueue.__abstractmethods__
-        assert inspect.iscoroutinefunction(getattr(AbstractWorkQueue, member))
-        assert inspect.iscoroutinefunction(getattr(FileWorkQueue, member))
 
 
 def test_a_job_waits_in_its_own_status():
@@ -145,7 +145,7 @@ def test_the_park_and_resume_events_carry_counts_not_text():
 @pytest.mark.asyncio
 async def test_park_takes_the_live_claim_to_waiting_and_ends_its_lease(tmp_path: Path):
     bus, heard = _bus_with(JobParkedEvent)
-    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue = _file_queue(tmp_path / "q", events=bus)
     job = await _claimed(queue, "deploy")
     waiting = await queue.park(
         "deploy",
@@ -168,29 +168,15 @@ async def test_park_takes_the_live_claim_to_waiting_and_ends_its_lease(tmp_path:
 
 
 @pytest.mark.asyncio
-async def test_park_leaves_no_claim_behind_for_the_job(tmp_path: Path):
-    root = tmp_path / "q"
-    queue = FileWorkQueue(root)
-    job = await _claimed(queue, "deploy")
-    claimed = root / "claimed"
-    assert sorted(path.name for path in claimed.iterdir()) == [
-        "deploy.claim",
-        "deploy.json",
-    ]
-    await queue.park(
-        "deploy", worker_id="w1", lease_token=job.lease_token or "", requests=[_ASK]
-    )
-    assert list(claimed.iterdir()) == []
-
-
-@pytest.mark.asyncio
-async def test_a_waiting_job_is_never_claimed_nor_reclaimed(tmp_path: Path):
+async def test_a_waiting_job_is_never_claimed_nor_reclaimed(
+    tmp_path: Path, clock: Clock
+):
     bus, heard = _bus_with(JobReclaimedEvent, JobClaimedEvent)
-    with _caps(claim_lease_seconds=0.05, max_attempts=1):
-        queue = FileWorkQueue(tmp_path / "q", events=bus)
+    with _caps(claim_lease_seconds=_LEASE, max_attempts=1):
+        queue = _file_queue(tmp_path / "q", events=bus)
     await _parked(queue, "deploy")
     heard.clear()
-    await asyncio.sleep(0.1)
+    clock.now = CLOCK_START + _LEASE + 1
     assert await queue.claim(worker_id="w2") is None
     got = await queue.get("deploy")
     assert got is not None and got.status is JobStatus.WAITING
@@ -198,11 +184,9 @@ async def test_a_waiting_job_is_never_claimed_nor_reclaimed(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "member", ["confirm_claim", "renew", "complete", "release", "park"]
-)
+@pytest.mark.parametrize("member", ["renew", "complete", "release", "park"])
 async def test_the_old_token_is_refused_after_a_park(tmp_path: Path, member: str):
-    queue = FileWorkQueue(tmp_path / "q")
+    queue = _file_queue(tmp_path / "q")
     job = await _claimed(queue, "deploy")
     token = job.lease_token or ""
     waiting = await queue.park(
@@ -225,7 +209,7 @@ async def test_the_old_token_is_refused_after_a_park(tmp_path: Path, member: str
 async def test_park_refuses_a_claim_this_worker_does_not_hold(
     tmp_path: Path, worker: str, token: Optional[str]
 ):
-    queue = FileWorkQueue(tmp_path / "q")
+    queue = _file_queue(tmp_path / "q")
     job = await _claimed(queue, "deploy")
     with pytest.raises(LeaseLostError):
         await queue.park(
@@ -235,14 +219,12 @@ async def test_park_refuses_a_claim_this_worker_does_not_hold(
             requests=[_ASK],
         )
     assert await queue.get("deploy") == job
-    await queue.confirm_claim(
-        "deploy", worker_id="w1", lease_token=job.lease_token or ""
-    )
+    await queue.renew("deploy", worker_id="w1", lease_token=job.lease_token or "")
 
 
 @pytest.mark.asyncio
 async def test_park_of_an_unknown_job_is_a_lost_lease(tmp_path: Path):
-    queue = FileWorkQueue(tmp_path / "q")
+    queue = _file_queue(tmp_path / "q")
     with pytest.raises(LeaseLostError):
         await queue.park("nobody", worker_id="w1", lease_token="t", requests=[_ASK])
 
@@ -257,7 +239,7 @@ async def test_park_refuses_requests_that_are_not_input_requests(
     tmp_path: Path, requests
 ):
     bus, heard = _bus_with(JobParkedEvent)
-    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue = _file_queue(tmp_path / "q", events=bus)
     job = await _claimed(queue, "deploy")
     with pytest.raises(ConfigurationError):
         await queue.park(
@@ -268,16 +250,14 @@ async def test_park_refuses_requests_that_are_not_input_requests(
         )
     assert await queue.get("deploy") == job
     assert heard == []
-    await queue.confirm_claim(
-        "deploy", worker_id="w1", lease_token=job.lease_token or ""
-    )
+    await queue.renew("deploy", worker_id="w1", lease_token=job.lease_token or "")
 
 
 @pytest.mark.asyncio
 async def test_park_refuses_two_requests_that_share_a_request_id(tmp_path: Path):
     """One answer would match both, so the claim stays live and nothing is parked."""
     bus, heard = _bus_with(JobParkedEvent)
-    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue = _file_queue(tmp_path / "q", events=bus)
     job = await _claimed(queue, "deploy")
     twin = InputRequest(prompt="Deploy again?", request_id=_ASK.request_id)
     with pytest.raises(ConfigurationError, match="request_id"):
@@ -289,9 +269,7 @@ async def test_park_refuses_two_requests_that_share_a_request_id(tmp_path: Path)
         )
     assert await queue.get("deploy") == job
     assert heard == []
-    await queue.confirm_claim(
-        "deploy", worker_id="w1", lease_token=job.lease_token or ""
-    )
+    await queue.renew("deploy", worker_id="w1", lease_token=job.lease_token or "")
 
 
 # Resume.
@@ -300,7 +278,7 @@ async def test_park_refuses_two_requests_that_share_a_request_id(tmp_path: Path)
 @pytest.mark.asyncio
 async def test_resume_returns_the_job_to_pending_with_its_answers(tmp_path: Path):
     bus, heard = _bus_with(JobResumedEvent)
-    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue = _file_queue(tmp_path / "q", events=bus)
     waiting = await _parked(queue, "deploy", requests=[_ASK, _ASK_TOO])
     answers = [InputResponse(_ASK.request_id, allowed=False), _yes(_ASK_TOO)]
     pending = await queue.resume("deploy", answers)
@@ -317,7 +295,7 @@ async def test_resume_returns_the_job_to_pending_with_its_answers(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_resume_takes_a_partial_set_of_answers(tmp_path: Path):
-    queue = FileWorkQueue(tmp_path / "q")
+    queue = _file_queue(tmp_path / "q")
     await _parked(queue, "deploy", requests=[_ASK, _ASK_TOO])
     pending = await queue.resume("deploy", (_yes(_ASK_TOO),))
     assert pending.responses == (_yes(_ASK_TOO),)
@@ -328,7 +306,7 @@ async def test_the_first_claim_after_a_resume_charges_no_attempt_and_says_so(
     tmp_path: Path,
 ):
     bus, heard = _bus_with(JobClaimedEvent)
-    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue = _file_queue(tmp_path / "q", events=bus)
     await _parked(queue, "deploy")
     await queue.resume("deploy", [_yes(_ASK)])
     heard.clear()
@@ -346,7 +324,7 @@ async def test_the_first_claim_after_a_resume_charges_no_attempt_and_says_so(
 async def test_a_claim_after_a_release_of_a_resumed_job_charges_and_keeps_the_answers(
     tmp_path: Path,
 ):
-    queue = FileWorkQueue(tmp_path / "q")
+    queue = _file_queue(tmp_path / "q")
     await _parked(queue, "deploy")
     await queue.resume("deploy", [_yes(_ASK)])
     first = await queue.claim(worker_id="w2")
@@ -364,14 +342,18 @@ async def test_a_claim_after_a_release_of_a_resumed_job_charges_and_keeps_the_an
 
 
 @pytest.mark.asyncio
-async def test_a_reclaim_of_a_resumed_job_charges_its_next_claim(tmp_path: Path):
-    with _caps(claim_lease_seconds=0.05, max_attempts=0):
-        queue = FileWorkQueue(tmp_path / "q")
+async def test_a_reclaim_of_a_resumed_job_charges_its_next_claim(
+    tmp_path: Path, clock: Clock
+):
+    with _caps(claim_lease_seconds=_LEASE, max_attempts=0):
+        queue = _file_queue(tmp_path / "q")
     await _parked(queue, "deploy")
     await queue.resume("deploy", [_yes(_ASK)])
     first = await queue.claim(worker_id="w2")
     assert first is not None and first.attempt == 1
-    await asyncio.sleep(0.1)
+    clock.now = CLOCK_START + _LEASE
+    assert await queue.claim(worker_id="w3") is None
+    clock.now = CLOCK_START + _LEASE + 1
     again = await queue.claim(worker_id="w3")
     assert again is not None
     assert again.attempt == 2
@@ -384,7 +366,7 @@ async def test_a_resumed_job_that_keeps_crashing_is_dead_lettered_at_max_attempt
 ):
     bus, dead = _bus_with(JobDeadLetterEvent)
     with _caps(max_attempts=2, base_backoff_seconds=0, max_backoff_seconds=0):
-        queue = FileWorkQueue(tmp_path / "q", events=bus)
+        queue = _file_queue(tmp_path / "q", events=bus)
     await _parked(queue, "deploy")
     await queue.resume("deploy", [_yes(_ASK)])
     attempts = []
@@ -408,7 +390,7 @@ async def test_a_resumed_job_that_keeps_crashing_is_dead_lettered_at_max_attempt
 async def test_parking_again_drops_the_old_answers_and_finishing_drops_both(
     tmp_path: Path,
 ):
-    queue = FileWorkQueue(tmp_path / "q")
+    queue = _file_queue(tmp_path / "q")
     await _parked(queue, "deploy")
     await queue.resume("deploy", [_yes(_ASK)])
     job = await queue.claim(worker_id="w2")
@@ -434,14 +416,14 @@ async def test_parking_again_drops_the_old_answers_and_finishing_drops_both(
 
 @pytest.mark.asyncio
 async def test_resume_refuses_an_unknown_job(tmp_path: Path):
-    queue = FileWorkQueue(tmp_path / "q")
+    queue = _file_queue(tmp_path / "q")
     with pytest.raises(ConfigurationError):
         await queue.resume("nobody", [_yes(_ASK)])
 
 
 @pytest.mark.asyncio
 async def test_resume_refuses_a_job_that_is_not_waiting(tmp_path: Path):
-    queue = FileWorkQueue(tmp_path / "q")
+    queue = _file_queue(tmp_path / "q")
     claimed = await _claimed(queue, "claimed")
     await _parked(queue, "resumed")
     resumed = await queue.resume("resumed", [_yes(_ASK)])
@@ -479,7 +461,7 @@ async def test_resume_refuses_bad_answers_and_leaves_the_job_waiting(
     tmp_path: Path, responses
 ):
     bus, heard = _bus_with(JobResumedEvent)
-    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue = _file_queue(tmp_path / "q", events=bus)
     waiting = await _parked(queue, "deploy")
     with pytest.raises(ConfigurationError):
         await queue.resume("deploy", responses)
@@ -487,13 +469,13 @@ async def test_resume_refuses_bad_answers_and_leaves_the_job_waiting(
     assert heard == []
 
 
-# What FileWorkQueue keeps on disk.
+# What FileJobStore keeps on disk.
 
 
 @pytest.mark.asyncio
 async def test_a_parked_and_a_resumed_record_survive_a_new_queue(tmp_path: Path):
     root = tmp_path / "q"
-    queue = FileWorkQueue(root)
+    queue = _file_queue(root)
     waiting = await _parked(queue, "parked", requests=[_ASK, _ASK_TOO])
     await _parked(queue, "resumed", requests=[_ASK])
     answer = InputResponse(
@@ -501,7 +483,7 @@ async def test_a_parked_and_a_resumed_record_survive_a_new_queue(tmp_path: Path)
     )
     pending = await queue.resume("resumed", [answer])
 
-    reopened = FileWorkQueue(root)
+    reopened = _file_queue(root)
     assert await reopened.get("parked") == waiting
     assert await reopened.get("resumed") == pending
     assert await reopened.list_jobs(status=JobStatus.WAITING) == [waiting]
@@ -550,67 +532,21 @@ async def test_a_parked_and_a_resumed_record_survive_a_new_queue(tmp_path: Path)
 async def test_a_corrupt_waiting_record_is_quarantined(tmp_path: Path, text: str):
     bus, heard = _bus_with(JobQuarantinedEvent)
     root = tmp_path / "q"
-    queue = FileWorkQueue(root, events=bus)
+    queue = _file_queue(root, events=bus)
     waiting = await _parked(queue, "deploy")
-    (root / "waiting" / "bad.json").write_text(text, encoding="utf-8")
+    (root / "jobs" / "bad.json").write_text(text, encoding="utf-8")
     assert await queue.list_jobs() == [waiting]
     assert [event.job_id for event in heard] == ["bad"]
-    assert not (root / "waiting" / "bad.json").exists()
+    assert not (root / "jobs" / "bad.json").exists()
     assert await queue.get("bad") is None
 
 
 @pytest.mark.asyncio
 async def test_a_job_id_parked_is_not_enqueued_again(tmp_path: Path):
-    queue = FileWorkQueue(tmp_path / "q")
+    queue = _file_queue(tmp_path / "q")
     await _parked(queue, "deploy")
     with pytest.raises(fairlib.DuplicateJobError):
         await queue.enqueue({"goal": "again"}, job_id="deploy")
-
-
-@pytest.mark.asyncio
-async def test_a_park_cut_short_leaves_the_job_waiting(tmp_path: Path):
-    """A claim left beside the waiting record is dropped, not reclaimed."""
-    bus, heard = _bus_with(JobReclaimedEvent)
-    root = tmp_path / "q"
-    with _caps(claim_lease_seconds=0.05):
-        queue = FileWorkQueue(root, events=bus)
-    job = await _claimed(queue, "deploy")
-    kept = tmp_path / "kept"
-    kept.mkdir()
-    for name in ("deploy.json", "deploy.claim"):
-        shutil.copy2(root / "claimed" / name, kept / name)
-    waiting = await queue.park(
-        "deploy", worker_id="w1", lease_token=job.lease_token or "", requests=[_ASK]
-    )
-    for name in ("deploy.json", "deploy.claim"):
-        shutil.copy2(kept / name, root / "claimed" / name)
-    assert await queue.get("deploy") == waiting
-    assert await queue.list_jobs() == [waiting]
-    await asyncio.sleep(0.1)
-    assert await queue.claim(worker_id="w2") is None
-    assert await queue.get("deploy") == waiting
-    assert heard == []
-    assert not (root / "claimed" / "deploy.json").exists()
-    assert not (root / "claimed" / "deploy.claim").exists()
-
-
-@pytest.mark.asyncio
-async def test_a_resume_cut_short_leaves_the_job_pending(tmp_path: Path):
-    """A waiting record left beside the pending one is dropped by the claim."""
-    root = tmp_path / "q"
-    queue = FileWorkQueue(root)
-    await _parked(queue, "deploy")
-    kept = tmp_path / "deploy.json"
-    shutil.copy2(root / "waiting" / "deploy.json", kept)
-    pending = await queue.resume("deploy", [_yes(_ASK)])
-    shutil.copy2(kept, root / "waiting" / "deploy.json")
-    assert await queue.get("deploy") == pending
-    assert await queue.list_jobs() == [pending]
-    with pytest.raises(ConfigurationError):
-        await queue.resume("deploy", [_yes(_ASK)])
-    claimed = await queue.claim(worker_id="w2")
-    assert claimed is not None and claimed.resumed is True
-    assert not (root / "waiting" / "deploy.json").exists()
 
 
 # The runner.
@@ -640,7 +576,7 @@ def _backoff_caps():
     )
 
 
-async def _resumed_on_a_later_attempt(queue: FileWorkQueue) -> None:
+async def _resumed_on_a_later_attempt(queue: WorkQueue) -> None:
     """Leave a job resumed after it was parked on its second attempt."""
     first = await _claimed(queue, "deploy")
     await queue.release(
@@ -659,8 +595,8 @@ async def test_the_runner_sleeps_no_backoff_before_a_resumed_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     with _backoff_caps():
-        queue = FileWorkQueue(tmp_path / "q")
-        runner = CheckpointWorkRunner(
+        queue = _file_queue(tmp_path / "q")
+        runner = JobRunner(
             queue, worker_id="w2", sessions=FileSessionStore(tmp_path / "sessions")
         )
     await _resumed_on_a_later_attempt(queue)
@@ -676,8 +612,8 @@ async def test_the_runner_sleeps_the_backoff_again_once_a_resumed_job_crashed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     with _backoff_caps():
-        queue = FileWorkQueue(tmp_path / "q")
-        runner = CheckpointWorkRunner(
+        queue = _file_queue(tmp_path / "q")
+        runner = JobRunner(
             queue, worker_id="w2", sessions=FileSessionStore(tmp_path / "sessions")
         )
     await _resumed_on_a_later_attempt(queue)

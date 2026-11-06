@@ -295,16 +295,17 @@ limits:
     max_external_calls: 0        # EXTERNAL and EXTERNAL_READ tool calls per run; 0 = unlimited
     day_ledger_path: null        # shared JSON day ledger; null = process-local; a reserve or settle waits up to 30 s for another process's lock
   orchestration:
-    # Leased file work queue and CheckpointWorkRunner. claim_lease_seconds must
-    # be > 0. max_attempts defaults to 0 (unlimited); set a positive value to
-    # bound reclaim / release crash loops. Backoff is used after a restart.
+    # WorkQueue and JobRunner read this section when built. claim_lease_seconds
+    # must be > 0. max_attempts defaults to 0 (unlimited); set a positive value
+    # to bound reclaim / release crash loops. The backoff is the wait a queue
+    # writes on a job back to pending, which JobRunner waits before the retry.
     claim_lease_seconds: 300
     max_attempts: 0
     base_backoff_seconds: 0.5
     max_backoff_seconds: 30.0
   persistence:
     # Bytes a persisted JSON file (session, day ledger and its deferred side
-    # files, work-queue job, claim marker, FAISS mapping) may hold when read
+    # files, FileJobStore job, FAISS mapping) may hold when read
     # back; a longer file is refused. 0 = unlimited.
     max_document_bytes: 0
 

@@ -25,11 +25,13 @@ PROMOTED_NAMES = [
     "InMemoryCommunicator",
     "CrossEncoderRerankingRetriever",
     "settings_overlay",
-    "AbstractWorkQueue",
+    "AbstractJobStore",
+    "WorkQueue",
+    "JobConflict",
     "JobRecord",
     "JobStatus",
-    "FileWorkQueue",
-    "CheckpointWorkRunner",
+    "FileJobStore",
+    "JobRunner",
     "PythonRunResult",
     "CodeTestReport",
     "GradeResult",
@@ -68,7 +70,7 @@ PROMOTED_NAMES = [
     "GroundedContextBuilderCase",
     "CommunicatorCase",
     "CostLedgerCase",
-    "WorkQueueCase",
+    "JobStoreCase",
     "PricingCase",
     "arun_cell",
     "CellResult",
@@ -114,10 +116,15 @@ def test_all_has_no_duplicates():
 
 
 def test_the_orchestration_group_is_exported_from_the_root():
-    """The queue ABC, its record types and the shipped queue and runner."""
-    assert issubclass(fairlib.FileWorkQueue, fairlib.AbstractWorkQueue)
+    """The job store ABC, the queue over it, its record types and the runner."""
+    from fairlib.conformance.partners import MinimalJobStore
+
+    assert issubclass(MinimalJobStore, fairlib.AbstractJobStore)
+    assert issubclass(fairlib.FileJobStore, fairlib.AbstractJobStore)
+    assert fairlib.WorkQueue(MinimalJobStore())
+    assert issubclass(fairlib.JobConflict, fairlib.FairlibError)
     assert fairlib.JobRecord(job_id="j", payload={}).status is fairlib.JobStatus.PENDING
-    assert callable(fairlib.CheckpointWorkRunner)
+    assert callable(fairlib.JobRunner)
     assert callable(fairlib.settings_overlay)
 
 

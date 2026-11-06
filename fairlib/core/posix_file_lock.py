@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""POSIX flock helper shared by CostBudget day ledger and FileWorkQueue."""
+"""POSIX flock helper shared by the CostBudget day ledger and FileJobStore."""
 
 from __future__ import annotations
 
