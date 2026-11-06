@@ -109,7 +109,11 @@ def _plan(kind: str, text: str, usage: Optional[Usage], stream: bool):
         tool_registry=registry,
         stream=stream,
     )
-    return asyncio.run(planner.aplan([], "go"))
+    return asyncio.run(
+        planner.aplan(
+            [Message.user("go")], Message.user("go"), step=0, generation_options={}
+        )
+    )
 
 
 @pytest.mark.parametrize("stream", [False, True])

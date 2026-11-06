@@ -114,11 +114,12 @@ agent is equipped with a \texttt{safe\_calculator} tool.
   \textbf{Step 1: SimpleAgent Initiates the Pipeline} The
   user's query is passed to agent.arun("\emph{What is
   the sum of (10/4) + 23.4 * (67/3)?}"). The SimpleAgent begins the
-  first cognitive cycle by calling planner.aplan(history, user\_input).
-  The history is currently empty.
+  first cognitive cycle by calling planner.aplan(history, request,
+  step=0, generation\_options=options). The history holds only the
+  user's query, and request is that same user message.
 \item
   \textbf{Step 2: Planner Delegates to PromptBuilder} The Planner passes
-  the empty history and the user's user\_input to its
+  the history, which already ends on the user's query, to its
   PromptBuilder.
 \item
   \textbf{Step 3: PromptBuilder Constructs the Initial Prompt} The
@@ -178,9 +179,10 @@ agent is equipped with a \texttt{safe\_calculator} tool.
 \begin{itemize}
 \item
   \textbf{Step 1-4: The Second Cycle} The SimpleAgent immediately starts
-  a new cycle, calling planner.aplan(history, user\_input). This time,
-  history contains the records of the first turn, and user\_input is
-  empty. The PromptBuilder creates a new, longer prompt containing the
+  a new cycle, calling planner.aplan(history, None, step=1,
+  generation\_options=options). This time, history contains the records
+  of the first turn, and the request is None, because this step
+  continues the turn rather than answering a new request. The PromptBuilder creates a new, longer prompt containing the
   system message plus the full conversation history. The LLM receives
   this, sees that the calculation is complete and provides the answer.
   It returns a response indicating completion: \{"thought": "I have the

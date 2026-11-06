@@ -38,7 +38,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect
+from fairlib.core.types import ModelNeeds, SideEffect
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
@@ -316,7 +316,12 @@ def test_security_manager_forwarded_to_worker_executors():
 
     llm = ChatModel(ScriptedAdapter([]))
     security = SecurityManager(LocalWorkspace(), allowed_egress=[("mgr.local", 443)])
-    planner = MagicMock(tool_registry=None, llm=None, max_actions_per_turn=None)
+    planner = MagicMock(
+        tool_registry=None,
+        llm=None,
+        max_actions_per_turn=None,
+        model_needs=ModelNeeds(),
+    )
     worker = SimpleAgent(
         llm=llm,
         planner=planner,
@@ -362,7 +367,12 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
     leaf_executor = ToolExecutor(leaf_registry, security_manager=restrictive)
     leaf = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
-        planner=MagicMock(tool_registry=None, llm=None, max_actions_per_turn=None),
+        planner=MagicMock(
+            tool_registry=None,
+            llm=None,
+            max_actions_per_turn=None,
+            model_needs=ModelNeeds(),
+        ),
         tool_executor=leaf_executor,
         memory=WorkingMemory(),
         stateless=True,
@@ -380,7 +390,12 @@ def _leaf_tool_with_own_manager(parent_bag=None):
     leaf_executor = ToolExecutor(ToolRegistry(), security_manager=own)
     leaf = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
-        planner=MagicMock(tool_registry=None, llm=None, max_actions_per_turn=None),
+        planner=MagicMock(
+            tool_registry=None,
+            llm=None,
+            max_actions_per_turn=None,
+            model_needs=ModelNeeds(),
+        ),
         tool_executor=leaf_executor,
         memory=WorkingMemory(),
         stateless=True,
@@ -446,14 +461,24 @@ def test_propagate_security_manager_cycle_guard() -> None:
     reg_b = ToolRegistry()
     worker_a = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
-        planner=MagicMock(tool_registry=reg_a, llm=None, max_actions_per_turn=None),
+        planner=MagicMock(
+            tool_registry=reg_a,
+            llm=None,
+            max_actions_per_turn=None,
+            model_needs=ModelNeeds(),
+        ),
         tool_executor=ToolExecutor(reg_a),
         memory=WorkingMemory(),
         stateless=True,
     )
     worker_b = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
-        planner=MagicMock(tool_registry=reg_b, llm=None, max_actions_per_turn=None),
+        planner=MagicMock(
+            tool_registry=reg_b,
+            llm=None,
+            max_actions_per_turn=None,
+            model_needs=ModelNeeds(),
+        ),
         tool_executor=ToolExecutor(reg_b),
         memory=WorkingMemory(),
         stateless=True,

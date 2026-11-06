@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError, ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import FINAL_ANSWER_TOOL, FinalAnswer, ToolCallBatch
+from fairlib.core.message import FINAL_ANSWER_TOOL, FinalAnswer, Message, ToolCallBatch
 from fairlib.core.prompts import render_schema_example, render_schema_hint
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import FinalAnswerInput
@@ -176,7 +176,11 @@ def _null_input_reply(config: str, path: str, name: str) -> str:
 
 
 def _plan(planner: ReActPlanner) -> Any:
-    return asyncio.run(planner.aplan([], "go"))
+    return asyncio.run(
+        planner.aplan(
+            [Message.user("go")], Message.user("go"), step=0, generation_options={}
+        )
+    )
 
 
 def _executor_hint(name: str) -> str:

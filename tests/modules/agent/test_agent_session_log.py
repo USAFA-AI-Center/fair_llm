@@ -58,6 +58,7 @@ from fairlib.core.sqlite_session_store import SqliteSessionStore
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    ModelNeeds,
     SessionStatus,
     SideEffect,
     StringInput,
@@ -95,14 +96,13 @@ class _EchoTool(AbstractTool):
 class _ScriptPlanner(AbstractPlanner):
     """Plays its plans in order and renders each as one assistant turn."""
 
+    model_needs = ModelNeeds()
+
     def __init__(self, plans: Sequence[_Plan]) -> None:
         self._plans = list(plans)
         self.read: List[List[str]] = []
 
-    def plan(self, messages, user_input=None, **kwargs) -> _Plan:
-        return self._plans.pop(0)
-
-    async def aplan(self, messages, user_input=None, **kwargs) -> _Plan:
+    async def aplan(self, messages, request, *, step, generation_options) -> _Plan:
         self.read.append([message.text for message in messages])
         plan = self._plans.pop(0)
         if isinstance(plan, FairlibError):
@@ -702,12 +702,14 @@ class _RenderingPlanner(_ScriptPlanner):
     def __init__(self, llm: ChatModel, plans: Sequence[_Plan]) -> None:
         super().__init__(plans)
         self._llm = llm
-        self.user_inputs: List[Optional[str]] = []
+        self.requests: List[Optional[str]] = []
 
-    async def aplan(self, messages, user_input=None, **kwargs) -> _Plan:
-        self.user_inputs.append(user_input)
+    async def aplan(self, messages, request, *, step, generation_options) -> _Plan:
+        self.requests.append(None if request is None else request.text)
         await self._llm.ainvoke([Message.system("custom"), *messages])
-        return await super().aplan(messages, user_input, **kwargs)
+        return await super().aplan(
+            messages, request, step=step, generation_options=generation_options
+        )
 
 
 def _rendering_agent(plans: Sequence[_Plan], **options) -> tuple:
@@ -749,7 +751,7 @@ class TestAPlannerSendsItsMessages:
         agent, adapter = _rendering_agent([FinalAnswer("done")])
         assert await agent.arun("What is 6 * 7?", validator=validator) == "done"
         assert _user_texts(adapter) == ["What is 6 * 7?"]
-        assert agent.planner.user_inputs == ["What is 6 * 7?"]
+        assert agent.planner.requests == ["What is 6 * 7?"]
 
     @pytest.mark.asyncio
     async def test_a_custom_planner_sends_a_user_turns_image(self):
@@ -772,7 +774,7 @@ class TestAPlannerSendsItsMessages:
         )
         assert await agent.arun("compute", validator=validator) == "done"
         assert _user_texts(adapter) == ["compute", "compute [audited]"]
-        assert agent.planner.user_inputs == ["compute [audited]"]
+        assert agent.planner.requests == ["compute [audited]"]
         assert [c.message.text for c in _commits(agent.session_log)][0] == "compute"
 
     @pytest.mark.asyncio
@@ -1128,9 +1130,11 @@ class _OrderedPlanner(_ScriptPlanner):
         super().__init__(plans)
         self.order = order
 
-    async def aplan(self, messages, user_input=None, **kwargs) -> _Plan:
+    async def aplan(self, messages, request, *, step, generation_options) -> _Plan:
         self.order.append(f"plan {len(messages)}")
-        return await super().aplan(messages, user_input, **kwargs)
+        return await super().aplan(
+            messages, request, step=step, generation_options=generation_options
+        )
 
 
 def _compacting_agent(

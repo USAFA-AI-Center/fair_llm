@@ -132,7 +132,9 @@ async def test_stream_off_by_default_uses_ainvoke_and_emits_no_stream_events():
     events = collect_stream_events(bus)
     planner = make_planner(llm, stream=None, bus=bus)
 
-    result = await planner.aplan([], "hi")
+    result = await planner.aplan(
+        [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+    )
 
     assert isinstance(result, FinalAnswer)
     assert adapter.streamed.count(False) == 1
@@ -149,7 +151,9 @@ async def test_explicit_stream_beats_settings_default(monkeypatch):
     llm = ChatModel(adapter)
     planner = make_planner(llm, stream=False)
 
-    await planner.aplan([], "hi")
+    await planner.aplan(
+        [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+    )
 
     assert adapter.streamed.count(True) == 0
     assert adapter.streamed.count(False) == 1
@@ -164,8 +168,12 @@ async def test_stream_accumulates_and_parses_identically():
     collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
-    streamed = await planner.aplan([], "hi")
-    baseline = await make_planner(stream_stub_model(), stream=False).aplan([], "hi")
+    streamed = await planner.aplan(
+        [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+    )
+    baseline = await make_planner(stream_stub_model(), stream=False).aplan(
+        [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+    )
 
     assert isinstance(streamed, FinalAnswer)
     assert streamed.text == baseline.text
@@ -185,7 +193,9 @@ async def test_stream_event_shapes():
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
-    await planner.aplan([], "hi", step=7)
+    await planner.aplan(
+        [Message.user("hi")], Message.user("hi"), step=7, generation_options={}
+    )
 
     starts = split(events, ModelStreamStartEvent)
     chunks = split(events, ModelStreamChunkEvent)
@@ -207,18 +217,6 @@ async def test_stream_event_shapes():
 
 
 @pytest.mark.asyncio
-async def test_step_is_none_when_kwarg_omitted():
-    llm = stream_stub_model()
-    bus = AgentEventBus()
-    events = collect_stream_events(bus)
-    planner = make_planner(llm, bus=bus)
-
-    await planner.aplan([], "hi")
-
-    assert all(e.step is None for e in events)
-
-
-@pytest.mark.asyncio
 async def test_notimplemented_before_the_first_chunk_is_an_ordinary_failure():
     # A model with no native stream yields one chunk, so nothing reads this as
     # a request to call the model some other way.
@@ -229,7 +227,9 @@ async def test_notimplemented_before_the_first_chunk_is_an_ordinary_failure():
     planner = make_planner(llm, bus=bus)
 
     with pytest.raises(DegradedResponse):
-        await planner.aplan([], "hi")
+        await planner.aplan(
+            [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+        )
 
     assert_degraded_before_a_chunk(events)
     assert adapter.streamed.count(False) == 0
@@ -264,7 +264,9 @@ async def test_pre_first_chunk_failure_emits_a_start_and_a_degraded_end_and_prop
     planner = make_planner(llm, bus=bus)
 
     with pytest.raises(DegradedResponse):
-        await planner.aplan([], "hi")
+        await planner.aplan(
+            [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+        )
 
     assert_degraded_before_a_chunk(events)
     assert adapter.streamed.count(False) == 0
@@ -279,7 +281,9 @@ async def test_notimplemented_after_first_chunk_is_typed_and_ends_the_stream():
     planner = make_planner(llm, bus=bus)
 
     with pytest.raises(DegradedResponse):
-        await planner.aplan([], "hi")
+        await planner.aplan(
+            [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+        )
 
     assert adapter.streamed.count(False) == 0
     ends = split(events, ModelStreamEndEvent)
@@ -296,7 +300,9 @@ async def test_midstream_degraded_discards_partial_and_raises():
     planner = make_planner(llm, bus=bus)
 
     with pytest.raises(DegradedResponse):
-        await planner.aplan([], "hi")
+        await planner.aplan(
+            [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+        )
 
     ends = split(events, ModelStreamEndEvent)
     assert len(ends) == 1
@@ -313,7 +319,9 @@ async def test_empty_stream_emits_end_then_parse_error():
     planner = make_planner(llm, bus=bus)
 
     with pytest.raises(PlannerParseError) as excinfo:
-        await planner.aplan([], "hi")
+        await planner.aplan(
+            [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+        )
 
     assert excinfo.value.raw_output == ""
     starts = split(events, ModelStreamStartEvent)
@@ -337,7 +345,9 @@ async def test_empty_deltas_are_skipped_without_index_gaps():
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
-    result = await planner.aplan([], "hi")
+    result = await planner.aplan(
+        [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+    )
 
     assert isinstance(result, FinalAnswer)
     chunks = split(events, ModelStreamChunkEvent)
@@ -353,7 +363,11 @@ async def test_cancellation_mid_stream_emits_end_and_propagates():
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
-    task = asyncio.create_task(planner.aplan([], "hi"))
+    task = asyncio.create_task(
+        planner.aplan(
+            [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+        )
+    )
     await asyncio.sleep(0.05)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -371,7 +385,9 @@ async def test_no_bus_bound_still_streams_and_parses():
     llm = ChatModel(adapter)
     planner = make_planner(llm, bus=None)
 
-    result = await planner.aplan([], "hi")
+    result = await planner.aplan(
+        [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+    )
 
     assert isinstance(result, FinalAnswer)
     assert adapter.streamed.count(True) == 1
@@ -406,7 +422,9 @@ async def test_none_chunk_fails_loudly_and_closes_the_generator():
     planner = make_planner(llm, bus=bus)
 
     with pytest.raises(AdapterError, match="NoneType"):
-        await planner.aplan([], "hi")
+        await planner.aplan(
+            [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+        )
 
     ends = split(events, ModelStreamEndEvent)
     assert len(ends) == 1
@@ -431,7 +449,9 @@ async def test_non_text_content_chunk_is_skipped_mid_stream():
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
-    result = await planner.aplan([], "hi")
+    result = await planner.aplan(
+        [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+    )
 
     assert isinstance(result, FinalAnswer)
     chunks = split(events, ModelStreamChunkEvent)
@@ -450,7 +470,14 @@ async def test_concurrent_streams_get_unique_ids():
         for i in (5, 9, 13)
     ]
 
-    await asyncio.gather(*(p.aplan([], "hi") for p in planners))
+    await asyncio.gather(
+        *(
+            p.aplan(
+                [Message.user("hi")], Message.user("hi"), step=0, generation_options={}
+            )
+            for p in planners
+        )
+    )
 
     starts = split(events, ModelStreamStartEvent)
     assert len(starts) == 3

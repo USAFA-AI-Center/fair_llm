@@ -254,6 +254,7 @@ _LAZY_LOAD_MAP = {
     "UsageDelta": "fairlib.core.model_events",
     "ModelDescription": "fairlib.core.types",
     "ModelCapabilities": "fairlib.core.types",
+    "ModelNeeds": "fairlib.core.types",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
@@ -684,6 +685,7 @@ __all__ = [
     "UsageDelta",
     "ModelDescription",
     "ModelCapabilities",
+    "ModelNeeds",
     "AbstractPlanner",
     "AbstractStreamFilter",
     "AbstractTool",
@@ -943,7 +945,7 @@ if TYPE_CHECKING:
         ToolSpec,
         UsageDelta,
     )
-    from fairlib.core.types import ModelCapabilities, ModelDescription
+    from fairlib.core.types import ModelCapabilities, ModelDescription, ModelNeeds
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.interfaces.tools import AbstractTool, ToolSource

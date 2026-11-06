@@ -38,6 +38,7 @@ from fairlib.core.message import (
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
+from fairlib.core.types import ModelNeeds
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from tests.evaluation.conftest import scripted_chat_model
@@ -158,7 +159,11 @@ def test_a_loaded_trace_rebuilds_the_grouping_the_saved_one_leaves_out(tmp_path)
 async def test_a_failed_run_trace_groups_each_model_call_under_its_step():
     """A failed run's trace shows every model call under the step that made it."""
     planner = MagicMock(
-        spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
+        spec=AbstractPlanner,
+        tool_registry=None,
+        llm=None,
+        max_actions_per_turn=None,
+        model_needs=ModelNeeds(),
     )
     registry = ToolRegistry()
     executor = ToolExecutor(registry)

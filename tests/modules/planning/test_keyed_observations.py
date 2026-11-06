@@ -29,6 +29,7 @@ from fairlib.core.session_records import Commit
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    ModelNeeds,
     ReplyFormat,
     SideEffect,
     StringInput,
@@ -46,10 +47,9 @@ from tests.fake_adapter import FakeAdapter, result_block
 class _MinimalPlanner(AbstractPlanner):
     """Bare planner exposing only the interface defaults under test."""
 
-    def plan(self, history, user_input):
-        raise NotImplementedError
+    model_needs = ModelNeeds()
 
-    async def aplan(self, history, user_input, **kwargs):
+    async def aplan(self, history, request, *, step, generation_options):
         raise NotImplementedError
 
     def format_turn_for_memory(self, step):

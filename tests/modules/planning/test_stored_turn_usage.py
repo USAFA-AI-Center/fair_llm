@@ -70,7 +70,14 @@ def test_aplan_attaches_usage_and_the_stored_turn_carries_it(settings, reply):
     planner = ReActPlanner(
         llm=_model_with_usage(reply), tool_registry=ToolRegistry(), **settings
     )
-    step = asyncio.run(planner.aplan([], "question"))
+    step = asyncio.run(
+        planner.aplan(
+            [Message.user("question")],
+            Message.user("question"),
+            step=0,
+            generation_options={},
+        )
+    )
     assert isinstance(step, FinalAnswer)
     assert step.usage == _USAGE
     stored = planner.format_turn_for_memory(step)
@@ -92,7 +99,14 @@ def test_the_streaming_branch_carries_usage_from_the_final_chunk():
         llm=_model_with_usage(_JSON_FINAL), tool_registry=ToolRegistry()
     )
     planner._stream = True
-    step = asyncio.run(planner.aplan([], "question"))
+    step = asyncio.run(
+        planner.aplan(
+            [Message.user("question")],
+            Message.user("question"),
+            step=0,
+            generation_options={},
+        )
+    )
     assert step.usage == _USAGE
 
 
@@ -170,7 +184,14 @@ def test_the_stored_turn_never_carries_a_usage_the_reply_cannot_vouch_for():
         ),
         tool_registry=ToolRegistry(),
     )
-    step = asyncio.run(planner.aplan([], "question"))
+    step = asyncio.run(
+        planner.aplan(
+            [Message.user("question")],
+            Message.user("question"),
+            step=0,
+            generation_options={},
+        )
+    )
     assert isinstance(step, FinalAnswer)
     assert step.usage is None
     stored = planner.format_turn_for_memory(step)
@@ -189,7 +210,14 @@ def test_a_reply_whose_usage_read_raises_is_a_typed_failure():
         tool_registry=ToolRegistry(),
     )
     with pytest.raises(DegradedResponse):
-        asyncio.run(planner.aplan([], "question"))
+        asyncio.run(
+            planner.aplan(
+                [Message.user("question")],
+                Message.user("question"),
+                step=0,
+                generation_options={},
+            )
+        )
 
 
 def test_a_stream_chunk_with_a_usage_it_cannot_vouch_for_keeps_the_text_only():

@@ -25,8 +25,10 @@ Teaches:
     - SimpleAgent.planner = ...: installs another planner under the
         construction checks; it must share the agent's llm and the executor's
         registry
-    - ReActPlanner.aplan: one reply parsed into a ToolCallBatch or a
-        FinalAnswer, which carries the reply text as raw_text
+    - ReActPlanner.aplan(messages, request, step=, generation_options=):
+        one reply parsed into a ToolCallBatch or a FinalAnswer, which carries
+        the reply text as raw_text; the request is the last user turn of
+        messages
     - capture_rendered_prompt=True and ModelRequestEvent.rendered: the exact
         prompt the local model read
 
@@ -52,6 +54,7 @@ from fairlib import (
     ChatModel,
     FinalAnswer,
     HuggingFaceAdapter,
+    Message,
     ModelRequestEvent,
     ReActPlanner,
     ReplyFormat,
@@ -129,7 +132,8 @@ async def main() -> None:
         # The same first call made directly on the planner. Under greedy
         # decoding it returns the step the agent received: the reply text
         # and what it parsed into.
-        step = await planner.aplan([], QUESTION)
+        request = Message.user(QUESTION)
+        step = await planner.aplan([request], request, step=0, generation_options={})
         show_step(step)
 
         print(f"--- The agent's final answer, after {len(requests)} model calls ---")

@@ -309,7 +309,9 @@ async def test_pre_model_modify_reaches_planner(agent_components):
 
     await agent.arun("compute")
     agent_components["planner"].aplan.assert_awaited_once()
-    assert agent_components["planner"].aplan.await_args.args[1] == "compute [audited]"
+    assert (
+        agent_components["planner"].aplan.await_args.args[1].text == "compute [audited]"
+    )
 
 
 @pytest.mark.asyncio
@@ -969,7 +971,7 @@ async def test_pre_model_override_ignored_on_continuation_step(agent_components)
 
     await agent.arun("original")
     calls = agent_components["planner"].aplan.await_args_list
-    assert calls[0].args[1] == "rewritten"
+    assert calls[0].args[1].text == "rewritten"
     # Continuation steps carry None, the batch-only contract's one
     # continuation signal.
     assert calls[1].args[1] is None

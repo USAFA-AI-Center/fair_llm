@@ -9,6 +9,7 @@ import pytest
 
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.message import Message
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -53,7 +54,11 @@ def _assert_names_the_surrogate(exc: PlannerParseError) -> None:
 def test_a_lone_surrogate_final_answer_is_refused_on_the_text_path(kind):
     planner = _planner(kind, reply_model(_REPLIES[kind]))
     with pytest.raises(PlannerParseError) as caught:
-        asyncio.run(planner.aplan([], "go"))
+        asyncio.run(
+            planner.aplan(
+                [Message.user("go")], Message.user("go"), step=0, generation_options={}
+            )
+        )
     _assert_names_the_surrogate(caught.value)
 
 
@@ -62,7 +67,11 @@ def test_a_lone_surrogate_final_answer_is_refused_on_the_constrained_path(kind):
     adapter = schema_adapter(_REPLIES[kind])
     planner = _planner(kind, ChatModel(adapter))
     with pytest.raises(PlannerParseError) as caught:
-        asyncio.run(planner.aplan([], "go"))
+        asyncio.run(
+            planner.aplan(
+                [Message.user("go")], Message.user("go"), step=0, generation_options={}
+            )
+        )
     assert adapter.requests[0].response_schema is not None
     _assert_names_the_surrogate(caught.value)
 
@@ -81,7 +90,11 @@ def test_a_final_answer_of_another_shape_is_refused_without_the_surrogate_cause(
     )
     planner = _planner("json_action", reply_model(reply))
     with pytest.raises(PlannerParseError) as caught:
-        asyncio.run(planner.aplan([], "go"))
+        asyncio.run(
+            planner.aplan(
+                [Message.user("go")], Message.user("go"), step=0, generation_options={}
+            )
+        )
     message = caught.value.args[0]
     assert "holding only the answer's text" in message
     assert "surrogate" not in message
@@ -112,7 +125,14 @@ def test_a_lone_surrogate_in_a_key_value_thought_or_tool_name_is_refused():
     for reply, field in ((thought, "thought"), (name, "tool_name")):
         planner = _planner("key_value", reply_model(reply))
         with pytest.raises(PlannerParseError) as caught:
-            asyncio.run(planner.aplan([], "go"))
+            asyncio.run(
+                planner.aplan(
+                    [Message.user("go")],
+                    Message.user("go"),
+                    step=0,
+                    generation_options={},
+                )
+            )
         _assert_names_the_field_and_the_surrogate(caught.value, field)
 
 
@@ -128,7 +148,14 @@ def test_a_lone_surrogate_in_a_json_action_thought_or_tool_name_is_refused():
     for reply, field in ((thought, "thought"), (name, "tool_name")):
         planner = _planner("json_action", reply_model(reply))
         with pytest.raises(PlannerParseError) as caught:
-            asyncio.run(planner.aplan([], "go"))
+            asyncio.run(
+                planner.aplan(
+                    [Message.user("go")],
+                    Message.user("go"),
+                    step=0,
+                    generation_options={},
+                )
+            )
         _assert_names_the_field_and_the_surrogate(caught.value, field)
 
 
@@ -144,5 +171,12 @@ def test_a_lone_surrogate_in_a_json_action_batch_thought_or_tool_name_is_refused
     for reply, field in ((thought, "thought"), (name, "tool_name")):
         planner = _planner("json_action_batch", reply_model(reply))
         with pytest.raises(PlannerParseError) as caught:
-            asyncio.run(planner.aplan([], "go"))
+            asyncio.run(
+                planner.aplan(
+                    [Message.user("go")],
+                    Message.user("go"),
+                    step=0,
+                    generation_options={},
+                )
+            )
         _assert_names_the_field_and_the_surrogate(caught.value, field)

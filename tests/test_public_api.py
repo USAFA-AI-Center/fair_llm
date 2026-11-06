@@ -83,6 +83,7 @@ PROMOTED_NAMES = [
     "GrantKind",
     "AppSettings",
     "DEFAULT_SHELL_EXECUTABLES",
+    "ModelNeeds",
 ]
 
 

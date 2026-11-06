@@ -16,13 +16,17 @@ Overview:
     configuration to export.
 
 Teaches:
-    - AbstractPlanner: implement plan, aplan and format_turn_for_memory, and
-        override the llm and tool_registry properties
-    - aplan(messages, user_input): messages are everything the model reads,
-        the user's request included; user_input only tells a first step from
-        a continuation, so the planner never sends it again
-    - aplan(generation_options=...): the run's options for this call,
-        forwarded to the model as keyword arguments
+    - AbstractPlanner: declare model_needs, implement aplan and
+        format_turn_for_memory, and override the llm and tool_registry
+        properties
+    - model_needs = ModelNeeds(): what the planner needs of its model; a
+        planner that reads and writes text needs nothing more
+    - aplan(messages, request, *, step, generation_options): messages are
+        everything the model reads; request is the user's request, already
+        the last user turn of messages, on the step that answers it, and None
+        on a continuation, so the planner never sends it again
+    - generation_options: the run's options for this call, forwarded to the
+        model as keyword arguments
     - PromptBuilder.add_tool_registry and render_tool_catalog: the tool
         catalog generated from each tool's input schema, in the planner's own
         call syntax
@@ -37,9 +41,9 @@ Teaches:
 
 You will see:
     The system prompt the planner builds with its generated catalog, then
-    each step of the run: the step number and generation options the
-    planner received and the model's one-line reply. Then the agent's final
-    answer.
+    each step of the run: the step number, the request and the generation
+    options the planner received (the request on step 0, None after it) and
+    the model's one-line reply. Then the agent's final answer.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -53,7 +57,7 @@ Run:
 import asyncio
 import json
 import os
-from typing import Any, List, Mapping, Optional, Union
+from typing import Any, List, Mapping, Optional, Sequence, Union
 
 from fairlib import (
     AbstractPlanner,
@@ -62,6 +66,7 @@ from fairlib import (
     FinalAnswer,
     HuggingFaceAdapter,
     Message,
+    ModelNeeds,
     PlannerParseError,
     PromptBuilder,
     SafeCalculatorTool,
@@ -80,6 +85,10 @@ QUESTION = "What is 4821 * 37?"
 
 class LinePlanner(AbstractPlanner):
     """A planner whose model replies with one line: CALL <tool> <input>, or ANSWER <text>."""
+
+    # The planner reads and writes text, so it needs nothing of its model
+    # beyond a chat reply.
+    model_needs = ModelNeeds()
 
     def __init__(self, llm: ChatModel, tool_registry: ToolRegistry) -> None:
         self._llm = llm
@@ -111,7 +120,7 @@ class LinePlanner(AbstractPlanner):
             "ANSWER <your answer for the user>"
         )
 
-    def build_request(self, messages: List[Message]) -> List[Message]:
+    def build_request(self, messages: Sequence[Message]) -> List[Message]:
         """The system prompt, then the messages: on a first step they end with the request."""
         request = [Message.system(self.system_prompt()), *messages]
         return coalesce_user_turns(request)
@@ -150,20 +159,24 @@ class LinePlanner(AbstractPlanner):
         )
 
     async def aplan(
-        self, messages: List[Message], user_input: Optional[str] = None, **kwargs: Any
+        self,
+        messages: Sequence[Message],
+        request: Optional[Message],
+        *,
+        step: int,
+        generation_options: Mapping[str, Any],
     ) -> Union[ToolCallBatch, FinalAnswer]:
-        options: Mapping[str, Any] = kwargs.get("generation_options") or {}
-        print(f"  [planner] step {kwargs.get('step')}, generation_options {options}")
-        # messages already hold the user's request; user_input only tells a
-        # first step (the request's text) from a continuation (None).
-        reply = await self._llm.ainvoke(self.build_request(messages), **options)
+        asked = None if request is None else request.text
+        print(f"  [planner] step {step}, request {asked!r}")
+        print(f"  [planner] generation_options {generation_options}")
+        # On the step that answers the request, messages already end with it;
+        # on a continuation request is None. Either way the planner sends
+        # messages as given and never adds the request.
+        reply = await self._llm.ainvoke(
+            self.build_request(messages), **generation_options
+        )
         print(f"  [planner] the model replied: {reply.text}")
         return self.parse(reply)
-
-    def plan(
-        self, messages: List[Message], user_input: Optional[str] = None, **kwargs: Any
-    ) -> Union[ToolCallBatch, FinalAnswer]:
-        return asyncio.run(self.aplan(messages, user_input, **kwargs))
 
     def format_turn_for_memory(
         self, step: Union[ToolCallBatch, FinalAnswer]

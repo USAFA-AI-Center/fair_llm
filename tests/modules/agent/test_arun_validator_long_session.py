@@ -3,9 +3,9 @@
 Golden test for arun() with validator across a 60-turn adversarial session.
 
 Two of the 60 turns trigger validator rejection followed by approval on
-the first retry. Under the v0.3.3 unified-arun design, the retry goes
-through a direct llm.ainvoke call (not the planner), so the agent's LLM
-is called exactly twice across the session - once per rejection turn.
+the first retry. The retry goes through a direct llm.ainvoke call (not
+the planner), so the agent's LLM is called exactly twice across the
+session - once per rejection turn.
 
 Validator feedback strings are NEVER committed to memory (ephemeral
 retry context only). The long-session golden therefore checks:
@@ -36,6 +36,7 @@ from fairlib import (
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import FinalAnswer, Message, Provenance
+from fairlib.core.types import ModelNeeds
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.summarization import SummarizingMemory
 from tests.fake_adapter import FakeAdapter
@@ -54,6 +55,8 @@ class _ScriptedPlanner:
     Implements the AbstractPlanner members this test exercises without
     inheriting, including the no-tools registry default.
     """
+
+    model_needs = ModelNeeds()
 
     tool_registry = None
     llm = None
@@ -74,11 +77,11 @@ class _ScriptedPlanner:
             "Planner does not support prompt configuration capture."
         )
 
-    async def aplan(self, history, current_request, **kwargs):
+    async def aplan(self, history, request, *, step, generation_options):
         self._call += 1
-        # Each planner.aplan call produces a distinct response string. Under
-        # the v0.3.3 unified-arun design, planner.aplan is only called once
-        # per turn (for the first attempt). Retries bypass the planner.
+        # Each planner.aplan call produces a distinct response string.
+        # planner.aplan is called once per turn (for the first attempt).
+        # Retries bypass the planner.
         text = f"tutor turn response {self._call}"
         return FinalAnswer(text=text)
 

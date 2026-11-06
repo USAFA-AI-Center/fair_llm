@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
-from fairlib.core.types import ToolCallContext
+from fairlib.core.types import ModelNeeds, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 
@@ -431,7 +431,7 @@ def test_the_default_executor_is_bound_to_the_agents_bus():
 
 def test_a_planner_that_offers_no_registry_gets_an_executor_over_an_empty_one():
     """A planner whose tool_registry is None is paired with an empty registry."""
-    from typing import List, Optional, Union
+    from typing import Union
 
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
@@ -440,13 +440,10 @@ def test_a_planner_that_offers_no_registry_gets_an_executor_over_an_empty_one():
     from tests.modules.planning.scripted_model import reply_model
 
     class _Toolless(AbstractPlanner):
-        def plan(
-            self, messages: List[Message], user_input: Optional[str] = None, **kwargs
-        ) -> Union[ToolCallBatch, FinalAnswer]:
-            return FinalAnswer(text="done")
+        model_needs = ModelNeeds()
 
         async def aplan(
-            self, messages: List[Message], user_input: Optional[str] = None, **kwargs
+            self, messages, request, *, step, generation_options
         ) -> Union[ToolCallBatch, FinalAnswer]:
             return FinalAnswer(text="done")
 

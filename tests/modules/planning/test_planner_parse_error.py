@@ -58,23 +58,6 @@ def test_react_planner_accepts_empty_thought():
     assert step.thought.text == ""
 
 
-def test_sync_plan_inside_running_loop_raises_typed_error():
-    # The sync wrapper cannot block inside a running loop; the failure is
-    # a typed ConfigurationError pointing at aplan, never a bare
-    # RuntimeError crossing the fairlib boundary.
-    import asyncio
-
-    from fairlib.core.errors import ConfigurationError
-
-    planner = _key_value_planner()
-
-    async def scenario():
-        with pytest.raises(ConfigurationError):
-            planner.plan([], "q")
-
-    asyncio.run(scenario())
-
-
 class TestParseErrorNamesTheMissingLine:
     """A near-miss response is told which required line it omitted."""
 

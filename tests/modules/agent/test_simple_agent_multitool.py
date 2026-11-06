@@ -43,6 +43,7 @@ from fairlib.core.message import (
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    ModelNeeds,
     SideEffect,
     StringInput,
     TextResult,
@@ -276,6 +277,7 @@ def test_constructor_accepts_none_planner_tool_registry(mock_components, build_a
         tool_registry = None
         llm = None
         max_actions_per_turn = None
+        model_needs = ModelNeeds()
 
         def bind_event_bus(self, bus):
             pass
@@ -305,6 +307,7 @@ def test_constructor_accepts_none_planner_llm(mock_components, build_agent):
         llm = None
         tool_registry = None
         max_actions_per_turn = None
+        model_needs = ModelNeeds()
 
         def bind_event_bus(self, bus):
             pass

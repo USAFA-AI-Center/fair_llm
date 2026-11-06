@@ -42,7 +42,7 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import FinalAnswer, Message, Provenance
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, Status
-from fairlib.core.types import JobStatus, SessionStatus
+from fairlib.core.types import JobStatus, ModelNeeds, SessionStatus
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
@@ -1103,14 +1103,15 @@ async def test_a_stale_lease_at_complete_returns_the_record_the_queue_holds(
 class _OneAnswerPlanner(AbstractPlanner):
     """Answers every step with one final answer, counting the steps it planned."""
 
+    model_needs = ModelNeeds()
+
     def __init__(self, text: str) -> None:
         self.text = text
         self.planned = 0
 
-    def plan(self, messages, user_input=None, **kwargs) -> FinalAnswer:
-        return FinalAnswer(self.text)
-
-    async def aplan(self, messages, user_input=None, **kwargs) -> FinalAnswer:
+    async def aplan(
+        self, messages, request, *, step, generation_options
+    ) -> FinalAnswer:
         self.planned += 1
         return FinalAnswer(self.text)
 

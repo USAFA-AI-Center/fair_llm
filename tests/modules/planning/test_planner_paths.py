@@ -128,7 +128,11 @@ def _kv_reply(tool_name: str, tool_input_text: str) -> str:
 def _plan(planner: Any, bus: Optional[AgentEventBus] = None, step: int = 1) -> Any:
     if bus is not None:
         planner.bind_event_bus(bus)
-    return asyncio.run(planner.aplan([], "go", step=step))
+    return asyncio.run(
+        planner.aplan(
+            [Message.user("go")], Message.user("go"), step=step, generation_options={}
+        )
+    )
 
 
 def _strict_reply(kind: str, tool_name: str, tool_input: Any) -> str:
@@ -388,27 +392,29 @@ def test_the_keyword_beats_the_setting_and_none_follows_it(restore_settings_sing
     from fairlib.core.config import settings_overlay
 
     model = schema_reply_model(_json_reply("json_action", "calc", {"expression": "1"}))
-    explicit = _planner("json_action", model, constrained_decoding=True)
-    following = _planner("json_action", model)
     with settings_overlay({"planner.constrained_decoding": False}):
-        assert explicit._call_path().constrained
-        assert not following._call_path().constrained
+        explicit = _planner("json_action", model, constrained_decoding=True)
+        following = _planner("json_action", model)
+    assert explicit._call_path().constrained
+    assert not following._call_path().constrained
 
 
-def test_the_switch_is_read_per_call_and_stream_at_construction(
+def test_the_switch_and_stream_are_read_at_construction(
     restore_settings_singleton,
 ):
     from fairlib.core.config import settings_overlay
 
     model = schema_reply_model(_json_reply("json_action", "calc", {"expression": "1"}))
-    planner = ReActPlanner(llm=model, tool_registry=_registry())
-    assert planner._call_path().constrained
-    with settings_overlay(
-        {"planner.constrained_decoding": False, "streaming.enabled": True}
-    ):
-        assert not planner._call_path().constrained
-        # stream was read when the planner was built.
-        assert planner._stream is False
+    overlay = {"planner.constrained_decoding": False, "streaming.enabled": True}
+    with settings_overlay(overlay):
+        built_under = ReActPlanner(llm=model, tool_registry=_registry())
+    built_before = ReActPlanner(llm=model, tool_registry=_registry())
+    assert not built_under._call_path().constrained
+    assert built_under._stream is True
+    with settings_overlay(overlay):
+        # A setting changed after construction reaches neither read.
+        assert built_before._call_path().constrained
+        assert built_before._stream is False
 
 
 # A route that declines the schema.

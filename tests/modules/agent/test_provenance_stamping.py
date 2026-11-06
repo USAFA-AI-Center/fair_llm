@@ -26,6 +26,7 @@ from fairlib.core.message import (
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    ModelNeeds,
     SideEffect,
     StringInput,
     TextResult,
@@ -38,13 +39,12 @@ from tests.fake_adapter import fake_capabilities
 
 
 class _Planner(AbstractPlanner):
+    model_needs = ModelNeeds()
+
     def __init__(self, steps: List[Any]) -> None:
         self._steps = list(steps)
 
-    def plan(self, history, user_input=None, **kwargs):
-        return self._next()
-
-    async def aplan(self, history, user_input=None, **kwargs):
+    async def aplan(self, history, request, *, step, generation_options):
         return self._next()
 
     def _next(self):

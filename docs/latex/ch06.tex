@@ -245,12 +245,14 @@ if self.reinforcement_prompt and (step %
     # Get the history, inject the reminder, and pass the modified history to the planner
     history_with_reminder = self.memory.get_history()
     history_with_reminder.append(self.reinforcement_prompt.message)
-    plan_result = await self.planner.aplan(history_with_reminder,
-                                           current_request)
+    plan_result = await self.planner.aplan(
+        history_with_reminder, request, step=step, generation_options=options
+    )
 else:
     # Normal planning call
-    plan_result = await self.planner.aplan(self.memory.get_history(),
-                                           current_request)
+    plan_result = await self.planner.aplan(
+        self.memory.get_history(), request, step=step, generation_options=options
+    )
 \end{lstlisting}
 
 

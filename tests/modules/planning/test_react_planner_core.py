@@ -187,7 +187,14 @@ def test_a_reply_that_is_no_message_raises_typed_error():
     adapter = FakeAdapter((SimpleNamespace(text=None, usage=None),))
     planner = ReActPlanner(llm=ChatModel(adapter), tool_registry=_registry(1))
     with pytest.raises(AdapterError, match="no event"):
-        asyncio.run(planner.aplan(HISTORY, "go"))
+        asyncio.run(
+            planner.aplan(
+                [*HISTORY, Message.user("go")],
+                Message.user("go"),
+                step=0,
+                generation_options={},
+            )
+        )
 
 
 # Independent-review regressions.
@@ -314,7 +321,12 @@ def test_generation_options_are_forwarded_to_the_model_call():
     llm = ChatModel(adapter)
     planner = _key_value(llm, _registry(1))
     asyncio.run(
-        planner.aplan(HISTORY, "q", generation_options={"max_tokens": 32, "seed": 3})
+        planner.aplan(
+            [*HISTORY, Message.user("q")],
+            Message.user("q"),
+            step=0,
+            generation_options={"max_tokens": 32, "seed": 3},
+        )
     )
     assert _options_seen(adapter) == [{"max_tokens": 32, "seed": 3, "stop": [BOUNDARY]}]
 
@@ -325,7 +337,14 @@ def test_no_generation_options_means_a_bare_model_call():
     )
     llm = ChatModel(adapter)
     planner = _key_value(llm, _registry(1))
-    asyncio.run(planner.aplan(HISTORY, "q"))
+    asyncio.run(
+        planner.aplan(
+            [*HISTORY, Message.user("q")],
+            Message.user("q"),
+            step=0,
+            generation_options={},
+        )
+    )
     # Only the planner's own action boundary: the model declares stop.
     assert _options_seen(adapter) == [{"stop": [BOUNDARY]}]
 
@@ -337,7 +356,14 @@ def test_a_parse_failure_carries_the_usage_of_the_call():
     llm = ChatModel(_echo_adapter("Thought: I was cut", usage=usage))
     planner = _key_value(llm, _registry(1))
     with pytest.raises(PlannerParseError) as info:
-        asyncio.run(planner.aplan(HISTORY, "q"))
+        asyncio.run(
+            planner.aplan(
+                [*HISTORY, Message.user("q")],
+                Message.user("q"),
+                step=0,
+                generation_options={},
+            )
+        )
     assert info.value.usage == usage
     assert info.value.raw_output == "Thought: I was cut"
 
@@ -350,7 +376,12 @@ def test_the_planner_refuses_transport_options_before_the_model_call():
     planner = _key_value(llm, _registry(1))
     with pytest.raises(ConfigurationError, match="refused: 'extra_body'"):
         asyncio.run(
-            planner.aplan(HISTORY, "q", generation_options={"extra_body": {"a": 1}})
+            planner.aplan(
+                [*HISTORY, Message.user("q")],
+                Message.user("q"),
+                step=0,
+                generation_options={"extra_body": {"a": 1}},
+            )
         )
     assert adapter.requests == []
 
@@ -363,14 +394,28 @@ class TestActionBoundaryStop:
     def test_a_model_that_does_not_declare_stop_gets_none(self):
         adapter = _echo_adapter(self._FINAL, declared=frozenset({"max_tokens"}))
         llm = ChatModel(adapter)
-        asyncio.run(_key_value(llm, _registry(1)).aplan(HISTORY, "q"))
+        asyncio.run(
+            _key_value(llm, _registry(1)).aplan(
+                [*HISTORY, Message.user("q")],
+                Message.user("q"),
+                step=0,
+                generation_options={},
+            )
+        )
         assert _options_seen(adapter) == [{}]
 
     def test_a_caller_stop_is_kept_and_the_boundary_appended(self):
         adapter = _echo_adapter(self._FINAL)
         llm = ChatModel(adapter)
         planner = _key_value(llm, _registry(1))
-        asyncio.run(planner.aplan(HISTORY, "q", generation_options={"stop": "END"}))
+        asyncio.run(
+            planner.aplan(
+                [*HISTORY, Message.user("q")],
+                Message.user("q"),
+                step=0,
+                generation_options={"stop": "END"},
+            )
+        )
         assert _options_seen(adapter) == [{"stop": ["END", BOUNDARY]}]
 
     def test_the_boundary_is_not_doubled(self):
@@ -378,7 +423,12 @@ class TestActionBoundaryStop:
         llm = ChatModel(adapter)
         planner = _key_value(llm, _registry(1))
         asyncio.run(
-            planner.aplan(HISTORY, "q", generation_options={"stop": [BOUNDARY]})
+            planner.aplan(
+                [*HISTORY, Message.user("q")],
+                Message.user("q"),
+                step=0,
+                generation_options={"stop": [BOUNDARY]},
+            )
         )
         assert _options_seen(adapter) == [{"stop": [BOUNDARY]}]
 
@@ -387,7 +437,12 @@ class TestActionBoundaryStop:
         llm = ChatModel(adapter)
         planner = _key_value(llm, _registry(1))
         asyncio.run(
-            planner.aplan(HISTORY, "q", generation_options={"stop": ["A", "B", "C"]})
+            planner.aplan(
+                [*HISTORY, Message.user("q")],
+                Message.user("q"),
+                step=0,
+                generation_options={"stop": ["A", "B", "C"]},
+            )
         )
         assert _options_seen(adapter) == [{"stop": ["A", "B", "C", BOUNDARY]}]
 
@@ -399,7 +454,14 @@ class TestActionBoundaryStop:
         llm = ChatModel(adapter)
         planner = _key_value(llm, _registry(1))
         with pytest.raises(ConfigurationError) as info:
-            asyncio.run(planner.aplan(HISTORY, "q", generation_options={"stop": stop}))
+            asyncio.run(
+                planner.aplan(
+                    [*HISTORY, Message.user("q")],
+                    Message.user("q"),
+                    step=0,
+                    generation_options={"stop": stop},
+                )
+            )
         text = str(info.value)
         assert "at most 4 stop sequences" in text
         assert f"the run's and the call's stops hold {len(stop)}" in text
@@ -414,13 +476,27 @@ class TestActionBoundaryStop:
         planner = _key_value(llm, _registry(1))
         with generation_options_scope({"stop": "END"}):
             with pytest.raises(ConfigurationError, match="at most 1 stop sequence"):
-                asyncio.run(planner.aplan(HISTORY, "q"))
+                asyncio.run(
+                    planner.aplan(
+                        [*HISTORY, Message.user("q")],
+                        Message.user("q"),
+                        step=0,
+                        generation_options={},
+                    )
+                )
         assert adapter.requests == []
 
     def test_a_limit_of_one_still_carries_the_boundary_alone(self):
         adapter = _echo_adapter(self._FINAL, max_stop=1)
         llm = ChatModel(adapter)
-        asyncio.run(_key_value(llm, _registry(1)).aplan(HISTORY, "q"))
+        asyncio.run(
+            _key_value(llm, _registry(1)).aplan(
+                [*HISTORY, Message.user("q")],
+                Message.user("q"),
+                step=0,
+                generation_options={},
+            )
+        )
         assert _options_seen(adapter) == [{"stop": [BOUNDARY]}]
 
     def test_the_run_s_stop_is_the_effective_stop_and_is_not_changed(self):
@@ -433,7 +509,14 @@ class TestActionBoundaryStop:
         llm = ChatModel(adapter)
         planner = _key_value(llm, _registry(1))
         with generation_options_scope({"stop": ["END"]}):
-            asyncio.run(planner.aplan(HISTORY, "q"))
+            asyncio.run(
+                planner.aplan(
+                    [*HISTORY, Message.user("q")],
+                    Message.user("q"),
+                    step=0,
+                    generation_options={},
+                )
+            )
             assert dict(current_generation_options()) == {"stop": ["END"]}
         assert _options_seen(adapter) == [{"stop": ["END", BOUNDARY]}]
 
@@ -472,7 +555,12 @@ def test_the_boundary_limit_counts_the_run_s_and_the_call_s_stops_together():
     with generation_options_scope({"stop": ["RUN"]}):
         with pytest.raises(ConfigurationError) as info:
             asyncio.run(
-                planner.aplan(HISTORY, "q", generation_options={"stop": ["CALL"]})
+                planner.aplan(
+                    [*HISTORY, Message.user("q")],
+                    Message.user("q"),
+                    step=0,
+                    generation_options={"stop": ["CALL"]},
+                )
             )
     assert "at most 2 stop sequences" in str(info.value)
     assert adapter.requests == []
@@ -486,6 +574,11 @@ def test_the_boundary_rides_the_run_s_and_the_call_s_stops_in_layer_order():
     planner = _key_value(llm, _registry(1))
     with generation_options_scope({"stop": ["RUN", "BOTH"]}):
         asyncio.run(
-            planner.aplan(HISTORY, "q", generation_options={"stop": ["BOTH", "CALL"]})
+            planner.aplan(
+                [*HISTORY, Message.user("q")],
+                Message.user("q"),
+                step=0,
+                generation_options={"stop": ["BOTH", "CALL"]},
+            )
         )
     assert _options_seen(adapter) == [{"stop": ["RUN", "BOTH", "CALL", BOUNDARY]}]

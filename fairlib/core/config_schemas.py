@@ -540,9 +540,9 @@ class BreakerSettings(BaseModel):
 class PlannerSettings(BaseModel):
     """How the ReAct planner asks its model for the next action.
 
-    The switch is read on every planner call, so a settings change reaches
-    a planner already built; a planner keyword given at construction beats
-    the setting.
+    A planner reads the switch once, when it is built, so a settings change
+    reaches the planners built after it; a planner keyword given at
+    construction beats the setting.
     """
 
     model_config = ConfigDict(extra="forbid")

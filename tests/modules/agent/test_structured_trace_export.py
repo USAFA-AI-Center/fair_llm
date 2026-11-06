@@ -21,7 +21,13 @@ from fairlib.core.message import (
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
-from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
+from fairlib.core.types import (
+    ModelNeeds,
+    SideEffect,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from tests.evaluation.conftest import scripted_chat_model
@@ -55,7 +61,11 @@ class _QueryInput(BaseModel):
 @pytest.mark.asyncio
 async def test_arun_with_trace_returns_append_only_event_trace():
     planner = MagicMock(
-        spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
+        spec=AbstractPlanner,
+        tool_registry=None,
+        llm=None,
+        max_actions_per_turn=None,
+        model_needs=ModelNeeds(),
     )
     # A real executor wired only to the agent: the executor owns tool-event
     # emission, so the trace observes ToolCallPre/PostEvent from a genuine
@@ -125,7 +135,11 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     from fairlib.core.types import StringInput
 
     planner = MagicMock(
-        spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
+        spec=AbstractPlanner,
+        tool_registry=None,
+        llm=None,
+        max_actions_per_turn=None,
+        model_needs=ModelNeeds(),
     )
     tool_executor = _real_executor(
         _fixed_output_tool("a", StringInput, "obs-a"),

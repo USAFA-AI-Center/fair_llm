@@ -54,6 +54,7 @@ from fairlib.core.session_records import Commit, Reset, SessionStatus, Status
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    ModelNeeds,
     SideEffect,
     StringInput,
     Taint,
@@ -178,6 +179,8 @@ class _Policy(Authorizer):
 class _StepsPlanner(AbstractPlanner):
     """Plays the given steps in order, then a final answer, counting its calls."""
 
+    model_needs = ModelNeeds()
+
     def __init__(self, steps: List[ToolCallBatch], answer: str = "done") -> None:
         self._script = list(steps)
         self._steps: List[Any] = []
@@ -190,10 +193,7 @@ class _StepsPlanner(AbstractPlanner):
             self._steps = [*self._script, FinalAnswer(text=self._answer)]
         return self._steps.pop(0)
 
-    def plan(self, history, user_input=None, **kwargs):
-        return self._next()
-
-    async def aplan(self, history, user_input=None, **kwargs):
+    async def aplan(self, history, request, *, step, generation_options):
         return self._next()
 
     def format_turn_for_memory(self, step) -> Message:

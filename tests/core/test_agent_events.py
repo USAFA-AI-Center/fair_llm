@@ -13,6 +13,7 @@ from fairlib.core.events import AgentStepEvent
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.trace import TraceRecorder
+from fairlib.core.types import ModelNeeds
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 
@@ -37,7 +38,11 @@ class _BusAgent(AbstractAgent):
 
 def _planner():
     return MagicMock(
-        spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
+        spec=AbstractPlanner,
+        tool_registry=None,
+        llm=None,
+        max_actions_per_turn=None,
+        model_needs=ModelNeeds(),
     )
 
 

@@ -562,7 +562,7 @@ class TestContinuationSignal:
         requests = [
             call.args[1] for call in mock_components["planner"].aplan.await_args_list
         ]
-        assert requests[0] == "do the thing"
+        assert requests[0].text == "do the thing"
         assert requests[1:] == [None] * (len(requests) - 1)
 
     @pytest.mark.asyncio
@@ -647,7 +647,7 @@ class TestParseErrorEventStepAndRetryOrdering:
         assert user_idx < retry_idx
         # First plan call carried the request; the retry step is a
         # continuation step with the user turn already in history.
-        assert seen_inputs[0] == "What is 2+2?"
+        assert seen_inputs[0].text == "What is 2+2?"
         assert seen_inputs[1] is None
 
 
@@ -736,7 +736,7 @@ class TestRunScopedModelBus:
         model = ChatModel(ScriptedAdapter(["ready.", "ready."]))
 
         class _AskingPlanner(_FakePlanner):
-            async def aplan(self, history, user_input=None, **kwargs):
+            async def aplan(self, history, request, *, step, generation_options):
                 await model.ainvoke([Message.user("hi")])
                 return FinalAnswer(text="done")
 

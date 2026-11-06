@@ -85,10 +85,11 @@ def _validate_hook_result_fields(
 class PreModelHookContext:
     """Inputs for a pre-model (before planner) lifecycle hook.
 
-    On continuation steps after the first, current_request is None (the
-    batch-only contract's continuation signal) so the planner can inject
-    its wrap-up prompt. override_request from a hook is honored only when
-    current_request carries a real user request.
+    current_request is None on every continuation step: each step after
+    the first, and the first step of a resume that continues a recorded
+    turn. None is the batch-only contract's continuation signal, so the
+    planner can inject its wrap-up prompt. override_request from a hook is
+    honored only when current_request carries a real user request.
     """
 
     step: int

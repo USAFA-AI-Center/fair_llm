@@ -603,6 +603,58 @@ class ModelCapabilities:
             )
 
 
+_NEED_FLAGS = ("tool_calling", "tool_results")
+
+
+@dataclass(frozen=True)
+class ModelNeeds:
+    """What a planner requires of its model, in the terms of ModelCapabilities.
+
+    tool_calling is whether the planner passes native tool definitions, so it
+    needs a model whose capabilities declare tool_calling True; tool_results
+    whether it renders observations as native tool-result turns, so it needs
+    tool_results True; generation_options the provider-neutral option names
+    its own calls carry, which the model must declare (a subset of
+    GENERATION_OPTION_NAMES and CALL_ONLY_OPTION_NAMES). A planner that only
+    reads and writes text, and adds an option only when the model declares
+    it, needs nothing and declares ModelNeeds().
+
+    A flag that is not exactly a bool, or option names that are not a
+    frozenset of names in the neutral vocabulary, are refused with
+    ConfigurationError at construction; an unknown field is refused by the
+    dataclass itself.
+    """
+
+    tool_calling: bool = False
+    tool_results: bool = False
+    generation_options: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        for name in _NEED_FLAGS:
+            value = getattr(self, name)
+            if type(value) is not bool:
+                raise ConfigurationError(
+                    f"ModelNeeds.{name} must be a bool, got {type_name(value)}"
+                )
+        options = self.generation_options
+        if type(options) is not frozenset:
+            raise ConfigurationError(
+                "ModelNeeds.generation_options must be a frozenset of str, got "
+                f"{type_name(options)}"
+            )
+        unknown = [
+            name
+            for name in options
+            if type(name) is not str or name not in CALL_OPTION_NAMES
+        ]
+        if unknown:
+            raise ConfigurationError(
+                "ModelNeeds.generation_options names outside the neutral "
+                f"vocabulary ({', '.join(sorted(CALL_OPTION_NAMES))}): "
+                f"{option_name_labels(unknown)}"
+            )
+
+
 # The wire format a planner asks a model to write.
 
 

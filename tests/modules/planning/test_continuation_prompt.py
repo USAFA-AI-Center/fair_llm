@@ -18,9 +18,10 @@ from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Provenance
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.fake_adapter import FakeAdapter
 
 REQUEST = Message.user("Fix the failing check and confirm it passes.")
 CALL = Message.assistant(
@@ -49,12 +50,14 @@ HISTORIES = {
 
 
 def _continuation(history: list[Message]) -> str:
+    """The text a continuation step adds after the last observation."""
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
     )
-    text = planner._resolve_user_input(history, None)
-    assert isinstance(text, str)
-    return text
+    last = planner._prepare_and_build_messages(history, None)[-1]
+    head = f"{history[-1].text}\n\n"
+    assert last.role == "user" and head in last.text
+    return last.text.split(head, 1)[1]
 
 
 @pytest.mark.parametrize("outcome", sorted(HISTORIES))
@@ -85,7 +88,7 @@ def test_the_planner_sends_the_continuation_after_the_last_observation():
         llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
     )
     history = HISTORIES["failure"]
-    assert planner._resolve_user_input(history, None) == _continuation(history)
+    assert _continuation(history) == planner._continuation_prompt()
     messages = planner._prepare_and_build_messages(history, None)
     assert [m.role for m in messages] == ["system", "user", "assistant", "user"]
     assert messages[-1].text == f"{FAILURE.text}\n\n{_continuation(history)}"
@@ -114,15 +117,36 @@ def test_a_subclass_can_reword_the_continuation():
     assert messages[-1].text == f"{SUCCESS.text}\n\nCarry on."
 
 
-def test_an_explicit_empty_string_is_not_a_continuation():
+def test_a_step_with_its_request_gets_no_continuation():
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
     )
-    assert planner._resolve_user_input(HISTORIES["success"], "") == ""
+    request = Message.user("Next question.")
+    history = [*HISTORIES["success"], request]
+    messages = planner._prepare_and_build_messages(history, request)
+    assert messages[-1].text.endswith(request.text)
+    assert planner._continuation_prompt() not in messages[-1].text
 
 
 def test_an_empty_history_gets_no_continuation():
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
     )
-    assert planner._resolve_user_input([], None) is None
+    messages = planner._prepare_and_build_messages([], None)
+    assert [m.role for m in messages] == ["system"]
+
+
+@pytest.mark.asyncio
+async def test_a_continuation_step_ends_on_the_continuation_turn():
+    adapter = FakeAdapter(
+        '{"thought": "t", "action": {"tool_name": "final_answer", '
+        '"tool_input": {"text": "ok"}}}'
+    )
+    planner = ReActPlanner(ChatModel(adapter), ToolRegistry(), stream=False)
+    request = Message.user("what is 2+2?")
+    seen = Message.user("4", provenance=Provenance.OBSERVATION)
+    history = [request, Message.assistant("calling"), seen]
+    await planner.aplan(history, None, step=1, generation_options={})
+    sent = adapter.requests[0].messages
+    assert sent[-1].text.endswith(planner._continuation_prompt())
+    assert "what is 2+2?" not in sent[-1].text

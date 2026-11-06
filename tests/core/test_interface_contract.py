@@ -66,6 +66,15 @@ SYNC_BY_CONTRACT: dict[str, str] = {
     "orchestration.py::AbstractWorkQueue.bind_event_bus": (
         "No I/O by its docstring: it replaces the bus the queue emits on."
     ),
+    "planner.py::AbstractPlanner.bind_event_bus": (
+        "No I/O by its docstring: it replaces the bus the planner emits on."
+    ),
+    "planner.py::AbstractPlanner.format_observation_for_memory": (
+        "Pure by contract: a function of the result and the planner's configuration."
+    ),
+    "planner.py::AbstractPlanner.format_turn_for_memory": (
+        "Pure by contract: a function of the step and the planner's configuration."
+    ),
 }
 
 MODULE = "<module>"

@@ -324,7 +324,14 @@ def test_model_capability_enforced_on_planner():
     security = SecurityManager(LocalWorkspace(), capability_bag=bag)
     with security_manager_scope(security):
         with pytest.raises(CapabilityDeniedError):
-            asyncio.run(planner.aplan([], "hi"))
+            asyncio.run(
+                planner.aplan(
+                    [Message.user("hi")],
+                    Message.user("hi"),
+                    step=0,
+                    generation_options={},
+                )
+            )
 
 
 def test_bare_host_under_port_specific_parent_is_not_subset():
@@ -494,6 +501,7 @@ import sys
 import tempfile
 from typing import Any, Iterator
 
+from fairlib.core.message import Message
 from fairlib.core.sandbox import BoundedResult, IsolationLevel
 from fairlib.core.types import ToolCallContext
 from tests.dispatching import dispatch_one

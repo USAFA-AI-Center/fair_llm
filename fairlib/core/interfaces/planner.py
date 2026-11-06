@@ -1,6 +1,6 @@
 # <NOT_REVIEWED>
 import abc
-from typing import TYPE_CHECKING, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, Union
 
 from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import (
@@ -9,6 +9,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     observation_text,
 )
+from fairlib.core.types import ModelNeeds
 
 if TYPE_CHECKING:
     from fairlib.core.chat_model import ChatModel
@@ -25,9 +26,12 @@ class AbstractPlanner(abc.ABC):
     what the agent thinks, which tools it calls next, or whether the task is
     complete and a final answer can be given.
 
-    Concrete planners may raise PlannerParseError from plan and aplan when
-    the LLM response contains nothing usable, so the agent loop can route to
-    a retry path rather than treating garbage as a valid plan step.
+    A concrete planner declares model_needs, a ModelNeeds stating what it
+    requires of its model, and implements aplan.
+
+    Concrete planners may raise PlannerParseError from aplan when the LLM
+    response contains nothing usable, so the agent loop can route to a retry
+    path rather than treating garbage as a valid plan step.
 
     A planner carries the Usage of the model call that produced a step on
     the step it returns (ToolCallBatch.usage, FinalAnswer.usage) and on a
@@ -106,72 +110,28 @@ class AbstractPlanner(abc.ABC):
         """
         return None
 
-    @abc.abstractmethod
-    def plan(
-        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
-    ) -> Union[ToolCallBatch, FinalAnswer]:
-        """
-        Synchronously determines the next step for the agent.
-
-        Args:
-            messages: What the model reads: the conversation history, in
-                order. On the first step of a run it ends with the run's
-                request as a user turn, and a request rewritten for that step
-                follows it as the last user turn; a run that continues a saved
-                turn passes that turn as it stands. A planner renders messages
-                and never appends user_input after them.
-            user_input: The text of the run's request on the first step of a
-                run (the rewrite's text when the request was rewritten), or
-                None on a continuation step, a mid-run step driven by an
-                observation already in messages. It tells a first step from a
-                continuation; the request itself is read from messages. None is
-                the one continuation signal; an empty string is never used.
-            **kwargs: Implementation-specific arguments. Two keys are part of
-                the agent contract: step, the agent loop step, and
-                generation_options, a mapping of provider-neutral generation
-                options for this call (temperature, top_p, max_tokens, stop,
-                seed, ...) that the planner forwards to the model, each
-                adapter aliasing the names onto its own request.
-
-        Returns:
-            A FinalAnswer if the task is complete, or a ToolCallBatch carrying
-            the turn's ordered tool calls under one Thought. A single-action
-            turn is a batch of one; there is no separate single-call shape.
-        """
-        ...
+    # What the planner requires of its model; every planner declares it, and
+    # one that reads and writes plain text declares ModelNeeds().
+    model_needs: ModelNeeds
 
     @abc.abstractmethod
     async def aplan(
-        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
+        self,
+        messages: Sequence[Message],
+        request: Optional[Message],
+        *,
+        step: int,
+        generation_options: Mapping[str, Any],
     ) -> Union[ToolCallBatch, FinalAnswer]:
-        """
-        Asynchronously determines the next step for the agent. Preferred over
-        plan in asyncio applications so the event loop is not blocked.
+        """Decide the next step: a FinalAnswer, or a ToolCallBatch of the turn's calls.
 
-        Args:
-            messages: What the model reads: the conversation history, in
-                order. On the first step of a run it ends with the run's
-                request as a user turn, and a request rewritten for that step
-                follows it as the last user turn; a run that continues a saved
-                turn passes that turn as it stands. A planner renders messages
-                and never appends user_input after them.
-            user_input: The text of the run's request on the first step of a
-                run (the rewrite's text when the request was rewritten), or
-                None on a continuation step, a mid-run step driven by an
-                observation already in messages. It tells a first step from a
-                continuation; the request itself is read from messages. None is
-                the one continuation signal; an empty string is never used.
-            **kwargs: Implementation-specific arguments. Two keys are part of
-                the agent contract: step, the agent loop step, and
-                generation_options, a mapping of provider-neutral generation
-                options for this call (temperature, top_p, max_tokens, stop,
-                seed, ...) that the planner forwards to the model, each
-                adapter aliasing the names onto its own request.
-
-        Returns:
-            A FinalAnswer if the task is complete, or a ToolCallBatch carrying
-            the turn's ordered tool calls under one Thought. A single-action
-            turn is a batch of one; there is no separate single-call shape.
+        messages is what the model reads, in order, and is read-only. request is
+        the run's request as a user Message on the step that answers it (or the
+        step's rewrite of it), then the last user turn of messages, so it is
+        never appended. It is None on every continuation step, which answers
+        what messages hold; with messages empty too there is nothing to answer.
+        step is the agent loop step; generation_options are the call's
+        provider-neutral options, which the planner forwards to its model.
         """
         ...
 
@@ -182,8 +142,8 @@ class AbstractPlanner(abc.ABC):
         override this to capture the bus. The default is a no-op so a planner
         without event support still satisfies the contract and the agent can
         bind unconditionally. A planner serves one agent, so binding replaces
-        the bus bound before; only the chat model, which agents share, adds a
-        bus beside those already bound.
+        the bus bound before, with no I/O; only the chat model, which agents
+        share, adds a bus beside those already bound.
         """
 
     def capture_prompt_configuration(self) -> "PromptCapture":
@@ -227,7 +187,13 @@ class AbstractPlanner(abc.ABC):
         caller. The validator retry path may hand this method a
         framework-constructed FinalAnswer that did not pass through this
         planner's parser, so the FinalAnswer arm must not assume its text
-        came from plan.
+        came from aplan.
+
+        It is a pure function of the step and the planner's configuration
+        (its model's declared capabilities, its tool registry and the
+        settings it read at construction): no I/O, no event and no state
+        written, so the same step under the same configuration gives an
+        equal Message.
 
         Args:
             step: What aplan returned - a ToolCallBatch or a FinalAnswer. A

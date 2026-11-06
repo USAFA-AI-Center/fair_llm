@@ -123,7 +123,11 @@ def plan_text(
     planner = planner_class(llm=reply_model(text), tool_registry=registry, stream=False)
     if bus is not None:
         planner.bind_event_bus(bus)
-    return asyncio.run(planner.aplan([], "go"))
+    return asyncio.run(
+        planner.aplan(
+            [Message.user("go")], Message.user("go"), step=0, generation_options={}
+        )
+    )
 
 
 def gated_adapter(*texts: str, model_name: str = "gated-model") -> FakeAdapter:

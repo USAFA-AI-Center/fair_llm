@@ -46,7 +46,7 @@ def test_arun_accepts_message_and_preserves_importance_and_metadata(
     assert user_msgs[0].metadata == {"answer_seen": True, "turn_index": 5}
 
 
-def test_arun_extracts_content_for_planner_current_request(
+def test_arun_passes_the_stored_user_message_to_the_planner_as_its_request(
     mock_components, build_agent
 ):
     agent = build_agent(mock_components)
@@ -65,7 +65,8 @@ def test_arun_extracts_content_for_planner_current_request(
         agent.arun(Message.user("What is the derivative?", importance="pinned"))
     )
 
-    assert captured["current_request"] == "What is the derivative?"
+    assert captured["current_request"].text == "What is the derivative?"
+    assert captured["current_request"].importance == "pinned"
 
 
 def test_arun_string_input_remains_supported(mock_components, build_agent):

@@ -17,9 +17,11 @@ verification (post-action checks), and screening (the shared outcome shape).
 
 import dataclasses
 import difflib
+from contextlib import contextmanager
 from typing import (
     Any,
     Dict,
+    Iterator,
     List,
     Mapping,
     NamedTuple,
@@ -122,7 +124,7 @@ from fairlib.core.tool_observations import (
     withheld_tool_observation,
 )
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SessionStatus, Taint, ToolCallResult
+from fairlib.core.types import ModelNeeds, SessionStatus, Taint, ToolCallResult
 from fairlib.modules.agent.hooks import (
     apply_post_tool_hook,
     run_pre_model_hook,
@@ -198,8 +200,9 @@ def _validator_rewrite_request(feedback: str) -> str:
     )
 
 
-def _planner_member(planner: AbstractPlanner, member: str) -> Any:
-    """The planner member the agent's checks read, with a foreign failure of the read typed.
+@contextmanager
+def _planner_read(planner: AbstractPlanner, member: str) -> Iterator[None]:
+    """Type a foreign failure of the contract member read inside the block.
 
     A planner is plugin code, so its property may raise anything.
 
@@ -209,7 +212,7 @@ def _planner_member(planner: AbstractPlanner, member: str) -> Any:
             fairlib error; a fairlib error passes through unchanged.
     """
     try:
-        return getattr(planner, member)
+        yield
     except Exception as exc:  # noqa: BLE001 - a planner property is plugin code
         if exact_isinstance(exc, FairlibError):
             raise
@@ -223,7 +226,8 @@ def require_shared_tool_registry(
     planner: AbstractPlanner, tool_executor: ToolExecutor
 ) -> None:
     """Require the planner's optional catalog to share the executor's registry."""
-    planner_reg = _planner_member(planner, "tool_registry")
+    with _planner_read(planner, "tool_registry"):
+        planner_reg = planner.tool_registry
     if planner_reg is not None and planner_reg is not tool_executor.tool_registry:
         raise ConfigurationError(
             "SimpleAgent planner.tool_registry and "
@@ -253,10 +257,11 @@ def _planner_ceiling(planner: AbstractPlanner, ceiling_limit: int) -> Optional[i
 
     A stated count that is not an exact int of at least 1, or that is above
     a set limit, is refused with ConfigurationError, and so is a read of the
-    count that raises (_planner_member). A planner that states None gives
+    count that raises (_planner_read). A planner that states None gives
     the limit when it is set, else None.
     """
-    stated = _planner_member(planner, "max_actions_per_turn")
+    with _planner_read(planner, "max_actions_per_turn"):
+        stated = planner.max_actions_per_turn
     if stated is None:
         return ceiling_limit or None
     name = f"SimpleAgent planner {type_name(planner)}.max_actions_per_turn"
@@ -271,9 +276,23 @@ def _planner_ceiling(planner: AbstractPlanner, ceiling_limit: int) -> Optional[i
     return count
 
 
+def _check_model_needs(planner: AbstractPlanner) -> None:
+    """Refuse a planner whose model_needs is not a ModelNeeds, or cannot be read."""
+    with _planner_read(planner, "model_needs"):
+        needs = planner.model_needs
+    if type(needs) is not ModelNeeds:
+        raise ConfigurationError(
+            f"SimpleAgent planner {type_name(planner)}.model_needs must be a "
+            f"ModelNeeds, got {type_name(needs)}. A planner declares what it "
+            "requires of its model as model_needs; one that reads and writes "
+            "text declares ModelNeeds()."
+        )
+
+
 def require_shared_llm(planner: AbstractPlanner, llm: ChatModel) -> None:
     """Require the planner's optional model to be the agent's llm object."""
-    planner_llm = _planner_member(planner, "llm")
+    with _planner_read(planner, "llm"):
+        planner_llm = planner.llm
     if planner_llm is not None and planner_llm is not llm:
         raise ConfigurationError(
             "SimpleAgent llm and planner.llm are different objects; "
@@ -328,9 +347,10 @@ class SimpleAgent(AbstractAgent):
         Args:
             llm: The language model behind the planner and the validator rewrite.
             planner: Decides the next step from history and the current
-                request. The count it states through max_actions_per_turn
-                is the agent's per-turn ceiling. Assigning planner later
-                runs the same checks.
+                request. It declares model_needs as a ModelNeeds, and the
+                count it states through max_actions_per_turn is the agent's
+                per-turn ceiling. Assigning planner later runs the same
+                checks.
             memory: Conversation history, a WorkingMemory or a
                 SummarizingMemory. Anything else, a subclass of either
                 included, is refused with ConfigurationError naming its type,
@@ -459,7 +479,7 @@ class SimpleAgent(AbstractAgent):
         # every construction check has passed, so a refused construction
         # leaves it unbound; the
         # tool_executor setter runs the executor's checks and binds it.
-        self._max_actions_per_turn = self._checked_planner_ceiling(planner)
+        self._max_actions_per_turn = self._checked_planner(planner)
         self._planner = planner
         # The memory setter takes the log the memory views and binds the bus.
         self.memory = memory
@@ -591,26 +611,28 @@ class SimpleAgent(AbstractAgent):
     def planner(self, planner: AbstractPlanner) -> None:
         """Install a planner, at construction or later, under the construction checks.
 
-        The planner must share the agent's llm and the installed executor's
-        registry, and a count it states must be an exact int of at least 1
-        and not above limits.agent.max_actions_per_turn_ceiling when that
-        limit is set; each is refused with ConfigurationError before
-        anything changes, so a refused assignment keeps the current planner.
+        The planner must declare model_needs as a ModelNeeds, must share the
+        agent's llm and the installed executor's registry, and a count it
+        states must be an exact int of at least 1 and not above
+        limits.agent.max_actions_per_turn_ceiling when that limit is set;
+        each is refused with ConfigurationError before anything changes, so
+        a refused assignment keeps the current planner.
         An accepted planner is bound to this agent's bus, and its count is
         the agent's per-turn ceiling.
         """
-        ceiling = self._checked_planner_ceiling(planner)
+        ceiling = self._checked_planner(planner)
         planner.bind_event_bus(self.events)
         self._planner = planner
         self._max_actions_per_turn = ceiling
 
-    def _checked_planner_ceiling(self, planner: AbstractPlanner) -> Optional[int]:
+    def _checked_planner(self, planner: AbstractPlanner) -> Optional[int]:
         """The per-turn ceiling planner gives this agent, after the planner checks; changes nothing.
 
-        Refuses with ConfigurationError a planner whose llm is not the
-        agent's, whose registry is not the installed executor's, or whose
-        count _planner_ceiling refuses.
+        Refuses with ConfigurationError a planner whose model_needs is not a
+        ModelNeeds, whose llm is not the agent's, whose registry is not the
+        installed executor's, or whose count _planner_ceiling refuses.
         """
+        _check_model_needs(planner)
         require_shared_llm(planner, self.llm)
         # During construction no executor is installed yet; the
         # tool_executor setter then checks the pair.
@@ -638,7 +660,8 @@ class SimpleAgent(AbstractAgent):
         security manager.
         """
         if executor is None:
-            planner_reg = _planner_member(self.planner, "tool_registry")
+            with _planner_read(self.planner, "tool_registry"):
+                planner_reg = self.planner.tool_registry
             executor = ToolExecutor(
                 planner_reg if planner_reg is not None else ToolRegistry()
             )
@@ -970,7 +993,6 @@ class SimpleAgent(AbstractAgent):
                     return await self._arun_in_run(
                         run_id,
                         user_msg,
-                        current_request,
                         resume=resume,
                         validator=validator,
                         action_verifier=action_verifier,
@@ -995,7 +1017,6 @@ class SimpleAgent(AbstractAgent):
         self,
         run_id: str,
         user_msg: Message,
-        current_request: str,
         *,
         resume: bool = False,
         validator: Optional[Validator] = None,
@@ -1019,6 +1040,9 @@ class SimpleAgent(AbstractAgent):
         else:
             warn_if_hooks_register_no_points(active_hooks)
 
+        # A resume that continues the recorded turn plans it as a continuation,
+        # so its first step does not send the request again.
+        request = None if self._continues_recorded_turn(resume) else user_msg
         # The run starts with one append: what the last request left behind
         # settled, Status running and the user turn, which every path then reads
         # from the history. A typed end appends Status failed on its own.
@@ -1040,7 +1064,7 @@ class SimpleAgent(AbstractAgent):
             try:
                 answer = await self._run_turns(
                     run_id,
-                    current_request,
+                    request,
                     validator=validator,
                     action_verifier=active_verifier,
                     lifecycle_hooks=active_hooks,
@@ -1111,7 +1135,7 @@ class SimpleAgent(AbstractAgent):
     async def _run_turns(
         self,
         run_id: str,
-        current_request: str,
+        request: Optional[Message],
         *,
         validator: Optional[Validator],
         action_verifier: Optional[ActionVerifier],
@@ -1125,7 +1149,7 @@ class SimpleAgent(AbstractAgent):
         if validator is None:
             ended = await self._arun_loop(
                 run_id=run_id,
-                initial_request=current_request,
+                initial_request=request,
                 commit_final_answer=True,
                 generation_options=generation_options,
                 action_verifier=action_verifier,
@@ -1137,7 +1161,7 @@ class SimpleAgent(AbstractAgent):
         # goes and hands back the final answer, so a rejection drops it cleanly.
         ended = await self._arun_loop(
             run_id=run_id,
-            initial_request=current_request,
+            initial_request=request,
             commit_final_answer=False,
             generation_options=generation_options,
             action_verifier=action_verifier,
@@ -1215,7 +1239,7 @@ class SimpleAgent(AbstractAgent):
         self,
         *,
         run_id: str,
-        initial_request: str,
+        initial_request: Optional[Message],
         commit_final_answer: bool,
         generation_options: Optional[Mapping[str, Any]] = None,
         action_verifier: Optional[ActionVerifier] = None,
@@ -1224,7 +1248,10 @@ class SimpleAgent(AbstractAgent):
         """Core ReAct loop. Used by both arun() entry paths internally.
 
         The user turn is already in the log, so each step commits only its own
-        records.
+        records. initial_request is the stored user turn the first step
+        answers, or None when the first step continues a recorded turn; every
+        later step, and the step after a correction, is a continuation the
+        planner gets with no request.
 
         commit_final_answer controls whether the FinalAnswer planner
         message is added to memory before return. The no-validator path
@@ -1239,7 +1266,7 @@ class SimpleAgent(AbstractAgent):
             in memory when commit_final_answer was True; otherwise the
             caller commits it on approval.
         """
-        current_request = initial_request
+        request = initial_request
 
         # The runner owns hook invocation and audit events; the agent builds
         # contexts and applies results. Unregistered points are skipped.
@@ -1286,20 +1313,24 @@ class SimpleAgent(AbstractAgent):
                 )
             )
 
-            request_before_hook = current_request
-            current_request, blocked_answer = await run_pre_model_hook(
+            request_before_hook = None if request is None else request.text
+            hook_text, blocked_answer = await run_pre_model_hook(
                 lifecycle_hooks=lifecycle_hooks,
                 hook_runner=hook_runner,
                 active_points=active_points,
                 step=step,
                 history=history,
-                current_request=current_request,
+                current_request=request_before_hook,
             )
             # A rewritten request is the last user turn the planner reads,
-            # after the stored one, and never reaches the log.
+            # after the stored one, and never reaches the log; the planner
+            # gets it as the step's request.
             planner_messages = history
-            if current_request is not None and current_request != request_before_hook:
-                planner_messages = [*history, Message.user(current_request)]
+            if hook_text is None:
+                request = None
+            elif hook_text != request_before_hook:
+                request = Message.user(hook_text)
+                planner_messages = [*history, request]
             if blocked_answer is not None:
                 return await self._finalize_answer(
                     final_answer=blocked_answer,
@@ -1321,7 +1352,7 @@ class SimpleAgent(AbstractAgent):
             try:
                 plan_result = await self.planner.aplan(
                     planner_messages,
-                    current_request,
+                    request,
                     step=step,
                     generation_options=run_options,
                 )
@@ -1402,7 +1433,7 @@ class SimpleAgent(AbstractAgent):
                     await self._commit(
                         [Commit("correction", retry_msg, taint=Taint.CLEAN)]
                     )
-                    current_request = None
+                    request = None
                     continue
                 logger.error(
                     "Planner failed %d consecutive times. Propagating "
@@ -1693,7 +1724,7 @@ class SimpleAgent(AbstractAgent):
                 raise exc
 
             # None is the planner's continuation signal for follow-up steps.
-            current_request = None
+            request = None
 
         exc = MaxStepsExceeded(
             self.max_steps,

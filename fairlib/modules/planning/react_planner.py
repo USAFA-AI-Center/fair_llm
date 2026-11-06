@@ -49,7 +49,7 @@ takes the text path, the fallback for a route with no constraint: the reply
 is read in the configured reply format, every JSON value with
 read_json_strict, nothing repaired, and a tool_input that is not one JSON
 object refused. The switch (planner.constrained_decoding, or the planner's
-keyword) is read on every call; stream is read when the planner is built.
+keyword) and stream are read when the planner is built.
 
 A stored turn is written in the shape the reader of its path accepts, so
 history reinforces the format the model is expected to emit. JSON turns
@@ -59,7 +59,6 @@ deep tool input costs its own size in memory.
 
 # TODO:: remove any of these static prompts into their own yml file that can then be under version controll.
 # TODO:: strings in this class need to be tested for need!
-import asyncio
 import copy
 import dataclasses
 import json
@@ -71,6 +70,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Union,
@@ -116,7 +116,7 @@ from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_declarations import tool_name_refusal
 from fairlib.core.tool_input_schema import FinalAnswerInput, action_json_schema
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat
+from fairlib.core.types import ModelNeeds, ReplyFormat
 from fairlib.modules.planning.example_turns import (
     json_example_turns,
     strip_assistant_labels,
@@ -306,12 +306,19 @@ class ReActPlanner(AbstractPlanner):
     """The ReAct planner; its reply format and per-turn action count are settings.
 
     Owns construction, the builder and registry properties, the mandatory-
-    instruction merge, catalog attachment, plan/aplan, the reply readers of
+    instruction merge, catalog attachment, aplan, the reply readers of
     both formats, the stored-turn serializer and the prompt cache. A custom
     prompt_builder has the mandatory format instructions merged
     automatically, so role_definition and examples can be customized
     without breaking parsing.
     """
+
+    # The planner needs nothing of the native tool path: it offers its tools
+    # in the system prompt, reads each step from the reply text, and keeps
+    # observations as user turns. The schema it constrains a reply with and
+    # the stop sequence it ends a reply on are each added only when the model
+    # declares the option, so neither is a need.
+    model_needs = ModelNeeds()
 
     def __init__(
         self,
@@ -343,8 +350,8 @@ class ReActPlanner(AbstractPlanner):
         plan result is identical either way.
 
         constrained_decoding beats the setting planner.constrained_decoding
-        when given; None follows the setting. It is read on every call,
-        while stream is read here, once.
+        when given; None follows the setting. The setting is read here, once,
+        as stream is, so the memory renderer reads no setting.
 
         Raises:
             ConfigurationError: When llm is not a ChatModel, reply_format is not a
@@ -377,6 +384,10 @@ class ReActPlanner(AbstractPlanner):
         self._reply_format = reply_format
         self._max_actions_per_turn = count
         self._constrained_decoding = constrained_decoding
+        self._constrained_setting = (
+            resolve_setting(None, "planner", "constrained_decoding", required=True)
+            is True
+        )
         self._llm = llm
         # The cache slots exist before tool_registry is assigned because the
         # setter clears them.
@@ -669,22 +680,6 @@ class ReActPlanner(AbstractPlanner):
         """
         return _CONTINUATION_PROMPT
 
-    def _resolve_user_input(
-        self, history: List[Message], user_input: Optional[str]
-    ) -> Optional[str]:
-        """Resolve the input the prompt is built with.
-
-        Mid-session, SimpleAgent drives follow-up steps with user_input None
-        as the continuation signal; with a non-empty history the prompt then
-        ends on _continuation_prompt(), a user turn, because a request that
-        ends on an observation gives a model no turn to answer. An explicit
-        string, the empty one included, is a real user message and passes
-        through untouched.
-        """
-        if user_input is None and history:
-            return self._continuation_prompt()
-        return user_input
-
     # Builder machinery and the prompt cache.
 
     @property
@@ -817,16 +812,24 @@ class ReActPlanner(AbstractPlanner):
 
     def _prepare_and_build_messages(
         self,
-        history: List[Message],
-        user_input: Optional[str],
+        history: Sequence[Message],
+        request: Optional[Message],
         path: Optional[_CallPath] = None,
     ) -> List[Message]:
         """Build the LLM message list, always including the path's mandatory rules.
 
-        path None is the path a call would take.
+        path None is the path a call would take. A step that answers the
+        request finds it as the last user turn of history, so nothing is
+        added. A continuation step (request None) over a non-empty history
+        ends on _continuation_prompt(), a user turn, because a request that
+        ends on an observation gives a model no turn to answer.
         """
-        resolved_input = self._resolve_user_input(history, user_input)
-        return self._prepared_builder(path).build_message_list(history, resolved_input)
+        continuation = (
+            self._continuation_prompt() if request is None and history else None
+        )
+        return self._prepared_builder(path).build_message_list(
+            list(history), continuation
+        )
 
     def render_system_prompt(self) -> str:
         """The complete system prompt this planner sends the model.
@@ -834,7 +837,7 @@ class ReActPlanner(AbstractPlanner):
         Renders the prepared builder with the mandatory format instructions
         of the path a call would take merged and the tool catalog
         attached: everything the model sees except the conversation appended
-        at plan time. Read-only; shares the prepared-prompt cache with plan.
+        at plan time. Read-only; shares the prepared-prompt cache with aplan.
         """
         return self._prepared_builder().build_system_prompt_string()
 
@@ -902,35 +905,23 @@ class ReActPlanner(AbstractPlanner):
 
     # Plan entry points.
 
-    def plan(
-        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
-    ) -> Union[ToolCallBatch, FinalAnswer]:
-        """Synchronous wrapper around aplan.
-
-        messages is the full conversation history, named to match the
-        AbstractPlanner contract. Inside a running event loop the wrapper
-        cannot block, so it raises ConfigurationError directing the caller
-        to aplan.
-        """
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(self.aplan(messages, user_input, **kwargs))
-        raise ConfigurationError(
-            "plan() cannot be called from inside a running event loop; "
-            "await aplan() instead."
-        )
-
     async def aplan(
-        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
+        self,
+        messages: Sequence[Message],
+        request: Optional[Message],
+        *,
+        step: int,
+        generation_options: Mapping[str, Any],
     ) -> Union[ToolCallBatch, FinalAnswer]:
         """Build the prompt, invoke the LLM, and parse the response.
 
-        messages is the full conversation history. Two kwargs are read:
-        step, the agent loop step, which is stamped onto stream events
-        when streaming is enabled, and generation_options, the call's
-        provider-neutral generation options (max_tokens, temperature, ...)
-        forwarded to the model as keyword arguments. The call's path is
+        messages is the conversation the model reads. request None is a
+        continuation step: the prompt then ends on the continuation turn
+        (_continuation_prompt). step, the agent loop step, is stamped onto
+        stream events when streaming is enabled, and generation_options,
+        the call's provider-neutral generation options (max_tokens,
+        temperature, ...), are forwarded to the model as keyword arguments.
+        The call's path is
         decided first (_call_path): a constrained call also carries the
         action schema as response_schema and no boundary stop, a text call
         adds the boundary stop (_with_boundary_stop); a streamed call states
@@ -940,10 +931,9 @@ class ReActPlanner(AbstractPlanner):
         returned carrying that usage, so the agent can judge a tool call
         whose model call reports done_reason LENGTH.
         """
-        step_number = kwargs.get("step")
-        path = self._call_path(step=step_number, announce=True)
-        prepared = self._prepare_and_build_messages(messages, user_input, path)
-        run_options = checked_generation_options(kwargs.get("generation_options"))
+        path = self._call_path(step=step, announce=True)
+        prepared = self._prepare_and_build_messages(messages, request, path)
+        run_options = checked_generation_options(generation_options)
         options: Dict[str, Any]
         if path.constrained:
             # The boundary stop is a text-path device: on a constrained call
@@ -960,7 +950,7 @@ class ReActPlanner(AbstractPlanner):
                 prepared,
                 events=self._event_bus,
                 source=StreamSource.PLANNER,
-                step=step_number,
+                step=step,
                 generation_options=options,
                 reply_format=self._wire_format(path),
             )
@@ -971,7 +961,7 @@ class ReActPlanner(AbstractPlanner):
             content = response_message.text
             usage = reply_usage(response_message)
         try:
-            step = self._parse_reply(content, path)
+            planned = self._parse_reply(content, path)
         except PlannerParseError as exc:
             if exc.usage is None:
                 exc.usage = usage
@@ -981,22 +971,16 @@ class ReActPlanner(AbstractPlanner):
         # the agent judges a step the output budget cut off; and the reply
         # text, so a refusal of the step quotes what the model wrote.
         if usage is None:
-            return dataclasses.replace(step, raw_text=content)
-        return dataclasses.replace(step, usage=usage, raw_text=content)
+            return dataclasses.replace(planned, raw_text=content)
+        return dataclasses.replace(planned, usage=usage, raw_text=content)
 
     # The call path: constrained or text.
 
     def _constrained_decoding_on(self) -> bool:
-        """Whether a call may be constrained: the keyword, else planner.constrained_decoding."""
-        explicit = getattr(self, "_constrained_decoding", None)
-        if explicit is not None:
-            return explicit
-        from fairlib.core.config import resolve_setting
-
-        return (
-            resolve_setting(None, "planner", "constrained_decoding", required=True)
-            is True
-        )
+        """Whether a call may be constrained: the keyword, else the setting read at construction."""
+        if self._constrained_decoding is not None:
+            return self._constrained_decoding
+        return self._constrained_setting
 
     def _call_path(
         self, *, step: Optional[int] = None, announce: bool = False

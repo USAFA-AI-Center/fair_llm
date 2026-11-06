@@ -29,8 +29,12 @@ differs. In the role gate kind, on the native planner, the recorded cut reached
 the model as a tool turn with no call and the role gate refused the turn with
 ConfigurationError; the agent refuses no turn, so the answers of those turns
 differ. In the aliasing kind, the recorded memory lost what a caller or a
-planner removed from the list it was handed; the agent's memory keeps it. Two
-kinds named together with "and" hold both.
+planner removed from the list it was handed; the agent's memory keeps it. In
+the resume continuation kind, a run resumed over a turn whose last user turn
+has no answer plans its first step as a continuation: the planner reads the
+same messages with no request, where the recording passed it the resume's
+input, so that step's model request is the only call that differs. Two kinds
+named together with "and" hold both.
 
 The session log publishes its records on the agent's bus, so the event types it
 adds (RECORD_EVENTS) are left out of the comparison, and so are the events the
@@ -120,6 +124,7 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ModelDescription,
+    ModelNeeds,
     SideEffect,
     StringInput,
     TextResult,
@@ -430,16 +435,16 @@ EXPECTED: Dict[Cell, Moved] = {
         "unanswered request", 117, authorizations=54, summaries=85
     ),
     ("9_rewind_reopen", "working", "json", "validator_exhaust"): Moved(
-        authorizations=5
+        "resume continuation", 1, authorizations=5
     ),
     ("9_rewind_reopen", "working", "native", "validator_exhaust"): Moved(
-        authorizations=5
+        "resume continuation", 1, authorizations=5
     ),
     ("9_rewind_reopen", "summarizing", "json", "validator_exhaust"): Moved(
-        authorizations=5, summaries=2
+        "resume continuation", 1, authorizations=5, summaries=2
     ),
     ("9_rewind_reopen", "summarizing", "native", "validator_exhaust"): Moved(
-        authorizations=5, summaries=2
+        "resume continuation", 1, authorizations=5, summaries=2
     ),
     ("8_sixty_turn", "working", "native", "validator_exhaust"): Moved(
         "role gate and unanswered request", 25, authorizations=54, window=107
@@ -722,14 +727,10 @@ class _NativePlanner(AbstractPlanner):
     def max_actions_per_turn(self) -> int:
         return 3
 
-    def plan(self, messages, user_input=None, **kwargs):
-        raise NotImplementedError
+    model_needs = ModelNeeds(tool_calling=True, tool_results=True)
 
-    async def aplan(self, messages, user_input=None, **kwargs):
-        request = [Message.system("native system"), *messages]
-        if user_input and (not messages or messages[-1].text != user_input):
-            request.append(Message.user(user_input))
-        reply = await self._llm.ainvoke(request)
+    async def aplan(self, messages, request, *, step, generation_options):
+        reply = await self._llm.ainvoke([Message.system("native system"), *messages])
         try:
             data = json.loads(reply.text)
         except ValueError:
@@ -860,9 +861,10 @@ class _Cell:
         self.agents += 1
         original = planner.aplan
 
-        async def recording(messages, user_input=None, **kwargs):
-            self.record_plan(index, list(messages), user_input)
-            return await original(messages, user_input, **kwargs)
+        async def recording(messages, request, **kwargs):
+            text = None if request is None else request.text
+            self.record_plan(index, list(messages), text)
+            return await original(messages, request, **kwargs)
 
         planner.aplan = recording  # type: ignore[method-assign]
         agent = SimpleAgent(
@@ -1085,8 +1087,8 @@ async def _planner_edits_its_list(c: _Cell) -> None:
     agent = c.new_agent()
     recording = agent.planner.aplan
 
-    async def editing(messages, user_input=None, **kwargs):
-        result = await recording(list(messages), user_input, **kwargs)
+    async def editing(messages, request, **kwargs):
+        result = await recording(list(messages), request, **kwargs)
         if len(messages) >= 2:
             del messages[0]
         return result
@@ -1324,6 +1326,31 @@ def _step_zero_user_added(
             before[i] = [*before[i][:3], [*before[i][3], last[0]]]
             added += 1
     return _with_plans(recorded, before), added
+
+
+def check_resume_continuation(
+    cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], count: int
+):
+    """A resumed turn's first planner input has no request, and only its model call differs.
+
+    The differing model call is not compared further, because its request is
+    the planner's own rendering of the changed plan.
+    """
+    assert recorded["answers"] == observed["answers"]
+    assert recorded["events"] == observed["events"]
+    found = differences(recorded, observed)
+    assert found["plan_counts"][0] == found["plan_counts"][1]
+    assert found["call_counts"][0] == found["call_counts"][1]
+    assert len(found["plans"]) == count
+    assert len(found["calls"]) == count
+    assert all(observed["calls"][i][0] == "model" for i in found["calls"])
+    before, after = _plans(recorded), _plans(observed)
+    assert set(found["plans"]) <= set(_first_plans(after))
+    for i in found["plans"]:
+        assert before[i][:2] == after[i][:2]
+        assert before[i][3] == after[i][3]
+        assert before[i][2] != digest(None)
+        assert after[i][2] == digest(None)
 
 
 def check_user_turn_at_step_zero(
@@ -1588,6 +1615,7 @@ CHECKS: Dict[str, Callable[[Cell, Dict[str, Any], Dict[str, Any], Any], None]] =
     "role gate": check_role_gate,
     "unanswered request": check_unanswered_request,
     "role gate and unanswered request": check_role_gate_and_unanswered_request,
+    "resume continuation": check_resume_continuation,
 }
 
 

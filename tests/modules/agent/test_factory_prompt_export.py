@@ -26,6 +26,7 @@ from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    ModelNeeds,
     ReplyFormat,
     SideEffect,
     TextResult,
@@ -256,6 +257,7 @@ def test_export_without_capture_raises_configuration_error():
     planner = MagicMock()
     planner.llm = None
     planner.max_actions_per_turn = None
+    planner.model_needs = ModelNeeds()
     planner.prompt_builder = PromptBuilder()
     planner.tool_registry = ToolRegistry()
     planner.capture_prompt_configuration.side_effect = ConfigurationError(
@@ -1240,10 +1242,9 @@ def test_capture_prompt_configuration_default_raises():
     from fairlib.core.interfaces.planner import AbstractPlanner
 
     class MinimalPlanner(AbstractPlanner):
-        def plan(self, messages, user_input=None, **kwargs):
-            return FinalAnswer(content="x")
+        model_needs = ModelNeeds()
 
-        async def aplan(self, messages, user_input=None, **kwargs):
+        async def aplan(self, messages, request, *, step, generation_options):
             return FinalAnswer(content="x")
 
         def format_turn_for_memory(self, step):
@@ -1616,10 +1617,9 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
     from fairlib.core.interfaces.planner import AbstractPlanner
 
     class MinimalPlanner(AbstractPlanner):
-        def plan(self, messages, user_input=None, **kwargs):
-            return FinalAnswer(content="x")
+        model_needs = ModelNeeds()
 
-        async def aplan(self, messages, user_input=None, **kwargs):
+        async def aplan(self, messages, request, *, step, generation_options):
             return FinalAnswer(content="x")
 
         def format_turn_for_memory(self, step):
@@ -1640,6 +1640,8 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
 class _RegistryPlanner(AbstractPlanner):
     """A non-text planner that exposes an optional registry and config capture."""
 
+    model_needs = ModelNeeds()
+
     def __init__(self, llm, tool_registry=None):
         self._tool_registry = tool_registry
 
@@ -1651,11 +1653,8 @@ class _RegistryPlanner(AbstractPlanner):
     def tool_registry(self, registry):
         self._tool_registry = registry
 
-    def plan(self, messages, user_input=None, **kwargs):
+    async def aplan(self, messages, request, *, step, generation_options):
         return FinalAnswer(text="done")
-
-    async def aplan(self, messages, user_input=None, **kwargs):
-        return self.plan(messages, user_input, **kwargs)
 
     def format_turn_for_memory(self, step):
         return Message.assistant(step.text)
@@ -1670,6 +1669,8 @@ class _RegistryPlanner(AbstractPlanner):
 
 class _LlmPlanner(AbstractPlanner):
     """A non-text planner that exposes an optional llm and config capture."""
+
+    model_needs = ModelNeeds()
 
     def __init__(self, llm, tool_registry=None):
         self._llm = llm
@@ -1691,11 +1692,8 @@ class _LlmPlanner(AbstractPlanner):
     def tool_registry(self, registry):
         self._tool_registry = registry
 
-    def plan(self, messages, user_input=None, **kwargs):
+    async def aplan(self, messages, request, *, step, generation_options):
         return FinalAnswer(text="done")
-
-    async def aplan(self, messages, user_input=None, **kwargs):
-        return self.plan(messages, user_input, **kwargs)
 
     def format_turn_for_memory(self, step):
         return Message.assistant(step.text)
@@ -2533,11 +2531,12 @@ def test_a_role_assignment_keeps_a_planner_that_follows_the_settings_following_t
 ):
     from fairlib.core.config import settings_overlay
 
-    agent = _agent_with_switches()
-    agent.role_description = "A new role."
     with settings_overlay({"planner.constrained_decoding": False}):
-        capture = agent.planner.capture_prompt_configuration()
-        assert capture.constrained_decoding is False
+        agent = _agent_with_switches()
+    agent.role_description = "A new role."
+    capture = agent.planner.capture_prompt_configuration()
+    assert capture.content.constrained_decoding is None
+    assert capture.constrained_decoding is False
 
 
 def test_hot_reload_applies_the_switches_and_refuses_a_wrong_kind(tmp_path):

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import FinalAnswer, ToolCallBatch
+from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -85,7 +85,11 @@ def _plan(kind: str, text: str) -> tuple[FinalAnswer | ToolCallBatch, ReActPlann
     planner = _PLANNERS[kind](
         llm=reply_model(text), tool_registry=_registry(), stream=False
     )
-    step = asyncio.run(planner.aplan([], "go"))
+    step = asyncio.run(
+        planner.aplan(
+            [Message.user("go")], Message.user("go"), step=0, generation_options={}
+        )
+    )
     return step, planner
 
 
@@ -132,7 +136,11 @@ def test_a_json_planner_passes_every_key_and_the_executor_refuses_an_undeclared_
     planner = _PLANNERS[kind](
         llm=reply_model(text), tool_registry=registry, stream=False
     )
-    step = asyncio.run(planner.aplan([], "go"))
+    step = asyncio.run(
+        planner.aplan(
+            [Message.user("go")], Message.user("go"), step=0, generation_options={}
+        )
+    )
     assert _only_input(step) == tool_input
     executor = ToolExecutor(registry)
     with pytest.raises(ToolInputValidationError, match="'extra'"):

@@ -34,7 +34,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import synthetic_tool_observation
-from fairlib.core.types import SideEffect, TextResult, ToolCallResult
+from fairlib.core.types import ModelNeeds, SideEffect, TextResult, ToolCallResult
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -188,6 +188,7 @@ def _make_components():
             tool_registry=None,
             llm=None,
             max_actions_per_turn=None,
+            model_needs=ModelNeeds(),
         ),
         "tool_executor": MagicMock(spec=ToolExecutor),
         "memory": WorkingMemory(max_size=1000),
@@ -196,8 +197,8 @@ def _make_components():
     }
     # The spec'd planner mock would return child MagicMocks for the
     # optional llm / tool_registry / max_actions_per_turn defaults; pin
-    # them to None so construction guards stay quiet unless a test
-    # overrides them. The
+    # them to None, and declare a text planner's model_needs, so
+    # construction guards stay quiet unless a test overrides them. The
     # concrete memory formatters below replace child mocks with the real
     # shape. The framework observation block names each result's tool, so
     # multitool asserts whole blocks and the others assert observation

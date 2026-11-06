@@ -131,6 +131,7 @@ def _history() -> list:
 
 
 USER_INPUT = "Now compare it with the capital of Spain."
+REQUEST = Message.user(USER_INPUT)
 
 
 def _render(messages) -> str:
@@ -186,7 +187,7 @@ def _planner(kind: str, **kwargs) -> ReActPlanner:
 @pytest.mark.parametrize("kind", KINDS)
 def test_planner_prompt_snapshot(kind):
     planner = _planner(kind)
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    messages = planner._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
     _check(kind, _render(messages))
 
 
@@ -217,7 +218,7 @@ def test_planner_prompt_snapshot_with_the_time_line_on(
         }
     ):
         planner = _planner(kind)
-        messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+        messages = planner._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
     _check(f"{kind}_temporal_on", _render(messages))
 
 
@@ -228,7 +229,7 @@ def test_a_batch_prompt_states_batching_rule_once():
     from fairlib.core.prompts import render_scheduling_rule
 
     planner = _planner("json_action_batch")
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    messages = planner._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
     system_prompt = messages[0].text
     rule = render_scheduling_rule(True)
     assert system_prompt.count(rule) == 1
@@ -264,7 +265,7 @@ def _assert_no_schedule(system_prompt: str) -> None:
 @pytest.mark.parametrize("kind", ["json_action", "key_value"])
 def test_one_action_catalogs_carry_no_effect_line(kind):
     planner = _planner(kind)
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    messages = planner._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
     _assert_no_schedule(messages[0].text)
 
 
@@ -283,13 +284,15 @@ def test_user_builder_merge_snapshot():
         tool_registry=_registry(),
         prompt_builder=builder,
     )
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    messages = planner._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
     _check("json_action_user_builder", _render(messages))
 
 
 def _system_prompts():
     for kind in KINDS:
-        messages = _planner(kind)._prepare_and_build_messages(_history(), USER_INPUT)
+        messages = _planner(kind)._prepare_and_build_messages(
+            [*_history(), REQUEST], REQUEST
+        )
         yield kind, messages[0].text
 
 
@@ -329,7 +332,9 @@ _BUILDER_HEADERS = {
 @pytest.mark.parametrize("kind", KINDS)
 def test_no_planner_header_under_the_builders(kind):
     planner = _planner(kind)
-    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[0].text
+    system_prompt = planner._prepare_and_build_messages(
+        [*_history(), REQUEST], REQUEST
+    )[0].text
     headers = [line for line in system_prompt.splitlines() if line.startswith("#")]
     assert set(headers) <= _BUILDER_HEADERS, headers
     for marker in ("RESPONSE FORMAT", "JSON RULES", "ABSOLUTE RULE", "MANDATORY"):
@@ -340,7 +345,9 @@ def test_no_planner_header_under_the_builders(kind):
 def test_the_system_prompt_holds_no_backtick(kind):
     # No text in the prompt carries Markdown code formatting.
     planner = _planner(kind)
-    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[0].text
+    system_prompt = planner._prepare_and_build_messages(
+        [*_history(), REQUEST], REQUEST
+    )[0].text
     assert "`" not in system_prompt
 
 
@@ -370,5 +377,5 @@ def test_a_constrained_call_teaches_the_json_prompt_of_its_count(kind, text_kind
     text = _planner(text_kind)
     assert not text._call_path().constrained
     assert _render(
-        constrained._prepare_and_build_messages(_history(), USER_INPUT)
-    ) == _render(text._prepare_and_build_messages(_history(), USER_INPUT))
+        constrained._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
+    ) == _render(text._prepare_and_build_messages([*_history(), REQUEST], REQUEST))

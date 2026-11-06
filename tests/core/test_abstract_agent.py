@@ -41,7 +41,7 @@ from fairlib.core.session_records import (
     ResumeInput,
 )
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
-from fairlib.core.types import JobStatus
+from fairlib.core.types import JobStatus, ModelNeeds
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
@@ -110,7 +110,11 @@ def _counts_binds(replies: List[object]) -> Tuple[ChatModel, List[int]]:
 
 def _simple_agent(llm: Optional[ChatModel] = None) -> SimpleAgent:
     planner = MagicMock(
-        spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
+        spec=AbstractPlanner,
+        tool_registry=None,
+        llm=None,
+        max_actions_per_turn=None,
+        model_needs=ModelNeeds(),
     )
     return SimpleAgent(
         llm if llm is not None else ChatModel(ScriptedAdapter([])),

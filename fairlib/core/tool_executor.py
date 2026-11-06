@@ -689,7 +689,9 @@ class ToolExecutor:
 
         async with self.tool_executor.run():
             await self.tool_executor.refresh_tools(step)
-            plan = await self.planner.aplan(history, request, step=step)
+            plan = await self.planner.aplan(
+                history, request, step=step, generation_options={}
+            )
             results = await self.tool_executor.aexecute_batch(calls, step=step)
 
     run owns a run's duties; a dispatch outside a run is refused with

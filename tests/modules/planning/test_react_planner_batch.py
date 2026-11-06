@@ -15,7 +15,7 @@ import pytest
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 
@@ -112,7 +112,14 @@ def test_aplan_over_a_scripted_model_returns_a_batch():
         llm=ChatModel(adapter), tool_registry=ToolRegistry(), max_actions_per_turn=16
     )
 
-    result = asyncio.run(planner.aplan([], "weather in Paris and Tokyo"))
+    result = asyncio.run(
+        planner.aplan(
+            [Message.user("weather in Paris and Tokyo")],
+            Message.user("weather in Paris and Tokyo"),
+            step=0,
+            generation_options={},
+        )
+    )
 
     assert isinstance(result, ToolCallBatch)
     assert [a.tool_input for a in result.actions] == [{"q": "Paris"}, {"q": "Tokyo"}]

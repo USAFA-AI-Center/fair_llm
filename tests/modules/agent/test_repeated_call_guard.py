@@ -50,6 +50,7 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import repeated_call_note
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    ModelNeeds,
     SideEffect,
     StringInput,
     TextResult,
@@ -76,13 +77,12 @@ def _sentence(tool_name: str) -> str:
 class _StepsPlanner(AbstractPlanner):
     """Plays the given steps in order, then a final answer."""
 
+    model_needs = ModelNeeds()
+
     def __init__(self, steps) -> None:
         self._steps = list(steps) + [FinalAnswer(text="done")]
 
-    def plan(self, history, user_input=None, **kwargs):
-        return self._steps.pop(0)
-
-    async def aplan(self, history, user_input=None, **kwargs):
+    async def aplan(self, history, request, *, step, generation_options):
         return self._steps.pop(0)
 
     def format_turn_for_memory(self, step) -> Message:

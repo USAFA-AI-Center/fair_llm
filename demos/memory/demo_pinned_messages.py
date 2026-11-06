@@ -71,7 +71,7 @@ def announce_compaction(event: MemorySummarizedEvent) -> None:
             # The summary goes in as an exchange, so roles keep alternating:
             # one message holds the summary, the other frames it.
             text = message.text.replace("\n", " ")
-            print(f"  [memory] summary exchange, {message.role}: {text}")
+            print(f"  [memory] summary exchange ({message.role}): {text}")
     print()
 
 

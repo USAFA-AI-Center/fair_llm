@@ -22,7 +22,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     HookResult,
     PreModelHookContext,
 )
-from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.types import ReplyFormat
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.modules.planning.scripted_model import (
@@ -146,7 +146,11 @@ def test_one_action_refuses_the_actions_array_stating_the_action_shape():
         }
     )
     with pytest.raises(PlannerParseError) as info:
-        asyncio.run(_planner("json_action", "text", reply).aplan([], "go"))
+        asyncio.run(
+            _planner("json_action", "text", reply).aplan(
+                [Message.user("go")], Message.user("go"), step=0, generation_options={}
+            )
+        )
     text = str(info.value)
     assert '"action": {"tool_name"' in text
     assert '"actions"' not in text.split("of this shape")[1]
@@ -160,7 +164,11 @@ def test_a_batch_refuses_the_action_object_stating_the_actions_shape():
         }
     )
     with pytest.raises(PlannerParseError) as info:
-        asyncio.run(_planner("json_action_batch", "text", reply).aplan([], "go"))
+        asyncio.run(
+            _planner("json_action_batch", "text", reply).aplan(
+                [Message.user("go")], Message.user("go"), step=0, generation_options={}
+            )
+        )
     assert '"actions": [{"tool_name"' in str(info.value)
 
 
@@ -190,7 +198,14 @@ def test_a_constrained_turn_is_stored_as_json_and_reparses(config, step):
     stored = _planner(config, "constrained").format_turn_for_memory(step)
     assert stored.text.startswith("{")
     planner = _planner(config, "constrained", stored.text)
-    assert asyncio.run(planner.aplan([], "go")) == step
+    assert (
+        asyncio.run(
+            planner.aplan(
+                [Message.user("go")], Message.user("go"), step=0, generation_options={}
+            )
+        )
+        == step
+    )
 
 
 # The tool-batch arm: a step that is not JSON data is refused typed, in
@@ -270,7 +285,14 @@ def test_a_tool_batch_at_the_planners_count_is_stored_whole(config):
     )
     stored = _planner(config, "text").format_turn_for_memory(step).text
     planner = _planner(config, "text", stored)
-    assert asyncio.run(planner.aplan([], "go")) == step
+    assert (
+        asyncio.run(
+            planner.aplan(
+                [Message.user("go")], Message.user("go"), step=0, generation_options={}
+            )
+        )
+        == step
+    )
 
 
 # The FinalAnswer arm: a text that is not a str is refused; any str is

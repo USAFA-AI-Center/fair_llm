@@ -55,9 +55,11 @@ When you call agent.arun("your query"), this is what happens:
   history is a list of Message objects (core/message.py).
 \item
   \textbf{The Critical Step: Calling the Planner:} The agent passes the
-  entire history and the current user request to its assigned
-  \textbf{Planner} by calling planner.aplan(history, user\_input). This
-  is the moment the agent "thinks."
+  entire history, which ends on the current user request, to its
+  assigned \textbf{Planner} by calling planner.aplan(history, request,
+  step=step, generation\_options=options). request is the user's
+  message on the step that answers it and None on every later step of
+  the turn. This is the moment the agent "thinks."
 \item
   \textbf{Decision Point:} The Planner returns one of two things:
 

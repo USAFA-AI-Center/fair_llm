@@ -29,7 +29,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ToolCallContext
+from fairlib.core.types import ModelNeeds, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -39,14 +39,13 @@ class _FakePlanner(AbstractPlanner):
     """Returns a caller-provided sequence of plan steps and records what the
     agent hands back to format_turn_for_memory."""
 
+    model_needs = ModelNeeds()
+
     def __init__(self, steps: List[Union[Tuple[Thought, Action], FinalAnswer]]):
         self._steps = list(steps)
         self.format_calls = []
 
-    def plan(self, history, user_input=None, **kwargs):
-        return self._steps.pop(0)
-
-    async def aplan(self, history, user_input=None, **kwargs):
+    async def aplan(self, history, request, *, step, generation_options):
         return self._steps.pop(0)
 
     def format_turn_for_memory(self, step) -> Message:
@@ -756,7 +755,7 @@ class TestCorrectionsAreStampedUserTurns:
         from fairlib.core.errors import PlannerParseError
 
         class _FailsOnce(_FakePlanner):
-            async def aplan(self, history, user_input=None, **kwargs):
+            async def aplan(self, history, request, *, step, generation_options):
                 if not self.format_calls and not getattr(self, "failed", False):
                     self.failed = True
                     raise PlannerParseError("no Action block", raw_output="garbage")

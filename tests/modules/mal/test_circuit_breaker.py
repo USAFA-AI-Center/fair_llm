@@ -15,6 +15,7 @@ from fairlib.core._resilience import Resilience
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
+from fairlib.core.types import ModelNeeds
 
 
 def _ignore(event):
@@ -524,6 +525,7 @@ def test_simple_agent_wires_event_bus_to_llm():
             tool_registry=None,
             llm=None,
             max_actions_per_turn=None,
+            model_needs=ModelNeeds(),
         ),
         tool_executor=MagicMock(
             spec=ToolExecutor, event_bus=None, security_manager=None

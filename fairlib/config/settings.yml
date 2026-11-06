@@ -174,8 +174,8 @@ streaming:
   enabled: false
 
 # --- Planner ---
-# How the ReAct planner asks its model for the next action. The switch is read
-# on every planner call; a planner keyword given at construction beats it.
+# How the ReAct planner asks its model for the next action. A planner reads the
+# switch once, when it is built; a planner keyword given at construction beats it.
 # constrained_decoding: a model that declares response_schema and can express
 # the planner's action schema is constrained to that schema (a route that
 # cannot fires ConstrainedDecodingDeclinedEvent and takes the text path). The

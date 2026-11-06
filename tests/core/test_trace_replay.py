@@ -90,7 +90,7 @@ async def _replayed(
 
     rows: list[tuple[str, int, str, str]] = []
     records: list = []
-    request = ""
+    request: Optional[Message] = None
     step = 0
     rejected: Optional[dict] = None
     async with agent.tool_executor.run():
@@ -100,7 +100,7 @@ async def _replayed(
                 records = (
                     _records(payload["view"]) if start_view is None else start_view
                 )
-                request = Message.from_dict(payload["input"]).text
+                request = Message.from_dict(payload["input"])
             elif name in _RECORD_NAMES:
                 records.append(record_from_dict(payload))
             elif name == "AgentStepEvent":

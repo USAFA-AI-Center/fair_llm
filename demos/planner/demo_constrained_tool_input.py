@@ -163,7 +163,8 @@ async def one_step(llm: ChatModel, constrained: bool) -> None:
     bus.subscribe(ModelRequestEvent, requests.append)
     llm.bind_event_bus(bus)
     try:
-        step = await planner.aplan([Message.user(QUESTION)], QUESTION, step=0)
+        request = Message.user(QUESTION)
+        step = await planner.aplan([request], request, step=0, generation_options={})
     finally:
         llm.unbind_event_bus(bus)
     print(f"  response_schema_digest: {requests[-1].response_schema_digest}")

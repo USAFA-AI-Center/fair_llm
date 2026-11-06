@@ -18,7 +18,8 @@ Teaches:
     - AbstractLifecycleHooks: a policy class that overrides pre_model,
         pre_tool and post_tool, passed as SimpleAgent(lifecycle_hooks=...)
     - PreModelHookContext: the step and the request the model is about to
-        read; current_request is None on every step after the first
+        read; current_request is None on every continuation step (each
+        step after the first, and the first step of a resumed turn)
     - HookResult: proceed_default, veto, modify_request, modify_tool_input
         and modify_observation
     - LifecycleHookEvent: one per hook decision on the agent's bus, with

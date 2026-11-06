@@ -32,6 +32,7 @@ from fairlib.core.session_records import Compaction, Range
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    ModelNeeds,
     SideEffect,
     StringInput,
     TextResult,
@@ -358,10 +359,12 @@ class _EchoTool(AbstractTool):
 class _Calls(AbstractPlanner):
     """Calls echo a fixed number of times, then answers."""
 
+    model_needs = ModelNeeds()
+
     def __init__(self, calls: int) -> None:
         self._left = calls
 
-    async def aplan(self, messages, user_input=None, **kwargs) -> Any:
+    async def aplan(self, messages, request, *, step, generation_options) -> Any:
         if self._left == 0:
             return FinalAnswer("done")
         self._left -= 1
@@ -369,9 +372,6 @@ class _Calls(AbstractPlanner):
             Thought(f"call {self._left}"),
             (Action("echo", {"input": f"{self._left}"}),),
         )
-
-    def plan(self, messages, user_input=None, **kwargs) -> Any:
-        return FinalAnswer("done")
 
     def format_turn_for_memory(self, step) -> Message:
         if isinstance(step, FinalAnswer):

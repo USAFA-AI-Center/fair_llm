@@ -344,7 +344,14 @@ def test_a_planner_run_on_openai_with_four_construction_stops_is_refused_typed()
     adapter, mocks = _make_adapter(options={"stop": ["A", "B", "C", "D"]})
     planner = ReActPlanner(adapter, _registry(1), constrained_decoding=False)
     with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
-        asyncio.run(planner.aplan(HISTORY, "q"))
+        asyncio.run(
+            planner.aplan(
+                [*HISTORY, Message.user("q")],
+                Message.user("q"),
+                step=0,
+                generation_options={},
+            )
+        )
     assert not mocks["async_client"].chat.completions.create.called
 
 
@@ -378,7 +385,14 @@ def test_a_planner_run_on_a_model_with_a_construction_stop_keeps_it():
         reply_format=ReplyFormat.KEY_VALUE,
         constrained_decoding=False,
     )
-    asyncio.run(planner.aplan(HISTORY, "q"))
+    asyncio.run(
+        planner.aplan(
+            [*HISTORY, Message.user("q")],
+            Message.user("q"),
+            step=0,
+            generation_options={},
+        )
+    )
     (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
     assert chat["options"]["stop"] == ["END", _BOUNDARY]
 
@@ -433,7 +447,14 @@ def test_a_long_run_stop_list_is_refused_quickly_through_the_planner():
     started = time.monotonic()
     with generation_options_scope({"stop": _LONG_RUN_STOPS}):
         with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
-            asyncio.run(planner.aplan(HISTORY, "q"))
+            asyncio.run(
+                planner.aplan(
+                    [*HISTORY, Message.user("q")],
+                    Message.user("q"),
+                    step=0,
+                    generation_options={},
+                )
+            )
     assert time.monotonic() - started < 1.0
     assert not mocks["async_client"].chat.completions.create.called
 
@@ -472,7 +493,14 @@ def test_a_constrained_planner_call_on_openai_keeps_four_construction_stops():
     adapter, mocks = _make_adapter(options={"stop": ["A", "B", "C", "D"]})
     create = AsyncMock(return_value=_openai_reply(_CONSTRAINED_FINAL))
     mocks["async_client"].chat.completions.create = create
-    step = asyncio.run(ReActPlanner(adapter, _registry(1)).aplan(HISTORY, "q"))
+    step = asyncio.run(
+        ReActPlanner(adapter, _registry(1)).aplan(
+            [*HISTORY, Message.user("q")],
+            Message.user("q"),
+            step=0,
+            generation_options={},
+        )
+    )
     assert step.text == "d"
     sent = create.await_args.kwargs
     assert sent["stop"] == ["A", "B", "C", "D"]
@@ -501,7 +529,14 @@ def test_a_constrained_planner_call_on_ollama_sends_format_and_no_boundary():
     adapter, _ = _show_adapter(_ALL_SIGNALS, options={"stop": ["END"]})
     client = _FinalAnswer(_ALL_SIGNALS)
     use_client(adapter_of(adapter), client)
-    step = asyncio.run(ReActPlanner(adapter, _registry(1)).aplan(HISTORY, "q"))
+    step = asyncio.run(
+        ReActPlanner(adapter, _registry(1)).aplan(
+            [*HISTORY, Message.user("q")],
+            Message.user("q"),
+            step=0,
+            generation_options={},
+        )
+    )
     assert step.text == "d"
     (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
     assert chat["options"]["stop"] == ["END"]
@@ -522,6 +557,13 @@ def test_a_long_run_stop_list_is_refused_quickly_on_a_constrained_planner_call()
     started = time.monotonic()
     with generation_options_scope({"stop": _LONG_RUN_STOPS}):
         with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
-            asyncio.run(planner.aplan(HISTORY, "q"))
+            asyncio.run(
+                planner.aplan(
+                    [*HISTORY, Message.user("q")],
+                    Message.user("q"),
+                    step=0,
+                    generation_options={},
+                )
+            )
     assert time.monotonic() - started < 1.0
     assert not mocks["async_client"].chat.completions.create.called

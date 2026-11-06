@@ -22,7 +22,7 @@ from fairlib.core.session_records import (
     Status,
 )
 from fairlib.core.session_registry import SessionRegistry
-from fairlib.core.types import SessionStatus
+from fairlib.core.types import ModelNeeds, SessionStatus
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 
@@ -245,10 +245,11 @@ class TestOverAFileStore:
 class _Answers(AbstractPlanner):
     """Answers every request at once."""
 
-    def plan(self, messages, user_input=None, **kwargs) -> FinalAnswer:
-        return FinalAnswer("done")
+    model_needs = ModelNeeds()
 
-    async def aplan(self, messages, user_input=None, **kwargs) -> FinalAnswer:
+    async def aplan(
+        self, messages, request, *, step, generation_options
+    ) -> FinalAnswer:
         return FinalAnswer("done")
 
     def format_turn_for_memory(self, step) -> Message:
