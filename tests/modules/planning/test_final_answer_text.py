@@ -11,8 +11,7 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import Message
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.modules.planning.scripted_model import reply_model, schema_adapter
 
 # The JSON escape of a lone high surrogate, as a model can write it.

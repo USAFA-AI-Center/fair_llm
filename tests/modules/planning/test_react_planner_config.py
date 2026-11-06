@@ -23,8 +23,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     PreModelHookContext,
 )
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
-from fairlib.core.types import ReplyFormat
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.modules.planning.scripted_model import (
     _registry,
     reply_adapter,
@@ -76,14 +75,24 @@ def test_a_count_that_is_not_an_int_of_at_least_one_is_refused(count):
     assert adapter.requests == []
 
 
-@pytest.mark.parametrize("reply_format", ["key_value", None], ids=["str", "None"])
-def test_a_reply_format_that_is_not_a_member_is_refused(reply_format):
+@pytest.mark.parametrize(
+    "reply_format",
+    ["keyvalue", "KEY_VALUE", " key_value", None, 1],
+    ids=["unknown", "name", "space", "None", "int"],
+)
+def test_a_reply_format_that_is_not_a_member_or_its_value_is_refused(reply_format):
     adapter = reply_adapter("")
     model = ChatModel(adapter)
     with pytest.raises(ConfigurationError, match="reply_format") as info:
         ReActPlanner(model, _registry(1), reply_format=reply_format)
-    assert "ReplyFormat" in str(info.value)
+    assert "'key_value' or 'json_action'" in str(info.value)
     assert adapter.requests == []
+
+
+@pytest.mark.parametrize("member", list(ReplyFormat), ids=lambda member: member.value)
+def test_a_reply_format_value_reads_as_its_member(member):
+    planner = ReActPlanner(reply_model(), _registry(1), reply_format=member.value)
+    assert planner.reply_format is member
 
 
 def test_key_value_with_more_than_one_action_is_refused_naming_both():

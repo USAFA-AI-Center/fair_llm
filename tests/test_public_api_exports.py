@@ -373,12 +373,28 @@ def test_the_escape_mix_family_and_the_literal_reader_are_removed() -> None:
         assert not hasattr(json_utils, name), name
 
 
-def test_reply_format_is_defined_with_the_core_value_types() -> None:
+def test_reply_format_is_defined_with_react_planner() -> None:
     import fairlib
-    from fairlib.core.types import ReplyFormat
+    from fairlib.core import types
+    from fairlib.modules.planning.react_planner import ReplyFormat
 
     assert fairlib.ReplyFormat is ReplyFormat
-    assert ReplyFormat.__module__ == "fairlib.core.types"
+    assert ReplyFormat.__module__ == "fairlib.modules.planning.react_planner"
+    assert not hasattr(types, "ReplyFormat")
+
+
+def test_no_core_module_names_reply_format() -> None:
+    from pathlib import Path
+
+    import fairlib
+
+    core = Path(fairlib.__file__).parent / "core"
+    naming = [
+        str(path.relative_to(core))
+        for path in sorted(core.rglob("*.py"))
+        if "ReplyFormat" in path.read_text(encoding="utf-8")
+    ]
+    assert naming == []
 
 
 def test_core_events_does_not_list_reply_format() -> None:

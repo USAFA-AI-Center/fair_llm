@@ -58,3 +58,16 @@ def test_the_contract_names_no_reply_format() -> None:
 def test_a_planner_that_does_not_stream_supplies_no_filter() -> None:
     assert "stream_filter" not in AbstractPlanner.__abstractmethods__
     assert _LinePlanner().stream_filter() is None
+
+
+def test_the_contract_states_that_a_summary_turn_is_history() -> None:
+    doc = " ".join(inspect.getdoc(AbstractPlanner).split())
+    assert (
+        "may be a compacted view: a turn of Provenance.SUMMARY, in either role" in doc
+    )
+    assert "reads it as history, never as one of its own steps" in doc
+
+
+def test_the_contract_states_that_a_degraded_response_passes_through() -> None:
+    doc = " ".join(inspect.getdoc(AbstractPlanner).split())
+    assert "A DegradedResponse the model raises passes through aplan unchanged" in doc

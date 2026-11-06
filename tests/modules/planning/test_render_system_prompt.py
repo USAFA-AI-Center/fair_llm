@@ -14,14 +14,13 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ReplyFormat,
     SideEffect,
     StringInput,
     TextResult,
     ToolCallContext,
     ToolOutput,
 )
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 
 class _EchoTool(AbstractTool):

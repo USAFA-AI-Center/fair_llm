@@ -156,7 +156,7 @@ def test_the_partner_drops_the_oldest_droppable_group_and_keeps_the_default_bind
 def test_make_must_return_a_compactor() -> None:
     report = _check(lambda: object())
     assert all(item.status is CheckStatus.FAILED for item in report.findings)
-    assert "not a Compactor" in report.findings[0].detail
+    assert "an instance of object, not of Compactor" in report.findings[0].detail
 
 
 def test_an_id_that_changes_between_reads_fails_the_id_row_only() -> None:

@@ -28,7 +28,6 @@ from fairlib.core.session_records import Commit
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ReplyFormat,
     SideEffect,
     StringInput,
     TextResult,
@@ -37,7 +36,7 @@ from fairlib.core.types import (
 )
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.compactors import SummarizingCompactor
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.dispatching import dispatch_batch
 from tests.fake_adapter import FakeAdapter, result_block
 

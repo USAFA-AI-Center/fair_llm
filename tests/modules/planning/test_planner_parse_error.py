@@ -8,8 +8,7 @@ from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import FairlibError, PlannerParseError
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 
 def _key_value_planner() -> ReActPlanner:

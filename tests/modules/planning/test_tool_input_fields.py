@@ -16,7 +16,6 @@ from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ReplyFormat,
     SideEffect,
     StringInput,
     TextResult,
@@ -28,7 +27,7 @@ from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.dispatching import dispatch_one
 from tests.modules.planning.scripted_model import reply_model
 

@@ -21,13 +21,12 @@ from fairlib.core.prompts.items import ToolInstruction
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ModelDescription,
-    ReplyFormat,
     SideEffect,
     TextResult,
     ToolCallContext,
     ToolOutput,
 )
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 from tests.modules.planning.scripted_model import (
     HISTORY,

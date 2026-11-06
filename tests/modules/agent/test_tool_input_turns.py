@@ -20,18 +20,12 @@ from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import (
-    ReplyFormat,
-    SideEffect,
-    TextResult,
-    ToolCallContext,
-    ToolOutput,
-)
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import fake_capabilities
 
 

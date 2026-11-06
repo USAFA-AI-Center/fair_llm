@@ -45,12 +45,14 @@ from typing import (
 
 from fairlib.conformance.model_adapters import ModelScenario
 from fairlib.core.authorization import Allow, AuthorizationRequest, Decision
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
     DocumentProcessingError,
     DuplicateJobError,
     LeaseLostError,
+    PlannerParseError,
     PositionConflict,
     ResourceBoundExceededError,
     SandboxUnavailableError,
@@ -85,11 +87,25 @@ from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.session_store import AbstractSessionStore
+from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
 from fairlib.core.interfaces.workspace import AbstractWorkspace
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text
-from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.message import (
+    Action,
+    DoneReason,
+    FinalAnswer,
+    Message,
+    Thought,
+    ToolCallBatch,
+    ToolCallBlock,
+    Usage,
+    coalesce_user_turns,
+    observation_text,
+)
 from fairlib.core.metadata_filter import (
     checked_document_metadata,
     checked_metadata_filter,
@@ -104,9 +120,12 @@ from fairlib.core.model_events import (
     TextDelta,
     ThinkingDelta,
     ToolCallDelta,
+    ToolSpec,
     UsageDelta,
 )
+from fairlib.core.model_invocation import reply_usage
 from fairlib.core.persistence import strict_json_data
+from fairlib.core.prompts.builders import PromptBuilder
 from fairlib.core.sandbox import (
     Bound,
     ComputeBounds,
@@ -131,6 +150,8 @@ from fairlib.core.session_store_checks import (
     checked_start,
     search_text,
 )
+from fairlib.core.tool_input_schema import input_json_schema
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     CheckContext,
     CheckResult,
@@ -139,6 +160,7 @@ from fairlib.core.types import (
     JobStatus,
     ModelCapabilities,
     ModelDescription,
+    ModelNeeds,
     SideEffect,
     StringInput,
     TaskSpec,
@@ -842,6 +864,219 @@ class MinimalToolSource(ToolSource):
         return self._tools if context.step >= self._from_step else ()
 
 
+# What MinimalPlanner asks of every reply; its parse error says it again.
+_MINIMAL_FORMAT = (
+    "Reply in one of two forms. To answer, write ANSWER on the first line and "
+    "the answer after it. To call a tool, write CALL on the first line and, "
+    'after it, one JSON object: {"tool": "<tool name>", "input": <its input>}.'
+)
+
+
+def _minimal_step(
+    text: str, usage: Optional[Usage]
+) -> Union[ToolCallBatch, FinalAnswer]:
+    """The step a MinimalPlanner reply states; PlannerParseError when it states none."""
+    head, _, rest = text.partition("\n")
+    if head.strip() == "ANSWER":
+        return FinalAnswer(rest, usage=usage, raw_text=text)
+    if head.strip() == "CALL":
+        try:
+            call = json.loads(rest)
+        except (ValueError, RecursionError):
+            call = None
+        if exact_isinstance(call, dict) and exact_isinstance(call.get("tool"), str):
+            if "input" in call:
+                action = Action(call["tool"], call["input"])
+                return ToolCallBatch(Thought(""), (action,), usage=usage, raw_text=text)
+    raise PlannerParseError(
+        f"That reply is in neither form. {_MINIMAL_FORMAT}",
+        raw_output=text,
+        usage=usage,
+    )
+
+
+class MinimalPlanner(AbstractPlanner):
+    """Plans from one text reply: ANSWER and the answer, or CALL and one JSON call.
+
+    It needs nothing of its model, offers the registry's catalog as
+    PromptBuilder renders it, and writes one call per turn. A JSON string holds
+    any name, so it writes every tool name the registry admits. Its stream
+    filter is MinimalStreamFilter, and it keeps every other default of the
+    contract.
+    """
+
+    model_needs = ModelNeeds()
+
+    def __init__(self, llm: ChatModel, tool_registry: ToolRegistry) -> None:
+        self._llm = llm
+        self._tool_registry = tool_registry
+
+    @property
+    def llm(self) -> ChatModel:
+        return self._llm
+
+    @property
+    def tool_registry(self) -> ToolRegistry:
+        return self._tool_registry
+
+    @property
+    def max_actions_per_turn(self) -> int:
+        return 1
+
+    async def aplan(
+        self,
+        messages: Sequence[Message],
+        request: Optional[Message],
+        *,
+        step: int,
+        generation_options: Mapping[str, Any],
+    ) -> Union[ToolCallBatch, FinalAnswer]:
+        catalog = PromptBuilder()
+        catalog.add_tool_registry(self._tool_registry)
+        system = Message.system(
+            f"{_MINIMAL_FORMAT}\n\nTools:\n{catalog.render_tool_catalog()}"
+        )
+        reply = await self._llm.ainvoke(
+            coalesce_user_turns([system, *messages]), **generation_options
+        )
+        return _minimal_step(reply.text, reply_usage(reply))
+
+    def stream_filter(self) -> AbstractStreamFilter:
+        return MinimalStreamFilter()
+
+    def format_turn_for_memory(
+        self, step: Union[ToolCallBatch, FinalAnswer]
+    ) -> Message:
+        if isinstance(step, FinalAnswer):
+            return Message.assistant(f"ANSWER\n{step.text}", usage=step.usage)
+        if len(step.actions) != 1:
+            raise ConfigurationError(
+                f"MinimalPlanner writes one call per turn; a batch of "
+                f"{len(step.actions)} is not a step it planned."
+            )
+        action = step.actions[0]
+        call = json.dumps({"tool": action.tool_name, "input": action.tool_input})
+        return Message.assistant(f"CALL\n{call}", usage=step.usage)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
+
+
+class MinimalNativePlanner(AbstractPlanner):
+    """Plans through native tool calls, offering each registry tool as a ToolSpec.
+
+    A reply holding ToolCallBlocks is a batch of those calls under the
+    provider's ids, and any other reply is the final answer, so it reads every
+    reply. Its turn is those blocks and each observation a tool-result turn.
+    Its replies hold no answer region to stream, so it keeps the None stream
+    filter and every other default of the contract.
+    """
+
+    model_needs = ModelNeeds(tool_calling=True, tool_results=True)
+
+    def __init__(self, llm: ChatModel, tool_registry: ToolRegistry) -> None:
+        self._llm = llm
+        self._tool_registry = tool_registry
+
+    @property
+    def llm(self) -> ChatModel:
+        return self._llm
+
+    @property
+    def tool_registry(self) -> ToolRegistry:
+        return self._tool_registry
+
+    async def aplan(
+        self,
+        messages: Sequence[Message],
+        request: Optional[Message],
+        *,
+        step: int,
+        generation_options: Mapping[str, Any],
+    ) -> Union[ToolCallBatch, FinalAnswer]:
+        tools = [
+            ToolSpec(name, tool.description, input_json_schema(tool.input_schema))
+            for name, tool in self._tool_registry.get_all_tools().items()
+        ]
+        reply = await self._llm.ainvoke(
+            coalesce_user_turns(messages), tools=tools, **generation_options
+        )
+        usage = reply_usage(reply)
+        calls = [
+            block for block in reply.content if exact_isinstance(block, ToolCallBlock)
+        ]
+        if not calls:
+            return FinalAnswer(reply.text, usage=usage, raw_text=reply.text)
+        actions = tuple(
+            Action(call.name, plain_data(call.arguments), provider_call_id=call.id)
+            for call in calls
+        )
+        return ToolCallBatch(
+            Thought(reply.text), actions, usage=usage, raw_text=reply.text
+        )
+
+    def format_turn_for_memory(
+        self, step: Union[ToolCallBatch, FinalAnswer]
+    ) -> Message:
+        if isinstance(step, FinalAnswer):
+            return Message.assistant(step.text, usage=step.usage)
+        blocks = tuple(
+            ToolCallBlock(
+                action.provider_call_id or cast(str, action.call_id),
+                action.tool_name,
+                action.tool_input,
+            )
+            for action in step.actions
+        )
+        return Message("assistant", blocks, usage=step.usage)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    ) -> Message:
+        if not call_id:
+            return Message.user(observation_text(tool_name, observation))
+        return Message.tool_result(call_id, observation)
+
+
+class MinimalStreamFilter(AbstractStreamFilter):
+    """Recovers MinimalPlanner's answer: the text after an ANSWER header line.
+
+    It holds the text until the first newline. After an ANSWER header it
+    passes the rest through as it arrives; after any other first line it
+    gives nothing.
+    """
+
+    def __init__(self) -> None:
+        self._head = ""
+        self._passing: Optional[bool] = None
+        self._spent = False
+
+    def _refuse_when_spent(self, member: str) -> None:
+        if self._spent:
+            raise ConfigurationError(
+                f"MinimalStreamFilter.{member}: the filter has finished its stream."
+            )
+
+    def feed(self, delta: str) -> str:
+        self._refuse_when_spent("feed")
+        if self._passing is None:
+            self._head += delta
+            head, newline, rest = self._head.partition("\n")
+            if not newline:
+                return ""
+            self._passing = head.strip() == "ANSWER"
+            self._head = ""
+            delta = rest
+        return delta if self._passing else ""
+
+    def finish(self) -> str:
+        self._refuse_when_spent("finish")
+        self._spent = True
+        return ""
+
+
 _HEAD_BYTES = 64 << 20
 _SEARCH_PATH = "/usr/local/bin:/usr/bin:/bin"
 _GRACE_SECONDS = 1.0
@@ -1212,8 +1447,11 @@ __all__ = [
     "MinimalCompactor",
     "MinimalCostLedger",
     "MinimalEmbedder",
+    "MinimalNativePlanner",
+    "MinimalPlanner",
     "MinimalRetriever",
     "MinimalSessionStore",
+    "MinimalStreamFilter",
     "MinimalTool",
     "MinimalToolSource",
     "MinimalVectorStore",

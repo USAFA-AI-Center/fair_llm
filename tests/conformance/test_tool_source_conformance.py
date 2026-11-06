@@ -127,7 +127,7 @@ def test_the_entry_names_the_case_and_the_package_exports_it() -> None:
 def test_make_must_return_a_tool_source() -> None:
     report = _check(lambda: object())
     assert all(item.status is CheckStatus.FAILED for item in report.findings)
-    assert "not a ToolSource" in report.findings[0].detail
+    assert "an instance of object, not of ToolSource" in report.findings[0].detail
 
 
 @pytest.mark.parametrize("bad_id", ["", "  ", 7, None])

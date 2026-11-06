@@ -20,8 +20,7 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import FinalAnswer
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
 HEAD = "Thought: I have what I need.\nAction:\ntool_name: final_answer\n"

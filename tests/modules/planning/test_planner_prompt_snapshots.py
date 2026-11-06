@@ -31,14 +31,13 @@ from fairlib.core.message import (
 )
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ReplyFormat,
     SideEffect,
     StringInput,
     TextResult,
     ToolCallContext,
     ToolOutput,
 )
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.review_marker import without_review_marker
 
 SNAPSHOT_DIR = Path(__file__).parent / "snapshots"

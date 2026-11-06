@@ -29,10 +29,10 @@ from fairlib.core.model_events import ModelFinished, ModelRequest, TextDelta
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
-from fairlib.core.types import ModelDescription, ReplyFormat
+from fairlib.core.types import ModelDescription
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import FakeAdapter
 
 KV_COMPLETION = (

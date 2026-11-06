@@ -33,7 +33,7 @@ from fairlib.core.message import Message
 from fairlib.core.model_events import ModelEvent, ModelFinished, ModelRequest, TextDelta
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.trace import _TRACE_EVENT_TYPES
-from fairlib.core.types import ReplyFormat
+from fairlib.modules.planning.react_planner import ReplyFormat
 from tests.fake_adapter import FakeAdapter
 
 _MESSAGES = [Message.user("hi")]

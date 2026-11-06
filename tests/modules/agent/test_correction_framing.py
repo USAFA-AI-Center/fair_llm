@@ -19,10 +19,9 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import DoneReason, Message, Provenance, Usage
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import FakeAdapter
 
 _FINAL = (

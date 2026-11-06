@@ -155,7 +155,6 @@ from fairlib.core.budget import (
     current_cost_budget,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.types import ReplyFormat
 # isort: on
 
 # Component name -> module path, used by __getattr__ below.
@@ -311,6 +310,7 @@ _LAZY_LOAD_MAP = {
     "CheckpointWorkRunner": "fairlib.modules.orchestration",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
+    "ReplyFormat": "fairlib.modules.planning.react_planner",
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
     "WindowCompactor": "fairlib.modules.memory.compactors",
@@ -436,6 +436,8 @@ _LAZY_LOAD_MAP = {
     "GroundedContextBuilderCase": "fairlib.conformance",
     "CommunicatorCase": "fairlib.conformance",
     "CompactorCase": "fairlib.conformance",
+    "StreamFilterCase": "fairlib.conformance",
+    "PlannerCase": "fairlib.conformance",
     "CostLedgerCase": "fairlib.conformance",
     "WorkQueueCase": "fairlib.conformance",
     "SessionStoreCase": "fairlib.conformance",
@@ -863,6 +865,8 @@ __all__ = [
     "GroundedContextBuilderCase",
     "CommunicatorCase",
     "CompactorCase",
+    "StreamFilterCase",
+    "PlannerCase",
     "CostLedgerCase",
     "WorkQueueCase",
     "SessionStoreCase",
@@ -1105,7 +1109,7 @@ if TYPE_CHECKING:
     from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
     # Planners
-    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
     # Memory & RAG Components
     from fairlib.modules.memory.base import WorkingMemory
@@ -1244,6 +1248,8 @@ if TYPE_CHECKING:
         GroundedContextBuilderCase,
         CommunicatorCase,
         CompactorCase,
+        StreamFilterCase,
+        PlannerCase,
         CostLedgerCase,
         WorkQueueCase,
         SessionStoreCase,

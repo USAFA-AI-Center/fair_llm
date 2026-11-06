@@ -31,7 +31,9 @@ class AbstractPlanner(abc.ABC):
     path rather than treating garbage as a valid plan step. The message of a
     PlannerParseError is the correction the model reads on that retry: the
     agent frames it and adds nothing about a reply format, so the planner
-    states in its own format's terms what the reply must be instead.
+    states in its own format's terms what the reply must be instead. A
+    DegradedResponse the model raises passes through aplan unchanged: the
+    planner neither catches it nor turns it into a PlannerParseError or a step.
 
     A planner carries the Usage of the model call that produced a step on
     the step it returns (ToolCallBatch.usage, FinalAnswer.usage) and on a
@@ -56,6 +58,10 @@ class AbstractPlanner(abc.ABC):
     and the continuation after it, say) with coalesce_user_turns, as
     PromptBuilder.build_message_list does, so a strict chat template never
     sees two user turns in a row.
+
+    The messages aplan reads may be a compacted view: a turn of
+    Provenance.SUMMARY, in either role, stands for turns the log no longer
+    reads, and the planner reads it as history, never as one of its own steps.
 
     A class named in an agent document is built as cls(llm, tool_registry),
     with the keywords the document records, and is refused with

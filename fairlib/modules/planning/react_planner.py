@@ -60,6 +60,7 @@ deep tool input costs its own size in memory.
 import copy
 import dataclasses
 import json
+from enum import Enum
 from typing import (
     Any,
     Callable,
@@ -117,7 +118,7 @@ from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_declarations import tool_name_refusal
 from fairlib.core.tool_input_schema import FinalAnswerInput, action_json_schema
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ModelNeeds, ReplyFormat
+from fairlib.core.types import ModelNeeds
 from fairlib.modules.planning.example_turns import (
     json_example_turns,
     strip_assistant_labels,
@@ -144,6 +145,40 @@ logger = get_logger(__name__)
 
 # Bound on a model's decline reason carried by ConstrainedDecodingDeclinedEvent.
 _DECLINE_REASON_CHARS = 500
+
+
+class ReplyFormat(Enum):
+    """The wire format a ReActPlanner text-path call asks the model to write.
+
+    KEY_VALUE: the Thought / Action / tool_name / tool_input lines.
+    JSON_ACTION: one JSON object holding a thought and the action, or the
+    actions, the planner parses.
+    """
+
+    KEY_VALUE = "key_value"
+    JSON_ACTION = "json_action"
+
+
+def _reply_format(value: object) -> ReplyFormat:
+    """value as a ReplyFormat: a member, or the exact str value of one.
+
+    An agent document records the format by its value, so a planner a
+    document rebuilds receives the value.
+
+    Raises:
+        ConfigurationError: When value is neither a member nor a member's value.
+    """
+    if exact_isinstance(value, ReplyFormat):
+        return value
+    if type(value) is str:
+        for member in ReplyFormat:
+            if value == member.value:
+                return member
+    shown = f" {bounded(value, 40)!r}" if type(value) is str else ""
+    raise ConfigurationError(
+        "ReActPlanner reply_format must be a ReplyFormat member or its value "
+        f"('key_value' or 'json_action'); got {type_name(value)}{shown}."
+    )
 
 
 class _CallPath(NamedTuple):
@@ -323,7 +358,7 @@ class ReActPlanner(AbstractPlanner):
         tool_registry: Optional[ToolRegistry] = None,
         prompt_builder: Optional[PromptBuilder] = None,
         *,
-        reply_format: ReplyFormat = ReplyFormat.JSON_ACTION,
+        reply_format: Union[ReplyFormat, str] = ReplyFormat.JSON_ACTION,
         max_actions_per_turn: int = 1,
         stream: Optional[bool] = None,
         constrained_decoding: Optional[bool] = None,
@@ -332,6 +367,8 @@ class ReActPlanner(AbstractPlanner):
 
         reply_format is the format a text-path call asks for (a
         constrained call asks for the JSON action object whatever it is),
+        a ReplyFormat member or its value, the form an agent document
+        records it in,
         and max_actions_per_turn the most tool calls one reply holds. Both
         are fixed for the planner's lifetime.
 
@@ -351,21 +388,16 @@ class ReActPlanner(AbstractPlanner):
 
         Raises:
             ConfigurationError: When llm is not a ChatModel, reply_format is not a
-                ReplyFormat member, max_actions_per_turn is not an int of at least 1,
-                KEY_VALUE is asked for with more than one action per turn,
-                or constrained_decoding is not None or a bool.
+                ReplyFormat member or its value, max_actions_per_turn is not an
+                int of at least 1, KEY_VALUE is asked for with more than one
+                action per turn, or constrained_decoding is not None or a bool.
         """
         # Resolve the streaming flag from the centralized config;
         # required=True turns a missing value into a typed ConfigurationError.
         from fairlib.core.config import resolve_setting
 
         llm = checked_chat_model(llm, "ReActPlanner")
-        if not exact_isinstance(reply_format, ReplyFormat):
-            raise ConfigurationError(
-                "ReActPlanner reply_format must be a ReplyFormat member "
-                "(ReplyFormat.JSON_ACTION or ReplyFormat.KEY_VALUE); got "
-                f"{type_name(reply_format)}."
-            )
+        reply_format = _reply_format(reply_format)
         count = exact_int(
             max_actions_per_turn, "ReActPlanner max_actions_per_turn", minimum=1
         )
@@ -822,9 +854,10 @@ class ReActPlanner(AbstractPlanner):
         and temporal_context_time the configured pin, never a clock reading.
         content carries the planner's constrained_decoding keyword (None
         follows the setting); constrained_decoding records the value it
-        resolves to. reply_format records the configured reply format,
-        whatever path the capture is taken on, while the instructions and
-        the system prompt follow the path a call would take.
+        resolves to. planner_keywords records the configured reply format
+        by its value, whatever path the capture is taken on, while the
+        instructions and the system prompt follow the path a call would
+        take.
         """
         from fairlib.core.config import resolve_setting
 
@@ -847,7 +880,7 @@ class ReActPlanner(AbstractPlanner):
             mandatory_instructions=[instruction.text for instruction in instructions],
             tool_instructions=prepared.render_tool_catalog(),
             system_prompt=stable_system_prompt,
-            reply_format=self.reply_format,
+            planner_keywords={"reply_format": self.reply_format.value},
             stream_enabled=self._stream,
             temporal_context=resolve_setting(
                 prepared.temporal_context, "prompts", "temporal_context"

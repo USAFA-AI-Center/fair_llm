@@ -82,9 +82,8 @@ def test_the_planner_reads_the_view_of_the_log(mock_components):
 def _real_agent(role_description=None, **overrides):
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
-    from fairlib.core.types import ReplyFormat
     from fairlib.modules.memory.base import WorkingMemory
-    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
     from tests.modules.planning.scripted_model import reply_model
 
     llm = reply_model("Thought: t\nAction:\ntool_name: final_answer\ntool_input: done")
@@ -268,9 +267,8 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
 def _gated_agent(llm, *tools, manager=None):
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
-    from fairlib.core.types import ReplyFormat
     from fairlib.modules.memory.base import WorkingMemory
-    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
     registry = ToolRegistry()
     for tool in tools:

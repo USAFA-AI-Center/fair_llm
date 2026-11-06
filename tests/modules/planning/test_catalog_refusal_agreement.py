@@ -29,8 +29,8 @@ from fairlib.core.prompts import render_schema_example, render_schema_hint
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import FinalAnswerInput
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat, SideEffect, TextResult, ToolCallContext
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.dispatching import dispatch_one
 from tests.modules.planning.scripted_model import reply_adapter, schema_reply_model
 from tests.modules.planning.test_final_answer_advertised import _shipped_tool_names

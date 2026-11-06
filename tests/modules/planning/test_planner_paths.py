@@ -39,11 +39,11 @@ from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import action_json_schema
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat, SideEffect, TextResult, ToolCallContext
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning import react_planner
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from fairlib.modules.planning.streaming import (
     KVFinalAnswerStreamFilter,
 )

@@ -27,7 +27,6 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ModelNeeds,
-    ReplyFormat,
     SideEffect,
     TextResult,
     ToolCallContext,
@@ -44,7 +43,7 @@ from fairlib.modules.agent.factory import (
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 
 def _read_config(path: str) -> dict:
@@ -2005,13 +2004,13 @@ def test_named_entries_round_trip_through_a_config_file(tmp_path):
     assert [ex.name for ex in restored.examples] == ["lookup"]
 
 
-def test_saved_agents_are_version_1_3_and_keep_entry_names(tmp_path):
+def test_saved_agents_are_version_1_4_and_keep_entry_names(tmp_path):
     agent = _build_agent()
     agent.planner.prompt_builder.set_format_instruction("tone", "Be brief.")
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.3"
+    assert raw["version"] == "1.4"
     assert {"name": "tone", "text": "Be brief."} in raw["prompts"]["content"][
         "format_instructions"
     ]
@@ -2108,11 +2107,14 @@ def test_a_1_2_document_with_rendered_date_context_loads(tmp_path):
     assert "date_context" not in document.prompts.rendered.model_dump()
 
 
-def test_a_1_3_document_with_rendered_date_context_is_refused(tmp_path):
+@pytest.mark.parametrize("version", ["1.3", "1.4"])
+def test_a_document_from_1_3_on_with_rendered_date_context_is_refused(
+    tmp_path, version
+):
     path = tmp_path / "agent.json"
     rendered = {"system_prompt": "prompt", "date_context": "Today is Monday"}
-    path.write_text(json.dumps(_legacy_document("1.3", rendered)))
-    with pytest.raises(ConfigurationError, match="date_context"):
+    path.write_text(json.dumps(_legacy_document(version, rendered)))
+    with pytest.raises(ConfigurationError, match="date_context.*from 1.3 on"):
         AgentFactory.read_document(str(path))
 
 
@@ -2228,13 +2230,13 @@ def test_another_unknown_rendered_key_is_refused_at_every_version(tmp_path):
             AgentFactory.read_document(str(path))
 
 
-def test_content_temporal_context_round_trips_at_1_3(tmp_path):
+def test_content_temporal_context_round_trips_at_1_4(tmp_path):
     agent = _build_agent()
     agent.planner.prompt_builder.temporal_context = True
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.3"
+    assert raw["version"] == "1.4"
     assert raw["prompts"]["content"]["temporal_context"] is True
     fresh = _build_agent()
     load_prompts_into_agent(str(path), fresh)
@@ -2288,7 +2290,7 @@ def test_a_planner_without_a_prompt_builder_exports_no_prompts_record():
     )
     config = _export_config(agent)
     assert config["resolved_settings"]["prompts"] is None
-    assert config["version"] == "1.3"
+    assert config["version"] == "1.4"
 
 
 def test_a_1_2_multi_agent_document_drops_the_key_in_a_nested_worker(tmp_path):
@@ -2350,7 +2352,7 @@ def test_a_1_2_document_without_the_prompts_record_loads(tmp_path):
         AgentFactory.read_document(str(path))
 
 
-def test_saved_multi_agent_documents_are_version_1_3(tmp_path):
+def test_saved_multi_agent_documents_are_version_1_4(tmp_path):
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
@@ -2369,9 +2371,9 @@ def test_saved_multi_agent_documents_are_version_1_3(tmp_path):
     path = tmp_path / "team.json"
     save_multi_agent_config(manager, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.3"
-    assert raw["manager"]["version"] == "1.3"
-    assert raw["manager"]["workers"]["alpha"]["version"] == "1.3"
+    assert raw["version"] == "1.4"
+    assert raw["manager"]["version"] == "1.4"
+    assert raw["manager"]["workers"]["alpha"]["version"] == "1.4"
     assert load_multi_agent(str(path), llm).planner is not None
 
 
@@ -2481,22 +2483,22 @@ def test_the_root_document_walks_its_nodes_once(monkeypatch):
     calls = []
     walk = agent_config._retired_keys_walk
 
-    def counting_walk(root, *, legacy):
-        calls.append(legacy)
-        return walk(root, legacy=legacy)
+    def counting_walk(root, *, version):
+        calls.append(version)
+        return walk(root, version=version)
 
     monkeypatch.setattr(agent_config, "_retired_keys_walk", counting_walk)
     chain = _worker_chain(20)
     agent_config.parse_agent_document({**chain, "version": "1.2"})
-    assert calls == [True]
+    assert calls == ["1.2"]
     calls.clear()
     agent_config.parse_multi_agent_document(
         {"version": "1.3", "type": "multi_agent", "manager": chain}
     )
-    assert calls == [False]
+    assert calls == ["1.3"]
     calls.clear()
     agent_config.parse_agent_document(chain["workers"]["w"])
-    assert calls == [False]
+    assert calls == [None]
 
 
 def _agent_with_switches(**switches) -> SimpleAgent:
@@ -2522,7 +2524,7 @@ def test_the_decoding_switches_round_trip_as_the_values_the_planner_resolved(
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.3"
+    assert raw["version"] == "1.4"
     assert raw["prompts"]["content"]["constrained_decoding"] is False
     assert raw["resolved_settings"]["planner"] == {"constrained_decoding": False}
     # The settings at load time do not move what the exported agent resolved.
@@ -2964,10 +2966,12 @@ def test_a_key_value_planner_on_a_constrained_path_records_key_value(tmp_path):
     assert planner._call_path().constrained
     agent = _agent_over(planner)
 
-    assert planner.capture_prompt_configuration().reply_format is ReplyFormat.KEY_VALUE
+    capture = planner.capture_prompt_configuration()
+    assert capture.planner_keywords == {"reply_format": "key_value"}
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
-    assert json.loads(path.read_text())["agent"]["reply_format"] == "key_value"
+    keywords = json.loads(path.read_text())["agent"]["planner_keywords"]
+    assert keywords == {"reply_format": "key_value"}
     loaded = load_agent(str(path), schema_reply_model())
     assert loaded.planner.reply_format is ReplyFormat.KEY_VALUE
 
@@ -3010,7 +3014,7 @@ def test_a_default_planner_agent_records_one_action_per_turn():
     llm = ChatModel(ScriptedAdapter([]))
     config = _export_config(_agent_over(ReActPlanner(llm, ToolRegistry())))
     assert config["agent"]["planner_type"] == "ReActPlanner"
-    assert config["agent"]["reply_format"] == "json_action"
+    assert config["agent"]["planner_keywords"] == {"reply_format": "json_action"}
     assert config["agent"]["max_actions_per_turn"] == 1
 
 
@@ -3029,7 +3033,7 @@ def test_a_capture_naming_a_removed_field_is_refused(field, value):
         PromptCapture(content=PromptContent(), **{field: value})
 
 
-def test_a_planner_that_states_no_count_records_no_count_and_no_reply_format():
+def test_a_planner_that_states_no_count_records_no_count_and_no_keywords():
     llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     agent = SimpleAgent(
@@ -3041,7 +3045,7 @@ def test_a_planner_that_states_no_count_records_no_count_and_no_reply_format():
     spec = AgentFactory().export(agent).agent
     assert spec.planner_type == "_RegistryPlanner"
     assert spec.max_actions_per_turn is None
-    assert spec.reply_format is None
+    assert spec.planner_keywords == {}
 
 
 def test_the_export_reads_the_count_from_the_planner_not_the_agent_ceiling():
@@ -3185,14 +3189,149 @@ def test_a_manager_document_with_no_count_builds_the_settings_count():
     assert manager.max_actions_per_turn == count
 
 
-def test_a_manager_document_recording_key_value_is_refused():
+# The planner keywords: what a planner's capture says rebuilds it.
+
+
+class _KeywordPlanner(_RecordingPlanner):
+    """Captures the keywords it is constructed with, so a load rebuilds it alike."""
+
+    def capture_prompt_configuration(self):
+        return PromptCapture(
+            content=PromptContent(), planner_keywords=self.kwargs, stream_enabled=False
+        )
+
+
+def test_a_planner_s_keywords_reach_its_class_at_load(tmp_path):
+    llm = ChatModel(ScriptedAdapter([]))
+    registry = ToolRegistry()
+    keywords = {"tone": "dry", "depth": 2, "strict": True}
+    source = SimpleAgent(
+        llm,
+        _KeywordPlanner(llm, registry, **keywords),
+        WorkingMemory(max_size=1000),
+        tool_executor=ToolExecutor(registry),
+    )
+    factory = AgentFactory(llm, planner_classes={"_KeywordPlanner": _KeywordPlanner})
+    path = tmp_path / "agent.json"
+    factory.save(source, str(path))
+
+    raw = json.loads(path.read_text())
+    assert raw["version"] == "1.4"
+    assert raw["agent"]["planner_keywords"] == keywords
+    assert "reply_format" not in raw["agent"]
+    loaded = factory.load(str(path))
+    assert type(loaded.planner) is _KeywordPlanner
+    assert loaded.planner.kwargs == keywords
+
+
+def test_a_key_value_planner_records_its_format_as_a_planner_keyword(tmp_path):
+    llm = ChatModel(ScriptedAdapter([]))
+    planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
+    capture = planner.capture_prompt_configuration()
+    assert capture.planner_keywords == {"reply_format": "key_value"}
+    assert "reply_format" not in type(capture).model_fields
+
+    path = tmp_path / "agent.json"
+    save_agent_config(_agent_over(planner), str(path))
+    raw = json.loads(path.read_text())
+    assert raw["agent"]["planner_keywords"] == {"reply_format": "key_value"}
+    assert load_agent(str(path), llm).planner.reply_format is ReplyFormat.KEY_VALUE
+
+
+def test_the_agent_record_has_no_reply_format_field():
+    assert "reply_format" not in AgentSpec.model_fields
+    assert AgentConfigDocument().version == "1.4"
+
+
+def _with_reply_format(version) -> dict:
+    document = {"type": "agent", "agent": {"tools": [], "reply_format": "key_value"}}
+    if version is not None:
+        document["version"] = version
+    return document
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3"])
+def test_a_reply_format_before_1_4_is_dropped(version):
+    from fairlib.core.agent_config import parse_agent_document
+
+    worker = _with_reply_format(None)
+    document = {**_with_reply_format(version), "workers": {"w": worker}}
+    parsed = parse_agent_document(document)
+    assert parsed.agent.planner_keywords == {}
+    assert parsed.workers["w"].agent.planner_keywords == {}
+
+
+@pytest.mark.parametrize("version", ["1.4", None])
+def test_a_reply_format_at_1_4_is_refused_by_its_path(version):
+    from fairlib.core.agent_config import parse_agent_document
+
+    with pytest.raises(ConfigurationError, match="'agent.reply_format' is a 1.0-1.3"):
+        parse_agent_document(_with_reply_format(version))
+    worker = {"type": "agent", "agent": {"tools": [], "reply_format": "json_action"}}
+    nested = {"version": "1.4", "type": "agent", "workers": {"w": worker}}
+    with pytest.raises(ConfigurationError, match="'workers.w.agent.reply_format'"):
+        parse_agent_document(nested)
+
+
+def test_a_manager_reply_format_before_1_4_is_dropped():
     from fairlib.core.agent_config import parse_multi_agent_document
 
-    document = parse_multi_agent_document(
-        _team_document({"tools": [], "reply_format": "key_value"})
-    )
-    with pytest.raises(ConfigurationError, match="manager.agent.reply_format"):
+    team = _team_document({"tools": [], "reply_format": "key_value"})
+    assert team["version"] == "1.3"
+    document = parse_multi_agent_document(team)
+    assert document.manager.agent.planner_keywords == {}
+
+
+@pytest.mark.parametrize(
+    "keywords, message",
+    [
+        ({"not a name": 1}, "'not a name'"),
+        ({"llm": "x"}, "'llm'"),
+        ({"tool_registry": "x"}, "'tool_registry'"),
+        ({"max_actions_per_turn": 2}, "'max_actions_per_turn'"),
+        ({"depth": 1.5}, "depth"),
+        ({"depth": None}, "depth"),
+        ({"depth": [1]}, "depth"),
+        ({"depth": {"a": 1}}, "depth"),
+    ],
+    ids=["not-identifier", "llm", "registry", "count", "float", "none", "list", "dict"],
+)
+def test_a_bad_planner_keywords_record_is_refused(keywords, message):
+    from fairlib.core.agent_config import parse_agent_document
+
+    with pytest.raises(ConfigurationError, match=message):
+        parse_agent_document(
+            {"type": "agent", "agent": {"tools": [], "planner_keywords": keywords}}
+        )
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [{"reply_format": "key_value"}, {"tone": "dry"}],
+    ids=["key-value", "other"],
+)
+def test_a_manager_document_recording_planner_keywords_is_refused(keywords):
+    from fairlib.core.agent_config import parse_multi_agent_document
+
+    team = {**_team_document({"tools": [], "planner_keywords": keywords})}
+    team["version"] = "1.4"
+    team["manager"]["workers"]["w"]["version"] = "1.4"
+    document = parse_multi_agent_document(team)
+    with pytest.raises(ConfigurationError, match="manager.agent.planner_keywords"):
         AgentFactory(ChatModel(ScriptedAdapter([]))).from_multi_document(document)
+
+
+def test_a_manager_document_recording_json_action_builds():
+    from fairlib.core.agent_config import parse_multi_agent_document
+
+    team = _team_document(
+        {"tools": [], "planner_keywords": {"reply_format": "json_action"}}
+    )
+    team["version"] = "1.4"
+    team["manager"]["workers"]["w"]["version"] = "1.4"
+    document = parse_multi_agent_document(team)
+    manager = AgentFactory(ChatModel(ScriptedAdapter([]))).from_multi_document(document)
+    assert manager.planner.reply_format is ReplyFormat.JSON_ACTION
 
 
 @pytest.mark.parametrize("loader", ["load_agent", "load_prompts_into_agent"])

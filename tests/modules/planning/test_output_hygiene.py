@@ -19,8 +19,7 @@ from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 MALFORMED_RESPONSES = [
     # Leading Thought: prefix followed by usable prose.

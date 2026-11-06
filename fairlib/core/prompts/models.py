@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Union
+import keyword
+from typing import Any, Dict, List, Optional, Union
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     StrictBool,
+    StrictInt,
+    StrictStr,
     field_validator,
     model_validator,
 )
@@ -23,7 +26,6 @@ from fairlib.core.prompts.items import (
     entry_name,
     repeated_names,
 )
-from fairlib.core.types import ReplyFormat
 
 
 def _validate_mandatory_instructions_list(value: Any) -> Any:
@@ -40,6 +42,32 @@ def _validate_mandatory_instructions_list(value: Any) -> Any:
                 "mandatory_instructions_item",
                 "Each 'mandatory_instructions' entry must be a string; got {item}.",
                 {"item": repr(item)},
+            )
+    return value
+
+
+# The constructor parameters a planner record never names: load passes the
+# first two itself, and the document records the per-turn count on its own.
+_UNRECORDED_PLANNER_KEYWORDS = ("llm", "tool_registry", "max_actions_per_turn")
+
+
+def _validate_planner_keywords(
+    value: Dict[str, Union[StrictBool, StrictInt, StrictStr]],
+) -> Dict[str, Union[StrictBool, StrictInt, StrictStr]]:
+    """Require each planner keyword to be a parameter name load can pass back."""
+    for name in value:
+        if not name.isidentifier() or keyword.iskeyword(name):
+            raise PydanticCustomError(
+                "planner_keyword_name",
+                "'planner_keywords' names {name}, which is not a parameter name.",
+                {"name": repr(name)},
+            )
+        if name in _UNRECORDED_PLANNER_KEYWORDS:
+            raise PydanticCustomError(
+                "planner_keyword_unrecorded",
+                "'planner_keywords' names {name}, which load passes on its own; "
+                "leave it out.",
+                {"name": repr(name)},
             )
     return value
 
@@ -214,8 +242,10 @@ class PromptCapture(BaseModel):
     mandatory_instructions: List[str] = Field(default_factory=list)
     tool_instructions: str = ""
     system_prompt: str = ""
-    reply_format: Optional[ReplyFormat] = None
-    """The reply format the planner is configured with, whatever path the capture is taken on; None when the planner has none."""
+    planner_keywords: Dict[str, Union[StrictBool, StrictInt, StrictStr]] = Field(
+        default_factory=dict
+    )
+    """The constructor keywords, beyond llm, tool_registry and max_actions_per_turn, that rebuild a planner of this configuration; an agent document records them."""
 
     stream_enabled: Optional[bool] = None
     temporal_context: Optional[bool] = None
@@ -253,6 +283,14 @@ class PromptCapture(BaseModel):
     def _validate_mandatory_instructions(cls, value: Any) -> Any:
         """Validate capture mandatory_instructions as a string list."""
         return _validate_mandatory_instructions_list(value)
+
+    @field_validator("planner_keywords")
+    @classmethod
+    def _validate_keywords(
+        cls, value: Dict[str, Union[StrictBool, StrictInt, StrictStr]]
+    ) -> Dict[str, Union[StrictBool, StrictInt, StrictStr]]:
+        """Require keyword names load can pass back."""
+        return _validate_planner_keywords(value)
 
     def to_prompts_section(self) -> PromptsSection:
         """Build the wire prompts section from this capture."""

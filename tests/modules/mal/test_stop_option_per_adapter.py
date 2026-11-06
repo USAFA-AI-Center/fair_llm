@@ -356,8 +356,7 @@ def test_a_planner_run_on_openai_with_four_construction_stops_is_refused_typed()
 
 
 def test_a_planner_run_on_a_model_with_a_construction_stop_keeps_it():
-    from fairlib.core.types import ReplyFormat
-    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
     from tests.modules.mal.test_ollama_adapter import (
         _ALL_SIGNALS,
         _RoutingClient,

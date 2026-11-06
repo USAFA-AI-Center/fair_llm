@@ -10,6 +10,9 @@ project follows Semantic Versioning 2.0.0 as
 ## [Unreleased]
 
 ### Added
+- `StreamFilterCase(make=, reply=, answer=)` (`fairlib.conformance`, a root name) runs the stream filter conformance suite through `check_conformance`: `make()` returns a fresh `AbstractStreamFilter`, `reply` is a whole reply its planner reads and `answer` the final answer text that planner reads from it (the empty string for a reply that calls tools), each a str or refused with `ConfigurationError`. Its rows: `feed` and `finish` give str; an empty delta gives the empty string and leaves the stream as it was; the reply fed whole, one character at a time and cut at three fixed-seed random splits, then finished, joins to the answer; once finished, a feed and a second finish each refuse with `ConfigurationError`, also after a finish with nothing fed; and two filters fed in turn each join to the answer.
+- `PlannerCase(make=, unreadable_reply="")` (`fairlib.conformance`, a root name) runs the planner conformance suite through `check_conformance`: `make(llm, tool_registry)` returns a fresh `AbstractPlanner`, so a planner class is its own `make`, and `unreadable_reply` is a reply text the planner cannot read, a str, or None for a planner that reads every reply (the parse-error row then does not apply); anything else is refused with `ConfigurationError`. Each row that plans makes its own planner over a scripted model declaring only what the planner's `model_needs` asks for (taking any schema when that is `response_schema`), and scripts the replies the planner itself renders with `format_turn_for_memory`. Its rows: `model_needs` is a `ModelNeeds` that reads the same twice; `llm` and `tool_registry` are None or the very objects `make` was given; `max_actions_per_turn` is None or an int of at least 1; `aplan` gives an awaitable; a rendered final answer and a rendered batch (two calls, or one where `max_actions_per_turn` is 1) are read back by `aplan` with the same text, tool names and inputs; a final answer the framework wrote, with no raw text or usage and a text over two lines holding quotes and braces, renders as an assistant turn `aplan` reads back as that answer; an observation is a user turn holding the tool's result, or a tool-result turn only when `model_needs` asks for `tool_results` and the call's turn holds its `ToolCallBlock`, and breaks no tool-turn rule; both renderers are pure, giving equal messages when rendered again, after a plan step and by a second planner from `make` over the same model and registry, leaving the step they were given unchanged and emitting nothing; a step carries the model call's usage and its reply text as `raw_text`; each model call holds the request exactly once, on the step that answers it and on a continuation step (`request` None), and no model call holds two user turns in a row or breaks a tool-turn rule; over the planner's own request and three settled steps compacted through `SessionLog.compact` (cause "compaction") into each of three views (a `Provenance.SUMMARY` turn in the assistant's place with a user turn after it, a lone user summary, the first step dropped), continued and then given a new request, `aplan` reads its rendered final answer and no model call holds two user turns in a row; the unreadable reply raises a `PlannerParseError` with a non-empty message, the reply as `raw_output` and the call's usage; a tool under each of seven names the registry admits (a space, a colon, quotes, a `Thought:` label, braces, a non-ASCII letter) is either read back from the planner's own rendered call or refused with `ConfigurationError` naming it before any model call; a `DegradedResponse` the model raises comes out of `aplan` as the same object; `bind_event_bus` returns None and a bus it replaced hears nothing after; prompt configuration is refused as unsupported by both capture and apply, or its capture is refused with another `ConfigurationError`, or it round-trips equal; `stream_filter()` returns a fresh `AbstractStreamFilter` on each call, or None every time, emitting nothing and calling no model; the planner's own filter, fed its rendered final answer whole, one character at a time and at three fixed-seed random splits, joins to the text `aplan` read, and fed its rendered batch joins to the empty string (not applicable when `stream_filter()` is None); and `aplan` does not hold the event loop.
+- `MinimalPlanner(llm, tool_registry)`, `MinimalNativePlanner(llm, tool_registry)` and `MinimalStreamFilter()` (`fairlib.conformance.partners`) are the minimal planner and stream filter partners. `MinimalPlanner` needs nothing of its model (`ModelNeeds()`), offers the registry's catalog as `PromptBuilder.render_tool_catalog` renders it, joins adjacent user turns, and reads a reply that is `ANSWER` on the first line and the answer text after it, or `CALL` on the first line and one JSON object `{"tool": name, "input": input}` after it, refusing any other with a `PlannerParseError` stating both forms; it writes one call per turn (`max_actions_per_turn` 1), renders each observation as an observation block in a user turn, and its `stream_filter()` is a fresh `MinimalStreamFilter`, which passes through the text after an `ANSWER` header line. `MinimalNativePlanner` needs `ModelNeeds(tool_calling=True, tool_results=True)`, offers each registry tool as a `ToolSpec`, reads the reply's `ToolCallBlock`s as a batch under the provider's ids and any other reply as the final answer, renders a turn as those blocks keyed by `provider_call_id` or else `call_id` and each keyed observation as a tool-result turn, and keeps the `None` stream filter.
 - `AbstractPlanner.stream_filter()` returns the `AbstractStreamFilter` that recovers the answer text from the planner's streamed replies, a fresh one per call built from the planner's configuration alone; the default returns None, stating that the planner's replies hold no answer region to stream, so a planner that does not stream writes nothing.
 - `ModelStreamAnswerEvent(stream_id, source, text, step)` (`core/events.py`, a root name) carries answer text the stream's filter confirmed, published right after the chunk that confirmed it and once more, for the tail, before the end of a COMPLETED stream; joining a stream's texts gives its answer, and a stream that ends any other way stops short of it. It is not traced, as the chunks are not. A chat surface subscribes to it and to `ModelStreamEndEvent` and builds no filter.
 - `consume_model_stream(..., stream_filter=None)` takes the filter a planner supplies, feeds it each chunk's text when a bus is bound and publishes what it confirms as `ModelStreamAnswerEvent`; a filter that raises an exception that is not a fairlib error, raises a `DegradedResponse` (a filter reads the reply and cannot degrade it), or returns anything but a str, is refused with `ConfigurationError` naming the member and the stream ends ERROR, and a `stream_filter` that is neither None nor an `AbstractStreamFilter` is refused with `ConfigurationError` before the model is called.
@@ -105,7 +108,7 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `Action.provider_call_id` holds the id a provider gave a call, which a native tool-calling planner sets for its wire; `Action.call_id` is fairlib's id. `SimpleAgent` mints a fresh uuid as every action's `call_id` when the step enters its loop, whatever the planner set, and the tool's `ToolCallContext.call_id` (a bounded child's included), `ToolCallResult.call_id`, the hook contexts, `VerificationContext.call_id`, `LifecycleHookEvent.call_id`, `ActionVerificationEvent.call_id` and the stored step's call ids all read that id. `format_observation_for_memory` receives the action's `provider_call_id` when it is set and fairlib's id otherwise, so every observation is formatted with an id. `format_turn_for_memory` receives the step with those minted ids on its actions. Migration: a native planner sets `Action(..., provider_call_id=<the provider's id>)` in place of `call_id=` and keys each `ToolCallBlock` by `action.provider_call_id`, or by `action.call_id` when the provider gave no id or an empty one.
 - **Breaking:** a planner's tool input that is not JSON data (a value `json.dumps` refuses, a float that is not finite, a value whose `repr` raises or that cannot be deep-copied) is refused when the step enters `SimpleAgent`'s loop: the call settles as a failed call that never runs, no pre-tool hook sees it, and the model reads the `ToolInputValidationError` observation; the run goes on. The step the planner formats for memory holds `{"refused_input": "<type name>"}` in place of the refused input, so a planner that stores tool-call data formats it. A pre-tool hook's `modify_tool_input` override that is not JSON data settles the call the same way, as a call that did not run. Migration: a planner or hook passes JSON data as tool input.
 - **Breaking:** `SimpleAgent.arun` appends the user turn to `session_log` before the first planner call, on the plain path as on the validator path, so every step's planner call reads it from the history: `AgentStepEvent.history_length` at step 0 counts it, a run that ends at step 0 leaves its request in the log, and `arun(goal, resume=True)` after such a run reads the stored request. A pre-model hook's `modify_request` at step 0 reaches the planner as the last user turn of its `messages`, after the stored request, and never the log; the shipped planner joins the two into one user turn. Migration: a subscriber that read `history_length` at step 0 as the history before the request subtracts one.
-- **Breaking:** `AbstractPlanner.aplan` and `plan` take `messages` as everything the model reads: on the first step of a run they end with the run's request as a user turn (and a request rewritten for that step after it), and `user_input` is that request's text (the rewrite's, when rewritten), given so a planner tells a first step from a continuation (`None`). A run that continues a saved turn (`arun(goal, resume=True)`) passes that turn as it stands. Migration: render `messages`; do not append `user_input` after them.
+- **Breaking:** `AbstractPlanner.aplan` takes `messages` as everything the model reads: on the step that answers the run's request they end with that request as a user turn (and a request rewritten for that step after it). A run that continues a saved turn (`arun(goal, resume=True)`) passes that turn as it stands. Migration: render `messages`; do not append the request after them.
 - `SimpleAgent` writes `Status` records: `Status(running)` in one append with the run's first records (the user turn, or alone on `resume=True` when the scope holds a user turn to continue; with none, `resume=True` runs as a plain `arun` and the user turn commits), `Status(completed)` in one append with the final answer's commit, and `Status(failed)` in its own append when the run raises a `FairlibError`. An entry refused before the run starts (a bad `user_input`, `generation_options` or `max_retries`) writes nothing, a stateless agent's reset included. Each is published on `agent.events` like every record.
 - `SimpleAgent.arun` treats the request before it as finished. A bare user turn, one a run appended with its `Status` and committed nothing but corrections after (a run that ended at step 0, a step 0 whose replies never parsed, or a validator path whose answers were all rejected), is dropped by a `Rewound` in the run's first append, unless the call is `resume=True`. A request whose last step settled with no final answer, whatever ended the run, is followed by a `correction` commit, "The previous request ended without an answer. The next message is a new request.", before the new user turn, so the next question is not read as part of the old turn. A user turn a caller added through the memory's `add_message` stands.
 - `SessionLog.last_request` reads what the last request in scope leaves for a new one: `None` when the scope holds no user turn, else `(rewind_to, unanswered)`, where `rewind_to` is the position a `Rewound` returns to so the view drops a bare user turn (or `None`) and `unanswered` says whether the request ended past a settled step with no final answer. `SimpleAgent` reads it when a run starts, and a custom agent holding a `session_log` applies the same rule through it.
@@ -173,7 +176,7 @@ project follows Semantic Versioning 2.0.0 as
 - `ModelManager(app_settings=settings, *, providers=None)` takes `providers`, a map from a provider name to an `AbstractModelAdapter` class or a function building one, so a row can name a custom adapter. A name is compared lowercased and a name given wins over a shipped one. A key that is not a non-empty `str`, two keys differing only by case, or a value that is not callable is refused at construction with `ConfigurationError`.
 - `ModelManager` refuses what a `ChatModel` refuses without reading its adapter (a non-bool `capture_rendered_prompt`, `options` that are not a mapping or that hold a credential or a per-call option, a bad `timeout` or `max_retries`, in the row or in `llm`) before a factory runs, so a bad HuggingFace row loads no weights. An option the adapter does not carry is still refused once it is built.
 - **Breaking:** a raw exception from a `ModelManager` factory is a `ConfigurationError` naming the alias, with its type and text. A failed build names the alias whatever its type: a `ConfigurationError` gains it in its message, any other `FairlibError` keeps its type and gains one note naming the alias and the provider, and an `ImportError` passes, since a missing extra must say what to install. A callable whose signature cannot be read, or a factory that requires `options`, `timeout` or `max_retries`, is refused with `ConfigurationError`, which says a `ChatModel` holds those. Migration: catch `ConfigurationError` where a factory's own exception was caught, and let the factory take none of the three.
-- **Breaking:** `AgentFactory` load binds a tool or planner class's signature before it runs, and refuses one that cannot take what load passes with `ConfigurationError`, naming the class's name in the file and what it must take. A raw exception inside its constructor is a `ConfigurationError` too, whatever its type; a `FairlibError` keeps its type and gains a note naming the class's name in the file, and an `ImportError` passes. Migration: a tool class named in a file is built as `cls()`, and a planner class as `cls(llm, tool_registry)`, with `reply_format=` and `max_actions_per_turn=` when the file records them; give the class that signature.
+- **Breaking:** `AgentFactory` load binds a tool or planner class's signature before it runs, and refuses one that cannot take what load passes with `ConfigurationError`, naming the class's name in the file and what it must take. A raw exception inside its constructor is a `ConfigurationError` too, whatever its type; a `FairlibError` keeps its type and gains a note naming the class's name in the file, and an `ImportError` passes. Migration: a tool class named in a file is built as `cls()`, and a planner class as `cls(llm, tool_registry)`, with each keyword the file's `agent.planner_keywords` records and `max_actions_per_turn=` when the file records a count; give the class that signature.
 - `ChatModel` refuses a non-bool `capture_rendered_prompt` with `ConfigurationError` when it is built.
 - `fairlib.core.generation_options.CALL_OPTION_NAMES` names what a model may declare and a call may carry: `GENERATION_OPTION_NAMES` and `CALL_ONLY_OPTION_NAMES`.
 - `ChatModel(adapter, options=...)` refuses `options` that are not a mapping with `ConfigurationError` that says so.
@@ -450,10 +453,11 @@ project follows Semantic Versioning 2.0.0 as
   billed and the adapter refused: an OpenAI or load-balancer strict-mode refusal; a reply with no choice, or one whose
   first choice or its message is not an object (read by exact type; a missing or null message reads as the empty
   reply); an Anthropic reply with no text block; a Gemini response with no candidate; an Ollama body or terminal
-  stream frame whose content is not text. `ModelInvocation` and the stream consumer charge such a failure to the
-  bound `CostBudget` as they charge a completed reply, once, before or after the stream's first chunk, and its FAILED
-  `ModelInvocationEvent` (or DEGRADED stream end event) records the usage; any other failure of an `ainvoke`, or of a stream
-  before its first chunk, releases its reservation uncharged.
+  stream frame whose content is not text. `ModelInvocation`, which `ChatModel.ainvoke` and `ChatModel.astream` both run
+  under, charges such a failure to the `CostBudget` in force as it charges a completed reply, once, before or after the
+  stream's first chunk, and its FAILED `ModelInvocationEvent` records the usage, on a stream as on an `ainvoke`;
+  `consume_model_stream` charges nothing of its own. Any other failure of an `ainvoke`, or of a stream before its first
+  chunk, releases its reservation uncharged.
   `failure_usage(exc)` (fairlib.core.model_invocation) is the one reading. The model adapter suite's row
   `billed_refusal_carries_usage` checks that an adapter attaches it: under the `ModelScenario.BILLED_REFUSAL` scenario,
   whose transport answers with a billed reply the model refuses, the call raises a `DegradedResponse` carrying that usage
@@ -474,10 +478,7 @@ project follows Semantic Versioning 2.0.0 as
   `stream`, is read once, when the planner is built. `tool_dispatch.max_tool_retries` (default 0) is the re-dispatch
   budget for retryable read-only tool failures within one turn, read when the agent is built; `SimpleAgent(max_tool_retries=)` beats it.
 
-- `ModelStreamStartEvent.reply_format` (`ReplyFormat`: `KEY_VALUE`, `JSON_ACTION`), stated by the planner for each
-  stream it opens (the text path of a `reply_format=KEY_VALUE` planner: `KEY_VALUE`; the text path of a
-  `reply_format=JSON_ACTION` planner at any per-turn count and every constrained call: `JSON_ACTION`) through `consume_model_stream(..., reply_format=...)`; `final_answer_stream_filter(reply_format)`
-  (None for None) and `JsonFinalAnswerStreamFilter`, which streams a final answer from a reply that opens with `{` and
+- `JsonFinalAnswerStreamFilter`, which streams a final answer from a reply that opens with `{` and
   nothing otherwise; it does constant work per character, counts the text it holds against
   `limits.planner.max_stream_hold_chars`, and streams nothing more from a reply nested deeper than `MAX_JSON_DEPTH`. `FinalAnswer.raw_text` and `ToolCallBatch.raw_text` (the reply text the step was parsed from; a
   LENGTH refusal's `raw_output` is that text); `TruncatedFinalAnswerEvent`.
@@ -1181,6 +1182,11 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- **Breaking:** `ReplyFormat` is defined in `fairlib.modules.planning.react_planner`, beside `ReActPlanner`, the one planner that reads it, and stays a root name; no module of `fairlib.core` names it. `ReActPlanner(reply_format=)` takes a `ReplyFormat` member or its value (`"key_value"` or `"json_action"`), the form an agent document records it in, and refuses anything else with `ConfigurationError`. Migration: import it from `fairlib` or from `fairlib.modules.planning.react_planner`, not from `fairlib.core.types`.
+- **Breaking:** `PromptCapture.planner_keywords` and `AgentSpec.planner_keywords` (`agent.planner_keywords` in an agent document), a map from a keyword name to a str, int or bool, replace `PromptCapture.reply_format` and `AgentSpec.reply_format`: the constructor keywords, beyond `llm`, `tool_registry` and `max_actions_per_turn`, that rebuild a planner of the captured configuration. `AgentFactory` export writes the map the planner's capture reports, and load builds the planner class as `cls(llm, tool_registry, **planner_keywords)`, adding `max_actions_per_turn=` when the document records a count. A name that is not a parameter name, a name among `llm`, `tool_registry` and `max_actions_per_turn`, or a value that is not a str, int or bool is refused with `ConfigurationError`. `ReActPlanner`'s capture reports `{"reply_format": <its format's value>}`. A manager node's `planner_keywords` is empty or `{"reply_format": "json_action"}`, and anything else is refused with `ConfigurationError` naming `manager.agent.planner_keywords`. Migration: a planner whose capture reported `reply_format=` reports `planner_keywords={"reply_format": ...}` instead, and a planner class takes back each keyword its capture reports.
+- **Breaking:** the agent document is version 1.4, the version an export writes and a document stating none is read as. `agent.reply_format`, in any node, is dropped from a 1.0-1.3 document and refused at 1.4 with `ConfigurationError` naming its field path. A 1.0-1.3 document then builds its planner without the format it recorded: a `ReActPlanner` from such a document recording `key_value` reads JSON_ACTION replies. Migration for a saved document: set `version: '1.4'` in each node and move each `agent.reply_format: <value>` to `agent.planner_keywords: {reply_format: <value>}`, or export the agent again. The 1.0-1.2 keys (`prompts.rendered.date_context`, the prompt content's `worker_instructions`, `resolved_settings.tool_dispatch.max_actions_per_turn`) are refused at 1.3 and 1.4, and the refusal says a document from 1.3 on does not carry them.
+- `demos/planner/demo_custom_planner.py` runs the planner conformance suite on its `LinePlanner` (`check_conformance(PlannerCase(make=LinePlanner))`) and prints the report before the agent's run; `LinePlanner` states `max_actions_per_turn` 1, refuses with `ConfigurationError` a tool name holding a space, which its CALL line cannot write, and prints the steps of a run only when built with `show_steps=True`.
+- `AbstractPlanner` states two more duties of every planner: the messages `aplan` reads may be a compacted view, where a turn of `Provenance.SUMMARY` in either role stands for turns the log no longer reads and is read as history, never as one of the planner's own steps; and a `DegradedResponse` the model raises passes through `aplan` unchanged, neither caught nor turned into a `PlannerParseError` or a step. `PlannerCase` checks both.
 - `ChatModel.astream` publishes one `ModelInvocationEvent` per call on every bound bus, as `ainvoke` does, whether the stream is iterated bare or through `consume_model_stream`, and never two: a failed settle publishes one failed record with the digest `DIGEST_UNAVAILABLE`, and a stream that a chunk reached states on its record what it was charged however it ended (a close, a break, a cancellation or a failure): the usage its failure carries, else the last usage its chunks carried, else, under a budget, a `Usage` with no token count for its reservation. Its outcome is FAILED with `error_type` naming the ending, `GeneratorExit` for a close and `CancelledError` for a cancellation. `ModelInvocationOutcome` and `ModelInvocationEvent` describe any model call, not only a one-shot one. `fairlib.evaluation` counts streamed calls and their tokens by this record: a task row's `model_calls` and token counts include them, and a load run on the astream entry checks one `ModelInvocationEvent` per call.
 - `AbstractStreamFilter` states its duties: it is paired with the planner that supplies it (fed any split of that planner's reply and finished, its outputs join to the final answer text the planner reads from it, and to nothing for a reply holding none), one instance serves one stream, a feed or finish after finish raises `ConfigurationError`, and neither member does I/O; `feed` and `finish` are sync by contract.
 - **Breaking:** `KVFinalAnswerStreamFilter` and `JsonFinalAnswerStreamFilter` serve one stream: a `feed` or a `finish` after their `finish` raises `ConfigurationError`. Migration: build a new filter for each stream, as `ReActPlanner.stream_filter()` does.
@@ -1298,9 +1304,8 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `CostBudget.settle_usage`, `consume_reservation`, `settle_usd` and `release_reservation` do not raise for a ledger failure, and session spend advances by the charge whatever the ledger does. A `DayLedgerBusyError` keeps the deltas with the budget, which writes them before the next reserve and with the next write; any other failure is logged, its deltas are dropped, and the next reserve refuses with `ConfigurationError` until the ledger reads again. An amount of the caller's own that is not finite still raises `ConfigurationError`. `CostBudget.ledger_fail_soft` is gone. Migration: drop the `with budget.ledger_fail_soft(...)` around a settle or release.
 - **Breaking:** `ChatModel.astream` holds the budget, so `with cost_budget_scope(budget): async for chunk in llm.astream(messages): ...` is charged with no helper. It reads the `CostBudget` in force once, after the gates, so a refused stream holds nothing and a request both over budget and refused is refused for the request. A stream that reaches its end is charged its usage. `consume_model_stream` takes no budget step. `ChatModel.astream` is annotated `AsyncGenerator[Message, None]`, so a caller may close it with `aclose()`. Migration: a bare `astream` is charged like any other call under a scope. A cancellation during a stream's close reaches the caller, and a close error never masks what ended the stream.
 - **Breaking:** Once a chunk has reached its caller, a stream is charged once however it ends: by `aclose()`, by a `break` the event loop collects, by a cancel, by a `ChatModel(timeout=...)`, by any other `DegradedResponse`, by a contract break, or by anything else thrown into it, `KeyboardInterrupt` and `SystemExit` among them. The charge is the usage its failure carries, else the last usage its chunks carried, the finish's usage when the closing chunk was reached, and when there is none the stream's whole reservation. A delivered chunk is proof the provider billed. A `CancelledError` the adapter itself raises mid-stream is treated as a cancel and charged after a chunk, as is a timeout raised as a cancel by the caller's `asyncio.timeout`. A chunk reached the caller when `astream` yielded it, which `astream` records by calling `ModelInvocation.delivering(chunk)` just before the `yield`, a content-less usage chunk included, and `consume_model_stream` holding its first chunk is such a caller, so a start or chunk event that raises closes a stream that is charged. One ended before any chunk reached the caller hands its reservation back, unless its failure carries a usage, which it is charged. A stream is resent only when it failed before its first chunk, with no usage on its failure. `ainvoke` delivers no chunk, so a failure with no usage hands its reservation back and it may be resent after a partial reply. No token is estimated from the delivered text, and nothing reads the provider's stream on after a close, so a close never waits on a provider. The overcharge: a close or a failure after one chunk under a large completion estimate charges the whole estimate, because a stream's reservation is its prompt plus that estimate. It is charged so that neither a plain `break` nor a repeated timeout can walk past a ceiling. Which adapters narrow it: `AnthropicAdapter` yields a `UsageDelta` after a text delta when the SDK's message snapshot changed a count, and `GeminiAdapter` when a chunk's counts changed. `OpenAIAdapter` yields one only for a usage a chunk reports before any finish reason, and the OpenAI API sends usage on one last chunk after the finish reason, so against that API it reports usage only at the end. `OllamaAdapter` (its terminal frame), `LoadBalancerAdapter` (one whole reply, then the finish) and `HuggingFaceAdapter` (the finish) report usage only at the end. On those, a stream ended before the closing chunk charges the whole reservation. Migration: nothing to call; a consumer that wants the exact figure reads to the closing chunk, and a `session_usd_ceiling` fills faster under streams closed early or failing midway.
-- **Breaking:** `ModelStreamEndEvent.usage` on CANCELLED and ERROR holds what the stream was charged, as on DEGRADED: the last usage its chunks carried, a usage with no token count when the reserve floor was charged, and None only when the stream was released uncharged, which takes a failure before a first chunk, or no budget was in force. A contract break after a chunk is an ERROR end carrying its charge. `run_load` audits such an end as it audits a DEGRADED one. A bare `astream` publishes no stream event on any path, so the charge of a bare stream its caller closed reaches no subscriber, and its caller reads `CostBudget.session_spent_usd`. Migration: a subscriber that reads `usage` on these ends takes a usage whose counts may be None.
 - **Breaking:** `consume_model_stream` publishes `ModelStreamStartEvent` and a DEGRADED `ModelStreamEndEvent` with `chunk_count=0` when the first pull raises a `DegradedResponse`, a failed `settle` included. A gate refusal, a `BudgetExceededError` and any other failure before the first chunk publish no stream event. Migration: a subscriber takes a start with no chunks as a call that went out and failed.
-- **Breaking:** `DegradedResponse.usage` is what a failed call is charged on both entries: `ChatModel` fills it from the call's last `UsageDelta` when the raiser stated none, on `astream` as on `ainvoke`, and the DEGRADED `ModelStreamEndEvent` carries it. A stream a budget charged its reservation after a chunk carries a `Usage` with no token count; with no budget in force it stays the last `UsageDelta` or None. Migration: read the failure's `usage`, on any failed call and not only a billed refusal, and take a usage whose counts may be None.
+- **Breaking:** `DegradedResponse.usage` is what a failed call is charged on both entries: `ChatModel` fills it from the call's last `UsageDelta` when the raiser stated none, on `astream` as on `ainvoke`, and the call's FAILED `ModelInvocationEvent` carries it. A stream a budget charged its reservation after a chunk carries a `Usage` with no token count; with no budget in force it stays the last `UsageDelta` or None. Migration: read the failure's `usage`, on any failed call and not only a billed refusal, and take a usage whose counts may be None.
 - `AbstractModelAdapter.generate` raises a new exception for each failure, never a kept instance: a call's charge is written on what it raises, so an instance raised twice carries one call's charge into the next, which is then charged and not resent. Migration: an adapter that keeps a failure to raise builds a new one each time.
 - The model adapter suite has the row `failure_is_a_new_instance`: `ModelScenario.TRANSIENT_FAILURE` is driven twice through one adapter, and the row fails when the two calls raise one object. A case that cannot wire the scenario, or a transport that does not fail both times, leaves it not observed, and one that states it cannot happen leaves it not applicable.
 - **Breaking:** `StreamBudgetHold`, `HoldOwner` and `stream_budget_scope` are gone from `fairlib.core.model_invocation`. Each `ChatModel` call takes its own reservation and its own charge, so an adapter whose `generate` drives a `ChatModel` of its own is two calls under one budget. Migration: an adapter that delegates wraps an `AbstractModelAdapter`, or opens `cost_budget_scope` on a budget of its own around the inner call.
@@ -1734,7 +1739,7 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `fairlib/core/interfaces/` holds the contracts and the value types live in `fairlib/core/`.
   `SubscriptionHandle` is in `fairlib.core.events`. `SideEffect`, `ToolOutput`, `TextResult`, `WorkerSummaryResult`,
   `StringInput`, `ToolRunContext`, `ToolCallResult`, `VerificationContext`, `VerificationResult`, `ModelCapabilities`,
-  `ModelDescription`, `ReplyFormat`, `TaskSpec`, `JobRecord`, `JobStatus`, `SessionStatus` and `ResponsePoolState` are
+  `ModelDescription`, `TaskSpec`, `JobRecord`, `JobStatus`, `SessionStatus` and `ResponsePoolState` are
   in `fairlib.core.types`. The root exports hold the same names, so `from fairlib import SideEffect, ToolOutput` is the
   path to use. Migration: a deep import through an interface module, such as
   `from fairlib.core.interfaces.tools import ToolOutput`, is `from fairlib.core.types import ToolOutput`, and the module
@@ -1742,10 +1747,9 @@ project follows Semantic Versioning 2.0.0 as
   interface module only when that module defines it or holds it from a sibling interface.
 - **Breaking:** the helpers that read and check a tool's declarations are in `fairlib.core.tool_declarations`:
   `VERIFIED_NO_AGENT_SIDE_EGRESS`, `is_verified_no_agent_side_egress`, `declares_network_reach`,
-  `validate_network_egress_declaration`, `validate_tool_declarations` and `tool_name_refusal`. The reply labels `KEY_VALUE_LABELS` and `fold_label_case` are in `fairlib.core.types`, beside
-  `ReplyFormat`. Migration: `from fairlib.core.interfaces.tools import tool_name_refusal` is
-  `from fairlib.core.tool_declarations import tool_name_refusal`, and
-  `from fairlib.core.interfaces.planner import KEY_VALUE_LABELS` is `from fairlib.core.types import KEY_VALUE_LABELS`.
+  `validate_network_egress_declaration`, `validate_tool_declarations` and `tool_name_refusal`.
+  Migration: `from fairlib.core.interfaces.tools import tool_name_refusal` is
+  `from fairlib.core.tool_declarations import tool_name_refusal`.
   `_is_payload_schema` and `_declared_output` are private to `fairlib.core.tool_executor`.
 - **Breaking:** `current_request_index` is a function in `fairlib.core.message`, and the root
   exports it. Migration: `self.current_request_index(messages)` in a custom memory is
@@ -2275,8 +2279,8 @@ project follows Semantic Versioning 2.0.0 as
   the JSON reply holds an `"action"` object; with more it holds an `"actions"` array of at most that many calls, the
   catalog states the scheduling rule and each tool's effect, the `final_answer` entry says to use it as the only action,
   and each observation names its tool. The JSON format rules are one text for every count: the reply is exactly one
-  JSON object, and `tool_name` names the tool exactly as the tool list does. A `reply_format` that is not a
-  `ReplyFormat` member, a `max_actions_per_turn`
+  JSON object, and `tool_name` names the tool exactly as the tool list does. A `reply_format` that is neither a
+  `ReplyFormat` member nor its value, a `max_actions_per_turn`
   that is not an int of at least 1 (a bool, a float or a str is refused, not converted), and `KEY_VALUE` with more than
   one action are refused with `ConfigurationError` at construction. A parse error's message starts with `ReActPlanner:`.
   A reply whose `tool_input` holds a lone surrogate escape (a `\u` escape in the range D800 to DFFF with no partner) in
@@ -2287,8 +2291,8 @@ project follows Semantic Versioning 2.0.0 as
   str or whose `tool_input` is not JSON data (a value JSON cannot write, a non-finite float, a key that is not a str, a
   lone surrogate), and a `FinalAnswer` whose text is not a str, with `ConfigurationError` naming the tool, in every
   configuration; no action is dropped and no value is converted to text. A key-value planner on the text path stores
-  a turn as the key-value block only when the block reads every part of it back: a turn whose tool name breaks the
-  tool-name rule (a line break, surrounding whitespace, a key-value label) or whose thought or tool name holds a lone
+  a turn as the key-value block only when the block reads every part of it back: a turn whose tool name the key-value
+  block cannot write (a line break, surrounding whitespace, a key-value label) or whose thought or tool name holds a lone
   surrogate is stored as the JSON action object, which the planner reads back. A `FinalAnswer`'s text is stored as
   `json.dumps` writes it, so a validator-approved rewrite or a lifecycle hook's block reason that holds a lone
   surrogate is stored as its escape and the run returns it. Migration: `SimpleReActPlanner(llm, registry, ...)` is
@@ -2339,32 +2343,30 @@ project follows Semantic Versioning 2.0.0 as
   or an `Example call:` line holding only the input object matches the lines above; a planner other than `ReActPlanner`
   calls `add_tool_registry` with no renderer and shows the tool_input object alone, or passes its own `example_call` to
   show its own call syntax.
-- **Breaking:** `ReplyFormat` is defined in `fairlib.core.types`, with the
-  key-value labels `KEY_VALUE_LABELS` and their case rule `fold_label_case`; `from fairlib import ReplyFormat` works as
-  it is and `fairlib.core.events` does not list it. Migration: import it from `fairlib` or
-  `fairlib.core.types`.
+- **Breaking:** `fairlib.core.events` does not list `ReplyFormat`; `from fairlib import ReplyFormat` works as it is.
+  Migration: import it from `fairlib`.
 - **Breaking (config):** An agent config document records its planner as `agent.planner_type` (`ReActPlanner`, the
-  default when absent), `agent.reply_format` (`key_value` or `json_action`) and `agent.max_actions_per_turn` (an int of
-  at least 1). An export writes `agent.reply_format` from the planner's `PromptCapture.reply_format`, its configured
-  format whatever call path the export is taken on (a key-value planner on a constrained route records `key_value`),
-  and `agent.max_actions_per_turn` from the planner's `max_actions_per_turn` property, each only when the planner
-  states it. Load constructs the planner class as `cls(llm, tool_registry)` plus `reply_format=` and
-  `max_actions_per_turn=` for each value the document records; that is the contract for a class passed through
+  default when absent), `agent.planner_keywords` (its constructor keywords, such as `reply_format: key_value`) and
+  `agent.max_actions_per_turn` (an int of at least 1). An export writes `agent.planner_keywords` from the planner's
+  `PromptCapture.planner_keywords` (a `ReActPlanner` reports its configured format whatever call path the export is
+  taken on: a key-value planner on a constrained route records `reply_format: key_value`), and
+  `agent.max_actions_per_turn` from the planner's `max_actions_per_turn` property when the planner states it. Load
+  constructs the planner class as `cls(llm, tool_registry)` plus each keyword `agent.planner_keywords` records and
+  `max_actions_per_turn=` when the document records it; that is the contract for a class passed through
   `AgentFactory(planner_classes=...)`, and a class that cannot take a recorded value is refused with
   `ConfigurationError` at load. A loaded agent's per-turn ceiling is its planner's count. A document naming
   `SimpleReActPlanner` or `MultiActionReActPlanner` is refused as an unknown planner type. A multi-agent manager is a
-  `ReActPlanner` with JSON replies: a manager record with `reply_format: key_value` or another `planner_type` is
-  refused; an export records the manager's count as `manager.agent.max_actions_per_turn`, and load builds the manager
-  with it (the setting's count when absent). Documents are version 1.3. Migration: `planner_type: SimpleReActPlanner`
-  is `planner_type: ReActPlanner` with `reply_format: key_value`; `planner_type: MultiActionReActPlanner` is
+  `ReActPlanner` with JSON replies: a manager record whose `planner_keywords` is neither empty nor
+  `reply_format: json_action`, or with another `planner_type`, is refused; an export records the manager's count as `manager.agent.max_actions_per_turn`, and load builds the manager
+  with it (the setting's count when absent). Documents are version 1.4. Migration: `planner_type: SimpleReActPlanner`
+  is `planner_type: ReActPlanner` with `planner_keywords: {reply_format: key_value}`; `planner_type: MultiActionReActPlanner` is
   `planner_type: ReActPlanner` with `max_actions_per_turn: <n>`; a document with no `planner_type` builds JSON replies
   on the text path; a custom planner class takes `(llm, tool_registry)`, plus a constructor keyword of the same name
-  for a count it states through `max_actions_per_turn` or a reply format its capture reports.
-- **Breaking:** A tool name is one line, has no surrounding whitespace, holds no lone surrogate and holds none of the
-  key-value labels `Thought:`, `Action:`, `tool_name:` and `tool_input:` in any letter case, so it can be written in
-  every reply format: `register_tool` refuses a name that holds a line break, starts or ends with whitespace, holds a
-  lone surrogate, or holds such a label (also inside a word, as `transaction:get` holds `action:`) with
-  `ConfigurationError`, and MCP discovery drops such a tool with a warning and keeps the server's other tools; the tool
+  for a count it states through `max_actions_per_turn` and for each keyword its capture reports in
+  `planner_keywords`.
+- **Breaking:** A tool name is one line, has no surrounding whitespace and holds no lone surrogate:
+  `register_tool` refuses a name that holds a line break, starts or ends with whitespace or holds a lone surrogate
+  with `ConfigurationError`, and MCP discovery drops such a tool with a warning and keeps the server's other tools; the tool
   conformance suite's `name` check refuses the same names, and a name the registry accepts passes it, a space inside
   the name included (`echo tool`). Migration: rename the tool.
 - **Breaking:** The evaluation grid's planner configurations are `key_value` (`ReActPlanner` with
@@ -2421,8 +2423,7 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** A stream that receives usage before its end yields it on a chunk with empty content and a cumulative
   `Usage` without `done_reason`, only when a token count changed; the last chunk carries the final `Usage` with its
   `done_reason`. `ChatModel.astream` charges the last usage seen when the stream ends in a `DegradedResponse` that
-  carries none, and the `ModelStreamEndEvent` carries the charge: the usage charged, the usage with no token count
-  when the reserve floor was charged, and None only for a stream released uncharged; the stream's start event can
+  carries none, and the call's `ModelInvocationEvent` records the charge; the stream's start event can
   precede its first content. The model adapter suite's row `partial_usage_cumulative` accepts such chunks and checks they are cumulative. Migration:
   code that reads `chunk.usage` from a stream takes the last one, as `consume_model_stream` does.
 - **Breaking:** session ids and work-queue job ids are 1 to 128 characters of `A-Z a-z 0-9 _ . -` and do not start
@@ -2751,7 +2752,7 @@ project follows Semantic Versioning 2.0.0 as
   `build_system_prompt_string(*, temporal_context=None)`),
   `PromptCapture.date_context`, `PromptRendered.date_context`, and
   `fairlib.utils.rag_prompts` (`RAGPromptBuilder`, which nothing imported).
-  Agent config documents, single and multi-agent, are version 1.3:
+  Agent config documents, single and multi-agent, from version 1.3 on:
   `prompts.content.temporal_context` (a strict bool or null) loads;
   `resolved_settings.prompts` records the resolved switch and the configured
   pin (null when the clock is read; never a clock reading), and is absent when
@@ -2763,7 +2764,7 @@ project follows Semantic Versioning 2.0.0 as
   there, and in `resolved_settings.planner` (`PlannerRecord`), the value the
   planner resolved, so a loaded agent decodes as the exported one did
   whatever the settings at load; a `prompts.rendered.date_context` key loads and is dropped
-  in a 1.0-1.2 document and is refused in a 1.3 or version-less document, the
+  in a 1.0-1.2 document and is refused in a document of 1.3 or later or with no version, the
   root document's version deciding for every node it holds (a document whose
   version is unsupported reports the version); a worker chain too deep to
   validate is a `ConfigurationError` from `parse_agent_document` and
@@ -4451,7 +4452,7 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 - **Breaking:** `ModelStreamEndEvent.usage`. What a stream was charged is on the `ModelInvocationEvent` the model publishes for the call, under the same `request_digest`. Migration: bind the model to the bus (`model.bind_event_bus(bus)`, as an agent does for its run) and read `ModelInvocationEvent.usage`.
-- `ModelStreamStartEvent.reply_format` and `consume_model_stream(reply_format=)` are gone: a planner passes its filter as `consume_model_stream(stream_filter=planner.stream_filter())` and a consumer reads `ModelStreamAnswerEvent` instead of building a filter from the start event. `ReplyFormat` names a planner's wire format and says nothing about streams.
+- **Breaking:** `ModelStreamStartEvent.reply_format` and `consume_model_stream(reply_format=)`. `ReplyFormat` names a planner's wire format and says nothing about streams. Migration: pass the planner's filter as `consume_model_stream(stream_filter=planner.stream_filter())`, and read `ModelStreamAnswerEvent` instead of building a filter from the start event.
 - **Breaking:** `final_answer_stream_filter` (`modules/planning/streaming.py`, and its root name). Migration: a consumer subscribes to `ModelStreamAnswerEvent`; code that needs a planner's filter calls `planner.stream_filter()`.
 - **Breaking:** `KEY_VALUE_LABELS` and `fold_label_case` in `core/types.py`; the key-value labels and their case fold are `modules/planning/key_value_reply.py`'s own. Migration: a key-value reader of your own imports them from there.
 - **Breaking:** `ReActPlanner.invalidate_prompt_cache()`, with the planner's prepared-prompt and action-schema caches. Migration: delete the call; an edit to the builder or a tool reaches the next call.
@@ -4546,10 +4547,9 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** neither the root, `fairlib.modules.mcp` nor `fairlib.modules.mcp.client` exports `MCPClient` or
   `MCPToolAdapter`; `MCPToolSource` builds both itself. Migration: configure an `MCPServerConfig` and call
   `registry.add_source(MCPToolSource([config]))`; the source's tools are `AbstractTool`s.
-- **Breaking:** the root does not export `KVFinalAnswerStreamFilter` or `JsonFinalAnswerStreamFilter`;
-  `final_answer_stream_filter(event.reply_format)` builds the filter that matches a stream's wire format and returns an
-  `AbstractStreamFilter`, or None. Migration: build the filter with `final_answer_stream_filter(event.reply_format)` in
-  a `ModelStreamStartEvent` handler. behavioral-chat (pinned to 0.6.3) and fairlib-tutorials chapter 06 migrate at their
+- **Breaking:** the root does not export `KVFinalAnswerStreamFilter` or `JsonFinalAnswerStreamFilter`; a planner
+  supplies its filter through `AbstractPlanner.stream_filter()`. Migration: subscribe to `ModelStreamAnswerEvent`, or
+  call `planner.stream_filter()` for a planner's filter. behavioral-chat (pinned to 0.6.3) and fairlib-tutorials chapter 06 migrate at their
   re-pins.
 - **Breaking:** the root does not export `CallDeadlineError` or `ResetHookError`; the conformance suites report them
   as findings, and neither `fairlib.conformance` nor the root exports them. Migration: read the finding.
@@ -4619,8 +4619,9 @@ project follows Semantic Versioning 2.0.0 as
   `ModelManager` is the exported class. Migration: import and type against `ModelManager`.
 - **Breaking:** `WorkerInstruction`, `PromptBuilder.worker_instructions` and the "Available Workers" prompt section are
   removed; the tool catalog the `WorkerAgentTool`s generate already names every worker. The prompt content's
-  `worker_instructions` key is dropped from a 1.0-1.2 agent config document and refused, naming its path, in a 1.3
-  or version-less document. Migration: delete the key from 1.3 documents, and describe a worker through its
+  `worker_instructions` key is dropped from a 1.0-1.2 agent config document and refused, naming its path, in a
+  document of 1.3 or later or with no version. Migration: delete the key from such documents, and describe a worker
+  through its
   `WorkerAgentTool`.
 - **Breaking:** `fairlib.chaos` is removed: `FaultInjector`, `ChaosScenario`, `ChaosSeed`, `SeededRNG`, `ChaosEventBus`,
   `ChaosRunAbortError`, `FaultKind`, `ScheduledStepResult`, `get_scenario` and `registered_scenarios`. The breaker,
@@ -4637,9 +4638,8 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** The key-value reader module `fairlib.modules.planning.simple_react_kv` is
   `fairlib.modules.planning.key_value_reply`, and its names are: `SimpleReactKVMatch` -> `KeyValueMatch`,
   `match_simple_react_kv` -> `match_key_value_reply`, `missing_simple_react_kv_labels` -> `missing_key_value_labels`,
-  `simple_react_kv_blocks` -> `key_value_blocks`, and `SIMPLE_REACT_KV_LABELS` -> `KEY_VALUE_LABELS` in
-  `fairlib.core.types`; `fold_label_case` keeps its name and is in `fairlib.core.types`;
-  `label_end_after_whitespace`, `kv_scaffolding_label` and `FOREIGN_FINAL_ANSWER_LABEL` keep their names.
+  `simple_react_kv_blocks` -> `key_value_blocks`, and `SIMPLE_REACT_KV_LABELS` -> `KEY_VALUE_LABELS`;
+  `fold_label_case`, `label_end_after_whitespace`, `kv_scaffolding_label` and `FOREIGN_FINAL_ANSWER_LABEL` keep their names.
   Removed, as nothing in fairlib read them: `strip_chat_role_prefix`, `simple_react_kv_tool_input_remainder`, the
   match's `response_text` field (`KeyValueMatch` holds `thought`, `tool_name`, `text` and `tool_input_at`) and the
   `field_names` parameter of `kv_scaffolding_label`, which takes the line alone. Migration: import the new names from
@@ -4657,8 +4657,8 @@ project follows Semantic Versioning 2.0.0 as
   that entry.
 - **Breaking (config):** `resolved_settings.tool_dispatch.max_actions_per_turn`: an agent's per-turn ceiling is its
   planner's count, which `agent.max_actions_per_turn` records. A 1.0-1.2 document that carries the key loads with it
-  dropped; a 1.3 document that carries it is refused with `ConfigurationError` naming the key. Migration: delete the
-  key from a 1.3 document.
+  dropped; a document of 1.3 or later that carries it is refused with `ConfigurationError` naming the key. Migration:
+  delete the key from such a document.
 - The Dependabot configuration (`.github/dependabot.yml`): dependency and Action-pin updates are made by hand
   (`docs/QA_AND_DEPENDENCIES.md`, Dependency updates).
 - `demos/mcp/mcp_filesystem_server.py`: the MCP tool-calling demo takes its file tools from fairlib's own

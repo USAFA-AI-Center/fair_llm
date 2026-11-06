@@ -34,8 +34,8 @@ from fairlib.core.model_events import (
 )
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ModelDescription, ReplyFormat
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.core.types import ModelDescription
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import FakeAdapter
 
 KV_COMPLETION = (

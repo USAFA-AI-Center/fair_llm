@@ -24,7 +24,6 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ModelCapabilities,
     ModelDescription,
-    ReplyFormat,
     SideEffect,
     TextResult,
     ToolCallContext,
@@ -33,7 +32,7 @@ from fairlib.core.types import (
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import FakeAdapter
 
 _CUT = Usage(prompt_tokens=20, completion_tokens=8, done_reason=DoneReason.LENGTH)

@@ -12,10 +12,14 @@ Overview:
     generation options arrive in aplan as the generation_options keyword,
     and the planner forwards them to the model.
     Each step carries the reply's usage, which the agent reads to tell a
-    reply the output budget cut off from a complete one. A SimpleAgent runs
-    one question on it with a real model. The planner keeps the ABC's
-    refusing defaults for prompt capture and apply, so it has no prompt
-    configuration to export.
+    reply the output budget cut off from a complete one. One reply holds one
+    call, and a tool name holding a space, which the CALL line cannot
+    write, is refused when the planner prepares its prompt. The planner
+    keeps the ABC's refusing defaults for prompt capture and apply, so it
+    has no prompt configuration to export.
+    The planner conformance suite checks LinePlanner against the
+    AbstractPlanner contract over a scripted model, then a SimpleAgent runs
+    one question on it with a real model.
 
 Teaches:
     - AbstractPlanner: declare model_needs, implement aplan,
@@ -29,6 +33,10 @@ Teaches:
         on a continuation, so the planner never sends it again
     - generation_options: the run's options for this call, forwarded to the
         model as keyword arguments
+    - max_actions_per_turn: the most tool calls one reply holds, which the
+        agent takes as its per-turn ceiling
+    - ConfigurationError: a tool name the reply format cannot write is
+        refused, naming the tool, before any model call
     - PromptBuilder.add_tool_registry and render_tool_catalog: the tool
         catalog generated from each tool's input schema; example_call returns
         the call in the planner's own syntax and the catalog labels it
@@ -41,11 +49,17 @@ Teaches:
         model in, which format_observation_for_memory returns as a user turn
     - PlannerParseError: a reply the planner cannot read; its message is the
         correction the model reads, after the agent's one-line frame
+    - PlannerCase(make=LinePlanner) and check_conformance: the planner
+        conformance suite builds the planner as LinePlanner(llm, registry)
+        over a scripted model, scripts the replies the planner itself
+        renders, and reports each row of the contract with what it saw
     - SimpleAgent(llm, planner, memory): the agent checks that the planner
         shares its llm and its executor's registry
 
 You will see:
-    The system prompt the planner builds with its generated catalog, then
+    The conformance report, one line per row: each passed, and the filter
+    row not applicable, since LinePlanner streams no answer. Then the
+    system prompt the planner builds with its generated catalog, then
     each step of the run: the step number, the request and the generation
     options the planner received (the request on step 0, None after it) and
     the model's one-line reply. Then the agent's final answer.
@@ -68,10 +82,12 @@ from fairlib import (
     AbstractPlanner,
     Action,
     ChatModel,
+    ConfigurationError,
     FinalAnswer,
     HuggingFaceAdapter,
     Message,
     ModelNeeds,
+    PlannerCase,
     PlannerParseError,
     PromptBuilder,
     SafeCalculatorTool,
@@ -81,6 +97,7 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
+    check_conformance,
     coalesce_user_turns,
     observation_text,
 )
@@ -96,9 +113,13 @@ class LinePlanner(AbstractPlanner):
     # beyond a chat reply.
     model_needs = ModelNeeds()
 
-    def __init__(self, llm: ChatModel, tool_registry: ToolRegistry) -> None:
+    def __init__(
+        self, llm: ChatModel, tool_registry: ToolRegistry, *, show_steps: bool = False
+    ) -> None:
         self._llm = llm
         self._tool_registry = tool_registry
+        # show_steps prints what each aplan call receives and the model's reply.
+        self._show_steps = show_steps
 
     @property
     def llm(self) -> ChatModel:
@@ -108,8 +129,20 @@ class LinePlanner(AbstractPlanner):
     def tool_registry(self) -> ToolRegistry:
         return self._tool_registry
 
+    @property
+    def max_actions_per_turn(self) -> int:
+        # The reply is one line, so it holds one call.
+        return 1
+
     def system_prompt(self) -> str:
         """The instructions the model reads: the generated catalog, then the reply format."""
+        for name in self._tool_registry.get_all_tools():
+            # The CALL line ends the tool name at its first space.
+            if " " in name:
+                raise ConfigurationError(
+                    f"LinePlanner cannot write the tool name {name!r}: "
+                    "a CALL line ends the name at its first space."
+                )
         builder = PromptBuilder()
         # Each catalog entry shows its example in this planner's call syntax;
         # the catalog writes the "Example call:" label before it.
@@ -171,16 +204,18 @@ class LinePlanner(AbstractPlanner):
         step: int,
         generation_options: Mapping[str, Any],
     ) -> Union[ToolCallBatch, FinalAnswer]:
-        asked = None if request is None else request.text
-        print(f"  [planner] step {step}, request {asked!r}")
-        print(f"  [planner] generation_options {generation_options}")
+        if self._show_steps:
+            asked = None if request is None else request.text
+            print(f"  [planner] step {step}, request {asked!r}")
+            print(f"  [planner] generation_options {generation_options}")
         # On the step that answers the request, messages already end with it;
         # on a continuation request is None. Either way the planner sends
         # messages as given and never adds the request.
         reply = await self._llm.ainvoke(
             self.build_request(messages), **generation_options
         )
-        print(f"  [planner] the model replied: {reply.text}")
+        if self._show_steps:
+            print(f"  [planner] the model replied: {reply.text}")
         return self.parse(reply)
 
     def format_turn_for_memory(
@@ -204,13 +239,18 @@ class LinePlanner(AbstractPlanner):
 
 
 async def main() -> None:
-    print(f"Loading {MODEL_NAME}...")
+    print("Running the planner conformance suite on LinePlanner...")
+    # The suite builds each planner it checks as LinePlanner(llm, registry).
+    report = await check_conformance(PlannerCase(make=LinePlanner))
+    print(report.render())
+
+    print(f"\nLoading {MODEL_NAME}...")
     llm = ChatModel(
         HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    planner = LinePlanner(llm, registry)
+    planner = LinePlanner(llm, registry, show_steps=True)
 
     print("\n--- The system prompt LinePlanner builds ---")
     print(planner.system_prompt())

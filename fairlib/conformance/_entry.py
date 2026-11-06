@@ -43,11 +43,15 @@ from fairlib.conformance.embedders import SUITE as _EMBEDDERS
 from fairlib.conformance.embedders import EmbedderCase
 from fairlib.conformance.model_adapters import SUITE as _MODEL_ADAPTERS
 from fairlib.conformance.model_adapters import ModelAdapterCase
+from fairlib.conformance.planners import SUITE as _PLANNERS
+from fairlib.conformance.planners import PlannerCase
 from fairlib.conformance.retrievers import RETRIEVER_SUITE as _RETRIEVERS
 from fairlib.conformance.retrievers import SCORER_SUITE as _SCORERS
 from fairlib.conformance.retrievers import CrossEncoderScorerCase, RetrieverCase
 from fairlib.conformance.session_stores import SUITE as _SESSION_STORES
 from fairlib.conformance.session_stores import SessionStoreCase
+from fairlib.conformance.stream_filters import SUITE as _STREAM_FILTERS
+from fairlib.conformance.stream_filters import StreamFilterCase
 from fairlib.conformance.tool_sources import SUITE as _TOOL_SOURCES
 from fairlib.conformance.tool_sources import ToolSourceCase
 from fairlib.conformance.tools import SUITE as _TOOLS
@@ -75,10 +79,12 @@ _SUITES: Dict[type, Suite] = {
     GroundedContextBuilderCase: _GROUNDED_CONTEXT_BUILDERS,
     InputScreenCase: _INPUT_SCREENS,
     ModelAdapterCase: _MODEL_ADAPTERS,
+    PlannerCase: _PLANNERS,
     PricingCase: _PRICINGS,
     RetrieverCase: _RETRIEVERS,
     SessionStoreCase: _SESSION_STORES,
     SourceLookupCase: _SOURCE_LOOKUPS,
+    StreamFilterCase: _STREAM_FILTERS,
     TextExtractorCase: _TEXT_EXTRACTORS,
     ToolCase: _TOOLS,
     ToolSourceCase: _TOOL_SOURCES,

@@ -19,11 +19,13 @@ from __future__ import annotations
 import asyncio
 import inspect
 import math
+import random
 from dataclasses import dataclass
 from typing import (
     Awaitable,
     Callable,
     Generic,
+    List,
     Optional,
     Sequence,
     Tuple,
@@ -48,8 +50,11 @@ from fairlib.conformance._report import (
     passed,
 )
 from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
+    exact_str,
     exception_text,
     exception_type_name,
     type_name,
@@ -62,6 +67,14 @@ _BLOWN_BOUND = (asyncio.TimeoutError, CallDeadlineError)
 
 # The members a suite sweeps: each one's name, and how to call it on the subject.
 Members = Sequence[Tuple[str, Callable[[], object]]]
+
+# How much of a text a finding quotes.
+_SHOWN_CHARS = 60
+
+# The seeds of the random splits of a streamed reply, fixed so a report reads
+# the same every run, and how many places each cuts the reply at, at most.
+_SEEDS = (0, 1, 2)
+_CUTS = 8
 
 
 def _positive_and_finite(seconds: object) -> bool:
@@ -217,19 +230,81 @@ async def failure_text(case: ConformanceCase, exc: BaseException) -> str:
         return "an exception whose message could not be read"
 
 
+class Wrong(FairlibError):
+    """What a check's body found wrong part-way through, raised to end that check."""
+
+
 def body_check(
     name: str, duty: str, body: Callable[[_C, _S], Awaitable[str]]
 ) -> Check[_C, _S]:
-    """A check whose body returns what is wrong; what the subject raises is wrong too."""
+    """A check whose body returns what is wrong; what the subject raises is wrong too.
+
+    A body may end early by raising Wrong with what is wrong.
+    """
 
     async def run(case: _C, subject: _S) -> ConformanceFinding:
         try:
             problem = await body(case, subject)
+        except Wrong as wrong:
+            problem = exact_str(wrong.args[0])
         except Exception as exc:
             return failed(name, f"the call raised {await failure_text(case, exc)}")
         return failed(name, problem) if problem else passed(name)
 
     return Check(name=name, duty=duty, run=run)
+
+
+def quoted(text: str) -> str:
+    """A text as a finding quotes it: its repr, bounded."""
+    return repr(bounded(text, _SHOWN_CHARS))
+
+
+def splits(reply: str) -> List[Tuple[str, List[str]]]:
+    """A streamed reply whole, one character at a time, and cut at fixed random places.
+
+    Each split is named by how it was cut.
+    """
+    cut = [("whole", [reply]), ("one character at a time", list(reply))]
+    if len(reply) < 2:
+        return cut
+    for seed in _SEEDS:
+        chance = random.Random(seed)
+        places = sorted({chance.randrange(1, len(reply)) for _ in range(_CUTS)})
+        edges = [0, *places, len(reply)]
+        pieces = [reply[start:stop] for start, stop in zip(edges, edges[1:])]
+        cut.append((f"cut at random places (seed {seed})", pieces))
+    return cut
+
+
+async def _filter_text(case: ConformanceCase, member: str, answer: object) -> str:
+    """answer as an exact str; Wrong naming member when it is not one."""
+    if not exact_isinstance(answer, str):
+        shown = await touch(case, lambda: type_name(answer))
+        raise Wrong(f"{member} returned a {shown}, not a str")
+    return exact_str(answer)
+
+
+async def fed(
+    case: ConformanceCase, stream_filter: AbstractStreamFilter, delta: str
+) -> str:
+    """What a stream filter gives for one delta, which must be a str."""
+    return await _filter_text(
+        case, "feed", await touch(case, lambda: stream_filter.feed(delta))
+    )
+
+
+async def finished(case: ConformanceCase, stream_filter: AbstractStreamFilter) -> str:
+    """What a stream filter gives when finished, which must be a str."""
+    return await _filter_text(case, "finish", await touch(case, stream_filter.finish))
+
+
+async def streamed(
+    case: ConformanceCase, stream_filter: AbstractStreamFilter, pieces: Sequence[str]
+) -> str:
+    """A stream filter fed each piece, then finished; what its outputs join to."""
+    joined = [await fed(case, stream_filter, piece) for piece in pieces]
+    joined.append(await finished(case, stream_filter))
+    return "".join(joined)
 
 
 async def started_call(
@@ -315,7 +390,7 @@ async def _made(suite: Suite, case: ConformanceCase) -> Tuple[object, str]:
     wanted = suite.subject_type
     if wanted is not None and not exact_isinstance(made, wanted):
         shown = await touch(case, lambda: type_name(made))
-        return None, f"make returned a {shown}, not a {wanted.__name__}"
+        return None, f"make returned an instance of {shown}, not of {wanted.__name__}"
     return made, ""
 
 

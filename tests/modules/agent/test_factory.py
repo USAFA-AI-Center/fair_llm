@@ -370,8 +370,7 @@ def test_a_removed_planner_name_is_refused_naming_the_supported_values(name) -> 
 def test_a_document_with_no_planner_record_builds_the_default_planner(
     tmp_path,
 ) -> None:
-    from fairlib.core.types import ReplyFormat
-    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
     config = tmp_path / "agent.json"
     config.write_text(
@@ -384,33 +383,43 @@ def test_a_document_with_no_planner_record_builds_the_default_planner(
     assert agent.planner.max_actions_per_turn == 1
 
 
-def test_a_planner_record_reads_the_reply_format_by_value() -> None:
+def test_a_planner_record_reads_the_planner_keywords() -> None:
     from fairlib.core.agent_config import parse_agent_document
-    from fairlib.core.types import ReplyFormat
 
+    keywords = {"reply_format": "key_value"}
     spec = parse_agent_document(
         {
             "prompts": {},
-            "agent": {"reply_format": "key_value", "max_actions_per_turn": 1},
+            "agent": {"planner_keywords": keywords, "max_actions_per_turn": 1},
         }
     ).agent
-    assert spec.reply_format is ReplyFormat.KEY_VALUE
+    assert spec.planner_keywords == keywords
     assert spec.max_actions_per_turn == 1
     dumped = spec.model_dump(mode="json")
-    assert dumped["reply_format"] == "key_value"
+    assert dumped["planner_keywords"] == keywords
+
+
+@pytest.mark.parametrize("value", ["keyvalue", 1], ids=["unknown", "int"])
+def test_a_reply_format_keyword_react_planner_cannot_read_is_refused_at_load(
+    tmp_path, value
+) -> None:
+    config = tmp_path / "agent.json"
+    agent = {"tools": [], "planner_keywords": {"reply_format": value}}
+    config.write_text(json.dumps({"version": "1.4", "type": "agent", "agent": agent}))
+
+    with pytest.raises(ConfigurationError, match="'key_value' or 'json_action'"):
+        load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
 
 @pytest.mark.parametrize(
     "record, message",
     [
-        ({"reply_format": "keyvalue"}, "'key_value' or 'json_action'"),
-        ({"reply_format": 1}, "'key_value' or 'json_action'"),
         ({"max_actions_per_turn": 0}, "greater than or equal to 1"),
         ({"max_actions_per_turn": True}, "'max_actions_per_turn' must be an integer"),
         ({"max_actions_per_turn": "2"}, "'max_actions_per_turn' must be an integer"),
         ({"max_actions_per_turn": 2.0}, "'max_actions_per_turn' must be an integer"),
     ],
-    ids=["unknown-format", "int-format", "zero", "bool", "str", "float"],
+    ids=["zero", "bool", "str", "float"],
 )
 def test_a_bad_planner_record_is_refused(record, message) -> None:
     from fairlib.core.agent_config import parse_agent_document

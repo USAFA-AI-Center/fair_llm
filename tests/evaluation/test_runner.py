@@ -26,7 +26,7 @@ from fairlib.core.session_records import InputRequest, NeedsInput
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceStepRecord
-from fairlib.core.types import CheckContext, CheckResult, ReplyFormat, TaskSpec
+from fairlib.core.types import CheckContext, CheckResult, TaskSpec
 from fairlib.evaluation.composition import GridRoutes, grid_builder, load_routes
 from fairlib.evaluation.conditions import applied, condition_by_name
 from fairlib.evaluation.runner import arun_cell, cell_directory
@@ -36,7 +36,7 @@ from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.dispatching import dispatch_one
 from tests.evaluation.conftest import (
     _call,

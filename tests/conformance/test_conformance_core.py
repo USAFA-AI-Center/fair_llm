@@ -32,7 +32,16 @@ from fairlib.conformance._bounded import (
     largest_loop_gap,
     loop_cooperation,
 )
-from fairlib.conformance._runner import Check, Suite, run_suite, touch
+from fairlib.conformance._runner import (
+    Check,
+    Suite,
+    Wrong,
+    body_check,
+    quoted,
+    run_suite,
+    splits,
+    touch,
+)
 from fairlib.conformance.partners import MinimalEmbedder, MinimalVectorStore
 from fairlib.conformance.vector_stores import SUITE as VECTOR_SUITE
 from fairlib.conformance.workspaces import SUITE as WORKSPACE_SUITE
@@ -886,3 +895,30 @@ async def test_a_collector_that_was_off_stays_off_after_the_measure() -> None:
     finally:
         if was_on:
             gc.enable()
+
+
+def test_a_body_raising_wrong_ends_its_check_with_what_is_wrong() -> None:
+    async def body(case: Any, subject: Any) -> str:
+        raise Wrong("the subject answered twice")
+
+    async def raising(case: Any, subject: Any) -> str:
+        raise ConfigurationError("refused")
+
+    case = fairlib.conformance.VectorStoreCase(make=MinimalVectorStore)
+    wrong = asyncio.run(body_check("row", "Duty.member", body).run(case, None))
+    assert (wrong.status.value, wrong.detail) == (
+        "failed",
+        "the subject answered twice",
+    )
+    raised = asyncio.run(body_check("row", "Duty.member", raising).run(case, None))
+    assert raised.detail == "the call raised ConfigurationError: refused"
+
+
+def test_every_split_of_a_reply_joins_to_it_and_a_quote_is_bounded() -> None:
+    reply = "ANSWER\nforty-two, give or take"
+    named = splits(reply)
+    assert [how for how, _ in named[:2]] == ["whole", "one character at a time"]
+    assert len(named) == 5
+    assert all("".join(pieces) == reply for _, pieces in named)
+    assert splits("x") == [("whole", ["x"]), ("one character at a time", ["x"])]
+    assert quoted("a" * 500).startswith("'aaa") and len(quoted("a" * 500)) < 100

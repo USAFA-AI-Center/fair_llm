@@ -2112,8 +2112,7 @@ def _planner_and_executor_accept(planner: Any, schema: Any, text: str) -> bool:
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_each_planners_strict_path_agrees_with_the_action_schema(seed):
-    from fairlib.core.types import ReplyFormat
-    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
     problems: list[str] = []
     checked = 0

@@ -33,7 +33,7 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat, TaskSpec
+from fairlib.core.types import TaskSpec
 from fairlib.evaluation.runner import cell_directory
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
@@ -48,7 +48,7 @@ from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.mal.model_manager import ModelManager
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from fairlib.modules.security.local_workspace import LocalWorkspace
 
 __all__ = [

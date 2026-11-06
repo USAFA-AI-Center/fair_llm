@@ -654,21 +654,6 @@ class ModelNeeds:
             )
 
 
-# The wire format a planner asks a model to write.
-
-
-class ReplyFormat(Enum):
-    """The wire format a planner's model call is asked to write.
-
-    KEY_VALUE: the Thought / Action / tool_name / tool_input lines.
-    JSON_ACTION: one JSON object holding a thought and the action, or the
-    actions, the planner parses.
-    """
-
-    KEY_VALUE = "key_value"
-    JSON_ACTION = "json_action"
-
-
 # The task an evaluation runs.
 
 _PLAIN_NAME_CHARS = 128

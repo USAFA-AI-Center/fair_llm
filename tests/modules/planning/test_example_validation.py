@@ -20,7 +20,6 @@ from fairlib.core.prompts import Example, PromptBuilder
 from fairlib.core.prompts.models import PromptContent
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ReplyFormat,
     SideEffect,
     StringInput,
     TextResult,
@@ -31,7 +30,7 @@ from fairlib.modules.planning.example_turns import (
     json_example_turns,
     strip_assistant_labels,
 )
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 
 class _PairInput(BaseModel):

@@ -48,6 +48,7 @@ from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     exception_text,
     limit,
@@ -61,7 +62,6 @@ from fairlib.core.security_context import _bag_of
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ReplyFormat
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
@@ -73,7 +73,7 @@ from fairlib.modules.agent.simple_agent import (
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from fairlib.modules.security.local_workspace import LocalWorkspace
 
 logger = get_logger(__name__)
@@ -268,11 +268,11 @@ class AgentFactory:
     AdvancedCalculusTool (the math extra).
 
     Load constructs a planner class from planner_classes as
-    cls(llm, tool_registry), adding reply_format= and max_actions_per_turn=
-    only when the document records them. An export records the count when
-    the planner's max_actions_per_turn states one, and the reply format when
-    its capture reports one, so a class that states either takes it back as
-    a keyword of the same name, and a class that states neither is
+    cls(llm, tool_registry), adding the document's planner_keywords, and
+    max_actions_per_turn= only when the document records a count. An export
+    records the count when the planner's max_actions_per_turn states one,
+    and the planner_keywords its capture reports, so a class takes each back
+    as a keyword of the same name, and a class that states neither is
     constructed with the llm and the registry alone.
 
     A tool or planner class that cannot take what load passes it is refused at
@@ -400,7 +400,7 @@ class AgentFactory:
             )
             manager_doc.workers = workers
             return MultiAgentConfigDocument(
-                version="1.3",
+                version="1.4",
                 type="multi_agent",
                 manager=manager_doc,
                 max_delegation_steps=manager.max_steps,
@@ -489,15 +489,15 @@ class AgentFactory:
                 f"manager.agent.planner_type must be {_MANAGER_PLANNER_TYPE!r}; "
                 f"got {manager_spec.planner_type!r}."
             )
-        if (
-            manager_spec.reply_format is not None
-            and manager_spec.reply_format is not ReplyFormat.JSON_ACTION
-        ):
+        # A manager's planner reads its batch of delegations as JSON actions,
+        # so the one keyword its record may hold names that format.
+        manager_keywords = {"reply_format": ReplyFormat.JSON_ACTION.value}
+        if manager_spec.planner_keywords not in ({}, manager_keywords):
             raise ConfigurationError(
-                "manager.agent.reply_format must be "
-                f"{ReplyFormat.JSON_ACTION.value!r}, the format a manager's "
-                f"batch of delegations is read in; got "
-                f"{manager_spec.reply_format.value!r}."
+                "manager.agent.planner_keywords must be empty or "
+                f"{manager_keywords!r}, the format a manager's batch of "
+                "delegations is read in; got "
+                f"{bounded(repr(manager_spec.planner_keywords), 200)}."
             )
         if (
             "max_steps" in manager_spec.model_fields_set
@@ -602,7 +602,7 @@ class AgentFactory:
                 effective_stateless = True if is_worker else bool(agent.stateless)
                 agent_spec = AgentSpec(
                     planner_type=planner.__class__.__name__,
-                    reply_format=capture.reply_format,
+                    planner_keywords=dict(capture.planner_keywords),
                     max_actions_per_turn=count,
                     tools=tools,
                     max_steps=agent.max_steps,
@@ -639,7 +639,7 @@ class AgentFactory:
                             is_worker=True,
                         )
             return AgentConfigDocument(
-                version="1.3",
+                version="1.4",
                 type="agent",
                 snapshot_id=new_snapshot_id(),
                 description=description,
@@ -812,8 +812,8 @@ class AgentFactory:
     ) -> AbstractPlanner:
         """Construct a planner from the injectable planner_classes map.
 
-        The class takes the llm and the registry, plus reply_format and
-        max_actions_per_turn only when spec records them.
+        The class takes the llm and the registry, plus spec's planner_keywords
+        and max_actions_per_turn when spec records a count.
         """
         if planner_type not in self.planner_classes:
             raise ConfigurationError(
@@ -821,16 +821,14 @@ class AgentFactory:
                 f"{sorted(self.planner_classes)}."
             )
         llm = self._require_llm()
-        recorded: Dict[str, Any] = {}
-        if spec.reply_format is not None:
-            recorded["reply_format"] = spec.reply_format
+        recorded: Dict[str, Any] = dict(spec.planner_keywords)
         if spec.max_actions_per_turn is not None:
             recorded["max_actions_per_turn"] = spec.max_actions_per_turn
         return _built_by_name(
             f"planner {planner_type!r}",
             "a planner class named in a config file is built as "
-            "cls(llm, tool_registry), with reply_format= and max_actions_per_turn= "
-            "when the file records them",
+            "cls(llm, tool_registry), with the file's planner_keywords and "
+            "max_actions_per_turn= when the file records a count",
             self.planner_classes[planner_type],
             llm,
             tool_registry,
