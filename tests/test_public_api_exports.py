@@ -388,20 +388,30 @@ def test_core_events_does_not_list_reply_format() -> None:
 
 
 def test_the_key_value_labels_are_in_contract_order() -> None:
-    from fairlib.core.types import KEY_VALUE_LABELS
+    from fairlib.modules.planning.key_value_reply import KEY_VALUE_LABELS
 
     assert KEY_VALUE_LABELS == ("Thought:", "Action:", "tool_name:", "tool_input:")
 
 
-def test_the_key_value_reader_and_stream_filter_fold_with_the_shared_rule() -> None:
+def test_the_key_value_labels_and_their_fold_belong_to_the_key_value_module() -> None:
     from fairlib.core import types
     from fairlib.modules.planning import key_value_reply, streaming
 
-    assert types.fold_label_case.__module__ == "fairlib.core.types"
-    assert key_value_reply.fold_label_case is types.fold_label_case
-    assert streaming.fold_label_case is types.fold_label_case
+    for name in ("KEY_VALUE_LABELS", "fold_label_case", "_ASCII_FOLD"):
+        assert not hasattr(types, name)
+    module = "fairlib.modules.planning.key_value_reply"
+    assert key_value_reply.fold_label_case.__module__ == module
+    assert streaming.fold_label_case is key_value_reply.fold_label_case
+    assert streaming.KEY_VALUE_LABELS is key_value_reply.KEY_VALUE_LABELS
     assert not hasattr(key_value_reply, "SIMPLE_REACT_KV_LABELS")
-    assert not hasattr(key_value_reply, "_ASCII_FOLD")
+
+
+def test_prompt_entry_is_a_root_name() -> None:
+    import fairlib
+    from fairlib.core.prompts.models import PromptEntry
+
+    assert fairlib.PromptEntry is PromptEntry
+    assert "PromptEntry" in fairlib.__all__
 
 
 # One ReAct planner: the removed planner classes and their modules.

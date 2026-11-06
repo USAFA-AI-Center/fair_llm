@@ -13,13 +13,12 @@ response pool's cursor, and the structured grading output.
 import asyncio
 import math
 import re
-import string
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from functools import total_ordering
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
 
 from pydantic import (
     BaseModel,
@@ -671,26 +670,6 @@ class ReplyFormat(Enum):
 
     KEY_VALUE = "key_value"
     JSON_ACTION = "json_action"
-
-
-# The labels of a KEY_VALUE reply, in the order a reply writes them.
-KEY_VALUE_LABELS: Tuple[str, ...] = (
-    "Thought:",
-    "Action:",
-    "tool_name:",
-    "tool_input:",
-)
-
-# The labels are ASCII, so they are matched in any case by folding only the
-# ASCII letters: the fold keeps every offset, where str.lower() can lengthen
-# a character (U+0130 lowers to two code points) and move every offset after
-# it.
-_ASCII_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-
-
-def fold_label_case(text: str) -> str:
-    """text with its ASCII letters lowercased, every other character kept, so offsets match text's."""
-    return text.translate(_ASCII_FOLD)
 
 
 # The task an evaluation runs.

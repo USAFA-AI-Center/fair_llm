@@ -874,7 +874,7 @@ async def test_the_transcript_labels_observations_and_corrections_by_provenance(
     for message in (
         Message.user("What is 2 + 3?"),
         Message.user(
-            "Your previous response could not be used.",
+            "Your previous response could not be used:\nReply with the JSON object.",
             provenance=Provenance.CORRECTION,
         ),
         Message.assistant("Thought: add"),
@@ -889,7 +889,7 @@ async def test_the_transcript_labels_observations_and_corrections_by_provenance(
     await mem.aget_history()
     transcript = adapter.requests[-1].messages[1].text
     assert "observation: Observation: 5" in transcript
-    assert "correction: Your previous response could not be used." in transcript
+    assert "correction: Your previous response could not be used:" in transcript
     assert "user: What is 2 + 3?" in transcript
     assert "system:" not in transcript
 

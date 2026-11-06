@@ -236,6 +236,7 @@ _LAZY_LOAD_MAP = {
     "Example": "fairlib.core.prompts",
     "PromptCapture": "fairlib.core.prompts.models",
     "PromptContent": "fairlib.core.prompts.models",
+    "PromptEntry": "fairlib.core.prompts.models",
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractModelAdapter": "fairlib.core.interfaces.model_adapter",
     "AbstractCostLedger": "fairlib.core.interfaces.cost_ledger",
@@ -667,6 +668,7 @@ __all__ = [
     "Example",
     "PromptCapture",
     "PromptContent",
+    "PromptEntry",
     # Core Interfaces
     "AbstractModelAdapter",
     "AbstractCostLedger",
@@ -925,7 +927,7 @@ if TYPE_CHECKING:
         FormatInstruction,
         Example,
     )
-    from fairlib.core.prompts.models import PromptCapture, PromptContent
+    from fairlib.core.prompts.models import PromptCapture, PromptContent, PromptEntry
 
     # Core Interfaces
     from fairlib.core.chat_model import ChatModel

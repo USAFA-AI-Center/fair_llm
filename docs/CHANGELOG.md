@@ -10,6 +10,7 @@ project follows Semantic Versioning 2.0.0 as
 ## [Unreleased]
 
 ### Added
+- `PromptEntry` (`core/prompts/models.py`), the named entry of `PromptContent.format_instructions` and `PromptContent.examples`, is a root name.
 - `ModelNeeds(tool_calling=False, tool_results=False, generation_options=frozenset())` (`core/types.py`, a root name) is what a planner needs of its model: native tool calls, native tool-result turns, and the provider-neutral generation option names it sends. A field of the wrong type or an unknown option name is refused with `ConfigurationError`.
 - `Compactor` (`core/interfaces/compactor.py`, a root name) is the contract of a compactor: an abstract `id` property (a non-empty str naming it on `Range.compactor_id` and on its events), an abstract `async compact(view) -> Optional[Compaction]` that reads a `TranscriptView` and never writes, and `bind_event_bus(events)`, whose default does nothing, for a compactor whose own model calls should reach the run's bus. `Compaction(start, stop, messages=(), cause="compaction")` (`core/session_records.py`, a root name) is one change it asks for: `start` and `stop` index `TranscriptView.groups`, start included and stop not, `messages` are what the view reads in the span's place, and `cause` is one of the `Range` causes; anything else is refused with `ConfigurationError`.
 - `TranscriptView.groups` is the view as its atomic groups, a tuple of `ViewGroup(messages, request, pinned)` (`core/session_log.py`, a root name): `request` marks the group holding the request of the turn in progress and `pinned` a group holding a pinned message.
@@ -466,7 +467,8 @@ project follows Semantic Versioning 2.0.0 as
   `enum` tool tags; a batch planner's final answer alone in its batch); otherwise it uses the text path, and when the
   route declines the schema `ConstrainedDecodingDeclinedEvent` fires (a warning log line when no bus is bound).
   `ReActPlanner` takes a `constrained_decoding` keyword that beats the setting (None follows it); the setting, like
-  `stream`, is read once, when the planner is built. `tool_dispatch.max_tool_retries`.
+  `stream`, is read once, when the planner is built. `tool_dispatch.max_tool_retries` (default 0) is the re-dispatch
+  budget for retryable read-only tool failures within one turn, read when the agent is built; `SimpleAgent(max_tool_retries=)` beats it.
 
 - `ModelStreamStartEvent.reply_format` (`ReplyFormat`: `KEY_VALUE`, `JSON_ACTION`), stated by the planner for each
   stream it opens (the text path of a `reply_format=KEY_VALUE` planner: `KEY_VALUE`; the text path of a
@@ -1175,6 +1177,16 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- **Breaking:** `AbstractPlanner.format_observation_for_memory(tool_name, observation, call_id=None)` is abstract: every planner writes the message of its tool results. Migration: a planner keeping fairlib's observation block returns `Message.user(observation_text(tool_name, observation))`; `ReActPlanner` implements it that way.
+- The message of a `PlannerParseError` is, by the `AbstractPlanner` contract, the correction the model reads on the agent's retry, written in the planner's own format's terms.
+- **Breaking:** the core tool-name rule (`tool_name_refusal`, `validate_tool_name`, `ToolRegistry.register_tool`, MCP discovery and the tool conformance suite's name row) holds only what every reply format needs: a name is one line with no surrounding whitespace and no lone surrogate, and `final_answer` is reserved. A name holding a key-value reply label, such as `transaction:get`, passes it; by the `AbstractPlanner` contract a planner whose format cannot write an admitted name refuses it with `ConfigurationError` when it prepares its prompt, and the key-value test is `key_value_name_refusal` in `modules/planning/key_value_reply.py`.
+- **Breaking:** `render_schema_hint`, and so `ToolCatalogEntry(example_call=)` and `PromptBuilder.add_tool_registry(example_call=)`, writes the `Example call:` label for every example call, and `example_call` returns the call text only: a call of one line follows the label on its line, each line of a longer call is indented under it. Migration: drop the label from an `example_call` of your own. `ReActPlanner`'s catalog reads the same bytes.
+- **Breaking:** `PromptBuilder.build_message_list(history, continuation=None)` appends `continuation`, when given and not empty, as a user turn after the history, whatever the history's last turn holds, then joins adjacent user turns. Migration: pass only text the history does not already hold.
+- The key-value reply's parse error names the key-value lines it requires and the lines a reply omitted, and offers no JSON alternative.
+- The correction `SimpleAgent` commits after a reply the planner could not use is `Your previous response could not be used:` and, on the next line, the planner's `PlannerParseError` message, with nothing after it; after a reply cut off by the output budget it is `Your previous response was cut off by the output budget before it was complete. Reply again, more briefly.` Neither names a reply format.
+- `ReActPlanner` ends a continuation step on its continuation turn only when a tool observation follows the request in the history; a step with no observation since the request (the correction of a reply that called no tool, or a resumed request) sends the history as it stands, with no continuation turn.
+- **Breaking:** a key-value `ReActPlanner` on the text path refuses, with `ConfigurationError` naming the tool, a catalog tool whose name holds a key-value label, when it prepares its prompt (`render_system_prompt`, or a call before any request is sent). Migration: rename the tool, or build the planner with `reply_format=ReplyFormat.JSON_ACTION`.
+- Every `ReActPlanner` call prepares its prompt and its action schema from the live prompt builder and tool registry, so an edit to either, in place or by assignment, reaches the next call.
 - **Breaking:** `AbstractPlanner.aplan(messages, request, *, step, generation_options)`: `request` is the run's request as a user `Message` on the step that answers it (the pre-model hook's rewrite in its place), already the last user turn of `messages`, so the planner never appends it; it is `None` on every continuation step. `step` and `generation_options` are required keywords; `user_input` and `**kwargs` are gone. Migration: take `request` where `user_input` was and read `step` and `generation_options` as keywords; a direct call passes the request as the last of `messages` and as `request`, with `step=0, generation_options={}`.
 - **Breaking:** every planner declares `model_needs`, a `ModelNeeds`; a planner that reads and writes text, `ReActPlanner` among them, declares `ModelNeeds()`. `SimpleAgent` refuses a planner whose declaration is missing or is not a `ModelNeeds` with `ConfigurationError`, at construction and on planner assignment. Migration: add `model_needs = ModelNeeds()` to a custom planner class, and set it on a mock planner.
 - `AbstractPlanner.format_turn_for_memory` and `format_observation_for_memory` are pure by contract: each is a function of the record and the planner's configuration (its model's declared capabilities, its tool registry and the settings it read at construction), with no I/O and no state written.
@@ -2722,8 +2734,8 @@ project follows Semantic Versioning 2.0.0 as
   after the role section; `prompts.temporal_context_time` pins the instant (an
   ISO-8601 time with an offset; null reads the clock at each render).
   `PromptBuilder.render_temporal_context()` returns the line or None. The
-  builder attribute is read when a planner prepares its builder; set it before
-  the first plan or call `invalidate_prompt_cache()`. It is True, False or
+  builder attribute is read each time a planner prepares its builder for a
+  call. It is True, False or
   None; any other value is refused with `ConfigurationError` naming its
   type. Example Workflows render before Output Format, so the format rules
   close the system prompt. Removed: `DateContextMixin` (with
@@ -4431,6 +4443,9 @@ project follows Semantic Versioning 2.0.0 as
 - Importing `fairlib.modules.security.sandbox_selftest` imports neither ctypes nor the confinement module, so it opens no libffi descriptor, and its `report_environment` states the access mode, name count and permission bits of each regular file the child holds.
 
 ### Removed
+- **Breaking:** `KEY_VALUE_LABELS` and `fold_label_case` in `core/types.py`; the key-value labels and their case fold are `modules/planning/key_value_reply.py`'s own. Migration: a key-value reader of your own imports them from there.
+- **Breaking:** `ReActPlanner.invalidate_prompt_cache()`, with the planner's prepared-prompt and action-schema caches. Migration: delete the call; an edit to the builder or a tool reaches the next call.
+- **Breaking:** `PlannerParseError.missing_labels` and `PlannerParseErrorEvent.missing_labels`. Migration: the error's message, also the correction the model reads, names the lines a near-miss omitted.
 - **Breaking:** `AbstractPlanner.plan` and `ReActPlanner.plan`, the sync twins of `aplan`. Migration: `await planner.aplan(...)`, or `asyncio.run(planner.aplan(...))` from sync code.
 - **Breaking:** `SummarizationReason` (`core/events.py`, a root name) and `MemorySummarizedEvent`'s `kept`, `summary` and `reason`. Migration: the event's `messages` hold the summary, `cause` names the change and `compactor_id` the compactor; a failure is `CompactionFailedEvent`.
 - **Breaking:** `JsonSessionStore`, `SessionRecord`, `AgentCheckpoint`, `AbstractCheckpoint`, `AbstractSessionRecord`, `AbstractSessionRecordStore`, `recover_interrupted_sessions`, `save_agent`, `restore_agent` (`core/session.py`, `core/checkpoint.py`, `core/interfaces/checkpoint.py` and `core/interfaces/_read_members.py` are gone), `SimpleAgent.checkpoints`, `replace_checkpoints`, `save_state` and `load_state`, and the old `SessionRegistry` members `register`, `get`, `unregister`, `persist`, `recover` and `list_active`. A log persists as it appends: `session_log.position` and `await session_log.rewind(position)` replace a checkpoint, `await SessionLog.open(store, session_id)` over a `FileSessionStore` or `SqliteSessionStore` replaces a save and a restore, and `SessionRegistry(store)` reads status and metadata and recovers interrupted sessions over that store. Migration: `agent.save_state()` becomes `position = agent.session_log.position`; `agent.load_state(checkpoint)` becomes `await agent.session_log.rewind(position)`; `store.save_agent(id, agent)` and `store.restore_agent(id, agent)` become `SimpleAgent(..., session_log=await SessionLog.open(store, id))`; `store.recover_interrupted_sessions()` becomes `await SessionRegistry(store).recover_interrupted()`; `record.metadata` becomes `await registry.metadata(id)` after `await registry.annotate(id, metadata)`.

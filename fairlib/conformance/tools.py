@@ -510,9 +510,9 @@ def _check_name(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
     # The registry reserves final_answer in any letter case.
     if name.strip().lower() == FINAL_ANSWER_TOOL:
         return failed("name", f"{name!r} is the planner's reserved sentinel")
-    # The registry's name rule: one line, no surrounding whitespace, no lone
-    # surrogate and no key-value reply label. Whitespace inside a name passes,
-    # as the registry allows it.
+    # The registry's name rule: one line, no surrounding whitespace and no
+    # lone surrogate. Whitespace inside a name passes, as the registry allows
+    # it.
     reason = tool_name_refusal(name)
     if reason is not None:
         return failed("name", f"name {name!r} is refused: {reason}")

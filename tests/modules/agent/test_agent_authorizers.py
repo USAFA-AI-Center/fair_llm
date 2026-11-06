@@ -39,6 +39,7 @@ from fairlib.core.message import (
     Message,
     Thought,
     ToolCallBatch,
+    observation_text,
 )
 from fairlib.core.security_context import is_security_refusal
 from fairlib.core.security_manager import SecurityManager
@@ -140,6 +141,11 @@ class _StepsPlanner(AbstractPlanner):
             return Message.assistant(f"final:{step.text}")
         names = ",".join(f"{a.tool_name}({a.tool_input})" for a in step.actions)
         return Message.assistant(f"calls:{names}")
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
 
 def _turn(tool_name: str, tool_input: Any) -> ToolCallBatch:

@@ -150,6 +150,17 @@ _UNANSWERED_REQUEST_NOTE = (
     "The previous request ended without an answer. The next message is a new request."
 )
 
+# The correction after a reply the planner refused; the planner's error message
+# follows it on the next line and closes the turn.
+_CORRECTION_FRAME = "Your previous response could not be used:\n"
+
+# The correction after a reply cut off by the output budget. It names the
+# budget and no reply format, so it holds for every planner.
+_TRUNCATED_CORRECTION = (
+    "Your previous response was cut off by the output budget before it was "
+    "complete. Reply again, more briefly."
+)
+
 
 def _checked_memory(memory: object) -> Union[WorkingMemory, SummarizingMemory]:
     """Return memory when it is a WorkingMemory or a SummarizingMemory.
@@ -979,14 +990,14 @@ class SimpleAgent(AbstractAgent):
                 # What the run's entry refuses starts no run: no begin_run, no
                 # source opened and no on_run_start for a call that never got to run.
                 generation_options = checked_generation_options(generation_options)
-                user_msg, current_request = normalize_user_input(user_input)
+                user_msg, request_text = normalize_user_input(user_input)
                 # A screen passed to the run's security manager judges the
                 # user turn here, before the run starts, so a refused turn
                 # starts no run, reaches no log and publishes no event. A
                 # resume that continues an unanswered turn commits no user
                 # turn, so it screens nothing new.
                 if not self._continues_recorded_turn(resume):
-                    await self._screen_user_turn(current_request)
+                    await self._screen_user_turn(request_text)
                 # The executor owns the run's duties: its id, the security
                 # binding, begin_run, the tool sources and every tool's on_run_start.
                 async with self.tool_executor.run(authorizers=authorizers) as run_id:
@@ -1403,11 +1414,7 @@ class SimpleAgent(AbstractAgent):
                             ),
                         )
                         retry_msg = Message.user(
-                            "Your previous response was cut off by the "
-                            "output budget before it was complete. Restate "
-                            "your thought process concisely and finish the "
-                            "Action block.",
-                            provenance=Provenance.CORRECTION,
+                            _TRUNCATED_CORRECTION, provenance=Provenance.CORRECTION
                         )
                     else:
                         logger.warning(
@@ -1415,16 +1422,15 @@ class SimpleAgent(AbstractAgent):
                             "(attempt %d). Retrying.",
                             _consecutive_parse_failures,
                         )
-                        # The correction carries the parse error's wording so
-                        # the model can fix the specific problem; the raw
-                        # response is not replayed.
+                        # The parse error's message is the planner's own
+                        # correction, in its own reply format, so the frame
+                        # adds nothing after it; the raw response is not
+                        # replayed.
                         wording = bounded(
                             str(exc), limit("limits", "agent", "max_correction_chars")
                         )
                         retry_msg = Message.user(
-                            f"Your previous response could not be used: {wording} "
-                            "Restate your thought process and try again. You MUST "
-                            "adhere to formatting instructions!",
+                            _CORRECTION_FRAME + wording,
                             provenance=Provenance.CORRECTION,
                         )
                     # The retry runs as a continuation step. The correction is
@@ -1923,7 +1929,6 @@ class SimpleAgent(AbstractAgent):
                 step=step,
                 truncated=truncated,
                 retry_max_tokens=retry_max_tokens,
-                missing_labels=getattr(exc, "missing_labels", ()),
             )
         )
         return retry_max_tokens

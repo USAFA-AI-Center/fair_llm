@@ -26,7 +26,14 @@ from fairlib.core.events import CompactionFailedEvent, MemorySummarizedEvent
 from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.message import (
+    Action,
+    FinalAnswer,
+    Message,
+    Thought,
+    ToolCallBatch,
+    observation_text,
+)
 from fairlib.core.session_log import TranscriptView, ViewGroup
 from fairlib.core.session_records import Compaction, Range
 from fairlib.core.tool_executor import ToolExecutor
@@ -377,6 +384,11 @@ class _Calls(AbstractPlanner):
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text)
         return Message.assistant(step.thought.text)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
 
 @pytest.mark.parametrize(

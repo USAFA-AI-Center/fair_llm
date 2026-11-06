@@ -1,9 +1,9 @@
 # <NOT_REVIEWED>
 """Tests for ReActPlanner's core, shared by every configuration.
 
-Covers the prepared-prompt cache and its invalidation triggers, the per-turn
-cost drop the cache exists for, the parse preamble, the default empty registry,
-the generation options a call forwards, and the action boundary stop.
+Covers the prompt every call prepares from the live builder and registry,
+the parse preamble, the default empty registry, the generation options a
+call forwards, and the action boundary stop.
 """
 
 import asyncio
@@ -71,47 +71,10 @@ def _options_seen(adapter: FakeAdapter) -> list:
 BOUNDARY = "\n<observation"
 
 
-# The prepared-prompt cache and its invalidation triggers.
+# Every call prepares from the live builder and registry.
 
 
-def test_ten_step_run_prepares_the_builder_once(monkeypatch):
-    """The acceptance criterion's cost bar: across a 10-step run with 10+
-    tools, the builder is cloned and the catalog schema-rendered once, not
-    per step - the dominant non-LLM planning cost stops scaling with steps."""
-    import fairlib.core.prompts.items as items_mod
-
-    clone_calls = {"n": 0}
-    original_clone = PromptBuilder.clone
-
-    def counting_clone(self):
-        clone_calls["n"] += 1
-        return original_clone(self)
-
-    monkeypatch.setattr(PromptBuilder, "clone", counting_clone)
-
-    schema_renders = {"n": 0}
-    original_render = items_mod.render_schema_hint
-
-    def counting_render(schema, **kwargs):
-        schema_renders["n"] += 1
-        return original_render(schema, **kwargs)
-
-    monkeypatch.setattr(items_mod, "render_schema_hint", counting_render)
-
-    planner = ReActPlanner(
-        llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(12)
-    )
-    for _ in range(10):
-        planner._prepare_and_build_messages(HISTORY, "go")
-
-    assert clone_calls["n"] == 1, "builder must be prepared once, not per step"
-    # Twelve tools and the final_answer entry, each rendered once.
-    assert 1 <= schema_renders["n"] <= 13, (
-        "each catalog entry's schema renders at most once across the run"
-    )
-
-
-def test_cache_invalidates_on_registry_mutation():
+def test_a_registered_tool_reaches_the_next_prompt():
     registry = _registry(2)
     planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
     before = planner._prepare_and_build_messages(HISTORY, "go")[0].text
@@ -122,9 +85,8 @@ def test_cache_invalidates_on_registry_mutation():
     assert "tool_99" in after, "a newly registered tool must appear in the prompt"
 
 
-def test_cache_invalidates_on_tool_registry_assignment():
-    """Swapping the registry object invalidates even when the fingerprint
-    cannot see the change: same tool NAME, different description."""
+def test_an_assigned_registry_reaches_the_next_prompt():
+    """A swapped registry is read whole: same tool name, different description."""
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(2)
     )
@@ -132,7 +94,7 @@ def test_cache_invalidates_on_tool_registry_assignment():
 
     class _Replacement(AbstractTool):
         name = "tool_00"
-        description = "A replacement description the fingerprint cannot see."
+        description = "A replacement description."
         input_schema = _FieldyInput
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
@@ -145,10 +107,10 @@ def test_cache_invalidates_on_tool_registry_assignment():
     replacement.register_tool(_make_tool("tool_01"))
     planner.tool_registry = replacement
     prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
-    assert "A replacement description the fingerprint cannot see." in prompt
+    assert "A replacement description." in prompt
 
 
-def test_cache_invalidates_on_prompt_builder_assignment():
+def test_an_assigned_builder_reaches_the_next_prompt():
     from fairlib.core.prompts import RoleDefinition
 
     planner = ReActPlanner(
@@ -167,8 +129,8 @@ def test_cache_invalidates_on_prompt_builder_assignment():
 
 
 def test_prepared_builder_is_not_mutated_by_repeat_builds():
-    """The cached builder is read-only across builds: repeated plans must not
-    re-prepend mandatory rules or grow the catalog."""
+    """Preparing works on a clone: repeated plans neither re-prepend the
+    mandatory rules nor grow the catalog."""
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(2)
     )
@@ -210,11 +172,10 @@ def test_prepared_builder_rejects_hand_written_tool_instructions():
         planner._prepared_builder()
 
 
-def test_cache_invalidates_on_same_name_replacement_after_gc():
-    """MCP re-discovery drops the old tool BEFORE constructing its
-    replacement, so CPython can hand the new object the freed address - an
-    id()-based fingerprint compared equal there. The cache must hold the
-    snapshot objects and compare by identity."""
+def test_a_same_name_replacement_reaches_the_next_prompt():
+    """MCP re-discovery drops the old tool before it builds the replacement,
+    so CPython can hand the new object the freed address; the next prompt
+    still renders the replacement."""
     registry = _registry(2)
     planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
     planner._prepare_and_build_messages(HISTORY, "go")
@@ -272,9 +233,8 @@ def test_assigning_none_gives_a_fresh_empty_registry():
     assert _catalog_names(planner) == ["final_answer"]
 
 
-def test_invalidate_prompt_cache_picks_up_in_place_mutation():
-    """The supported escape hatch for in-place edits: mutation alone is
-    served stale (documented), invalidate_prompt_cache forces the rebuild."""
+def test_an_in_place_builder_edit_reaches_the_next_prompt():
+    """A builder edited in place is read on the next build, with no call to make."""
     from fairlib.core.prompts import RoleDefinition
 
     planner = ReActPlanner(
@@ -283,12 +243,33 @@ def test_invalidate_prompt_cache_picks_up_in_place_mutation():
     planner._prepare_and_build_messages(HISTORY, "go")
 
     planner.prompt_builder.role_definition = RoleDefinition("Hot-swapped role.")
-    stale = planner._prepare_and_build_messages(HISTORY, "go")[0].text
-    assert "Hot-swapped role." not in stale
+    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    assert "Hot-swapped role." in prompt
+    assert planner.render_system_prompt().count("Hot-swapped role.") == 1
 
-    planner.invalidate_prompt_cache()
-    fresh = planner._prepare_and_build_messages(HISTORY, "go")[0].text
-    assert "Hot-swapped role." in fresh
+
+def test_an_in_place_tool_edit_reaches_the_next_prompt():
+    """A tool whose description changes in place is rendered anew on the next build."""
+    registry = _registry(1)
+    planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
+    planner._prepare_and_build_messages(HISTORY, "go")
+
+    registry.get_by_name("tool_00").description = "Edited in place."
+    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    assert "Edited in place." in prompt
+    assert "Test tool tool_00." not in prompt
+
+
+def test_a_temporal_context_switch_set_after_a_build_reaches_the_next_prompt():
+    """The builder's time switch is read each time the prompt is prepared."""
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(1)
+    )
+    planner.prompt_builder.temporal_context = False
+    assert "Current time:" not in planner.render_system_prompt()
+
+    planner.prompt_builder.temporal_context = True
+    assert "Current time:" in planner.render_system_prompt()
 
 
 @pytest.mark.parametrize(

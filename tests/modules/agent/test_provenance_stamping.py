@@ -58,6 +58,11 @@ class _Planner(AbstractPlanner):
             return Message.assistant(step.text)
         return Message.assistant(step.thought.text)
 
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
+
 
 class _Echo(AbstractTool):
     name = "echo"

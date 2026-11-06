@@ -255,48 +255,50 @@ outputs of previous steps, making it dynamic.
 
 \subsection{Step 3: Creating the PlanGenerator}\label{step-3-creating-the-plangenerator}
 
-Now we create a new planner class, PlanGenerator, that implements the
-AbstractPlanner interface. Its aplan method, however, will not return a
-ToolCallBatch or a FinalAnswer. Instead, its job is to call the LLM with the
-plan-generation prompt and return a validated ExecutionPlan object.
+Now we create PlanGenerator, the component that writes the whole plan.
+It is not an AbstractPlanner. That interface is the contract of a planner
+an agent loop drives one step at a time: a planner declares model\_needs,
+a ModelNeeds stating what it needs of its model; its async aplan(messages,
+request, *, step, generation\_options) returns the next step, a
+ToolCallBatch of the turn's tool calls or a FinalAnswer; its
+format\_turn\_for\_memory(step) renders that step as the assistant Message
+the agent commits to memory; and its
+format\_observation\_for\_memory(tool\_name, observation, call\_id) renders
+one tool result as the Message the agent commits after the call. A plan
+of many steps is none of these, so PlanGenerator is a plain class: its
+generate method calls the LLM with the plan-generation prompt and returns
+a validated ExecutionPlan object.
 
 
 \begin{lstlisting}[language=Python]
-# In a new file like modules/planning/plan_and_execute_planner.py
-from core.interfaces.planner import AbstractPlanner
-from core.chat_model import ChatModel
-from core.message import Message
-from core.types import ExecutionPlan  # Assuming we defined this
-from core.types import ModelNeeds
-import json
+# In a new file like modules/planning/plan_generator.py
+from pydantic import ValidationError
 
-class PlanGenerator(AbstractPlanner):
-    # It reads and writes plain text, so it needs nothing more of its model.
-    model_needs = ModelNeeds()
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.message import Message
+from core.plan_types import ExecutionPlan  # The schema defined above
 
+class PlanGenerator:
     def __init__(self, llm: ChatModel, prompt_template: str):
         self.llm = llm
         self.prompt_template = prompt_template
 
-    async def aplan(
-        self, messages, request, *, step, generation_options
-    ) -> ExecutionPlan:
+    async def generate(self, user_request: str) -> ExecutionPlan:
         """Generates a structured, multi-step plan."""
         # 1. Inject the schema and user request into the prompt
         prompt = self.prompt_template.format(
             schema=ExecutionPlan.model_json_schema(),
-            user_request=request.text
+            user_request=user_request,
         )
         # 2. Call the LLM
-        response_message = await self.llm.ainvoke([Message(role="user", content=prompt)])
-        response_text = response_message.content
+        response_message = await self.llm.ainvoke([Message.user(prompt)])
+        response_text = response_message.text
         # 3. Validate and return (self-correction loop)
         try:
             if "```json" in response_text:
                 response_text = response_text.split("```json")[1].split("```")[0]
-            plan = ExecutionPlan.model_validate_json(response_text)
-            return plan
-        except (json.JSONDecodeError, ValidationError) as e:
+            return ExecutionPlan.model_validate_json(response_text)
+        except ValidationError as e:
             print(f"Plan validation failed: {e}")
             raise  # Or handle with a retry
 \end{lstlisting}
@@ -352,10 +354,7 @@ class PlanExecutorAgent(AbstractAgent):
         # Phase 1: Planning
         print("--- Generating Execution Plan ---")
         try:
-            request = Message.user(user_input)
-            plan = await self.planner.aplan(
-                [request], request, step=0, generation_options={}
-            )
+            plan = await self.planner.generate(user_input)
             print(f"OK Plan generated with {len(plan.steps)} steps.")
         except Exception as e:
             return f"Failed to generate a valid plan: {e}"

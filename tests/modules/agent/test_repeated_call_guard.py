@@ -42,6 +42,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     ToolCallBlock,
     current_request_index,
+    observation_text,
     tool_turn_violation,
 )
 from fairlib.core.security_manager import SecurityManager
@@ -90,6 +91,11 @@ class _StepsPlanner(AbstractPlanner):
             return Message.assistant(f"final:{step.text}")
         names = ",".join(f"{a.tool_name}({a.tool_input})" for a in step.actions)
         return Message.assistant(f"calls:{names}")
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
 
 class _NativeStepsPlanner(_StepsPlanner):

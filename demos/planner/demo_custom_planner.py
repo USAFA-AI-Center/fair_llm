@@ -7,8 +7,10 @@ Overview:
     the tool input as a JSON object, or ANSWER and the answer. It builds its
     tool catalog with PromptBuilder from the registry, so no tool text is
     written by hand, and joins adjacent user turns with coalesce_user_turns
-    before each call. The run's generation options arrive in aplan as the
-    generation_options keyword, and the planner forwards them to the model.
+    before each call. Each tool result reaches memory as fairlib's observation
+    block, which the planner builds with observation_text. The run's
+    generation options arrive in aplan as the generation_options keyword,
+    and the planner forwards them to the model.
     Each step carries the reply's usage, which the agent reads to tell a
     reply the output budget cut off from a complete one. A SimpleAgent runs
     one question on it with a real model. The planner keeps the ABC's
@@ -16,9 +18,9 @@ Overview:
     configuration to export.
 
 Teaches:
-    - AbstractPlanner: declare model_needs, implement aplan and
-        format_turn_for_memory, and override the llm and tool_registry
-        properties
+    - AbstractPlanner: declare model_needs, implement aplan,
+        format_turn_for_memory and format_observation_for_memory, and
+        override the llm and tool_registry properties
     - model_needs = ModelNeeds(): what the planner needs of its model; a
         planner that reads and writes text needs nothing more
     - aplan(messages, request, *, step, generation_options): messages are
@@ -28,14 +30,17 @@ Teaches:
     - generation_options: the run's options for this call, forwarded to the
         model as keyword arguments
     - PromptBuilder.add_tool_registry and render_tool_catalog: the tool
-        catalog generated from each tool's input schema, in the planner's own
-        call syntax
+        catalog generated from each tool's input schema; example_call returns
+        the call in the planner's own syntax and the catalog labels it
+        "Example call:"
     - coalesce_user_turns: an observation and the turn after it reach the
         model as one user turn
     - ToolCallBatch, Action, Thought and FinalAnswer: the steps a planner
         returns, each carrying the reply's usage and raw_text
-    - PlannerParseError: a reply the planner cannot read, which the agent
-        answers with a corrective re-prompt
+    - observation_text: the observation block a tool result reaches the
+        model in, which format_observation_for_memory returns as a user turn
+    - PlannerParseError: a reply the planner cannot read; its message is the
+        correction the model reads, after the agent's one-line frame
     - SimpleAgent(llm, planner, memory): the agent checks that the planner
         shares its llm and its executor's registry
 
@@ -77,6 +82,7 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
     coalesce_user_turns,
+    observation_text,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -105,12 +111,11 @@ class LinePlanner(AbstractPlanner):
     def system_prompt(self) -> str:
         """The instructions the model reads: the generated catalog, then the reply format."""
         builder = PromptBuilder()
-        # Each catalog entry shows its example in this planner's call syntax.
+        # Each catalog entry shows its example in this planner's call syntax;
+        # the catalog writes the "Example call:" label before it.
         builder.add_tool_registry(
             self._tool_registry,
-            example_call=lambda name, tool_input: (
-                f"Example call: CALL {name} {tool_input}"
-            ),
+            example_call=lambda name, tool_input: f"CALL {name} {tool_input}",
         )
         return (
             "Answer the user's question. You can call these tools:\n"
@@ -190,6 +195,12 @@ class LinePlanner(AbstractPlanner):
                 for action in step.actions
             )
         return Message.assistant(content, usage=step.usage)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    ) -> Message:
+        """Store a tool result as a user turn holding fairlib's observation block."""
+        return Message.user(observation_text(tool_name, observation))
 
 
 async def main() -> None:

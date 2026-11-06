@@ -599,17 +599,15 @@ def test_the_action_schema_follows_the_catalog_when_a_tool_is_registered_or_remo
     assert '"calc"' not in json.dumps(schemas[2])
 
 
-def test_invalidating_the_prompt_cache_rebuilds_the_action_schema():
+def test_a_tool_schema_edited_in_place_reaches_the_next_action_schema():
     adapter = schema_adapter(_json_reply("json_action", "clock", {}))
-    model = ChatModel(adapter)
-    planner = _planner("json_action", model)
+    planner = _planner("json_action", ChatModel(adapter))
     _plan(planner)
-    first = planner._schema_cache
-    planner.invalidate_prompt_cache()
+    planner.tool_registry.get_by_name("clock").input_schema = _Calc.input_schema
     _plan(planner)
-    assert planner._schema_cache is not first
     (first_call, second_call) = adapter.requests
-    assert first_call.response_schema == second_call.response_schema
+    assert first_call.response_schema != second_call.response_schema
+    assert second_call.response_schema == _schema_over(planner.tool_registry)
 
 
 class _OpenBagInput(BaseModel):
@@ -780,8 +778,8 @@ def test_a_kv_final_answer_after_such_a_thought_streams_what_the_parser_reads():
 
 
 def test_the_stream_filter_reads_the_parsers_own_labels():
-    from fairlib.core.types import KEY_VALUE_LABELS
     from fairlib.modules.planning import streaming
+    from fairlib.modules.planning.key_value_reply import KEY_VALUE_LABELS
 
     assert (
         streaming._THOUGHT,

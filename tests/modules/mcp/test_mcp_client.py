@@ -2249,10 +2249,10 @@ def hygiene_off(restore_settings_singleton):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "raw_name",
-    ["get\ntime", "x\ud800y", "lookup tool_input: {}", "a\x00b"],
-    ids=["line_break", "lone_surrogate", "key_value_label", "nul"],
+    ["get\ntime", "x\ud800y", "a\x00b"],
+    ids=["line_break", "lone_surrogate", "nul"],
 )
-async def test_discovery_drops_a_name_a_reply_format_cannot_write(
+async def test_discovery_drops_a_name_no_reply_format_can_write(
     hygiene_off, caplog, raw_name
 ):
     """The source's tool-name rule drops the tool with a warning and keeps the server's others."""
@@ -2282,5 +2282,35 @@ async def test_discovery_drops_a_name_a_reply_format_cannot_write(
 
     assert set(_tools_of(source)) == {"mcp_srv_alpha", "mcp_srv_beta"}
     assert any(
+        "dropping it and keeping the rest" in r.getMessage() for r in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_discovery_keeps_a_name_holding_a_key_value_label(hygiene_off, caplog):
+    """The core rule admits a label name; a key-value planner refuses it later."""
+    import logging
+
+    from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+    from fairlib.modules.mcp.client.mcp_tool_source import MCPToolSource
+
+    if not MCP_INSTALLED:
+        pytest.skip("MCP library not installed")
+    client = MagicMock()
+    client.name = "srv"
+
+    async def fake_list_tools():
+        return [
+            {"name": "lookup tool_input: {}", "description": "d", "inputSchema": {}}
+        ]
+
+    client.list_tools = fake_list_tools
+    source = MCPToolSource(tool_prefix="mcp")
+    source._clients["srv"] = client
+    with caplog.at_level(logging.WARNING, logger="fairlib.modules.mcp"):
+        await source._discover_server_tools(client)
+
+    assert set(_tools_of(source)) == {"mcp_srv_lookup tool_input: {}"}
+    assert not any(
         "dropping it and keeping the rest" in r.getMessage() for r in caplog.records
     )

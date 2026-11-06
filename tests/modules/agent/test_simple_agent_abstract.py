@@ -26,6 +26,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     ToolCallBlock,
     current_request_index,
+    observation_text,
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -56,6 +57,11 @@ class _FakePlanner(AbstractPlanner):
         return Message.assistant(
             f"[fake-step]{thought.text}|{action.tool_name}|{action.tool_input}"
         )
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
 
 class TestSimpleAgentHasNoConcreteCoupling:
@@ -773,14 +779,16 @@ class TestCorrectionsAreStampedUserTurns:
         request, correction, _ = history
         assert request.text == "What is 2 + 3?"
         assert correction.provenance is Provenance.CORRECTION
-        assert "could not be used" in correction.text
+        assert correction.text == (
+            "Your previous response could not be used:\nno Action block"
+        )
 
     def test_a_correction_is_never_the_turn_request(self):
 
         history = [
             Message.user("What is 2 + 3?"),
             Message.user(
-                "Your previous response could not be used.",
+                "Your previous response could not be used:\nReply with the JSON object.",
                 provenance=Provenance.CORRECTION,
             ),
         ]

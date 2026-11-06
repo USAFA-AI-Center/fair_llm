@@ -3,12 +3,7 @@ import abc
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, Union
 
 from fairlib.core.errors import PromptConfigurationUnsupportedError
-from fairlib.core.message import (
-    FinalAnswer,
-    Message,
-    ToolCallBatch,
-    observation_text,
-)
+from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
 from fairlib.core.types import ModelNeeds
 
 if TYPE_CHECKING:
@@ -27,11 +22,15 @@ class AbstractPlanner(abc.ABC):
     complete and a final answer can be given.
 
     A concrete planner declares model_needs, a ModelNeeds stating what it
-    requires of its model, and implements aplan.
+    requires of its model, and implements aplan, format_turn_for_memory and
+    format_observation_for_memory.
 
     Concrete planners may raise PlannerParseError from aplan when the LLM
     response contains nothing usable, so the agent loop can route to a retry
-    path rather than treating garbage as a valid plan step.
+    path rather than treating garbage as a valid plan step. The message of a
+    PlannerParseError is the correction the model reads on that retry: the
+    agent frames it and adds nothing about a reply format, so the planner
+    states in its own format's terms what the reply must be instead.
 
     A planner carries the Usage of the model call that produced a step on
     the step it returns (ToolCallBatch.usage, FinalAnswer.usage) and on a
@@ -47,16 +46,19 @@ class AbstractPlanner(abc.ABC):
     step quotes. A step with no usage cannot be judged, so an adapter whose
     stream reports no usage leaves a cut step undetected.
 
-    A planner that opens a PLANNER stream states the wire format it asked
-    the model for on the stream's start event (ModelStreamStartEvent
-    reply_format), so a consumer chooses that stream's filter from the
-    event; a planner that states none leaves the consumer to print the
-    returned answer.
+    A planner handles every tool name the registry admits (validate_tool_name:
+    one line, no surrounding whitespace, no lone surrogate, not final_answer),
+    or refuses one its format cannot write with ConfigurationError, naming the
+    tool, when it prepares its prompt.
+
+    A request the planner composes joins adjacent user turns (an observation
+    and the continuation after it, say) with coalesce_user_turns, as
+    PromptBuilder.build_message_list does, so a strict chat template never
+    sees two user turns in a row.
 
     A class named in an agent document is built as cls(llm, tool_registry),
-    with reply_format= and max_actions_per_turn= only when the document
-    records them, and is refused with ConfigurationError when it cannot take
-    them.
+    with the keywords the document records, and is refused with
+    ConfigurationError when it cannot take them.
     """
 
     @property
@@ -101,9 +103,7 @@ class AbstractPlanner(abc.ABC):
         agent.
 
         A planner class that AgentFactory loads takes a stated count back as
-        the constructor keyword max_actions_per_turn, and a reply format its
-        capture reports (PromptCapture.reply_format) as the keyword
-        reply_format.
+        the constructor keyword max_actions_per_turn.
 
         This default is read-only and states no bound; a planner that reads
         several calls from one reply overrides it with that count.
@@ -211,59 +211,18 @@ class AbstractPlanner(abc.ABC):
         """
         ...
 
+    @abc.abstractmethod
     def format_observation_for_memory(
         self, tool_name: str, observation: str, call_id: Optional[str] = None
     ) -> Message:
-        """Render one tool result into the memory format this planner expects.
+        """Render one tool result as the Message the agent commits to memory.
 
-        The agent calls this once per tool call, in original call order, so
-        the planner that defines the prompt also defines how results read
-        back in history. The default is concrete so a planner that keeps the
-        standard stored shape overrides nothing.
-
-        The agent writes the returned message's provenance when it commits it,
-        so an implementer writes none. Whoever commits the returned message
-        sets Provenance.OBSERVATION on it; a user-role message committed
-        without it is read as the request. The
-        default shape is a role "user" message whose content is the framework
-        observation block observation_text builds: the result between an
-        opening <observation tool="NAME"> line and a closing </observation>
-        line, so the model sees which tool spoke and where its output ends, in
-        a single call and in a batch alike. It is a user turn
-        in position, the one shape every provider carries. A planner that
-        overrides this method and keeps the text shape builds its content
-        with observation_text. The agent checks the returned message when it
-        commits it and refuses any other shape with ConfigurationError naming
-        the planner.
-
-        A planner may instead return Message.tool_result(call_id, result),
-        keyed by call_id, with the raw result as its text, only when the model
-        declares tool_results in its capabilities (read for each decision, never
-        cached) and the planner's
-        format_turn_for_memory put the matching ToolCallBlock on the assistant
-        turn it answers; tool_turn_violation states that rule.
-
-        A request the planner composes joins adjacent user turns (an
-        observation and the continuation after it, say) with
-        coalesce_user_turns, as PromptBuilder.build_message_list does, so a
-        strict chat template never sees two user turns in a row.
-
-        Args:
-            tool_name: The tool that produced the result.
-            observation: The result text, including any appended guidance
-                such as a schema hint on a validation failure.
-            call_id: The id this result answers on the wire: the
-                provider_call_id of the Action that produced it when the
-                planner set one that is not empty, else the call id fairlib
-                minted for the call. The default role "user" shape does not
-                use it; a native planner override emits a role "tool" message
-                keyed by it, matching the ToolCallBlock its
-                format_turn_for_memory wrote for the same Action.
-
-        Returns:
-            A single observation Message ready to add to memory.
+        The agent calls it once per tool call, in call order, and writes the
+        provenance itself; it is pure. Return a role "user" Message (a planner
+        keeping fairlib's observation block builds its text with
+        observation_text), or, only when the model declares tool_results and
+        format_turn_for_memory wrote the matching ToolCallBlock,
+        Message.tool_result(call_id, ...) as tool_turn_violation states. call_id
+        is the Action's provider_call_id when not empty, else the id fairlib minted.
         """
-        # tool_call_id is meaningful only on a role "tool" message, so the
-        # default role "user" shape does not carry it; call_id is accepted
-        # for a uniform signature across planners.
-        return Message.user(observation_text(tool_name, observation))
+        ...

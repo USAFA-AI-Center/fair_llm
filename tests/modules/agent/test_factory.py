@@ -224,8 +224,8 @@ def test_unknown_planner_type_raises_typed_error(tmp_path) -> None:
 
 def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> None:
     """Hot-reload contract: prompts loaded AFTER the agent has planned must
-    appear in the next built prompt. apply_prompt_configuration invalidates the
-    prepared-prompt cache so the next plan sees the new content."""
+    appear in the next built prompt. The planner prepares every call from its
+    builder, so the next plan sees the new content."""
     from fairlib.core.message import Message
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry

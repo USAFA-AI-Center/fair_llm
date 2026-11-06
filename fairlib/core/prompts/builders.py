@@ -77,14 +77,13 @@ class PromptBuilder:
     Format instructions and examples may carry a name. A named entry is
     replaced or removed by that name, so a consumer customizes one
     instruction without rewriting the section; unnamed entries are plain
-    list items as before.
+    list items.
 
     temporal_context switches the Current Time section for this builder:
     True or False beats the setting prompts.temporal_context, None (the
     default) follows it, and any other value is refused. A planner reads
-    the attribute when it prepares its builder, a cached copy, so set it
-    before the first plan or call the planner's invalidate_prompt_cache()
-    after changing it.
+    the attribute each time it prepares the builder for a call, so a
+    change reaches the next call.
     """
 
     def __init__(self):
@@ -207,7 +206,9 @@ class PromptBuilder:
         described by this catalog.
 
         example_call is passed to every entry (ToolCatalogEntry): a planner
-        that teaches a call syntax passes the renderer of its examples.
+        that teaches a call syntax passes the renderer of its examples, which
+        returns the call text only; each entry writes the "Example call:"
+        label.
 
         Raises:
             ConfigurationError: When example_call is given and is not
@@ -321,16 +322,15 @@ class PromptBuilder:
         return "\n\n".join(prompt_parts)
 
     def build_message_list(
-        self, history: List[Message], user_input: Optional[str]
+        self, history: List[Message], continuation: Optional[str] = None
     ) -> List[Message]:
-        """Build the message list for the model: system prompt, history, then the user turn.
+        """Build the message list for the model: system prompt, history, then the continuation.
 
-        user_input is added as a user turn unless the last history entry is
-        the conversation's own user turn with that text, so a stored request
-        reaches the model once, as stored, with its importance and its media.
-        Adjacent user messages are joined into one (coalesce_user_turns), so
-        an observation and the continuation after it reach the model as one
-        user turn; the history itself is not changed.
+        continuation, when given and not empty, is added as a user turn after
+        the history. Adjacent user messages are joined into one
+        (coalesce_user_turns), so an observation and the continuation after
+        it reach the model as one user turn; the history itself is not
+        changed.
         """
         messages = []
         system_prompt_content = self.build_system_prompt_string()
@@ -340,18 +340,8 @@ class PromptBuilder:
 
         messages.extend(history)
 
-        # Falsy check on purpose: None and "" both mean no user message this turn.
-        if user_input:
-            # Compared on the last entry only: matching anywhere in history
-            # would drop a repeated "yes" or "ok" as a false duplicate.
-            last = history[-1] if history else None
-            if (
-                last is None
-                or last.role != "user"
-                or last.provenance is not None
-                or last.text != user_input
-            ):
-                messages.append(Message.user(user_input))
+        if continuation:
+            messages.append(Message.user(continuation))
 
         return coalesce_user_turns(messages)
 

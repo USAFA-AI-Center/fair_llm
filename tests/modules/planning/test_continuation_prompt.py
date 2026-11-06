@@ -2,8 +2,9 @@
 """The continuation prompt never asserts how the last step went.
 
 ReActPlanner synthesizes a user turn when the loop continues with no user
-input (ReActPlanner._continuation_prompt), so a request never ends on an
-observation. Each observation states its own outcome (a rejection, a tool
+input after an observation (ReActPlanner._continuation_prompt), so a request
+never ends on an observation; a step with no observation since the request
+gets none. Each observation states its own outcome (a rejection, a tool
 error and a veto each say what they mean), so the prompt states none: it
 only steers the next move, comparing the request with the observations,
 fixing what they show is wrong, and answering when they show everything
@@ -12,12 +13,13 @@ the request asks for.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Message, Provenance
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -30,11 +32,12 @@ CALL = Message.assistant(
 
 
 def _observation(text: str) -> Message:
-    return AbstractPlanner.format_observation_for_memory(
-        ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()),
-        "shell",
-        text,
+    """The observation the agent commits: the planner's turn, stamped."""
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
     )
+    turn = planner.format_observation_for_memory("shell", text)
+    return dataclasses.replace(turn, provenance=Provenance.OBSERVATION)
 
 
 SUCCESS = _observation("All checks passed.")
@@ -150,3 +153,61 @@ async def test_a_continuation_step_ends_on_the_continuation_turn():
     sent = adapter.requests[0].messages
     assert sent[-1].text.endswith(planner._continuation_prompt())
     assert "what is 2+2?" not in sent[-1].text
+
+
+CORRECTION = Message.user(
+    "Your previous response could not be used:\nReply with the JSON object.",
+    provenance=Provenance.CORRECTION,
+)
+
+
+def _plain_planner() -> ReActPlanner:
+    return ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
+
+
+def test_a_correction_with_no_observation_gets_no_continuation():
+    planner = _plain_planner()
+    messages = planner._prepare_and_build_messages([REQUEST, CORRECTION], None)
+    assert [m.role for m in messages] == ["system", "user"]
+    assert messages[-1].text == f"{REQUEST.text}\n\n{CORRECTION.text}"
+    assert planner._continuation_prompt() not in messages[-1].text
+
+
+def test_a_correction_after_a_turn_with_no_observation_gets_no_continuation():
+    planner = _plain_planner()
+    history = [REQUEST, CALL, CORRECTION]
+    messages = planner._prepare_and_build_messages(history, None)
+    assert messages[-1].text == CORRECTION.text
+
+
+def test_an_observation_before_the_last_request_does_not_count():
+    planner = _plain_planner()
+    later = Message.user("Now do the next thing.")
+    history = [*HISTORIES["success"], Message.assistant("done"), later, CORRECTION]
+    messages = planner._prepare_and_build_messages(history, None)
+    assert messages[-1].text == f"{later.text}\n\n{CORRECTION.text}"
+
+
+def test_a_resumed_request_with_no_observation_gets_no_continuation():
+    planner = _plain_planner()
+    messages = planner._prepare_and_build_messages([REQUEST], None)
+    assert messages[-1].text == REQUEST.text
+
+
+def test_a_correction_after_an_observation_keeps_the_continuation():
+    planner = _plain_planner()
+    history = [*HISTORIES["success"], CALL, CORRECTION]
+    messages = planner._prepare_and_build_messages(history, None)
+    assert messages[-1].text == (
+        f"{CORRECTION.text}\n\n{planner._continuation_prompt()}"
+    )
+
+
+def test_an_unstamped_observation_text_does_not_count():
+    """The rule reads the provenance the agent stamps, never the text."""
+    planner = _plain_planner()
+    unstamped = Message.user(SUCCESS.text)
+    messages = planner._prepare_and_build_messages([REQUEST, CALL, unstamped], None)
+    assert planner._continuation_prompt() not in messages[-1].text

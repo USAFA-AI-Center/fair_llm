@@ -222,7 +222,7 @@ def _build_agent_session_with_user_role_observations():
         if step == 3:
             msgs.append(
                 Message.user(
-                    "Your previous response could not be used.",
+                    "Your previous response could not be used:\nReply with the JSON object.",
                     provenance=Provenance.CORRECTION,
                 )
             )

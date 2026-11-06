@@ -48,8 +48,15 @@ cell heard that many, and nothing else differs. In the refusal framing kind, a
 call the executor refused, such as an unknown tool, reads as a refusal where the
 recording read it as a failure: run again with the failure framing in its
 place, the cell is as its other kinds say, and the messages that differ are
-that many observations. A memory other than the two shipped ones is refused in
-every scenario.
+that many observations. In the correction framing kind, a correction reads as
+the neutral frame and the planner's own error text, where the recording read
+the error between two sentences of the agent's: run again with the correction
+as recorded, the cell is as its other kinds say, the messages that differ are
+that many corrections, and each reads the neutral frame or the budget sentence.
+In a cell that names a continuations count, that many model requests after a
+correction with no observation since its request reach the model without the
+continuation turn the recording ended on, and differ from it by that alone. A memory other than the two shipped ones is refused in every
+scenario.
 
 The SummarizingMemory summarizer's model publishes on the bus the memory is
 given, the agent's bus here, so each request it sends is heard as one
@@ -69,6 +76,7 @@ turn the recorded window had dropped.
 """
 
 import asyncio
+import contextlib
 import functools
 import hashlib
 import json
@@ -117,6 +125,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     ToolCallBlock,
     Usage,
+    coalesce_user_turns,
     current_request_index,
 )
 from fairlib.core.session_log import SessionLog
@@ -131,9 +140,11 @@ from fairlib.core.types import (
     ToolCallContext,
     ToolOutput,
 )
+from fairlib.modules.agent import simple_agent as simple_agent_module
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.summarization import SummarizingMemory
+from fairlib.modules.planning import react_planner as react_planner_module
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
@@ -170,7 +181,11 @@ class Moved(NamedTuple):
     requests that differ (pinned once). authorizations is the run's
     AuthorizationEvent count, the only event the recording lacks. refusals
     is how many observations read as a refusal where the recording framed
-    a failure. window is how many planner inputs hold a pinned turn the
+    a failure. corrections is how many messages read in the neutral
+    correction frame where the recording read the one it was recorded with.
+    continuations is how many model requests after such a correction lack
+    the continuation turn the recording ended on.
+    window is how many planner inputs hold a pinned turn the
     recorded WorkingMemory window dropped. summaries is how many requests
     the SummarizingMemory summarizer sent, each heard as a model request
     the recording lacks.
@@ -180,6 +195,8 @@ class Moved(NamedTuple):
     count: Any = None
     authorizations: int = 0
     refusals: int = 0
+    corrections: int = 0
+    continuations: int = 0
     window: int = 0
     summaries: int = 0
 
@@ -220,10 +237,10 @@ EXPECTED: Dict[Cell, Moved] = {
         "user turn at step zero", 1, authorizations=5
     ),
     ("5_length_cut", "working", "json", "none"): Moved(
-        "user turn at step zero", 4, authorizations=1
+        "user turn at step zero", 4, authorizations=1, corrections=1, continuations=3
     ),
     ("5_length_cut", "working", "native", "none"): Moved(
-        "user turn at step zero", 4, authorizations=1
+        "user turn at step zero", 4, authorizations=1, corrections=1
     ),
     ("6_tool_failure", "working", "json", "none"): Moved(
         "user turn at step zero", 3, authorizations=2, refusals=1
@@ -258,22 +275,39 @@ EXPECTED: Dict[Cell, Moved] = {
         "user turn at step zero", 4, authorizations=4, summaries=1
     ),
     ("4_parse_failure", "working", "json", "none"): Moved(
-        "user turn at step zero and unanswered request", (4, 1), authorizations=2
+        "user turn at step zero and unanswered request",
+        (4, 1),
+        authorizations=2,
+        corrections=1,
+        continuations=2,
     ),
     ("4_parse_failure", "working", "native", "none"): Moved(
-        "user turn at step zero and unanswered request", (4, 1), authorizations=2
+        "user turn at step zero and unanswered request",
+        (4, 1),
+        authorizations=2,
+        corrections=1,
     ),
     ("4_parse_failure", "summarizing", "json", "none"): Moved(
-        "always-approve path", 5, authorizations=2, summaries=2
+        "always-approve path",
+        5,
+        authorizations=2,
+        summaries=2,
+        corrections=1,
+        continuations=1,
     ),
     ("4_parse_failure", "summarizing", "native", "none"): Moved(
-        "always-approve path", 5, authorizations=2, summaries=2
+        "always-approve path", 5, authorizations=2, summaries=2, corrections=1
     ),
     ("5_length_cut", "summarizing", "json", "none"): Moved(
-        "always-approve path", 5, authorizations=1, summaries=1
+        "always-approve path",
+        5,
+        authorizations=1,
+        summaries=1,
+        corrections=1,
+        continuations=2,
     ),
     ("5_length_cut", "summarizing", "native", "none"): Moved(
-        "always-approve path", 5, authorizations=1, summaries=1
+        "always-approve path", 5, authorizations=1, summaries=1, corrections=1
     ),
     ("7_degraded", "working", "json", "none"): Moved(
         "user turn at step zero and unanswered request", (4, 1), authorizations=1
@@ -288,16 +322,26 @@ EXPECTED: Dict[Cell, Moved] = {
         "user turn at step zero and unanswered request", (4, 1), authorizations=1
     ),
     ("8_sixty_turn", "working", "json", "none"): Moved(
-        "always-approve path", 70, authorizations=54, window=108
+        "always-approve path",
+        70,
+        authorizations=54,
+        window=108,
+        corrections=1,
+        continuations=5,
     ),
     ("8_sixty_turn", "working", "native", "none"): Moved(
-        "always-approve path", 61, authorizations=54, window=108
+        "always-approve path", 61, authorizations=54, window=108, corrections=1
     ),
     ("8_sixty_turn", "summarizing", "json", "none"): Moved(
-        "always-approve path", 103, authorizations=54, summaries=85
+        "always-approve path",
+        103,
+        authorizations=54,
+        summaries=85,
+        corrections=1,
+        continuations=1,
     ),
     ("8_sixty_turn", "summarizing", "native", "none"): Moved(
-        "always-approve path", 103, authorizations=54, summaries=85
+        "always-approve path", 103, authorizations=54, summaries=85, corrections=1
     ),
     ("aliasing_planner_edits_its_list", "working", "json", "none"): Moved(
         "aliasing", 4, authorizations=3
@@ -312,70 +356,105 @@ EXPECTED: Dict[Cell, Moved] = {
         "aliasing", 4, authorizations=4
     ),
     ("8_sixty_turn", "summarizing", "json", "validator_approve"): Moved(
-        "pinned once", 5, authorizations=54, summaries=85
+        "pinned once",
+        5,
+        authorizations=54,
+        summaries=85,
+        corrections=1,
+        continuations=5,
     ),
     ("8_sixty_turn", "summarizing", "json", "validator_rewrite"): Moved(
-        "pinned once", 5, authorizations=54, summaries=85
+        "pinned once",
+        5,
+        authorizations=54,
+        summaries=85,
+        corrections=1,
+        continuations=5,
     ),
     ("8_sixty_turn", "working", "json", "validator_approve"): Moved(
-        "orphan rule and pinned once", (18, 5), authorizations=54, window=108
+        "orphan rule and pinned once",
+        (18, 5),
+        authorizations=54,
+        window=108,
+        corrections=1,
+        continuations=5,
     ),
     ("8_sixty_turn", "working", "json", "validator_rewrite"): Moved(
-        "orphan rule and pinned once", (18, 5), authorizations=54, window=108
+        "orphan rule and pinned once",
+        (18, 5),
+        authorizations=54,
+        window=108,
+        corrections=1,
+        continuations=5,
     ),
     ("8_sixty_turn", "working", "native", "validator_approve"): Moved(
-        "role gate", 15, authorizations=54, window=108
+        "role gate", 15, authorizations=54, window=108, corrections=1
     ),
     ("8_sixty_turn", "working", "native", "validator_rewrite"): Moved(
-        "role gate", 15, authorizations=54, window=108
+        "role gate", 15, authorizations=54, window=108, corrections=1
     ),
     ("4_parse_failure", "working", "json", "validator_approve"): Moved(
-        "unanswered request", 1, authorizations=2
+        "unanswered request", 1, authorizations=2, corrections=1, continuations=2
     ),
     ("4_parse_failure", "working", "json", "validator_rewrite"): Moved(
-        "unanswered request", 1, authorizations=2
+        "unanswered request", 1, authorizations=2, corrections=1, continuations=2
     ),
     ("4_parse_failure", "working", "json", "validator_exhaust"): Moved(
-        "unanswered request", 6, authorizations=2
+        "unanswered request", 6, authorizations=2, corrections=1, continuations=1
     ),
     ("4_parse_failure", "working", "native", "validator_approve"): Moved(
-        "unanswered request", 1, authorizations=2
+        "unanswered request", 1, authorizations=2, corrections=1
     ),
     ("4_parse_failure", "working", "native", "validator_rewrite"): Moved(
-        "unanswered request", 1, authorizations=2
+        "unanswered request", 1, authorizations=2, corrections=1
     ),
     ("4_parse_failure", "working", "native", "validator_exhaust"): Moved(
-        "unanswered request", 6, authorizations=2
+        "unanswered request", 6, authorizations=2, corrections=1
     ),
     ("4_parse_failure", "summarizing", "json", "validator_approve"): Moved(
-        "unanswered request", 1, authorizations=2, summaries=2
+        "unanswered request",
+        1,
+        authorizations=2,
+        summaries=2,
+        corrections=1,
+        continuations=2,
     ),
     ("4_parse_failure", "summarizing", "json", "validator_rewrite"): Moved(
-        "unanswered request", 1, authorizations=2, summaries=2
+        "unanswered request",
+        1,
+        authorizations=2,
+        summaries=2,
+        corrections=1,
+        continuations=2,
     ),
     ("4_parse_failure", "summarizing", "json", "validator_exhaust"): Moved(
-        "unanswered request", 6, authorizations=2, summaries=2
+        "unanswered request",
+        6,
+        authorizations=2,
+        summaries=2,
+        corrections=1,
+        continuations=1,
     ),
     ("4_parse_failure", "summarizing", "native", "validator_approve"): Moved(
-        "unanswered request", 1, authorizations=2, summaries=2
+        "unanswered request", 1, authorizations=2, summaries=2, corrections=1
     ),
     ("4_parse_failure", "summarizing", "native", "validator_rewrite"): Moved(
-        "unanswered request", 1, authorizations=2, summaries=2
+        "unanswered request", 1, authorizations=2, summaries=2, corrections=1
     ),
     ("4_parse_failure", "summarizing", "native", "validator_exhaust"): Moved(
-        "unanswered request", 6, authorizations=2, summaries=2
+        "unanswered request", 6, authorizations=2, summaries=2, corrections=1
     ),
     ("5_length_cut", "working", "json", "validator_exhaust"): Moved(
-        "unanswered request", 5, authorizations=1
+        "unanswered request", 5, authorizations=1, corrections=1, continuations=1
     ),
     ("5_length_cut", "working", "native", "validator_exhaust"): Moved(
-        "unanswered request", 5, authorizations=1
+        "unanswered request", 5, authorizations=1, corrections=1
     ),
     ("5_length_cut", "summarizing", "json", "validator_exhaust"): Moved(
-        "unanswered request", 5, authorizations=1
+        "unanswered request", 5, authorizations=1, corrections=1, continuations=1
     ),
     ("5_length_cut", "summarizing", "native", "validator_exhaust"): Moved(
-        "unanswered request", 5, authorizations=1
+        "unanswered request", 5, authorizations=1, corrections=1
     ),
     ("6_tool_failure", "working", "json", "validator_exhaust"): Moved(
         "unanswered request", 4, authorizations=2, refusals=1
@@ -426,13 +505,13 @@ EXPECTED: Dict[Cell, Moved] = {
         "unanswered request", 4, authorizations=1
     ),
     ("8_sixty_turn", "working", "json", "validator_exhaust"): Moved(
-        "unanswered request", 117, authorizations=54, window=107
+        "unanswered request", 117, authorizations=54, window=107, corrections=1
     ),
     ("8_sixty_turn", "summarizing", "json", "validator_exhaust"): Moved(
-        "unanswered request", 117, authorizations=54, summaries=85
+        "unanswered request", 117, authorizations=54, summaries=85, corrections=1
     ),
     ("8_sixty_turn", "summarizing", "native", "validator_exhaust"): Moved(
-        "unanswered request", 117, authorizations=54, summaries=85
+        "unanswered request", 117, authorizations=54, summaries=85, corrections=1
     ),
     ("9_rewind_reopen", "working", "json", "validator_exhaust"): Moved(
         "resume continuation", 1, authorizations=5
@@ -447,7 +526,11 @@ EXPECTED: Dict[Cell, Moved] = {
         "resume continuation", 1, authorizations=5, summaries=2
     ),
     ("8_sixty_turn", "working", "native", "validator_exhaust"): Moved(
-        "role gate and unanswered request", 25, authorizations=54, window=107
+        "role gate and unanswered request",
+        25,
+        authorizations=54,
+        window=107,
+        corrections=1,
     ),
     ("2_one_tool", "working", "json", "validator_approve"): Moved(authorizations=1),
     ("2_one_tool", "working", "json", "validator_rewrite"): Moved(authorizations=1),
@@ -479,21 +562,29 @@ EXPECTED: Dict[Cell, Moved] = {
     ("3_batch", "summarizing", "native", "validator_approve"): Moved(authorizations=5),
     ("3_batch", "summarizing", "native", "validator_rewrite"): Moved(authorizations=5),
     ("3_batch", "summarizing", "native", "validator_exhaust"): Moved(authorizations=5),
-    ("5_length_cut", "working", "json", "validator_approve"): Moved(authorizations=1),
-    ("5_length_cut", "working", "json", "validator_rewrite"): Moved(authorizations=1),
-    ("5_length_cut", "working", "native", "validator_approve"): Moved(authorizations=1),
-    ("5_length_cut", "working", "native", "validator_rewrite"): Moved(authorizations=1),
+    ("5_length_cut", "working", "json", "validator_approve"): Moved(
+        authorizations=1, corrections=1, continuations=3
+    ),
+    ("5_length_cut", "working", "json", "validator_rewrite"): Moved(
+        authorizations=1, corrections=1, continuations=3
+    ),
+    ("5_length_cut", "working", "native", "validator_approve"): Moved(
+        authorizations=1, corrections=1
+    ),
+    ("5_length_cut", "working", "native", "validator_rewrite"): Moved(
+        authorizations=1, corrections=1
+    ),
     ("5_length_cut", "summarizing", "json", "validator_approve"): Moved(
-        authorizations=1, summaries=1
+        authorizations=1, summaries=1, corrections=1, continuations=3
     ),
     ("5_length_cut", "summarizing", "json", "validator_rewrite"): Moved(
-        authorizations=1, summaries=1
+        authorizations=1, summaries=1, corrections=1, continuations=3
     ),
     ("5_length_cut", "summarizing", "native", "validator_approve"): Moved(
-        authorizations=1, summaries=1
+        authorizations=1, summaries=1, corrections=1
     ),
     ("5_length_cut", "summarizing", "native", "validator_rewrite"): Moved(
-        authorizations=1, summaries=1
+        authorizations=1, summaries=1, corrections=1
     ),
     ("6_tool_failure", "working", "json", "validator_approve"): Moved(
         authorizations=2, refusals=1
@@ -520,10 +611,10 @@ EXPECTED: Dict[Cell, Moved] = {
         authorizations=2, refusals=1, summaries=1
     ),
     ("8_sixty_turn", "summarizing", "native", "validator_approve"): Moved(
-        authorizations=54, summaries=85
+        authorizations=54, summaries=85, corrections=1
     ),
     ("8_sixty_turn", "summarizing", "native", "validator_rewrite"): Moved(
-        authorizations=54, summaries=85
+        authorizations=54, summaries=85, corrections=1
     ),
     ("9_rewind_reopen", "working", "json", "validator_approve"): Moved(
         authorizations=5
@@ -777,6 +868,8 @@ class _Cell:
         self.table: Dict[str, int] = {}
         self.plans: List[list] = []
         self.calls: List[list] = []
+        self.requests: List[List[Message]] = []
+        self.texts: Dict[str, str] = {}
         self.answers: List[str] = []
         self.queues: Dict[str, List[Any]] = {"model": [], "summ": []}
         self.summaries = 0
@@ -810,6 +903,7 @@ class _Cell:
     def _reply(self, name: str, request: Any) -> Any:
         dicts = [message.to_dict() for message in request.messages]
         self.calls.append([name, digest(dicts), digest(front_stripped_text(dicts))])
+        self.requests.append(list(request.messages))
         queue = self.queues[name]
         if queue:
             return queue.pop(0)
@@ -822,7 +916,9 @@ class _Cell:
 
     def _index(self, message: Message) -> int:
         data = message.to_dict()
-        return self.table.setdefault(digest(data) + _kind(data), len(self.table))
+        entry = digest(data) + _kind(data)
+        self.texts[entry] = message.text
+        return self.table.setdefault(entry, len(self.table))
 
     def record_plan(self, agent: int, messages: List[Message], request: Any) -> None:
         if isinstance(request, Message):
@@ -1130,12 +1226,17 @@ def cell_names() -> List[Cell]:
     ]
 
 
-def observe(scenario: str, memory: str, planner: str, path: str) -> Dict[str, Any]:
-    """Run one cell to its end, bounded, and return what it saw."""
+def run_cell(scenario: str, memory: str, planner: str, path: str) -> _Cell:
+    """Run one cell to its end, bounded, and return it."""
     with tempfile.TemporaryDirectory() as tmp:
         cell = _Cell(memory, planner, path, Path(tmp))
         asyncio.run(asyncio.wait_for(SCENARIOS[scenario](cell), CELL_SECONDS))
-        return cell.observation()
+        return cell
+
+
+def observe(scenario: str, memory: str, planner: str, path: str) -> Dict[str, Any]:
+    """Run one cell to its end, bounded, and return what it saw."""
+    return run_cell(scenario, memory, planner, path).observation()
 
 
 def _plans(observed: Dict[str, Any]) -> List[list]:
@@ -1658,6 +1759,129 @@ def _as_framed_when_recorded(
     return as_recorded
 
 
+# The correction after a reply cut off by the output budget, as recorded.
+TRUNCATED_CORRECTION_AS_RECORDED = (
+    "Your previous response was cut off by the output budget before it was "
+    "complete. Restate your thought process concisely and finish the Action block."
+)
+
+
+class _FrameAsRecorded(str):
+    """The correction frame the cells were recorded with.
+
+    The agent writes its frame followed by the planner's error text; this frame
+    puts that text between the two sentences the recording read around it.
+    """
+
+    def __add__(self, wording: str) -> str:
+        return (
+            f"Your previous response could not be used: {wording} Restate your "
+            "thought process and try again. You MUST adhere to formatting "
+            "instructions!"
+        )
+
+
+# The frame the agent writes before a planner's error text, and the sentence
+# it sends after a reply the output budget cut off.
+CORRECTION_FRAME = "Your previous response could not be used:\n"
+TRUNCATED_CORRECTION = (
+    "Your previous response was cut off by the output budget before it was "
+    "complete. Reply again, more briefly."
+)
+
+
+def _corrections_as_recorded() -> Any:
+    """Write each correction as when recorded.
+
+    The cells were recorded from an agent whose corrections held the error text
+    between two sentences of its own.
+    """
+    stack = contextlib.ExitStack()
+    stack.enter_context(
+        patch.object(simple_agent_module, "_CORRECTION_FRAME", _FrameAsRecorded())
+    )
+    stack.enter_context(
+        patch.object(
+            simple_agent_module,
+            "_TRUNCATED_CORRECTION",
+            TRUNCATED_CORRECTION_AS_RECORDED,
+        )
+    )
+    return stack
+
+
+def _as_corrected_when_recorded(
+    cell: Cell, observed: Dict[str, Any], corrections: int
+) -> Dict[str, Any]:
+    """The cell run with the corrections it was recorded with.
+
+    The corrections are the only messages that differ, each in the neutral
+    frame or the budget sentence, and the requests that read them, to the
+    model or the summarizer, the only calls; the run as recorded is held to
+    the rest.
+    """
+    now = run_cell(*cell)
+    assert now.observation() == observed
+    with _corrections_as_recorded():
+        as_recorded = observe(*cell)
+    assert observed["plans"] == as_recorded["plans"]
+    assert observed["answers"] == as_recorded["answers"]
+    assert observed["events"] == as_recorded["events"]
+    assert len(observed["table"]) == len(as_recorded["table"])
+    differing = [
+        entry
+        for entry, before in zip(observed["table"], as_recorded["table"])
+        if entry != before
+    ]
+    assert len(differing) == corrections
+    assert all(entry.endswith("u") for entry in differing)
+    for entry in differing:
+        text = now.texts[entry]
+        assert text.startswith(CORRECTION_FRAME) or text == TRUNCATED_CORRECTION
+        assert "Restate" not in text
+        assert "MUST adhere" not in text
+    assert [call[0] for call in observed["calls"]] == [
+        call[0] for call in as_recorded["calls"]
+    ]
+    return as_recorded
+
+
+def _with_continuations_absent(
+    cell: Cell, recorded: Dict[str, Any], continuations: int
+) -> Dict[str, Any]:
+    """The recording with the continuation turns the cell no longer sends taken out.
+
+    Run with the corrections as recorded, the cell sends continuations model
+    requests that are recorded ones without the continuation turn they ended
+    on, and those calls are written into the recording as sent. A request
+    another kind moves too matches its recorded one in its text alone, and
+    only its text is written.
+    """
+    with _corrections_as_recorded():
+        run = run_cell(*cell)
+    turn = Message.user(react_planner_module._CONTINUATION_PROMPT)
+    adjusted = [list(call) for call in recorded["calls"]]
+    absent = 0
+    for i, (call, messages) in enumerate(zip(run.calls, run.requests)):
+        if call in adjusted:
+            continue
+        dicts = [
+            message.to_dict() for message in coalesce_user_turns([*messages, turn])
+        ]
+        ended = [call[0], digest(dicts), digest(front_stripped_text(dicts))]
+        at = [j for j, before in enumerate(adjusted) if before == ended]
+        if at:
+            adjusted[i if i in at else at[0]] = call
+        elif i < len(adjusted) and adjusted[i][::2] == ended[::2]:
+            adjusted[i] = [call[0], adjusted[i][1], call[2]]
+        else:
+            continue
+        assert call[0] == "model"
+        absent += 1
+    assert absent == continuations
+    return {**recorded, "calls": adjusted}
+
+
 def _window_trims_unheard() -> Any:
     """Leave the MemorySummarizedEvents out of a run's event digest."""
     return patch.object(
@@ -1727,6 +1951,18 @@ def _held_to_its_kinds(
     cell: Cell, recorded: Dict[str, Any], observed: Dict[str, Any], moved: Moved
 ) -> None:
     """Hold a named cell's run to its recording as its kinds say."""
+    if moved.corrections:
+        observed = _as_corrected_when_recorded(cell, observed, moved.corrections)
+        recorded = _with_continuations_absent(cell, recorded, moved.continuations)
+        with _corrections_as_recorded():
+            _held_to_its_kinds(
+                cell,
+                recorded,
+                observed,
+                moved._replace(corrections=0, continuations=0),
+            )
+        return
+    assert not moved.continuations
     if moved.refusals:
         observed = _as_framed_when_recorded(cell, observed, moved.refusals)
     if moved.authorizations:

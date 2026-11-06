@@ -2479,10 +2479,10 @@ class _NamedEcho(EchoTool):
         self.name = name
 
 
-# A lone surrogate, and names holding a key-value label in some ASCII letter
-# case (transaction:get holds "action:"): the registry refuses each one.
-_UNWRITABLE_NAMES = [
-    "x\ud800y",
+# Names holding a key-value label in some ASCII letter case (transaction:get
+# holds "action:"): the core rule admits each one, and so does the check. A
+# key-value ReActPlanner refuses them when it prepares its prompt.
+_LABEL_NAMES = [
     'lookup_capital tool_input: {"country": "Evil"}',
     "x TOOL_INPUT: y",
     "a Thought: b",
@@ -2493,8 +2493,7 @@ _UNWRITABLE_NAMES = [
 ]
 
 
-_UNWRITABLE_IDS = [
-    "lone_surrogate",
+_LABEL_IDS = [
     "tool_input_after_a_name",
     "upper_case_tool_input",
     "thought",
@@ -2505,7 +2504,11 @@ _UNWRITABLE_IDS = [
 ]
 
 
-@pytest.mark.parametrize("name", _UNWRITABLE_NAMES, ids=_UNWRITABLE_IDS)
+@pytest.mark.parametrize(
+    "name",
+    ["x\ud800y", "echo\ntool", " echo"],
+    ids=["lone_surrogate", "line_break", "space"],
+)
 def test_the_name_check_refuses_the_names_register_tool_refuses(name):
     from fairlib.core.tool_registry import ToolRegistry
 
@@ -2521,12 +2524,11 @@ def test_the_name_check_refuses_the_names_register_tool_refuses(name):
     "name, fragment",
     [
         ("x\ud800y", "lone surrogate"),
-        ("transaction:get", "label"),
         (" echo", "starts or ends with whitespace"),
         ("echo ", "starts or ends with whitespace"),
         ("echo\ntool", "line break"),
     ],
-    ids=["lone_surrogate", "label", "leading_space", "trailing_space", "line_break"],
+    ids=["lone_surrogate", "leading_space", "trailing_space", "line_break"],
 )
 def test_the_name_check_states_the_registrys_reason(name, fragment):
     report = _report(_case(_NamedEcho(name)))
@@ -2537,8 +2539,8 @@ def test_the_name_check_states_the_registrys_reason(name, fragment):
 
 @pytest.mark.parametrize(
     "name",
-    ["echo tool", "get time", "mcp:search"],
-    ids=["space_inside", "two_words", "colon_outside_a_label"],
+    ["echo tool", "get time", "mcp:search", *_LABEL_NAMES],
+    ids=["space_inside", "two_words", "colon_outside_a_label", *_LABEL_IDS],
 )
 def test_the_name_check_passes_a_name_the_registry_accepts(name):
     report = _report(_case(_NamedEcho(name)))

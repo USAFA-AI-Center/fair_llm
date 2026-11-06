@@ -190,11 +190,9 @@ class ToolRegistry:
     the latest source ahead, then the registered tools. Outside a run it reads
     the registered tools only.
 
-    Tool names: a name is one line with no surrounding whitespace, no lone
-    surrogate and no key-value reply label (KEY_VALUE_LABELS, in any ASCII
-    letter case), so every reply format can write it, as AbstractTool states;
-    final_answer (FINAL_ANSWER_TOOL) is the planner final-answer sentinel and
-    must not be registered as a tool.
+    Tool names: a name is one line with no surrounding whitespace and no lone
+    surrogate, as AbstractTool states; final_answer (FINAL_ANSWER_TOOL) is the
+    planner final-answer sentinel and must not be registered as a tool.
     """
 
     def __init__(self) -> None:

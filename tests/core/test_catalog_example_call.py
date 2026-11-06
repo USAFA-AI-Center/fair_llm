@@ -110,7 +110,7 @@ def test_the_renderer_gets_the_tool_name_and_the_example_text() -> None:
     assert calls == [("lookup", render_schema_example(_Country))]
     assert hint == (
         "    country (string, required): The country to look up.\n"
-        '    <lookup> {"country": "[country]"}'
+        '    Example call: <lookup> {"country": "[country]"}'
     )
 
 
@@ -118,7 +118,7 @@ def test_the_renderer_gets_the_empty_object_for_a_closed_no_field_schema() -> No
     renderer, calls = _recording(lambda name, text: f"<{name}> {text}")
     hint = render_schema_hint(_Closed, tool_name="clock", example_call=renderer)
     assert calls == [("clock", "{}")]
-    assert hint == NO_FIELDS_CLOSED_LINE + "\n    <clock> {}"
+    assert hint == NO_FIELDS_CLOSED_LINE + "\n    Example call: <clock> {}"
 
 
 @pytest.mark.parametrize("schema", [_Open, _Unlisted])
@@ -129,14 +129,20 @@ def test_the_renderer_is_never_called_for_an_open_no_field_schema(schema) -> Non
     assert hint == render_schema_fields(schema)
 
 
-def test_every_line_of_the_renderers_result_is_indented() -> None:
+def test_a_call_of_several_lines_is_indented_under_the_label() -> None:
     renderer, _ = _recording(lambda name, text: f"first\nsecond {text}\nthird")
     hint = render_schema_hint(_Country, tool_name="lookup", example_call=renderer)
     assert hint.split("\n")[1:] == [
-        "    first",
-        '    second {"country": "[country]"}',
-        "    third",
+        "    Example call:",
+        "        first",
+        '        second {"country": "[country]"}',
+        "        third",
     ]
+
+
+def test_the_shipped_composers_return_the_call_text_only() -> None:
+    assert _json_example_call("t", "{}") == '{"tool_name": "t", "tool_input": {}}'
+    assert key_value_example_call("t", "{}") == "tool_name: t\ntool_input: {}"
 
 
 def test_with_no_renderer_the_hint_shows_the_input_object_alone() -> None:
@@ -326,7 +332,7 @@ def test_a_renderer_result_that_drops_the_input_text_is_refused() -> None:
         render_schema_hint(
             _Country,
             tool_name="lookup",
-            example_call=lambda name, text: f"Example call: {name}",
+            example_call=lambda name, text: f"CALL {name}",
         )
 
 

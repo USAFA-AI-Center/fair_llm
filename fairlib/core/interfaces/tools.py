@@ -52,14 +52,10 @@ class AbstractTool(ABC):
     names is built as cls(), so it requires no argument.
 
     name is the key the planner dispatches on and the text the model writes
-    to call the tool, so every reply format must be able to write it: it is
-    one line with no surrounding whitespace, holds no lone surrogate (UTF-8
-    cannot encode one), and holds none of the key-value reply labels
-    (KEY_VALUE_LABELS: Thought:, Action:, tool_name:, tool_input:) in any
-    ASCII letter case (fold_label_case), also inside a word, as
-    transaction:get holds action:. Inner spaces and a colon outside a label
-    are legal. final_answer is reserved. register_tool refuses a name that
-    breaks any of these rules with ConfigurationError.
+    to call the tool: it is one line with no surrounding whitespace and holds
+    no lone surrogate (UTF-8 cannot encode one). Inner spaces and colons are
+    legal. final_answer is reserved. register_tool refuses a name that breaks
+    any of these rules with ConfigurationError.
 
     input_schema is a pydantic BaseModel with named fields, not a RootModel,
     built from the tool input grammar fairlib.core.tool_input_schema states:

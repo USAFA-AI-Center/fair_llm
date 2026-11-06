@@ -30,6 +30,7 @@ from fairlib.core.message import (
     Provenance,
     Thought,
     ToolCallBatch,
+    observation_text,
 )
 from fairlib.core.session_records import Commit, Status
 from fairlib.core.tool_executor import ToolExecutor
@@ -98,6 +99,11 @@ class _RecordingPlanner(AbstractPlanner):
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text)
         return Message.assistant(step.thought.text)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
 
 def _call(text: str) -> ToolCallBatch:
@@ -237,6 +243,11 @@ class _Undeclared(AbstractPlanner):
 
     def format_turn_for_memory(self, step) -> Message:
         return Message.assistant(step.text)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
 
 class TestTheModelNeedsDeclaration:

@@ -14,7 +14,6 @@ import pytest
 
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     Action,
@@ -29,7 +28,6 @@ from fairlib.core.session_records import Commit
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ModelNeeds,
     ReplyFormat,
     SideEffect,
     StringInput,
@@ -42,18 +40,6 @@ from fairlib.modules.memory.compactors import SummarizingCompactor
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.dispatching import dispatch_batch
 from tests.fake_adapter import FakeAdapter, result_block
-
-
-class _MinimalPlanner(AbstractPlanner):
-    """Bare planner exposing only the interface defaults under test."""
-
-    model_needs = ModelNeeds()
-
-    async def aplan(self, history, request, *, step, generation_options):
-        raise NotImplementedError
-
-    def format_turn_for_memory(self, step):
-        raise NotImplementedError
 
 
 class _EchoTool(AbstractTool):
@@ -98,11 +84,15 @@ def test_action_call_id_defaults_none_and_positional_construction_holds():
     assert Action("echo_tool", {"input": "hi"}, call_id="abc").call_id == "abc"
 
 
-# --- Interface default format ------------------------------------------------
+# ReActPlanner's observation.
 
 
-def test_default_observation_is_a_user_turn_with_nothing_to_write():
-    msg = _MinimalPlanner().format_observation_for_memory("echo_tool", "42")
+def _react() -> ReActPlanner:
+    return ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry())
+
+
+def test_the_observation_is_a_user_turn_with_nothing_to_write():
+    msg = _react().format_observation_for_memory("echo_tool", "42")
     assert msg.role == "user"
     assert msg.text == '<observation tool="echo_tool">\n42\n</observation>'
     assert msg.text == observation_text("echo_tool", "42")
@@ -110,14 +100,12 @@ def test_default_observation_is_a_user_turn_with_nothing_to_write():
     assert msg.provenance is None
 
 
-def test_default_observation_ignores_call_id_on_the_user_shape():
-    # The default shape is role="user" text; tool_call_id is valid only on
-    # a role="tool" message, so the default does NOT carry it (a native
-    # planner override that emits role="tool" does). call_id is accepted for
-    # signature uniformity across planners.
-    msg = _MinimalPlanner().format_observation_for_memory(
-        "echo_tool", "42", call_id="call_abc"
-    )
+def test_the_observation_ignores_call_id_on_the_user_shape():
+    # The shape is role="user" text; tool_call_id is valid only on a
+    # role="tool" message, so it is not carried (a native planner that
+    # returns role="tool" does). call_id is in the signature every planner
+    # shares.
+    msg = _react().format_observation_for_memory("echo_tool", "42", call_id="call_abc")
     assert msg.role == "user"
     assert result_block(msg) is None
     assert msg.provenance is None
@@ -139,16 +127,14 @@ def test_a_batch_planner_takes_the_same_block_and_no_id():
 @pytest.mark.parametrize(
     "reply_format", [ReplyFormat.JSON_ACTION, ReplyFormat.KEY_VALUE], ids=str
 )
-def test_a_one_action_planner_takes_the_interface_observation(reply_format):
+def test_a_one_action_planner_takes_the_observation_text_block(reply_format):
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])),
         tool_registry=_registry(),
         reply_format=reply_format,
     )
     msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
-    expected = _MinimalPlanner().format_observation_for_memory(
-        "echo_tool", "42", call_id="c1"
-    )
+    expected = Message.user(observation_text("echo_tool", "42"))
     assert msg.text == observation_text("echo_tool", "42")
     assert (msg.role, msg.text, msg.metadata) == (
         expected.role,

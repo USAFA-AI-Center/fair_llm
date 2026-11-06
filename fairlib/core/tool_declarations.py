@@ -25,13 +25,7 @@ from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.sandbox import IsolationLevel, PathGrants, is_plain_name
 from fairlib.core.text_hygiene import LONE_SURROGATE
 from fairlib.core.tool_input_schema import input_json_schema
-from fairlib.core.types import (
-    KEY_VALUE_LABELS,
-    SideEffect,
-    Taint,
-    ToolOutput,
-    fold_label_case,
-)
+from fairlib.core.types import SideEffect, Taint, ToolOutput
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractTool
@@ -122,12 +116,12 @@ def validate_network_egress_declaration(
 
 
 def tool_name_refusal(name: str) -> Optional[str]:
-    """Why no reply format can write name as a tool name, or None when every one can.
+    """Why name cannot be written as a tool name, or None when it can.
 
-    The registry's name rule, the tool conformance suite's name check and
-    ReActPlanner's stored turn read it, so the suite and the registry
-    refuse the same names. The label test folds ASCII case only
-    (fold_label_case), as the key-value reader matches its labels.
+    The registry's name rule and the tool conformance suite's name check
+    read it, so the suite and the registry refuse the same names. It holds
+    only what every format needs; a planner whose format cannot write a
+    name the rule admits refuses it itself, as AbstractPlanner states.
     """
     text = exact_str(name)
     if text.splitlines() != [text]:
@@ -136,20 +130,15 @@ def tool_name_refusal(name: str) -> Optional[str]:
         return "it starts or ends with whitespace"
     if LONE_SURROGATE.search(text):
         return "it holds a lone surrogate, which UTF-8 cannot encode"
-    folded = fold_label_case(text)
-    for label in KEY_VALUE_LABELS:
-        if fold_label_case(label) in folded:
-            return f"it holds the key-value reply label {label!r} in some letter case"
     return None
 
 
 def validate_tool_name(tool: object) -> None:
-    """Refuse a tool whose name is missing, empty, reserved, or not writable in every reply format.
+    """Refuse a tool whose name is missing, empty, reserved, or not writable as one line of text.
 
-    A name is one line with no surrounding whitespace, holds no lone
-    surrogate, and holds none of KEY_VALUE_LABELS under fold_label_case,
-    also inside a word, so a JSON reply and a key-value reply can both
-    write it and read it back whole.
+    A name is one line with no surrounding whitespace and holds no lone
+    surrogate (tool_name_refusal); final_answer, in any letter case, is the
+    planner final-answer sentinel.
 
     Raises:
         ConfigurationError: Naming the name, quoted and bounded, and the
@@ -168,8 +157,7 @@ def validate_tool_name(tool: object) -> None:
         raise ConfigurationError(
             f"Tool name {repr(bounded(name, MAX_QUOTED_KEY_CHARS))} is "
             f"refused: {reason}. A tool name is one line with no "
-            "surrounding whitespace, no lone surrogate and no key-value "
-            "reply label, so every reply format can write it."
+            "surrounding whitespace and no lone surrogate."
         )
 
 

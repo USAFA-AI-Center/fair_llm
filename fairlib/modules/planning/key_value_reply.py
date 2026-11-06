@@ -1,23 +1,57 @@
 # <NOT_REVIEWED>
-"""The key-value reply format: its rules, its linear reader, and its stored turn.
+"""The key-value reply format: its labels, rules, linear reader, and stored turn.
 
 A key-value reply writes the Thought:, Action:, tool_name: and tool_input:
-lines (ReplyFormat.KEY_VALUE). This module holds the format rules a
-key-value ReActPlanner merges into its prompt, the linear label walk that
-reads a reply, the text of a stored turn and of a refusal, and the
-composer of an Example call in this format, which ReActPlanner passes to
-its catalog.
+lines (ReplyFormat.KEY_VALUE). This module holds those labels and the case
+fold they are matched under, the tool names the format can write, the
+format rules a key-value ReActPlanner merges into its prompt, the linear
+label walk that reads a reply, the text of a stored turn and of a refusal,
+and the composer of an Example call's text in this format, which
+ReActPlanner passes to its catalog.
 """
 
 from __future__ import annotations
 
+import string
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-from fairlib.core.limits import limit
+from fairlib.core.limits import exact_str, limit
 from fairlib.core.message import OBSERVATION_OPEN
 from fairlib.core.prompts import FormatInstruction
-from fairlib.core.types import KEY_VALUE_LABELS, fold_label_case
+
+# The labels of a key-value reply, in the order a reply writes them.
+KEY_VALUE_LABELS: Tuple[str, ...] = (
+    "Thought:",
+    "Action:",
+    "tool_name:",
+    "tool_input:",
+)
+
+# The labels are ASCII, so they are matched in any case by folding only the
+# ASCII letters: the fold keeps every offset, where str.lower() can lengthen
+# a character (U+0130 lowers to two code points) and move every offset after
+# it.
+_ASCII_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def fold_label_case(text: str) -> str:
+    """text with its ASCII letters lowercased, every other character kept, so offsets match text's."""
+    return text.translate(_ASCII_FOLD)
+
+
+def key_value_name_refusal(name: str) -> Optional[str]:
+    """Why a key-value reply cannot write name as a tool name, or None when it can.
+
+    A name holding a label in any ASCII letter case, also inside a word (as
+    transaction:get holds action:), would be read as that label's line, so
+    the reader could not read the name back whole.
+    """
+    folded = fold_label_case(exact_str(name))
+    for label in KEY_VALUE_LABELS:
+        if fold_label_case(label) in folded:
+            return f"it holds the key-value reply label {label!r} in some letter case"
+    return None
 
 
 def label_end_after_whitespace(text: str, label: str) -> int:
@@ -332,16 +366,15 @@ def match_key_value_reply(response_text: str) -> Optional[KeyValueMatch]:
 
 
 def key_value_example_call(tool_name: str, input_text: str) -> str:
-    """A catalog entry's Example call in the key-value reply format.
+    """The text of a catalog entry's Example call in the key-value reply format.
 
-    The label line, then the tool_name: and tool_input: lines of an Action
-    block, indented under it. The name is written as the reader reads it
-    back, the text after tool_name: on its line, and input_text is the
-    entry's tool_input text as given, never rendered again here.
+    The tool_name: and tool_input: lines of an Action block; the catalog
+    writes the label and indents them under it. The name is written as the
+    reader reads it back, the text after tool_name: on its line, and
+    input_text is the entry's tool_input text as given, never rendered
+    again here.
     """
-    return (
-        "Example call:\n    tool_name: " + tool_name + "\n    tool_input: " + input_text
-    )
+    return "tool_name: " + tool_name + "\ntool_input: " + input_text
 
 
 def key_value_format_instructions() -> List[FormatInstruction]:
@@ -409,17 +442,15 @@ def key_value_shape_error_text(
     """The refusal of a reply that is not the key-value block, naming the lines a near-miss omitted.
 
     The agent's corrective retry message carries this text back to the
-    model, so a response that had every line but one is told which one
+    model, so a response that omitted some lines is told which ones
     and does not re-read the whole contract. The refusal ends with
     reply_shape, the whole reply (KEY_VALUE_REPLY_SHAPE as the planner
     states it).
     """
     base = (
         f"{planner_name}: LLM response did not match the required "
-        "key-value format and was not parsable as JSON. The planner "
-        "contract requires 'Thought:', 'Action:', 'tool_name:', and "
-        "'tool_input:' lines, or a JSON object with 'thought' and "
-        "'action' keys."
+        "key-value format. The planner contract requires 'Thought:', "
+        "'Action:', 'tool_name:', and 'tool_input:' lines."
     )
     shape = f" The reply is this block, and nothing after it:\n{reply_shape}"
     if not missing or len(missing) == len(KEY_VALUE_LABELS):

@@ -11,7 +11,8 @@ Overview:
 
 Teaches:
     - PromptBuilder: set_format_instruction, set_example,
-        remove_format_instruction and remove_example address an entry by name
+        remove_format_instruction and remove_example address an entry by
+        name, and the planner's next call reads the edited builder
     - PromptCapture: what capture_prompt_configuration hands
         save_agent_config, the named content apart from the planner's own
         mandatory_instructions
@@ -199,7 +200,6 @@ async def main() -> None:
     print("\n4. Remove the example and the edited instruction by name")
     planner.prompt_builder.remove_example("wrong_format")
     planner.prompt_builder.remove_format_instruction("answer_style")
-    planner.invalidate_prompt_cache()
     show_instructions(planner)
     await ask(agent, "What is 9 plus 10?")
 

@@ -44,6 +44,7 @@ from fairlib.core.message import (
     TextBlock,
     Thought,
     ToolCallBatch,
+    observation_text,
 )
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import (
@@ -113,6 +114,11 @@ class _ScriptPlanner(AbstractPlanner):
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text)
         return Message.assistant(step.thought.text)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
 
 def _call(text: str, provider_call_id=None) -> ToolCallBatch:
@@ -318,9 +324,7 @@ class _KeyedPlanner(_ScriptPlanner):
 
     def format_observation_for_memory(self, tool_name, observation, call_id=None):
         self.formatted.append(call_id)
-        return super().format_observation_for_memory(
-            tool_name, observation, call_id=call_id
-        )
+        return Message.user(observation_text(tool_name, observation))
 
 
 class _JsonWritableMapping(dict):

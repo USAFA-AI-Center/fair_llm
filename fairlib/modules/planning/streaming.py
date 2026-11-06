@@ -51,8 +51,12 @@ from typing import List, Optional, Tuple, Union, assert_never
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.json_utils import MAX_JSON_DEPTH
 from fairlib.core.limits import limit
-from fairlib.core.types import KEY_VALUE_LABELS, ReplyFormat, fold_label_case
-from fairlib.modules.planning.key_value_reply import label_end_after_whitespace
+from fairlib.core.types import ReplyFormat
+from fairlib.modules.planning.key_value_reply import (
+    KEY_VALUE_LABELS,
+    fold_label_case,
+    label_end_after_whitespace,
+)
 from fairlib.modules.planning.parse_helpers import names_final_answer
 
 # The parser's labels, matched as match_key_value_reply matches them:

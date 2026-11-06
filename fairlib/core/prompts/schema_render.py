@@ -389,13 +389,14 @@ def render_schema_hint(
     keys shows no example: {} would teach it to send nothing.
 
     With no example_call the example is the tool_input object alone,
-    labelled "Example input:", the form the executor's refusal shows; the
-    label "Example call:" names a whole call. example_call, given with
-    tool_name, writes the example in a planner's own call syntax: it is
-    called with the tool name and the tool_input text and returns the
-    example's text, which is checked to be an exact str that contains the
-    tool_input text; each of its lines is indented under the entry. It is never called for a schema
-    that shows no example.
+    labelled "Example input:", the form the executor's refusal shows.
+    example_call, given with tool_name, writes the example in a planner's
+    own call syntax: it is called with the tool name and the tool_input text
+    and returns the call's text only, which is checked to be an exact str
+    that contains the tool_input text. The hint labels it "Example call:", a
+    whole call: a call of one line follows the label on its line, and each
+    line of a longer call is indented under it. It is never called for a
+    schema that shows no example.
 
     Raises:
         ConfigurationError: as render_schema_fields; when only one of
@@ -415,8 +416,13 @@ def render_schema_hint(
         return fields
     if name is None or example_call is None:
         return f"{fields}\n{_HINT_INDENT}Example input: {input_text}"
-    shown = _rendered_example(name, example_call, input_text)
-    return "\n".join([fields] + [f"{_HINT_INDENT}{line}" for line in shown.split("\n")])
+    shown = _rendered_example(name, example_call, input_text).split("\n")
+    if len(shown) == 1:
+        return f"{fields}\n{_HINT_INDENT}Example call: {shown[0]}"
+    under = _HINT_INDENT + "    "
+    return "\n".join(
+        [fields, f"{_HINT_INDENT}Example call:"] + [under + line for line in shown]
+    )
 
 
 def _quoted_tool(name: str) -> str:

@@ -210,7 +210,7 @@ def test_checking_an_example_emits_no_events():
     assert planner._event_bus is bus
 
 
-def test_the_check_runs_once_per_prepared_prompt():
+def test_the_check_runs_on_every_preparation():
     class _Counting(ReActPlanner):
         splits = 0
 
@@ -222,18 +222,15 @@ def test_the_check_runs_once_per_prepared_prompt():
         "json_action", Example(REACT_TRANSCRIPT), planner_class=_Counting
     )
     planner.render_system_prompt()
-    planner.render_system_prompt()
     assert _Counting.splits == 1
-    planner.invalidate_prompt_cache()
     planner.render_system_prompt()
     assert _Counting.splits == 2
 
 
-def test_an_in_place_edit_is_checked_once_the_cache_is_invalidated():
+def test_an_in_place_edit_is_checked_on_the_next_preparation():
     planner = _planner("json_action", Example(REACT_TRANSCRIPT))
     planner.render_system_prompt()
     planner.prompt_builder.examples.append(Example(SIMPLE_TRANSCRIPT))
-    planner.invalidate_prompt_cache()
     with pytest.raises(ConfigurationError, match="example 2"):
         planner.render_system_prompt()
 

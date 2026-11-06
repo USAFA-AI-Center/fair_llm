@@ -94,7 +94,8 @@ class ToolCatalogEntry(ToolInstruction):
 
     example_call, when given, writes the example in a planner's own call
     syntax: render_schema_hint calls it with the entry's name and the
-    tool_input text. Without it the example is the tool_input object alone.
+    tool_input text, and labels the call text it returns "Example call:".
+    Without it the example is the tool_input object alone.
 
     side_effect, when given, adds the effect line a batching planner's
     catalog shows: the declared side effect and whether the tool's calls may

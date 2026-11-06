@@ -64,8 +64,6 @@ memory.py::CrossEncoderScorer.predict::sync-method
 planner.py::<module>::file-length
 planner.py::AbstractPlanner.apply_prompt_configuration::sync-method
 planner.py::AbstractPlanner.capture_prompt_configuration::sync-method
-planner.py::AbstractPlanner.format_observation_for_memory::method-docstring
-planner.py::AbstractPlanner.format_observation_for_memory::working-body
 planner.py::AbstractPlanner.format_turn_for_memory::method-docstring
 planner.py::AbstractPlanner.max_actions_per_turn::method-docstring
 planner.py::AbstractPlanner::class-docstring

@@ -292,7 +292,6 @@ def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
     save_agent_config(agent, str(path))
 
     agent.planner.prompt_builder.role_definition = RoleDefinition("Changed role.")
-    agent.planner.invalidate_prompt_cache()
     assert _render_without_date(agent.planner) != before
 
     load_prompts_into_agent(str(path), agent)
@@ -1250,6 +1249,11 @@ def test_capture_prompt_configuration_default_raises():
         def format_turn_for_memory(self, step):
             return Message.assistant("x")
 
+        def format_observation_for_memory(
+            self, tool_name: str, observation: str, call_id: str | None = None
+        ) -> Message:
+            return Message.user(observation_text(tool_name, observation))
+
     with pytest.raises(ConfigurationError, match="prompt configuration capture"):
         MinimalPlanner().capture_prompt_configuration()
 
@@ -1625,6 +1629,11 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
         def format_turn_for_memory(self, step):
             return Message.assistant("x")
 
+        def format_observation_for_memory(
+            self, tool_name: str, observation: str, call_id: str | None = None
+        ) -> Message:
+            return Message.user(observation_text(tool_name, observation))
+
     llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     agent = SimpleAgent(
@@ -1658,6 +1667,11 @@ class _RegistryPlanner(AbstractPlanner):
 
     def format_turn_for_memory(self, step):
         return Message.assistant(step.text)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
     def capture_prompt_configuration(self):
         return PromptCapture(
@@ -1697,6 +1711,11 @@ class _LlmPlanner(AbstractPlanner):
 
     def format_turn_for_memory(self, step):
         return Message.assistant(step.text)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
     def capture_prompt_configuration(self):
         return PromptCapture(
@@ -1989,7 +2008,6 @@ def test_named_entries_round_trip_through_a_config_file(tmp_path):
 def test_saved_agents_are_version_1_3_and_keep_entry_names(tmp_path):
     agent = _build_agent()
     agent.planner.prompt_builder.set_format_instruction("tone", "Be brief.")
-    agent.planner.invalidate_prompt_cache()
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
@@ -2213,7 +2231,6 @@ def test_another_unknown_rendered_key_is_refused_at_every_version(tmp_path):
 def test_content_temporal_context_round_trips_at_1_3(tmp_path):
     agent = _build_agent()
     agent.planner.prompt_builder.temporal_context = True
-    agent.planner.invalidate_prompt_cache()
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())

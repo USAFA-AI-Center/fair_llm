@@ -5,7 +5,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+from fairlib.core.message import (
+    Action,
+    FinalAnswer,
+    Thought,
+    ToolCallBatch,
+    observation_text,
+)
 from fairlib.core.types import ModelNeeds, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
@@ -451,6 +457,11 @@ def test_a_planner_that_offers_no_registry_gets_an_executor_over_an_empty_one():
             self, step: Union[ToolCallBatch, FinalAnswer]
         ) -> Message:
             return Message.assistant(str(step))
+
+        def format_observation_for_memory(
+            self, tool_name: str, observation: str, call_id: str | None = None
+        ) -> Message:
+            return Message.user(observation_text(tool_name, observation))
 
     agent = SimpleAgent(
         llm=reply_model(""), planner=_Toolless(), memory=WorkingMemory()

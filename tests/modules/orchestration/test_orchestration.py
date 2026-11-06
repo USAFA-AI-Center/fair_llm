@@ -39,7 +39,7 @@ from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import FinalAnswer, Message, Provenance
+from fairlib.core.message import FinalAnswer, Message, Provenance, observation_text
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, Status
 from fairlib.core.types import JobStatus, ModelNeeds, SessionStatus
@@ -1117,6 +1117,11 @@ class _OneAnswerPlanner(AbstractPlanner):
 
     def format_turn_for_memory(self, step) -> Message:
         return Message.assistant(step.text)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
 
 class _DiesAfterItsTurn(AbstractAgent):

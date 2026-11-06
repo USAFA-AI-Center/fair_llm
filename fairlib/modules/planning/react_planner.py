@@ -34,10 +34,8 @@ The check runs when the prompt is prepared and raises ConfigurationError
 naming the example, so an example that teaches a shape the reader rejects
 fails once, loudly, and does not cost a retry on every call.
 
-The prepared builder is cached per (source builder, catalog snapshot) so a
-long run does not re-render every tool schema per step. Re-assigning
-prompt_builder or tool_registry, or a catalog entry change, invalidates it;
-in-place edits are not detected and need invalidate_prompt_cache().
+Every call prepares its prompt from the live builder and registry, so an
+edit to either, in place or by assignment, reaches the next call.
 
 Each call takes one of two paths, decided per call. On the constrained path
 the model declares response_schema and can express the planner's action
@@ -72,7 +70,6 @@ from typing import (
     Optional,
     Sequence,
     Set,
-    Tuple,
     Union,
 )
 
@@ -102,9 +99,12 @@ from fairlib.core.message import (
     Action,
     FinalAnswer,
     Message,
+    Provenance,
     Thought,
     ToolCallBatch,
     Usage,
+    current_request_index,
+    observation_text,
 )
 from fairlib.core.model_invocation import reply_usage, resolve_model_identity
 from fairlib.core.persistence import strict_json_data
@@ -126,6 +126,7 @@ from fairlib.modules.planning.key_value_reply import (
     key_value_blocks,
     key_value_example_call,
     key_value_format_instructions,
+    key_value_name_refusal,
     key_value_shape_error_text,
     key_value_thought_carries,
     key_value_turn_text,
@@ -135,15 +136,6 @@ from fairlib.modules.planning.key_value_reply import (
 from fairlib.modules.planning.parse_helpers import names_final_answer
 
 logger = get_logger(__name__)
-
-# Catalog snapshot: (entry name, entry object) pairs sorted by name. The
-# cache holds the entry objects strongly and compares them by identity, so a
-# replaced tool whose address is recycled cannot produce a false hit.
-_CatalogSnapshot = Tuple[Tuple[str, object], ...]
-# Prompt-cache entry: (source builder, catalog snapshot, prepared builder).
-_PreparedCache = Tuple[PromptBuilder, _CatalogSnapshot, PromptBuilder]
-# Action-schema cache entry: (catalog snapshot, action schema).
-_SchemaCache = Tuple[_CatalogSnapshot, Dict[str, Any]]
 
 # Bound on a model's decline reason carried by ConstrainedDecodingDeclinedEvent.
 _DECLINE_REASON_CHARS = 500
@@ -307,7 +299,7 @@ class ReActPlanner(AbstractPlanner):
 
     Owns construction, the builder and registry properties, the mandatory-
     instruction merge, catalog attachment, aplan, the reply readers of
-    both formats, the stored-turn serializer and the prompt cache. A custom
+    both formats and the stored-turn serializer. A custom
     prompt_builder has the mandatory format instructions merged
     automatically, so role_definition and examples can be customized
     without breaking parsing.
@@ -336,8 +328,7 @@ class ReActPlanner(AbstractPlanner):
         reply_format is the format a text-path call asks for (a
         constrained call asks for the JSON action object whatever it is),
         and max_actions_per_turn the most tool calls one reply holds. Both
-        are fixed for the planner's lifetime, because the prepared prompt
-        is cached per path.
+        are fixed for the planner's lifetime.
 
         tool_registry holds the tools the catalog offers; None gives the
         planner a fresh empty ToolRegistry, so it offers only final_answer
@@ -389,10 +380,6 @@ class ReActPlanner(AbstractPlanner):
             is True
         )
         self._llm = llm
-        # The cache slots exist before tool_registry is assigned because the
-        # setter clears them.
-        self._prepared_cache: Optional[Dict[bool, _PreparedCache]] = None
-        self._schema_cache: Optional[_SchemaCache] = None
         self.tool_registry = tool_registry
         self._user_prompt_builder = prompt_builder
         self._stream = bool(
@@ -439,8 +426,7 @@ class ReActPlanner(AbstractPlanner):
         the other breaks every turn, and they are merged ahead of any
         builder content, so the contract cannot be customized away. Each is
         named, so no application entry can take one of those names. They
-        are constant for the planner's lifetime: the prepared prompt is
-        cached and these rules are not part of the cache key.
+        are constant for the planner's lifetime.
         """
         if self.reply_format is ReplyFormat.KEY_VALUE:
             return key_value_format_instructions()
@@ -593,20 +579,6 @@ class ReActPlanner(AbstractPlanner):
         )
         builder.tool_instructions.append(self._final_answer_instruction(fmt))
 
-    def _catalog_snapshot(self) -> _CatalogSnapshot:
-        """The attachable catalog as (name, entry object) pairs, name-sorted.
-
-        Registering, removing, or replacing a tool under the same name
-        changes the snapshot and invalidates the prompt cache. Mutating a
-        tool in place is not detected; call invalidate_prompt_cache().
-        """
-        return tuple(
-            sorted(
-                self.tool_registry.get_all_tools().items(),
-                key=lambda pair: pair[0],
-            )
-        )
-
     def _with_boundary_stop(self, options: Dict[str, Any]) -> Dict[str, Any]:
         """The call's options with the action boundary added as a stop sequence.
 
@@ -680,7 +652,7 @@ class ReActPlanner(AbstractPlanner):
         """
         return _CONTINUATION_PROMPT
 
-    # Builder machinery and the prompt cache.
+    # Builder machinery.
 
     @property
     def prompt_builder(self) -> PromptBuilder:
@@ -688,10 +660,9 @@ class ReActPlanner(AbstractPlanner):
 
         Read it to inspect the current content, export it through
         AgentFactory.save or save_agent_config as an editing scaffold, or
-        mutate it for programmatic tweaks. Mandatory format instructions are
-        merged at build time whatever the builder carries. After an in-place
-        mutation, re-assign this property or call invalidate_prompt_cache();
-        the prepared-prompt cache cannot see in-place edits.
+        mutate it for programmatic tweaks; the next call reads the edit.
+        Mandatory format instructions are merged at build time whatever the
+        builder carries.
         """
         if self._user_prompt_builder is not None:
             return self._user_prompt_builder
@@ -704,67 +675,39 @@ class ReActPlanner(AbstractPlanner):
         The supported surface for every load-new-prompts flow: a builder
         from an agent config file, an optimized configuration coming back
         from fair_prompt_optimizer (load_prompts_into_agent drives this), an
-        A/B variant mid-experiment, or a per-model overlay. Assignment
-        invalidates the prepared-prompt cache, so the next plan call rebuilds
-        from the new content with the mandatory rules merged.
+        A/B variant mid-experiment, or a per-model overlay. The next plan
+        call builds from the new content with the mandatory rules merged.
         demos/planner/demo_named_prompt_instructions.py shows the save, edit, and
         hot-swap loop.
         """
         self._user_prompt_builder = value
-        self._prepared_cache = None
-        self._schema_cache = None
 
     @property
     def tool_registry(self) -> ToolRegistry:
-        """The attached tool registry.
+        """The attached tool registry, read whole on every call.
 
-        Assignment invalidates the prepared-prompt cache so a swapped
-        registry never serves a stale catalog. Assigning None installs a
-        fresh empty ToolRegistry: the planner offers only final_answer, and
-        tools registered on that registry later join the catalog.
+        Assigning None installs a fresh empty ToolRegistry: the planner
+        offers only final_answer, and tools registered on that registry
+        later join the catalog.
         """
         return self._tool_registry
 
     @tool_registry.setter
     def tool_registry(self, value: Optional[ToolRegistry]):
         self._tool_registry = ToolRegistry() if value is None else value
-        self._prepared_cache = None
-        self._schema_cache = None
-
-    def invalidate_prompt_cache(self) -> None:
-        """Force the next plan call to rebuild the prepared prompt.
-
-        Needed after an in-place edit to the prompt builder or to a tool,
-        which the cache cannot see. A ToolCatalogEntry renders its text at
-        construction, so editing one in place needs a replacement entry,
-        not invalidation.
-        """
-        self._prepared_cache = None
-        self._schema_cache = None
-
-    @staticmethod
-    def _same_snapshot(cached: _CatalogSnapshot, snapshot: _CatalogSnapshot) -> bool:
-        """Whether two catalog snapshots hold the same names and entry objects.
-
-        Names compare by value; every catalog entry compares by identity,
-        never __eq__.
-        """
-        if len(cached) != len(snapshot):
-            return False
-        return all(
-            cached_name == name and cached_entry is entry
-            for (cached_name, cached_entry), (name, entry) in zip(cached, snapshot)
-        )
 
     def _prepared_builder(self, path: Optional[_CallPath] = None) -> PromptBuilder:
-        """The merged, catalog-attached builder for a call path, prepared once and cached.
+        """The merged, catalog-attached builder for a call path, prepared from the live state.
 
         Preparation clones the source builder, merges the path's mandatory
         instructions, checks the examples, and renders every catalog entry's
-        schema to text, so it runs once per (builder, catalog, path) rather
-        than on every plan call. The prepared builder is only read after
-        preparation, so reuse across calls is safe. path None is the path a
-        call would take.
+        schema to text, on every call, so an edit to the builder or a tool
+        is never served stale. path None is the path a call would take.
+
+        Raises:
+            ConfigurationError: When the builder carries hand-written
+                tool_instructions, or a key-value text path would offer a
+                tool whose name its reply cannot write.
         """
         if path is None:
             path = self._call_path()
@@ -774,19 +717,8 @@ class ReActPlanner(AbstractPlanner):
                 "Hand-written tool_instructions on the prompt builder are not "
                 "supported; tool descriptions are generated from the registry."
             )
-        snapshot = self._catalog_snapshot()
-        key = path.constrained
-        # Bind once and read from the local so a concurrent invalidation
-        # between the freshness check and the read cannot hit a None cache.
-        cache = getattr(self, "_prepared_cache", None)
-        cached = None if cache is None else cache.get(key)
-        if (
-            cached is not None
-            and cached[0] is source
-            and self._same_snapshot(cached[1], snapshot)
-        ):
-            return cached[2]
-
+        if self._wire_format(path) is ReplyFormat.KEY_VALUE:
+            self._check_key_value_names()
         source.check_names(reserved=self._mandatory_names())
         self._check_examples(source)
         local_builder = source.clone()
@@ -799,16 +731,28 @@ class ReActPlanner(AbstractPlanner):
             instructions + local_builder.format_instructions
         )
         self._attach_catalog(local_builder, path)
-        # A cache built for another source or catalog is dropped whole, so
-        # the two paths never hold builders of different catalogs.
-        fresh = {
-            cached_key: entry
-            for cached_key, entry in (cache or {}).items()
-            if entry[0] is source and self._same_snapshot(entry[1], snapshot)
-        }
-        fresh[key] = (source, snapshot, local_builder)
-        self._prepared_cache = fresh
         return local_builder
+
+    def _check_key_value_names(self) -> None:
+        """Refuse a catalog tool whose name a key-value reply cannot write.
+
+        The reader would take a label inside the name for that label's
+        line, so the model could not call the tool; the catalog is refused
+        whole rather than offering one tool in another format.
+
+        Raises:
+            ConfigurationError: Naming the first such tool, why, and the
+                JSON action format, which writes every name.
+        """
+        for name in sorted(self.tool_registry.get_all_tools()):
+            reason = key_value_name_refusal(name)
+            if reason is not None:
+                raise ConfigurationError(
+                    f"{type(self).__name__}: the tool {_quoted_name(name)} cannot "
+                    f"be offered in the key-value reply format: {reason}. Rename "
+                    "the tool, or build the planner with "
+                    "reply_format=ReplyFormat.JSON_ACTION."
+                )
 
     def _prepare_and_build_messages(
         self,
@@ -820,12 +764,18 @@ class ReActPlanner(AbstractPlanner):
 
         path None is the path a call would take. A step that answers the
         request finds it as the last user turn of history, so nothing is
-        added. A continuation step (request None) over a non-empty history
-        ends on _continuation_prompt(), a user turn, because a request that
-        ends on an observation gives a model no turn to answer.
+        added. A continuation step (request None) whose history holds an
+        observation after the last request ends on _continuation_prompt(),
+        a user turn, because a request that ends on an observation gives a
+        model no turn to answer. A continuation step with no observation
+        since the request (a correction of a reply that called no tool, or
+        a resumed request) adds nothing: its last user turn is the one to
+        answer.
         """
         continuation = (
-            self._continuation_prompt() if request is None and history else None
+            self._continuation_prompt()
+            if request is None and _observed_since_request(history)
+            else None
         )
         return self._prepared_builder(path).build_message_list(
             list(history), continuation
@@ -837,12 +787,12 @@ class ReActPlanner(AbstractPlanner):
         Renders the prepared builder with the mandatory format instructions
         of the path a call would take merged and the tool catalog
         attached: everything the model sees except the conversation appended
-        at plan time. Read-only; shares the prepared-prompt cache with aplan.
+        at plan time. Read-only.
         """
         return self._prepared_builder().build_system_prompt_string()
 
     def apply_prompt_configuration(self, content: PromptContent) -> None:
-        """Apply loadable prompt content and invalidate the prepared-prompt cache.
+        """Apply loadable prompt content; the next call prepares from it.
 
         The builder takes the prompt fields (PromptContent.apply_to); this
         planner takes content's constrained_decoding as its keyword when the
@@ -858,7 +808,6 @@ class ReActPlanner(AbstractPlanner):
         content.apply_to(self.prompt_builder)
         if content.constrained_decoding is not None:
             self._constrained_decoding = content.constrained_decoding
-        self.invalidate_prompt_cache()
 
     def capture_prompt_configuration(self) -> PromptCapture:
         """Capture the structured prompt surface this planner would send the model.
@@ -1014,7 +963,7 @@ class ReActPlanner(AbstractPlanner):
         return _CallPath(False, None)
 
     def _action_schema(self) -> Dict[str, Any]:
-        """The action schema over the attached catalog (action_json_schema), cached per catalog.
+        """The action schema over the attached catalog (action_json_schema).
 
         A batch planner (more than one action per turn) gets the batch
         form, bounded by its count.
@@ -1022,10 +971,6 @@ class ReActPlanner(AbstractPlanner):
         Raises:
             ConfigurationError: As action_json_schema.
         """
-        snapshot = self._catalog_snapshot()
-        cached = getattr(self, "_schema_cache", None)
-        if cached is not None and self._same_snapshot(cached[0], snapshot):
-            return cached[1]
         tools = {
             name: tool.input_schema
             for name, tool in self.tool_registry.get_all_tools().items()
@@ -1033,14 +978,13 @@ class ReActPlanner(AbstractPlanner):
         schema = action_json_schema(
             tools, max_actions=self._max_actions_per_turn if self._batch else None
         )
-        self._schema_cache = (snapshot, schema)
         return schema
 
     @staticmethod
     def _schema_refusal(llm: ChatModel, schema: Dict[str, Any]) -> Optional[str]:
         """The model's reason it cannot carry schema (response_schema_refusal), bounded, or None.
 
-        The model reads a copy, so the cached schema is never changed. A
+        The model reads a copy, so the call's schema is never changed. A
         reason that is not a str is reported by its type.
 
         Raises:
@@ -1315,7 +1259,6 @@ class ReActPlanner(AbstractPlanner):
                     planner_name, missing, self._reply_shape(ReplyFormat.KEY_VALUE)
                 ),
                 raw_output=response_text,
-                missing_labels=missing,
             )
         tool_name = match.tool_name.strip()
         if not tool_name:
@@ -1431,10 +1374,10 @@ class ReActPlanner(AbstractPlanner):
         teaches the model to drop the format; a turn the block cannot carry
         (a tool input that is not one object, a thought that is not equal
         to its strip or holds a line the reader takes for a format label, a
-        tool name that tool_name_refusal refuses, or a thought or name
-        holding a lone surrogate) is stored in the JSON form, and so is every turn when a call would
-        be constrained, the shape that call's schema forces. The thought is
-        stored as given.
+        tool name that tool_name_refusal or key_value_name_refusal refuses,
+        or a thought or name holding a lone surrogate) is stored in the JSON
+        form, and so is every turn when a call would be constrained, the
+        shape that call's schema forces. The thought is stored as given.
 
         A final answer is stored as its {"text": "..."} input
         (final_answer_tool_input) written by json.dumps, so it reparses to
@@ -1512,6 +1455,7 @@ class ReActPlanner(AbstractPlanner):
             and key_value_thought_carries(thought)
             and _utf8_encodable(thought)
             and tool_name_refusal(first["tool_name"]) is None
+            and key_value_name_refusal(first["tool_name"]) is None
         ):
             return Message.assistant(
                 key_value_turn_text(
@@ -1520,6 +1464,15 @@ class ReActPlanner(AbstractPlanner):
                 usage=step.usage,
             )
         return self._dump_turn(thought, stored, step.usage)
+
+    def format_observation_for_memory(
+        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    ) -> Message:
+        """One tool result as a role "user" turn holding fairlib's observation block.
+
+        call_id is not used: a role "user" turn carries no tool_call_id.
+        """
+        return Message.user(observation_text(tool_name, observation))
 
     def _dump_turn(
         self, thought: str, actions: List[Dict[str, Any]], usage: Optional[Usage]
@@ -1539,6 +1492,19 @@ class ReActPlanner(AbstractPlanner):
         return Message.assistant(json.dumps(payload), usage=usage)
 
 
+def _observed_since_request(history: Sequence[Message]) -> bool:
+    """Whether a turn the agent stamped Provenance.OBSERVATION follows the request.
+
+    The request is the one current_request_index finds; a history with no
+    request is read whole.
+    """
+    at = current_request_index(history)
+    start = 0 if at is None else at + 1
+    return any(
+        message.provenance is Provenance.OBSERVATION for message in history[start:]
+    )
+
+
 def _quoted_name(name: str) -> str:
     """A tool name a reply wrote, quoted and bounded for a refusal."""
     return repr(bounded(name, MAX_QUOTED_KEY_CHARS))
@@ -1553,16 +1519,12 @@ def _quoted_keys(data: Mapping[str, Any]) -> str:
 
 
 def _json_example_call(tool_name: str, input_text: str) -> str:
-    """A catalog entry's Example call in the JSON action format.
+    """The text of a catalog entry's Example call in the JSON action format.
 
     The name is written by json.dumps, so a name holding a quote, a
     backslash or a non-ASCII character reads back exactly; input_text is
     the entry's tool_input text as given, never rendered again here.
     """
     return (
-        'Example call: {"tool_name": '
-        + json.dumps(tool_name)
-        + ', "tool_input": '
-        + input_text
-        + "}"
+        '{"tool_name": ' + json.dumps(tool_name) + ', "tool_input": ' + input_text + "}"
     )

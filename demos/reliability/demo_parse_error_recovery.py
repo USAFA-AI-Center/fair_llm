@@ -5,10 +5,11 @@ A reply that breaks the planner's format is corrected and retried, until the att
 Overview:
     The planner asks the model for a reply in a fixed format and reads it
     strictly. When a reply breaks that format, the planner raises
-    PlannerParseError and the agent does not give up: it sends the model a
-    correction that carries the parse error's own wording, then runs the
-    planner again. max_parse_attempts bounds how many consecutive replies may
-    fail; past it, arun raises the PlannerParseError to your code.
+    PlannerParseError and the agent does not give up: the error's message
+    states the reply block the format requires and is the correction the
+    model reads after a one-line frame, and the agent runs the planner
+    again. max_parse_attempts bounds how many consecutive replies may fail;
+    past it, arun raises the PlannerParseError to your code.
 
     A small model asked to explain photosynthesis breaks the key-value
     format on its own: it answers in one plain sentence, with none of the
@@ -28,10 +29,10 @@ Teaches:
         in the key-value format and a reply that breaks it is refused
     - PlannerParseErrorEvent: one per failed reply, with attempt (1 on the
         first consecutive failure, 2 on the second), will_retry (True when
-        the agent will correct and run the planner again), raw_output and
-        missing_labels
-    - the correction: a user turn carrying the parse error's wording, with
-        Provenance.CORRECTION as its provenance, kept in memory
+        the agent will correct and run the planner again) and raw_output
+    - the correction: a user turn holding the agent's frame and the parse
+        error's message, with Provenance.CORRECTION as its provenance, kept
+        in memory
     - SimpleAgent(max_parse_attempts=...): None reads
         agent.max_parse_attempts (2 in settings.yml); max_steps sits above
         it, because a retry needs a step left
@@ -99,7 +100,6 @@ def build_agent(llm: ChatModel, max_parse_attempts: int | None) -> SimpleAgent:
 def show_parse_error(event: PlannerParseErrorEvent) -> None:
     """Print a reply the planner could not read, with the agent's decision."""
     print(f"\n  [parse error] attempt {event.attempt}, will_retry={event.will_retry}")
-    print(f"  missing lines: {', '.join(event.missing_labels)}")
     print("  the reply:")
     for line in (event.raw_output or "").splitlines():
         print(f"    | {line}")

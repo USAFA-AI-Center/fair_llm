@@ -701,7 +701,7 @@ def test_corrective_reprompt_wording_is_bounded_by_setting(
         if "could not be used" in c
     ]
     assert corrective
-    wording = corrective[0].split("could not be used: ", 1)[1].split(" Restate", 1)[0]
+    wording = corrective[0].split("could not be used:\n", 1)[1]
     assert len(wording) == 24
     assert wording.endswith("...")
 

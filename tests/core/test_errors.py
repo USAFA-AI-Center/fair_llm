@@ -973,3 +973,8 @@ def test_the_sandbox_worker_error_kind_is_checked_and_sets_retryability():
     )
     assert classified.kind is ToolInvocationError.Kind.UNKNOWN
     assert "boom" in str(classified)
+
+
+def test_a_parse_error_carries_its_correction_in_its_message_alone() -> None:
+    error = PlannerParseError("Reply with CALL <tool> <json> or ANSWER <text>.")
+    assert str(error) == "Reply with CALL <tool> <json> or ANSWER <text>."

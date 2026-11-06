@@ -144,33 +144,6 @@ class TestPlannerParseErrorEvent:
         assert events[0].attempt == 1
         assert events[0].raw_output == "<<r>>"
         assert events[0].will_retry is True
-        assert events[0].missing_labels == ()
-
-    @pytest.mark.asyncio
-    async def test_carries_the_labels_the_planner_found_missing(
-        self, mock_components, build_agent
-    ):
-        events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(mock_components, max_steps=3)
-        agent.events.subscribe(PlannerParseErrorEvent, events.append)
-        calls = {"n": 0}
-
-        async def _aplan(history, current_request, **kwargs):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                raise PlannerParseError(
-                    "near miss", raw_output="r", missing_labels=("tool_name:",)
-                )
-            return FinalAnswer(text="ok")
-
-        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        mock_components["planner"].format_turn_for_memory = MagicMock(
-            side_effect=lambda step: Message.assistant(step.text)
-        )
-
-        await agent.arun("hi")
-
-        assert events[0].missing_labels == ("tool_name:",)
 
     @pytest.mark.asyncio
     async def test_fires_with_will_retry_false_on_terminal_failure(
