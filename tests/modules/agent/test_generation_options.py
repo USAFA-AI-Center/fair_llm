@@ -16,6 +16,7 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import PlannerParseErrorEvent
 from fairlib.core.message import DoneReason, FinalAnswer, Message, Provenance, Usage
+from fairlib.core.session_log import TranscriptView
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
@@ -90,7 +91,7 @@ def test_a_truncated_turn_is_reported_as_truncation_not_format(
     assert events[0].truncated is True
     assert events[0].retry_max_tokens is None
     # The correction the retry runs with names the budget, not the format.
-    correction = mock_components["memory"].get_history()[-2]
+    correction = TranscriptView(mock_components["session_log"]).messages[-2]
     assert correction.role == "user"
     assert correction.provenance is Provenance.CORRECTION
     assert "cut off by the output budget" in correction.text

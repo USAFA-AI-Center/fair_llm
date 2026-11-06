@@ -70,7 +70,6 @@ from fairlib import (
     Status,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     check_conformance,
     checked_batch,
     checked_drop,
@@ -232,7 +231,6 @@ def build_agent(llm: ChatModel, session_log: SessionLog) -> SimpleAgent:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=6,
         session_log=session_log,
     )

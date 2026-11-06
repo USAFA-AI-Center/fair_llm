@@ -166,9 +166,10 @@ major modules.
   \texttt{RunPythonTool}.
 \item
   \textbf{The memory: short-term and retrieval-oriented context.}
-  \texttt{WorkingMemory} stores the current conversation history. When longer
-  interactions need compression, \texttt{SummarizingMemory} provides an alternate
-  strategy. For grounded retrieval workflows, long-term knowledge can be stored
+  Every agent keeps the current conversation in its \texttt{SessionLog}. When
+  longer interactions need bounding, a compactor such as
+  \texttt{WindowCompactor} or \texttt{SummarizingCompactor} decides what the
+  model reads. For grounded retrieval workflows, long-term knowledge can be stored
   through vector-store-backed components such as \texttt{ChromaDBVectorStore} and
   \texttt{FaissVectorStore}.
 \item
@@ -311,8 +312,6 @@ A typical first agent setup follows a recognizable pattern:
 \item
   create a \texttt{ToolExecutor};
 \item
-  create a memory object such as \texttt{WorkingMemory};
-\item
   create a planner using the model and registry; and
 \item
   assemble everything into a \texttt{SimpleAgent}.
@@ -329,7 +328,6 @@ from fairlib import (
     HuggingFaceAdapter,
     ToolRegistry,
     ToolExecutor,
-    WorkingMemory,
     SimpleAgent,
     ReActPlanner,
     ReplyFormat,
@@ -342,14 +340,12 @@ registry = ToolRegistry()
 registry.register_tool(SafeCalculatorTool())
 
 executor = ToolExecutor(registry)
-memory = WorkingMemory()
 planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
 
 agent = SimpleAgent(
     llm=llm,
     planner=planner,
     tool_executor=executor,
-    memory=memory,
     max_steps=5,
 )
 \end{lstlisting}
@@ -368,7 +364,7 @@ As you work through the companion demos, ask the same questions each time:
 \item
   Which planner is being used, and why?
 \item
-  Is the agent stateful or stateless?
+  Does the agent carry its session log from run to run, or reset it?
 \item
   What role does memory play in this example?
 \item

@@ -2,7 +2,6 @@
 """Tests for agent config prompt export via factory."""
 
 import json
-import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -42,7 +41,6 @@ from fairlib.modules.agent.factory import (
     save_multi_agent_config,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 
@@ -118,7 +116,6 @@ def _build_agent() -> SimpleAgent:
     return SimpleAgent(
         llm,
         planner,
-        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
     )
 
@@ -152,7 +149,6 @@ def test_export_is_deterministic_for_identical_agents():
         return SimpleAgent(
             llm,
             planner,
-            WorkingMemory(max_size=1000),
             tool_executor=_real_executor(planner=planner),
         )
 
@@ -266,7 +262,6 @@ def test_export_without_capture_raises_configuration_error():
     agent = SimpleAgent(
         llm,
         planner,
-        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
     )
     with pytest.raises(ConfigurationError, match="prompt configuration capture"):
@@ -282,7 +277,6 @@ def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
     agent = SimpleAgent(
         llm,
         planner,
-        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
     )
     before = _render_without_date(agent.planner)
@@ -304,7 +298,6 @@ def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
     agent = SimpleAgent(
         llm,
         planner,
-        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
         role_description="Original role.",
     )
@@ -326,7 +319,6 @@ def test_a_role_change_after_a_hot_reload_reaches_role_description(tmp_path):
     agent = SimpleAgent(
         llm,
         planner,
-        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
         role_description="Set on the agent.",
     )
@@ -352,9 +344,7 @@ def test_export_cycle_raises_configuration_error():
     dummy_worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
     )
     worker_tool = WorkerAgentTool(
         dummy_worker, name="alpha", description="alpha worker"
@@ -378,9 +368,7 @@ def test_export_multi_allows_shared_worker_aliases():
     shared_worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
     )
     manager = build_worker_manager(
         llm,
@@ -638,58 +626,6 @@ def test_load_agent_string_tools_raises_typed(tmp_path):
         _read_config(str(path))
 
 
-def test_force_stateless_warns_only_when_explicit_false(tmp_path, caplog):
-    caplog.set_level(logging.WARNING)
-    llm = ChatModel(ScriptedAdapter([]))
-    path = tmp_path / "team.json"
-    path.write_text(
-        json.dumps(
-            {
-                "version": "1.0",
-                "type": "multi_agent",
-                "manager": {"prompts": {}, "agent": {"tools": []}},
-                "workers": {
-                    "Researcher": {
-                        "version": "1.0",
-                        "type": "agent",
-                        "prompts": {},
-                        "agent": {"tools": [], "stateless": False},
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    load_multi_agent(str(path), llm)
-    assert any("stateless=False" in r.message for r in caplog.records)
-
-
-def test_force_stateless_silent_when_key_absent(tmp_path, caplog):
-    caplog.set_level(logging.WARNING)
-    llm = ChatModel(ScriptedAdapter([]))
-    path = tmp_path / "team.json"
-    path.write_text(
-        json.dumps(
-            {
-                "version": "1.0",
-                "type": "multi_agent",
-                "manager": {"prompts": {}, "agent": {"tools": []}},
-                "workers": {
-                    "Researcher": {
-                        "version": "1.0",
-                        "type": "agent",
-                        "prompts": {},
-                        "agent": {"tools": []},
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    load_multi_agent(str(path), llm)
-    assert not any("stateless" in r.message for r in caplog.records)
-
-
 def test_load_malformed_prompts_section_raises_typed(tmp_path):
     llm = ChatModel(ScriptedAdapter([]))
     path = tmp_path / "bad_prompts.json"
@@ -833,7 +769,6 @@ def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path
     agent = SimpleAgent(
         llm,
         planner,
-        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
     )
     path = tmp_path / "config.json"
@@ -862,9 +797,7 @@ def test_load_agent_round_trips_nested_workers(tmp_path):
     dummy_worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
         role_description="alpha worker",
     )
     worker_tool = WorkerAgentTool(
@@ -885,9 +818,7 @@ def test_save_multi_agent_config_round_trips_nested_workers(tmp_path):
     dummy_worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
         role_description="alpha worker",
     )
     worker_tool = WorkerAgentTool(
@@ -962,9 +893,7 @@ def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
     worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
     )
     worker_tool = WorkerAgentTool(worker, name="CalcWorker", description="Math.")
     manager = build_worker_manager(llm, [SafeCalculatorTool(), worker_tool])
@@ -1051,7 +980,6 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
     agent = SimpleAgent(
         llm,
         planner,
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         max_steps=1,
     )
@@ -1111,7 +1039,6 @@ def test_export_subclass_agent_succeeds():
     agent = MyAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     config = _export_config(agent)
@@ -1124,7 +1051,6 @@ def test_export_large_max_steps_succeeds():
     agent = SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
         max_steps=1001,
     )
@@ -1206,9 +1132,7 @@ def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
     inner = SimpleAgent(
         llm,
         ReActPlanner(llm, inner_registry, reply_format=ReplyFormat.KEY_VALUE),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(inner_registry),
-        stateless=True,
     )
     outer_registry = ToolRegistry()
     outer_planner = ReActPlanner(
@@ -1217,9 +1141,7 @@ def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
     outer_worker = SimpleAgent(
         llm,
         outer_planner,
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(outer_registry),
-        stateless=True,
     )
     outer_registry.register_tool(
         WorkerAgentTool(inner, name="inner", description="inner worker")
@@ -1265,9 +1187,7 @@ def _build_manager_with_max_steps(llm, max_steps: int):
     worker = SimpleAgent(
         llm,
         ReActPlanner(llm, worker_registry, reply_format=ReplyFormat.KEY_VALUE),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(worker_registry),
-        stateless=True,
     )
     return build_worker_manager(
         llm,
@@ -1369,9 +1289,7 @@ def test_worker_description_empty_string_round_trips(tmp_path):
     worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
         role_description="A helpful AI assistant.",
     )
     manager = build_worker_manager(
@@ -1572,37 +1490,6 @@ def test_write_document_wraps_recursion_error(tmp_path, monkeypatch):
         factory._write_document(doc, str(tmp_path / "out.json"))
 
 
-@pytest.mark.parametrize("stateless", [True, False])
-def test_manager_stateless_rejected_on_load(tmp_path, stateless):
-    path = tmp_path / "mgr.json"
-    path.write_text(
-        json.dumps(
-            {
-                "version": "1.1",
-                "type": "multi_agent",
-                "max_delegation_steps": 15,
-                "manager": {
-                    "version": "1.1",
-                    "type": "agent",
-                    "prompts": {},
-                    "agent": {"tools": [], "stateless": stateless},
-                    "workers": {
-                        "w": {
-                            "version": "1.1",
-                            "type": "agent",
-                            "prompts": {},
-                            "agent": {"tools": []},
-                        }
-                    },
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    with pytest.raises(ConfigurationError, match="stateless cannot be honored"):
-        load_multi_agent(str(path), ChatModel(ScriptedAdapter([])))
-
-
 def test_validate_config_version_rejects_bool_and_oversized():
     from fairlib.core.agent_config import validate_config_version
 
@@ -1638,7 +1525,6 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
     agent = SimpleAgent(
         llm,
         MinimalPlanner(),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     with pytest.raises(ConfigurationError, match="prompt configuration capture"):
@@ -1738,14 +1624,11 @@ def test_construction_and_export_reject_registry_mismatch(
         SimpleAgent(
             llm,
             planner,
-            WorkingMemory(max_size=1000),
             tool_executor=ToolExecutor(ToolRegistry()),
         )
     bind.assert_not_called()
 
-    agent = SimpleAgent(
-        llm, planner, WorkingMemory(max_size=1000), tool_executor=ToolExecutor(registry)
-    )
+    agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
     factory = AgentFactory()
     assert factory.export(agent).agent.tools == []
 
@@ -1780,7 +1663,6 @@ def test_construction_and_export_reject_llm_mismatch(planner_class):
         SimpleAgent(
             llm_b,
             planner,
-            WorkingMemory(max_size=1000),
             tool_executor=ToolExecutor(registry),
         )
     bind.assert_not_called()
@@ -1788,7 +1670,6 @@ def test_construction_and_export_reject_llm_mismatch(planner_class):
     agent = SimpleAgent(
         llm_a,
         planner,
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     factory = AgentFactory()
@@ -1807,9 +1688,7 @@ def test_export_accepts_none_planner_llm():
     llm = ChatModel(ScriptedAdapter([]))
     planner = _RegistryPlanner(llm)
     registry = ToolRegistry()
-    agent = SimpleAgent(
-        llm, planner, WorkingMemory(max_size=1000), tool_executor=ToolExecutor(registry)
-    )
+    agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
 
     assert planner.llm is None
     assert AgentFactory().export(agent).model.adapter == "ScriptedAdapter"
@@ -1824,9 +1703,7 @@ def test_export_accepts_none_planner_registry():
     planner = _RegistryPlanner(llm)
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    agent = SimpleAgent(
-        llm, planner, WorkingMemory(max_size=1000), tool_executor=ToolExecutor(registry)
-    )
+    agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
 
     assert planner.tool_registry is None
     assert AgentFactory().export(agent).agent.tools == ["SafeCalculatorTool"]
@@ -1907,9 +1784,7 @@ def test_load_ignores_resolved_settings_edits(tmp_path):
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
-    agent = SimpleAgent(
-        llm, planner, WorkingMemory(max_size=1000), tool_executor=ToolExecutor(registry)
-    )
+    agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
     factory = AgentFactory(llm)
     path = tmp_path / "agent.json"
     factory.save(agent, str(path))
@@ -2010,7 +1885,7 @@ def test_saved_agents_are_version_1_4_and_keep_entry_names(tmp_path):
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.4"
+    assert raw["version"] == "1.5"
     assert {"name": "tone", "text": "Be brief."} in raw["prompts"]["content"][
         "format_instructions"
     ]
@@ -2236,7 +2111,7 @@ def test_content_temporal_context_round_trips_at_1_4(tmp_path):
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.4"
+    assert raw["version"] == "1.5"
     assert raw["prompts"]["content"]["temporal_context"] is True
     fresh = _build_agent()
     load_prompts_into_agent(str(path), fresh)
@@ -2285,12 +2160,11 @@ def test_a_planner_without_a_prompt_builder_exports_no_prompts_record():
     agent = SimpleAgent(
         llm,
         _RegistryPlanner(llm, registry),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     config = _export_config(agent)
     assert config["resolved_settings"]["prompts"] is None
-    assert config["version"] == "1.4"
+    assert config["version"] == "1.5"
 
 
 def test_a_1_2_multi_agent_document_drops_the_key_in_a_nested_worker(tmp_path):
@@ -2361,9 +2235,7 @@ def test_saved_multi_agent_documents_are_version_1_4(tmp_path):
     worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
     )
     manager = build_worker_manager(
         llm, [WorkerAgentTool(worker, name="alpha", description="alpha worker")]
@@ -2371,9 +2243,9 @@ def test_saved_multi_agent_documents_are_version_1_4(tmp_path):
     path = tmp_path / "team.json"
     save_multi_agent_config(manager, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.4"
-    assert raw["manager"]["version"] == "1.4"
-    assert raw["manager"]["workers"]["alpha"]["version"] == "1.4"
+    assert raw["version"] == "1.5"
+    assert raw["manager"]["version"] == "1.5"
+    assert raw["manager"]["workers"]["alpha"]["version"] == "1.5"
     assert load_multi_agent(str(path), llm).planner is not None
 
 
@@ -2510,7 +2382,6 @@ def _agent_with_switches(**switches) -> SimpleAgent:
     return SimpleAgent(
         llm,
         planner,
-        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
     )
 
@@ -2524,7 +2395,7 @@ def test_the_decoding_switches_round_trip_as_the_values_the_planner_resolved(
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.4"
+    assert raw["version"] == "1.5"
     assert raw["prompts"]["content"]["constrained_decoding"] is False
     assert raw["resolved_settings"]["planner"] == {"constrained_decoding": False}
     # The settings at load time do not move what the exported agent resolved.
@@ -2953,7 +2824,6 @@ def _agent_over(planner) -> SimpleAgent:
     return SimpleAgent(
         planner.llm,
         planner,
-        WorkingMemory(max_size=1000),
         tool_executor=_real_executor(planner=planner),
     )
 
@@ -3039,7 +2909,6 @@ def test_a_planner_that_states_no_count_records_no_count_and_no_keywords():
     agent = SimpleAgent(
         llm,
         _RegistryPlanner(llm, registry),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     spec = AgentFactory().export(agent).agent
@@ -3057,7 +2926,6 @@ def test_the_export_reads_the_count_from_the_planner_not_the_agent_ceiling():
         agent = SimpleAgent(
             llm,
             _RegistryPlanner(llm, registry),
-            WorkingMemory(max_size=1000),
             tool_executor=ToolExecutor(registry),
         )
         spec = AgentFactory().export(agent).agent
@@ -3099,7 +2967,6 @@ def _round_trip(planner_class, tmp_path):
     source = SimpleAgent(
         llm,
         planner_class(llm, registry),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     factory = AgentFactory(llm, planner_classes={planner_class.__name__: planner_class})
@@ -3144,9 +3011,7 @@ def _alpha_worker(llm):
     worker = SimpleAgent(
         llm,
         ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
     )
     return WorkerAgentTool(worker, name="alpha", description="alpha worker")
 
@@ -3208,7 +3073,6 @@ def test_a_planner_s_keywords_reach_its_class_at_load(tmp_path):
     source = SimpleAgent(
         llm,
         _KeywordPlanner(llm, registry, **keywords),
-        WorkingMemory(max_size=1000),
         tool_executor=ToolExecutor(registry),
     )
     factory = AgentFactory(llm, planner_classes={"_KeywordPlanner": _KeywordPlanner})
@@ -3216,7 +3080,7 @@ def test_a_planner_s_keywords_reach_its_class_at_load(tmp_path):
     factory.save(source, str(path))
 
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.4"
+    assert raw["version"] == "1.5"
     assert raw["agent"]["planner_keywords"] == keywords
     assert "reply_format" not in raw["agent"]
     loaded = factory.load(str(path))
@@ -3240,7 +3104,6 @@ def test_a_key_value_planner_records_its_format_as_a_planner_keyword(tmp_path):
 
 def test_the_agent_record_has_no_reply_format_field():
     assert "reply_format" not in AgentSpec.model_fields
-    assert AgentConfigDocument().version == "1.4"
 
 
 def _with_reply_format(version) -> dict:
@@ -3343,9 +3206,7 @@ def test_an_edited_rendered_section_is_not_what_load_uses(tmp_path, loader):
     registry = ToolRegistry()
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("Content role.")
-    agent = SimpleAgent(
-        llm, planner, WorkingMemory(max_size=1000), tool_executor=ToolExecutor(registry)
-    )
+    agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
     before = _render_without_date(agent.planner)
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
@@ -3502,3 +3363,76 @@ class TestAToolClassAtLoad:
         factory = AgentFactory(ChatModel(ScriptedAdapter([])), tool_classes={"D": dict})
         with pytest.raises(ConfigurationError, match="'D'.*signature"):
             factory.from_document(_naming_tools("D"))
+
+
+# stateless is a retired key of the agent document: dropped from 1.0-1.4,
+# refused at 1.5, never written.
+
+
+def test_the_agent_record_has_no_stateless_field_and_documents_are_1_5():
+    from fairlib.core.agent_config import MultiAgentConfigDocument
+
+    assert "stateless" not in AgentSpec.model_fields
+    assert AgentConfigDocument().version == "1.5"
+    assert "version" in MultiAgentConfigDocument.model_fields
+    assert MultiAgentConfigDocument.model_fields["version"].default == "1.5"
+
+
+def _with_stateless(version, value=True) -> dict:
+    document = {"type": "agent", "agent": {"tools": [], "stateless": value}}
+    if version is not None:
+        document["version"] = version
+    return document
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3", "1.4"])
+@pytest.mark.parametrize("value", [True, False])
+def test_a_stateless_before_1_5_is_dropped(version, value):
+    from fairlib.core.agent_config import parse_agent_document
+
+    worker = _with_stateless(None, value)
+    document = {**_with_stateless(version, value), "workers": {"w": worker}}
+    parsed = parse_agent_document(document)
+    assert "stateless" not in parsed.agent.model_fields_set
+    assert "stateless" not in parsed.workers["w"].agent.model_fields_set
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_manager_stateless_before_1_5_is_dropped(value):
+    from fairlib.core.agent_config import parse_multi_agent_document
+
+    team = _team_document({"tools": [], "stateless": value})
+    document = parse_multi_agent_document(team)
+    assert "stateless" not in document.manager.agent.model_fields_set
+
+
+@pytest.mark.parametrize("version", ["1.5", None])
+def test_a_stateless_at_1_5_is_refused_by_its_path(version):
+    from fairlib.core.agent_config import (
+        parse_agent_document,
+        parse_multi_agent_document,
+    )
+
+    with pytest.raises(ConfigurationError, match="'agent.stateless' is a 1.0-1.4"):
+        parse_agent_document(_with_stateless(version))
+    worker = {"type": "agent", "agent": {"tools": [], "stateless": True}}
+    nested = {"version": "1.5", "type": "agent", "workers": {"w": worker}}
+    with pytest.raises(ConfigurationError, match="'workers.w.agent.stateless'"):
+        parse_agent_document(nested)
+    team = _team_document({"tools": [], "stateless": False})
+    team["version"] = "1.5"
+    team["manager"]["workers"]["w"]["version"] = "1.5"
+    with pytest.raises(ConfigurationError, match="'manager.agent.stateless'"):
+        parse_multi_agent_document(team)
+
+
+def test_an_export_writes_1_5_and_no_stateless(tmp_path):
+    llm = ChatModel(ScriptedAdapter([]))
+    planner = ReActPlanner(llm, ToolRegistry())
+    agent = SimpleAgent(llm, planner, tool_executor=_real_executor(planner=planner))
+    path = tmp_path / "agent.json"
+    save_agent_config(agent, str(path))
+    raw = json.loads(path.read_text())
+    assert raw["version"] == "1.5"
+    assert "stateless" not in raw["agent"]
+    assert load_agent(str(path), llm).max_steps == agent.max_steps

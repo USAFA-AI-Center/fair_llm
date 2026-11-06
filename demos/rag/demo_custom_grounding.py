@@ -65,7 +65,6 @@ from fairlib import (
     SimpleRetriever,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     escape_grounding_delimiters,
 )
 
@@ -141,9 +140,7 @@ def build_agent(llm: ChatModel, rag_tool: RAGQueryTool) -> SimpleAgent:
         "base before you answer, and answer from what it returns. Your final "
         "answer must cite each fact with its source marker, such as [S1]."
     )
-    return SimpleAgent(
-        llm, planner, WorkingMemory(), tool_executor=ToolExecutor(registry)
-    )
+    return SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
 
 
 async def main() -> None:

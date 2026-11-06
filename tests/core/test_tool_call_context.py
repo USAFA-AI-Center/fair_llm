@@ -41,7 +41,6 @@ from fairlib.core.types import (
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.bounded_tool import run_tool
 from fairlib.modules.security.local_workspace import LocalWorkspace
@@ -609,9 +608,7 @@ class TestAWorker:
             llm=llm,
             planner=ReActPlanner(llm, registry),
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
             max_steps=3,
-            stateless=True,
         )
 
     def test_its_tools_see_the_run_of_its_own_arun_for_each_delegation(self) -> None:

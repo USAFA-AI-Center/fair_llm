@@ -34,7 +34,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from tests.fake_adapter import fake_capabilities
 
 
@@ -84,7 +83,6 @@ def _agent(planner: AbstractPlanner, model: ChatModel, **kwargs) -> SimpleAgent:
         llm=model,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         **kwargs,
     )
 
@@ -104,7 +102,7 @@ async def test_the_default_observation_is_stamped_when_it_is_committed():
         _Planner([_call(), FinalAnswer(text="done")]), ChatModel(ScriptedAdapter([]))
     )
     await agent.arun("hi")
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     assert [m.provenance for m in history] == [
         None,
         None,
@@ -125,7 +123,7 @@ async def test_a_custom_planner_writes_no_provenance():
         _OwnShape([_call(), FinalAnswer(text="done")]), ChatModel(ScriptedAdapter([]))
     )
     assert await agent.arun("hi") == "done"
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     assert history[2].provenance is Provenance.OBSERVATION
     assert current_request_index(history) == 0
 
@@ -156,7 +154,7 @@ async def test_a_keyed_tool_observation_is_stamped_too():
         ),
     )
     assert await agent.arun("hi") == "done"
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     assert history[2].role == "tool"
     assert history[2].provenance is Provenance.OBSERVATION
 
@@ -166,7 +164,7 @@ async def test_a_parse_correction_is_stamped():
     planner = _Planner([PlannerParseError("nothing usable"), FinalAnswer(text="done")])
     agent = _agent(planner, ChatModel(ScriptedAdapter([])))
     await agent.arun("hi")
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     assert history[1].provenance is Provenance.CORRECTION
     assert history[1].metadata == {}
     assert current_request_index(history) == 0
@@ -177,7 +175,7 @@ async def test_the_note_after_repeated_calls_is_stamped():
     planner = _Planner([_call(), _call(), _call(), FinalAnswer(text="done")])
     agent = _agent(planner, ChatModel(ScriptedAdapter([])), repeated_call_threshold=2)
     await agent.arun("hi")
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     notes = [m for m in history if m.provenance is Provenance.CORRECTION]
     assert notes
     assert all("echo" in m.text for m in notes)

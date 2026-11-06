@@ -26,7 +26,6 @@ from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.types import ToolSourceContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.mcp.client import mcp_tool_source
-from fairlib.modules.memory.base import WorkingMemory
 from tests.modules.planning.scripted_model import reply_adapter
 
 _CONTEXT = ToolSourceContext(run_id="r", step=0)
@@ -133,7 +132,6 @@ async def test_the_adopters_path_runs_an_agent_over_local_and_mcp_tools(
     agent = SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
     )
     assert await agent.arun("search it") == "done"

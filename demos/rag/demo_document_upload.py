@@ -93,7 +93,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     check_conformance,
     settings_overlay,
 )
@@ -209,13 +208,10 @@ def build_agent(rag_tool: RAGQueryTool) -> SimpleAgent:
         "You answer questions from the lab's uploaded documents. Search the "
         "knowledge base before you answer, and answer from what it returns."
     )
-    # The questions are unrelated, so each run starts from an empty memory.
     agent = SimpleAgent(
         llm,
         planner,
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
     )
     agent.events.subscribe(ToolCallPostEvent, on_search)
     return agent
@@ -323,6 +319,9 @@ async def main() -> None:
     ]
     for question in questions:
         print(f"\n=== You: {question}")
+        # The questions are unrelated, so a reset starts each run from an
+        # empty session log.
+        await agent.session_log.reset()
         answer = await agent.arun(question)
         print(f"\nAgent: {answer}")
 

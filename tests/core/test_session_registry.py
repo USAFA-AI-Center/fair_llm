@@ -24,7 +24,6 @@ from fairlib.core.session_records import (
 from fairlib.core.session_registry import SessionRegistry
 from fairlib.core.types import ModelNeeds, SessionStatus
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 
 
 def _user(text: str) -> Commit:
@@ -269,7 +268,6 @@ class TestThroughASimpleAgent:
         agent = SimpleAgent(
             ChatModel(ScriptedAdapter([])),
             _Answers(),
-            WorkingMemory(),
             session_log=await SessionLog.open(store, "job"),
         )
         assert await registry.status("job") is SessionStatus.IDLE

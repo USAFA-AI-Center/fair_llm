@@ -32,7 +32,6 @@ from fairlib.core.types import (
     ToolSourceContext,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 from tests.modules.planning.scripted_model import reply_adapter, reply_model
@@ -978,7 +977,6 @@ def _agent(llm: ChatModel, registry: ToolRegistry) -> SimpleAgent:
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
         max_steps=5,
     )

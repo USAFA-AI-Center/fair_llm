@@ -66,7 +66,6 @@ from fairlib import (
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
 )
 
 OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")
@@ -192,7 +191,6 @@ async def full_run(llm: ChatModel, constrained: bool, tool: AbstractTool) -> Non
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=WorkingMemory(),
         max_steps=4,
     )
     requests: List[ModelRequestEvent] = []

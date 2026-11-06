@@ -9,7 +9,8 @@ Overview:
 Teaches:
     - ChatModel(HuggingFaceAdapter(...)): the language model
     - ToolRegistry, SafeCalculatorTool, ToolExecutor: the tools and what runs them
-    - ReActPlanner, WorkingMemory: the reasoning step and the conversation memory
+    - ReActPlanner: the reasoning step
+    - SimpleAgent.session_log: the conversation the agent keeps on its own
     - SimpleAgent.arun: one user turn through the reason-act loop
 
 You will see:
@@ -39,7 +40,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 
@@ -79,9 +79,9 @@ async def main():
     # This component is responsible for actually running the tool that the agent decides to use.
     executor = ToolExecutor(tool_registry)
 
-    # d) The "Memory": The Agent's Short-Term Memory
-    # We use WorkingMemory to keep track of the current conversation.
-    memory = WorkingMemory()
+    # d) The "Memory": The Agent's Session Log
+    # The agent keeps the current conversation in a session log of its own,
+    # so there is nothing to build here.
 
     # e) The "Mind": The Planner
     # The ReActPlanner is responsible for the agent's reasoning process. It takes
@@ -103,7 +103,6 @@ async def main():
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=memory,
         max_steps=10,  # We give it a limit to prevent it from running forever.
     )
     # Observability: the agent publishes a typed event after every tool call.

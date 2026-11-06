@@ -16,6 +16,7 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
+from fairlib.core.session_log import TranscriptView
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.tool_registry import ToolRegistry
@@ -137,7 +138,10 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
     assert "Tool 'calc' gave no result" in observation
     assert post_events[0].succeeded is False
 
-    memory_calls = [message.text for message in mock_components["memory"].get_history()]
+    memory_calls = [
+        message.text
+        for message in TranscriptView(mock_components["session_log"]).messages
+    ]
     assert any("no result from it" in c.lower() for c in memory_calls)
 
 
@@ -228,7 +232,7 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
     assert [e.tool_name for e in post_events] == ["calc", "calc_b"]
     committed = [
         message.text
-        for message in mock_components["memory"].get_history()
+        for message in TranscriptView(mock_components["session_log"]).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     calc_obs = committed[0]

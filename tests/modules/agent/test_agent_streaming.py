@@ -31,7 +31,6 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
 from fairlib.core.types import ModelDescription
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import FakeAdapter
 
@@ -86,7 +85,6 @@ def make_agent(llm, *, planner_stream=False, agent_stream=None, bus=None):
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus,
         stream=agent_stream,
     )
@@ -326,7 +324,7 @@ async def test_a_streamed_approved_rewrite_is_stored_with_its_usage():
     answer = await agent.arun("hi", validator=validator)
 
     assert answer == "Better answer."
-    stored = agent.memory.get_history()[-1]
+    stored = agent.transcript.messages[-1]
     assert stored.role == "assistant"
     assert "Better answer." in stored.text
     assert stored.usage == usage

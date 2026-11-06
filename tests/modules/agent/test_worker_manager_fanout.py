@@ -42,7 +42,6 @@ from fairlib.core.types import ModelNeeds, SideEffect
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from tests.fake_adapter import fake_capabilities
 
 
@@ -82,8 +81,6 @@ class _TrackedWorker(AbstractAgent):
     started, which is what the barrier test asserts on.
     """
 
-    stateless = True
-
     def __init__(self, label, tracker=None, delay=0.02):
         self.label = label
         self.tracker = tracker if tracker is not None else {"now": 0, "max": 0}
@@ -102,8 +99,6 @@ class _TrackedWorker(AbstractAgent):
 
 
 class _FailingWorker(AbstractAgent):
-    stateless = True
-
     async def arun(self, user_input):
         raise ConfigurationError("worker exploded")
 
@@ -121,7 +116,7 @@ def _ro_tool(name, tracker=None, delay=0.02, worker=None):
 def _observations(manager):
     return [
         m.text
-        for m in manager.memory.get_history()
+        for m in manager.transcript.messages
         if m.provenance is Provenance.OBSERVATION
     ]
 
@@ -264,7 +259,7 @@ def test_manager_wraps_as_worker_of_an_outer_manager():
         _turn("delegate down", ("leaf", "leaf task")),
         _final("inner-answer"),
     )
-    inner_manager = build_worker_manager(inner_llm, [_ro_tool("leaf")], stateless=True)
+    inner_manager = build_worker_manager(inner_llm, [_ro_tool("leaf")])
     outer_llm = _scripted_llm(
         _turn("delegate to the inner manager", ("inner", "outer task")),
         _final("outer-answer"),
@@ -326,8 +321,6 @@ def test_security_manager_forwarded_to_worker_executors():
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(ToolRegistry()),
-        memory=WorkingMemory(),
-        stateless=True,
     )
     worker_tool = WorkerAgentTool(
         worker,
@@ -374,8 +367,6 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
             model_needs=ModelNeeds(),
         ),
         tool_executor=leaf_executor,
-        memory=WorkingMemory(),
-        stateless=True,
     )
     tool = WorkerAgentTool(leaf, name="leaf", description="leaf worker")
     _propagate_security_manager([tool], permissive)
@@ -397,8 +388,6 @@ def _leaf_tool_with_own_manager(parent_bag=None):
             model_needs=ModelNeeds(),
         ),
         tool_executor=leaf_executor,
-        memory=WorkingMemory(),
-        stateless=True,
     )
     tool = WorkerAgentTool(
         leaf, name="leaf", description="leaf worker", parent_bag=parent_bag
@@ -468,8 +457,6 @@ def test_propagate_security_manager_cycle_guard() -> None:
             model_needs=ModelNeeds(),
         ),
         tool_executor=ToolExecutor(reg_a),
-        memory=WorkingMemory(),
-        stateless=True,
     )
     worker_b = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
@@ -480,8 +467,6 @@ def test_propagate_security_manager_cycle_guard() -> None:
             model_needs=ModelNeeds(),
         ),
         tool_executor=ToolExecutor(reg_b),
-        memory=WorkingMemory(),
-        stateless=True,
     )
     tool_a = WorkerAgentTool(worker_b, name="b", description="worker b")
     tool_b = WorkerAgentTool(worker_a, name="a", description="worker a")

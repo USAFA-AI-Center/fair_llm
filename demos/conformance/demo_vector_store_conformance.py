@@ -58,7 +58,6 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     VectorStoreCase,
-    WorkingMemory,
     check_conformance,
     checked_document_metadata,
     checked_embedding_batch,
@@ -219,7 +218,6 @@ async def main() -> None:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=4,
     )
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)

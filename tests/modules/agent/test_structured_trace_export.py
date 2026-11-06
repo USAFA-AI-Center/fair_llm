@@ -29,7 +29,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from tests.evaluation.conftest import scripted_chat_model
 
 
@@ -74,7 +73,6 @@ async def test_arun_with_trace_returns_append_only_event_trace():
         _fixed_output_tool("lookup", _QueryInput, "observation")
     )
     llm = scripted_chat_model([])
-    memory = WorkingMemory(max_size=1000)
 
     calls = iter(
         [
@@ -100,7 +98,7 @@ async def test_arun_with_trace_returns_append_only_event_trace():
         )
     )
 
-    agent = SimpleAgent(llm, planner, memory, tool_executor=tool_executor, max_steps=3)
+    agent = SimpleAgent(llm, planner, tool_executor=tool_executor, max_steps=3)
     recorder = TraceRecorder(agent.events)
     answer = await recorder.arun(agent, "explain it", metadata={"demo": True})
     trace = recorder.trace
@@ -146,7 +144,6 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
         _fixed_output_tool("b", StringInput, "obs-b"),
     )
     llm = scripted_chat_model([])
-    memory = WorkingMemory(max_size=1000)
 
     calls = iter(
         [
@@ -172,7 +169,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
         )
     )
 
-    agent = SimpleAgent(llm, planner, memory, tool_executor=tool_executor, max_steps=3)
+    agent = SimpleAgent(llm, planner, tool_executor=tool_executor, max_steps=3)
     recorder = TraceRecorder(agent.events)
     await recorder.arun(agent, "go")
     trace = recorder.trace

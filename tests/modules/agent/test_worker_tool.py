@@ -244,7 +244,7 @@ def test_a_declared_agent_id_that_fails_to_read_is_not_hidden():
 
 
 def test_same_worker_delegations_serialize():
-    # One worker instance means one memory and one loop: concurrent
+    # One worker instance means one session log and one loop: concurrent
     # delegations to the same tool must not overlap, even though distinct
     # tools in the same batch do.
     overlap = {"now": 0, "max": 0}
@@ -326,58 +326,6 @@ def test_a_delegation_while_the_worker_runs_on_another_loop_is_refused():
     again = asyncio.run(
         second.acall(WorkerSubtaskInput(subtask="c"), call_context(second))
     )
-    assert again.render() == "done:c"
-
-
-def test_a_delegation_cancelled_while_it_waits_leaves_the_running_one_alone():
-    """Only a delegation that held the worker cleans up after it."""
-
-    class _Memory:
-        def __init__(self):
-            self.cleared = 0
-
-        def clear(self):
-            self.cleared += 1
-
-    class _HeldWorker(AbstractAgent):
-        def __init__(self):
-            self.memory = _Memory()
-            self.entered = asyncio.Event()
-            self.release = asyncio.Event()
-            self.cleared_at_answer = {}
-
-        async def arun(self, user_input):
-            self.entered.set()
-            await asyncio.wait_for(self.release.wait(), 5)
-            self.cleared_at_answer[user_input] = self.memory.cleared
-            return f"done:{user_input}"
-
-    async def _run():
-        worker = _HeldWorker()
-        tool = _tool(worker)
-        first = asyncio.create_task(
-            tool.acall(WorkerSubtaskInput(subtask="a"), call_context(tool))
-        )
-        await asyncio.wait_for(worker.entered.wait(), 5)
-        waiter = asyncio.create_task(
-            tool.acall(WorkerSubtaskInput(subtask="b"), call_context(tool))
-        )
-        for _ in range(5):
-            await asyncio.sleep(0)
-        assert not waiter.done()
-        waiter.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(waiter, 5)
-        worker.release.set()
-        result = await asyncio.wait_for(first, 5)
-        again = await asyncio.wait_for(
-            tool.acall(WorkerSubtaskInput(subtask="c"), call_context(tool)), 5
-        )
-        return worker, result, again
-
-    worker, result, again = asyncio.run(_run())
-    assert result.render() == "done:a"
-    assert worker.cleared_at_answer == {"a": 1, "c": 3}
     assert again.render() == "done:c"
 
 
@@ -539,7 +487,7 @@ def test_raising_worker_becomes_failed_result_not_a_raise():
 
 def test_two_adapters_wrapping_one_worker_share_the_delegation_lock():
     # The delegation lock is keyed on the WORKER agent, not the adapter:
-    # one agent registered under two tool names is still one memory and
+    # one agent registered under two tool names is still one session log and
     # one loop, so concurrent delegations through both adapters must
     # serialize.
     class _SlowWorker(AbstractAgent):
@@ -612,31 +560,6 @@ def test_rejected_worker_answer_raw_output_is_bounded_by_setting(
         asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
     assert len(exc_info.value.raw_output) == 16
     assert exc_info.value.raw_output.endswith("...")
-
-
-def test_isolation_clears_worker_memory_between_delegations():
-    from fairlib.core.message import Message
-    from fairlib.modules.memory.base import WorkingMemory
-
-    class _MemWorker(AbstractAgent):
-        def __init__(self):
-            self.memory = WorkingMemory()
-            self.stateless = False
-
-        async def arun(self, user_input):
-            self.memory.add_message(Message.user(user_input))
-            self.memory.add_message(Message.assistant(f"done:{user_input}"))
-            # Isolation must leave no residual history after return.
-            return f"done:{user_input}"
-
-    worker = _MemWorker()
-    worker.memory.add_message(Message.user("prior-leak"))
-    tool = _tool(worker)
-    result = asyncio.run(
-        tool.acall(WorkerSubtaskInput(subtask="task-1"), call_context(tool))
-    )
-    assert result.summary == "done:task-1"
-    assert worker.memory.get_history() == []
 
 
 def test_communicator_receives_provenance_tagged_summary():
@@ -773,25 +696,6 @@ def test_attenuation_does_not_mutate_shared_parent_security_manager():
     assert worker.seen_bag is not None
     assert worker.seen_bag.tools == frozenset({"echo"})
     assert parent_sm.get_capability_bag().tools == parent.tools
-
-
-def test_failed_delegation_still_clears_worker_memory():
-    from fairlib.core.message import Message
-    from fairlib.modules.memory.base import WorkingMemory
-
-    class _Boom(AbstractAgent):
-        def __init__(self):
-            self.memory = WorkingMemory()
-
-        async def arun(self, user_input):
-            self.memory.add_message(Message.user("LEAK"))
-            raise ToolInvocationError("boom", tool_name="inner")
-
-    worker = _Boom()
-    tool = _tool(worker)
-    with pytest.raises(ToolInvocationError, match="boom"):
-        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
-    assert worker.memory.get_history() == []
 
 
 def test_default_requested_bag_empty_paths_hosts_and_worker_model():
@@ -1166,15 +1070,12 @@ def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type()
     """The worker is a bare AbstractAgent that names no options; its model still carries them."""
     from fairlib.core.message import FinalAnswer, Message, Thought, ToolCallBatch
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.memory.base import WorkingMemory
     from tests.modules.agent.test_simple_agent_abstract import _FakePlanner
 
     worker_adapter = FakeAdapter("ready.")
     worker_model = ChatModel(worker_adapter)
 
     class _ModelWorker(AbstractAgent):
-        stateless = True
-
         async def arun(self, user_input):
             reply = await worker_model.ainvoke([Message.user(user_input)])
             return reply.text
@@ -1201,7 +1102,6 @@ def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type()
             ]
         ),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
     )
     assert asyncio.run(manager.arun("go", generation_options={"seed": 11})) == "done"
     assert dict(worker_adapter.requests[-1].options) == {"seed": 11}
@@ -1750,3 +1650,253 @@ def test_a_team_build_refuses_a_worker_executor_swapped_after_construction():
         "_DeclaresMembers.tool_executor takes a ToolExecutor; got ToolRegistry."
         in str(refused.value)
     )
+
+
+# A delegation runs the worker on a fresh log of its own, read through the
+# declared session_log member, and gives the worker its own log back after.
+
+
+class _LogWorker(AbstractAgent):
+    """A worker that records the log each run reads and appends its request to it."""
+
+    def __init__(self, session_log=None, *, fail=False):
+        self.session_log = session_log
+        self.fail = fail
+        self.read = []
+        self.entered = asyncio.Event()
+        self.release = None
+
+    async def arun(self, user_input, *, resume=False):
+        log = self.session_log
+        self.read.append(log)
+        if log is not None:
+            from fairlib.core.message import Message
+            from fairlib.core.session_records import Commit
+
+            await log.append([Commit("user", Message.user(user_input))])
+        self.entered.set()
+        if self.release is not None:
+            await asyncio.wait_for(self.release.wait(), 5)
+        if self.fail:
+            raise ToolInvocationError("worker blew up", tool_name="inner")
+        return f"done:{user_input}"
+
+
+def _delegate(tool, text):
+    return tool.acall(WorkerSubtaskInput(subtask=text), call_context(tool))
+
+
+def test_each_delegation_runs_the_worker_on_a_fresh_log_and_restores_its_own():
+    from fairlib.core.session_log import SessionLog
+
+    own = SessionLog()
+    worker = _LogWorker(own)
+    tool = _tool(worker)
+
+    async def _run():
+        await _delegate(tool, "a")
+        await _delegate(tool, "b")
+
+    asyncio.run(_run())
+    first, second = worker.read
+    assert type(first) is SessionLog and type(second) is SessionLog
+    assert first is not own and second is not own and first is not second
+    assert [record.message.text for record in second.records[-1:]] == ["b"]
+    assert len(second.records) == 1
+    assert worker.session_log is own
+    assert own.records == ()
+
+
+def test_a_raising_delegation_gives_the_worker_its_own_log_back():
+    from fairlib.core.session_log import SessionLog
+
+    own = SessionLog()
+    worker = _LogWorker(own, fail=True)
+    tool = _tool(worker)
+    with pytest.raises(ToolInvocationError, match="worker blew up"):
+        asyncio.run(_delegate(tool, "a"))
+    assert worker.read[0] is not own
+    assert worker.session_log is own
+    assert own.records == ()
+
+
+def test_a_cancelled_delegation_gives_the_worker_its_own_log_back():
+    from fairlib.core.session_log import SessionLog
+
+    own = SessionLog()
+    worker = _LogWorker(own)
+
+    async def _run():
+        worker.release = asyncio.Event()
+        tool = _tool(worker)
+        running = asyncio.create_task(_delegate(tool, "a"))
+        await asyncio.wait_for(worker.entered.wait(), 5)
+        assert worker.session_log is not own
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(running, 5)
+
+    asyncio.run(_run())
+    assert worker.session_log is own
+    assert own.records == ()
+
+
+def test_a_delegation_waiting_for_the_worker_never_swaps_the_running_ones_log():
+    """Only a delegation that held the worker gives a log back."""
+    from fairlib.core.session_log import SessionLog
+
+    own = SessionLog()
+    worker = _LogWorker(own)
+
+    async def _run():
+        worker.release = asyncio.Event()
+        tool = _tool(worker)
+        first = asyncio.create_task(_delegate(tool, "a"))
+        await asyncio.wait_for(worker.entered.wait(), 5)
+        running_log = worker.session_log
+        waiter = asyncio.create_task(_delegate(tool, "b"))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(waiter, 5)
+        assert worker.session_log is running_log
+        worker.release.set()
+        await asyncio.wait_for(first, 5)
+        assert len(worker.read) == 1
+        return await asyncio.wait_for(_delegate(tool, "c"), 5)
+
+    assert asyncio.run(_run()).render() == "done:c"
+    assert len(worker.read) == 2
+    assert worker.session_log is own
+
+
+def test_a_raising_log_restore_still_restores_the_bag_and_frees_the_hold():
+    """Giving the worker its log back and restoring its bag are separate steps."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.core.session_log import SessionLog
+    from fairlib.modules.security.local_workspace import LocalWorkspace
+
+    own = SessionLog()
+    prior = SecurityManager(LocalWorkspace(), capability_bag=None)
+
+    class _RefusesItsLogBack(AbstractAgent):
+        def __init__(self):
+            self.tool_executor = ToolExecutor(ToolRegistry(), prior)
+            self._log = own
+            self.refuse = True
+            self.bags = []
+
+        @property
+        def session_log(self):
+            return self._log
+
+        @session_log.setter
+        def session_log(self, value):
+            if value is own and self.refuse:
+                raise ConfigurationError("this worker refuses its log back")
+            self._log = value
+
+        async def arun(self, user_input, *, resume=False):
+            manager = self.tool_executor.security_manager
+            self.bags.append(manager.get_capability_bag())
+            return f"done:{user_input}"
+
+    worker = _RefusesItsLogBack()
+    tool = _tool(worker, parent_bag=CapabilityBag.from_grants(tools=["x"]))
+
+    async def _run():
+        with pytest.raises(ConfigurationError, match="refuses its log back"):
+            await asyncio.wait_for(_delegate(tool, "a"), 5)
+        restored = worker.tool_executor.security_manager
+        worker.refuse = False
+        # A delegation from another live loop is refused while this loop
+        # still holds the worker, so it answers only once the hold is free.
+        other_loop = asyncio.to_thread(asyncio.run, _delegate(tool, "b"))
+        return restored, await asyncio.wait_for(other_loop, 5)
+
+    restored, answer = asyncio.run(_run())
+    assert worker.bags[0] is not None
+    assert restored is prior
+    assert answer.render() == "done:b"
+
+
+def test_a_store_bound_worker_log_hears_nothing_from_a_delegation():
+    from fairlib.conformance.partners import MinimalSessionStore
+    from fairlib.core.session_log import SessionLog
+
+    store = MinimalSessionStore()
+
+    async def _run():
+        own = await SessionLog.open(store, "worker-1")
+        worker = _LogWorker(own)
+        await _delegate(_tool(worker), "a")
+        reopened = await SessionLog.open(store, "worker-1")
+        return own, worker, reopened
+
+    own, worker, reopened = asyncio.run(_run())
+    assert worker.session_log is own
+    assert reopened.records == ()
+    assert len(worker.read[0].records) == 1
+
+
+def test_a_worker_with_no_session_log_runs_with_none():
+    worker = _LogWorker(None)
+    tool = _tool(worker)
+    result = asyncio.run(_delegate(tool, "a"))
+    assert result.render() == "done:a"
+    assert worker.read == [None]
+    assert worker.session_log is None
+
+
+class _ClaimsSessionLog:
+    """Says it is a SessionLog through __class__."""
+
+    @property
+    def __class__(self):  # type: ignore[override]
+        from fairlib.core.session_log import SessionLog
+
+        return SessionLog
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("log", "str"),
+        (object(), "object"),
+        (_ClaimsSessionLog(), "_ClaimsSessionLog"),
+    ],
+    ids=["str", "object", "claims_log"],
+)
+def test_a_declared_session_log_of_another_type_is_refused_before_the_worker_runs(
+    value, shown
+):
+    worker = _LogWorker(value)
+    tool = _tool(worker)
+    with pytest.raises(ConfigurationError) as refused:
+        asyncio.run(_delegate(tool, "a"))
+    assert f"_LogWorker.session_log takes a SessionLog; got {shown}." in str(
+        refused.value
+    )
+    assert worker.read == []
+    assert worker.session_log is value
+
+
+def test_a_simple_agent_worker_publishes_a_delegation_and_keeps_its_own_log():
+    """The delegation's records reach the worker's bus; its own log holds none."""
+    from fairlib.conformance.partners import MinimalPlanner
+    from fairlib.core.session_records import Commit
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+
+    adapter = ScriptedAdapter(["ANSWER\nworked"])
+    llm = ChatModel(adapter)
+    worker = SimpleAgent(llm, MinimalPlanner(llm, ToolRegistry()))
+    own = worker.session_log
+    heard = []
+    worker.events.subscribe(Commit, heard.append)
+    result = asyncio.run(_delegate(_tool(worker), "do it"))
+    assert result.render() == "worked"
+    assert worker.session_log is own
+    assert own.records == ()
+    assert [record.message.text for record in heard] == ["do it", "ANSWER\nworked"]

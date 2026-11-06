@@ -54,7 +54,6 @@ from fairlib import (
     ToolInvocationError,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
     check_conformance,
 )
 
@@ -189,7 +188,6 @@ def build_agent() -> SimpleAgent:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry, security_manager=SECURITY_MANAGER),
-        memory=WorkingMemory(),
         max_steps=6,
     )
 

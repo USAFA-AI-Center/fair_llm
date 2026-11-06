@@ -206,7 +206,6 @@ will see and the executor will use.
 from fairlib import (
     ToolRegistry,
     ToolExecutor,
-    WorkingMemory,
     SimpleAgent,
     ReActPlanner,
     ChatModel,
@@ -219,14 +218,12 @@ registry = ToolRegistry()
 registry.register_tool(FileWriterTool())
 
 executor = ToolExecutor(registry)
-memory = WorkingMemory()
 planner = ReActPlanner(llm, registry)
 
 agent = SimpleAgent(
     llm=llm,
     planner=planner,
     tool_executor=executor,
-    memory=memory,
 )
 \end{lstlisting}
 

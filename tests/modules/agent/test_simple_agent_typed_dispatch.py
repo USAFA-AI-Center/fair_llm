@@ -29,10 +29,10 @@ from fairlib.core.errors import (
 )
 from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
-from fairlib.core.session_log import SessionLog
+from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit
 from fairlib.core.types import Taint
-from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.memory.compactors import WindowCompactor
 
 # AdapterError dispatch
 
@@ -102,7 +102,8 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(
     # carrying the tool_name. We do not assume position because the
     # exact memory-write sequence is owned by the planner contract.
     added_contents = [
-        message.text for message in mock_components["memory"].get_history()
+        message.text
+        for message in TranscriptView(mock_components["session_log"]).messages
     ]
     assert any("calculator" in c and "Error" in c for c in added_contents), (
         f"Expected typed observation referencing 'calculator'; got {added_contents}"
@@ -143,7 +144,8 @@ def test_validation_error_echoes_expected_input_into_observation(
 
     assert result == "Recovered after seeing the schema."
     added_contents = [
-        message.text for message in mock_components["memory"].get_history()
+        message.text
+        for message in TranscriptView(mock_components["session_log"]).messages
     ]
     # The observation carries the typed error AND the echoed expected-input shape.
     assert any(
@@ -182,7 +184,8 @@ def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(
     # The observation must reference the tool_name (the wrapping carries
     # action.tool_name through), proving the bare Exception was wrapped.
     added_contents = [
-        message.text for message in mock_components["memory"].get_history()
+        message.text
+        for message in TranscriptView(mock_components["session_log"]).messages
     ]
     assert any("web_search" in c and "network is down" in c for c in added_contents), (
         f"Expected wrapped observation referencing 'web_search'; got {added_contents}"
@@ -227,9 +230,7 @@ def test_an_agent_opened_on_a_stored_log_stops_at_its_own_max_steps(
     before = Commit("user", Message.user("before"), taint=Taint.CLEAN)
     asyncio.run(source.session_log.append([before]))
 
-    restored = build_agent(
-        {**mock_components, "memory": WorkingMemory(max_size=10)}, max_steps=2
-    )
+    restored = build_agent(mock_components, compactor=WindowCompactor(10), max_steps=2)
     restored.session_log = asyncio.run(SessionLog.open(store, "s1"))
     assert [m.text for m in restored.transcript.messages] == ["before"]
 

@@ -41,7 +41,6 @@ from fairlib.core.tool_input_schema import action_json_schema
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning import react_planner
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from fairlib.modules.planning.streaming import (
@@ -844,7 +843,6 @@ def _run_refused_then_answered(kind: str, refused: str, **planner_kwargs: Any) -
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus,
     )
     result = asyncio.run(agent.arun("go"))
@@ -1053,7 +1051,6 @@ def test_the_packaged_settings_refuse_a_text_path_shape_typed_and_retry_once(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus,
     )
     assert asyncio.run(agent.arun("go")) == "done"
@@ -1237,7 +1234,6 @@ def test_a_lone_surrogate_reply_is_retried_and_never_stored(kind):
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus,
     )
     assert asyncio.run(agent.arun("go")) == "done"

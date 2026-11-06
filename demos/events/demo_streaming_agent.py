@@ -52,7 +52,6 @@ from fairlib import (
     StreamFinishReason,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
@@ -79,7 +78,6 @@ def build_agent(llm, bus: AgentEventBus, constrained: bool) -> SimpleAgent:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(tools),
-        memory=WorkingMemory(),
         events=bus,
         stream=True,
     )

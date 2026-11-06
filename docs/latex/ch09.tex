@@ -57,19 +57,22 @@ just a few turns ago.
 
 \begin{itemize}
 \item
-  \textbf{WorkingMemory (modules/memory/base.py)}: This is the simplest
-  implementation, a list of Message objects that stores the recent
-  back-and-forth. It's fast, efficient, and perfect for
-  most single-task agents. However, its fixed size means it can lose
-  context in very long conversations.
+  \textbf{SessionLog (core/session\_log.py)}: Every agent keeps its
+  conversation in a session log, the records of the recent
+  back-and-forth, and the model reads its transcript, the view of that
+  log. With no compactor nothing is trimmed, which is perfect for most
+  single-task agents.
 \item
-  \textbf{SummarizingMemory (modules/memory/summarization.py)}: This is
-  a more advanced form of short-term memory designed to combat the
-  context window limitations of LLMs. When a conversation exceeds a
-  certain length, this module uses an LLM to "compress" the middle
-  portion of the history into a concise summary. The memory then
-  consists of the original system prompt, the new summary, and the most
-  recent few messages. This preserves the agent's core
+  \textbf{WindowCompactor (modules/memory/compactors.py)}: The simplest
+  compactor keeps the view to the last few messages. Its fixed size means
+  it can lose context in very long conversations.
+\item
+  \textbf{SummarizingCompactor (modules/memory/compactors.py)}: This is
+  a more advanced compactor designed to combat the context window
+  limitations of LLMs. When a conversation exceeds a certain length, it
+  uses an LLM to "compress" the older portion of the history into a
+  concise summary. The view then consists of the new summary and the
+  most recent few messages. This preserves the agent's core
   instructions and recent context while preventing the prompt from
   becoming excessively long and costly.
 \end{itemize}

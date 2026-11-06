@@ -82,7 +82,6 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     TranscriptView,
-    WorkingMemory,
     WorkQueue,
     settings_overlay,
 )
@@ -120,7 +119,6 @@ def build_agent(budget: CostBudget) -> SimpleAgent:
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=WorkingMemory(),
         max_steps=6,
         budget=budget,
     )

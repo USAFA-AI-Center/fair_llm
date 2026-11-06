@@ -333,7 +333,6 @@ def test_a_final_answer_holding_a_lone_surrogate_is_stored_escaped(config, path)
 def _agent(llm, config):
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.memory.base import WorkingMemory
 
     registry = _registry(1)
     planner = ReActPlanner(
@@ -343,7 +342,6 @@ def _agent(llm, config):
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
     )
 
 
@@ -367,7 +365,7 @@ def test_an_approved_rewrite_holding_a_lone_surrogate_is_returned_and_stored_esc
 
     answer = asyncio.run(agent.arun("go", validator=validator))
     assert answer == rewrite
-    stored = agent.memory.get_history()[-1]
+    stored = agent.transcript.messages[-1]
     assert '{"text": "Approved x\\ud800y"}' in stored.text
 
 
@@ -384,5 +382,5 @@ def test_a_hook_block_holding_a_lone_surrogate_ends_the_run_and_is_stored_escape
     answer = asyncio.run(agent.arun("go", lifecycle_hooks=_Block()))
     assert "Blocked x\ud800y" in answer
     assert adapter.requests == []
-    stored = agent.memory.get_history()[-1]
+    stored = agent.transcript.messages[-1]
     assert "x\\ud800y" in stored.text

@@ -16,7 +16,6 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelDescription
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter
@@ -48,7 +47,6 @@ def _build_agent(
         llm=model,
         planner=ReActPlanner(model, registry),
         tool_executor=ToolExecutor(registry, mgr),
-        memory=WorkingMemory(),
         budget=budget,
     )
     return agent, adapter, mgr
@@ -159,7 +157,6 @@ async def test_simple_agent_caller_budget_on_agent_bus_emits_event():
         llm=model,
         planner=ReActPlanner(model, registry),
         tool_executor=ToolExecutor(registry, mgr),
-        memory=WorkingMemory(),
         budget=budget,
         events=bus,
     )
@@ -249,7 +246,6 @@ def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_attached():
         SimpleAgent(
             llm,
             ReActPlanner(llm, registry),
-            WorkingMemory(),
             tool_executor=ToolExecutor(registry),
             budget=duck,  # type: ignore[arg-type]
         )

@@ -59,7 +59,6 @@ from fairlib import (
     SimpleAgent,
     ToolCallPostEvent,
     ToolRegistry,
-    WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -100,7 +99,7 @@ def build_agent(llm: ChatModel, bus: AgentEventBus) -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     planner = ReActPlanner(llm, registry)
-    return SimpleAgent(llm, planner, WorkingMemory(), max_steps=4, events=bus)
+    return SimpleAgent(llm, planner, max_steps=4, events=bus)
 
 
 async def main() -> None:

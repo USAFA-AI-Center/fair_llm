@@ -39,7 +39,6 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 
@@ -55,7 +54,6 @@ def build_secure_agent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
         tool_executor=ToolExecutor(registry, security_manager=security),
-        memory=WorkingMemory(),
         max_steps=3,
     )
 ```

@@ -241,7 +241,7 @@ keep the LLM focused on the most important rules.
 if self.reinforcement_prompt and (step %
         self.reinforcement_prompt.frequency == 0) and step > 0:
     # Get the history, inject the reminder, and pass the modified history to the planner
-    history_with_reminder = self.memory.get_history()
+    history_with_reminder = list(self.transcript.messages)
     history_with_reminder.append(self.reinforcement_prompt.message)
     plan_result = await self.planner.aplan(
         history_with_reminder, request, step=step, generation_options=options
@@ -249,7 +249,7 @@ if self.reinforcement_prompt and (step %
 else:
     # Normal planning call
     plan_result = await self.planner.aplan(
-        self.memory.get_history(), request, step=step, generation_options=options
+        list(self.transcript.messages), request, step=step, generation_options=options
     )
 \end{lstlisting}
 

@@ -51,7 +51,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.security_context import is_security_refusal
 from fairlib.core.security_manager import SecurityManager
-from fairlib.core.session_records import Commit, Reset, SessionStatus, Status
+from fairlib.core.session_records import Commit, SessionStatus, Status
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -68,7 +68,6 @@ from fairlib.core.types import (
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.security.local_workspace import LocalWorkspace
 
 PATIENCE = 5.0
@@ -233,7 +232,6 @@ def _agent(
     return SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
         planner=_StepsPlanner(steps),
-        memory=WorkingMemory(),
         tool_executor=ToolExecutor(registry, manager, events=bus),
         events=bus,
         max_steps=len(steps) + 2,
@@ -595,8 +593,8 @@ def test_a_workers_turn_is_screened_by_its_managers_screen_and_reads_as_a_failed
     assert probe.inputs == []
     assert worker.planner.calls == 0
     assert screen.texts[:3] == ["go", '{"subtask":"do the delegated thing"}', subtask]
-    # The worker's log holds only the clears the worker tool makes around it.
-    assert all(isinstance(r, Reset) for r in worker.session_log.records)
+    # The worker's own log stays empty; a delegation runs on a fresh log.
+    assert worker.session_log.records == ()
     # The manager's model reads a failed delegation, as for any error a
     # worker's run raises, not a refusal, and the manager's run goes on; the
     # failure text reached the tool, so it is the fourth text screened.
@@ -616,10 +614,14 @@ def test_a_workers_observation_is_screened_by_its_managers_screen() -> None:
     worker = _agent(tool, steps=[_turn("flagging", {"input": "work"})])
     withheld: List[ObservationWithheldEvent] = []
     worker.events.subscribe(ObservationWithheldEvent, withheld.append)
+    # A delegation runs on a fresh log, so its records are read off the
+    # worker's bus, where a manager that keeps them subscribes.
+    heard: List[Commit] = []
+    worker.events.subscribe(Commit, heard.append)
     manager = _delegating(worker, "do it", _manager(screen))
     assert _run(manager) == "done"
     assert tool.inputs == ["work"]
-    (observation,) = _observations(worker)
+    (observation,) = [r for r in heard if r.kind == "observation"]
     assert observation.message.text == _framed(
         "flagging", WITHHELD.format(tool="flagging")
     )
@@ -639,6 +641,10 @@ def test_a_worker_under_a_derived_manager_keeps_its_managers_screen() -> None:
     worker = _agent(tool, steps=[_turn("flagging", {"input": "work"})])
     withheld: List[ObservationWithheldEvent] = []
     worker.events.subscribe(ObservationWithheldEvent, withheld.append)
+    # A delegation runs on a fresh log, so its records are read off the
+    # worker's bus, where a manager that keeps them subscribes.
+    heard: List[Commit] = []
+    worker.events.subscribe(Commit, heard.append)
     delegation = WorkerAgentTool(
         worker,
         name="worker",
@@ -657,7 +663,7 @@ def test_a_worker_under_a_derived_manager_keeps_its_managers_screen() -> None:
     )
     assert _run(manager) == "done"
     assert tool.inputs == ["work"]
-    (observation,) = _observations(worker)
+    (observation,) = [r for r in heard if r.kind == "observation"]
     assert observation.message.text == _framed(
         "flagging", WITHHELD.format(tool="flagging")
     )

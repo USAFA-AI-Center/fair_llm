@@ -23,9 +23,9 @@ Teaches:
         tool's acall reads its state by
     - SideEffect.MUTATING: the declaration of a tool that changes state it
         holds
-    - SimpleAgent(stateless=True): unrelated runs start from empty memory as
-        well, so neither the tool nor the model carries the last run's
-        expenses
+    - agent.session_log.reset(): the demo resets the agent's log before each
+        unrelated run, so neither the tool nor the model carries the last
+        run's expenses
     - ToolCallPostEvent.observation: the text each call put in front of the
         model
 
@@ -62,7 +62,6 @@ from fairlib import (
     ToolOutput,
     ToolRegistry,
     ToolRunContext,
-    WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -136,14 +135,10 @@ def build_agent(llm: ChatModel, tool: ExpenseLogTool) -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(tool)
     planner = ReActPlanner(llm, registry)
-    # stateless=True clears memory at the start of each run, so the second
-    # run does not read the first run's turns.
     return SimpleAgent(
         llm,
         planner,
-        WorkingMemory(),
         max_steps=6,
-        stateless=True,
     )
 
 
@@ -159,6 +154,9 @@ async def main() -> None:
     for number, question in enumerate(QUESTIONS, start=1):
         print(f"\n=== Run {number} ===")
         print(f"Question: {question}")
+        # The runs are unrelated: a reset starts each one from an empty
+        # session log, so the second run does not read the first run's turns.
+        await agent.session_log.reset()
         answer = await agent.arun(question)
 
         print("The expenses the tool holds, by run id:")

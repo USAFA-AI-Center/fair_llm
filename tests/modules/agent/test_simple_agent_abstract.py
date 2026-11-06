@@ -32,7 +32,6 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelNeeds, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
@@ -107,7 +106,6 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
             llm=ChatModel(ScriptedAdapter([])),
             planner=planner,
             tool_executor=ToolExecutor(ToolRegistry()),
-            memory=WorkingMemory(),
         )
         result = await agent.arun("hi")
         assert result == "hello"
@@ -115,7 +113,7 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
         assert len(planner.format_calls) == 1
         assert isinstance(planner.format_calls[0], FinalAnswer)
         # Memory contains the planner-owned format verbatim.
-        history = await agent.memory.aget_history()
+        history = list(agent.transcript.messages)
         assistant_msgs = [m for m in history if m.role == "assistant"]
         assert assistant_msgs[0].text == "[fake-final]hello"
 
@@ -154,14 +152,13 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
             llm=ChatModel(ScriptedAdapter([])),
             planner=planner,
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
         )
         result = await agent.arun("hi")
         assert result == "done"
         assert len(planner.format_calls) == 2
         # Memory layout: user, assistant (step1 via planner), system (observation),
         # assistant (final via planner).
-        history = await agent.memory.aget_history()
+        history = list(agent.transcript.messages)
         assistant_msgs = [m for m in history if m.role == "assistant"]
         assert assistant_msgs[0].text == "[fake-step]think|echo|payload"
         assert assistant_msgs[1].text == "[fake-final]done"
@@ -228,7 +225,6 @@ class TestALengthCutBatchIsNeverDispatched:
             llm=ChatModel(ScriptedAdapter([])),
             planner=_FakePlanner(steps),
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
             events=bus if bus is not None else AgentEventBus(),
         )
 
@@ -255,7 +251,7 @@ class TestALengthCutBatchIsNeverDispatched:
         assert errors[0].truncated is True
         assert errors[0].will_retry is True
         assert "retu" in (errors[0].raw_output or "")
-        history = await agent.memory.aget_history()
+        history = list(agent.transcript.messages)
         corrections = [m for m in history if m.provenance is Provenance.CORRECTION]
         assert [m.role for m in corrections] == ["user"]
         assert "cut off by the output budget" in corrections[0].text
@@ -339,7 +335,6 @@ class TestALengthCutFinalAnswerIsNotComplete:
             llm=ChatModel(ScriptedAdapter([])),
             planner=_FakePlanner(steps),
             tool_executor=ToolExecutor(ToolRegistry()),
-            memory=WorkingMemory(),
             events=bus,
         )
 
@@ -421,7 +416,7 @@ class TestALengthCutFinalAnswerIsNotComplete:
             96,
         )
         assert error.raw_output == "The answer is fo"
-        history = await agent.memory.aget_history()
+        history = list(agent.transcript.messages)
         assert [m.text for m in history if m.role == "assistant"] == [
             "[fake-final]The answer is forty"
         ]
@@ -466,7 +461,6 @@ class TestALengthCutFinalAnswerIsNotComplete:
             llm=llm,
             planner=_FakePlanner([self._answer(DoneReason.STOP, text="draft")]),
             tool_executor=ToolExecutor(ToolRegistry()),
-            memory=WorkingMemory(),
             events=bus,
         )
 
@@ -692,7 +686,6 @@ class TestALengthCutFinalAnswerIsNotComplete:
                 llm, registry, stream=True, constrained_decoding=False
             ),
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
             events=bus,
         )
         with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
@@ -771,10 +764,9 @@ class TestCorrectionsAreStampedUserTurns:
             llm=ChatModel(ScriptedAdapter([])),
             planner=_FailsOnce([FinalAnswer(text="done")]),
             tool_executor=ToolExecutor(ToolRegistry()),
-            memory=WorkingMemory(),
         )
         assert await agent.arun("What is 2 + 3?") == "done"
-        history = await agent.memory.aget_history()
+        history = list(agent.transcript.messages)
         assert [m.role for m in history] == ["user", "user", "assistant"]
         request, correction, _ = history
         assert request.text == "What is 2 + 3?"
@@ -840,12 +832,11 @@ class TestTheObservationIsCheckedAtCommit:
             ),
             planner=_ObservationShapePlanner(_one_call_then_done("c1"), shape),
             tool_executor=ToolExecutor(_echo_registry()),
-            memory=WorkingMemory(),
         )
         with pytest.raises(ConfigurationError, match=match) as caught:
             await agent.arun("hi")
         assert "_ObservationShapePlanner" in str(caught.value)
-        history = await agent.memory.aget_history()
+        history = list(agent.transcript.messages)
         assert not any(m.provenance is Provenance.OBSERVATION for m in history)
 
     @pytest.mark.asyncio
@@ -878,10 +869,9 @@ class TestTheObservationIsCheckedAtCommit:
                 lambda text, call_id: Message.tool_result(call_id, text),
             ),
             tool_executor=ToolExecutor(_echo_registry()),
-            memory=WorkingMemory(),
         )
         assert await agent.arun("hi") == "done"
-        history = await agent.memory.aget_history()
+        history = list(agent.transcript.messages)
         assert [m.role for m in history] == ["user", "assistant", "tool", "assistant"]
 
 
@@ -960,7 +950,6 @@ def _counted_agent(planner, registry=None, bus=None, llm=None):
         tool_executor=ToolExecutor(
             registry if registry is not None else ToolRegistry()
         ),
-        memory=WorkingMemory(),
         events=bus,
     )
 
@@ -972,7 +961,7 @@ def _ceiling_limit(value):
 
 
 async def _observations(agent):
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     return [m for m in history if m.provenance is Provenance.OBSERVATION]
 
 
@@ -1217,7 +1206,6 @@ class TestARefusedConstructionBindsNoPlanner:
                 llm=ChatModel(ScriptedAdapter([])),
                 planner=planner,
                 tool_executor=executor,
-                memory=WorkingMemory(),
                 **extra,
             )
         assert planner.bound_bus is None
@@ -1397,10 +1385,9 @@ class TestARefusedInputOnANativePlannerDoesNotAbortTheRun:
             ),
             planner=planner,
             tool_executor=ToolExecutor(_echo_registry()),
-            memory=WorkingMemory(),
         )
         assert await agent.arun("hi") == "done"
-        history = await agent.memory.aget_history()
+        history = list(agent.transcript.messages)
         roles = [m.role for m in history]
         assert roles == ["user", "assistant", "tool", "tool", "assistant"]
         blocks = history[1].content

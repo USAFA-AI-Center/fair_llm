@@ -58,7 +58,6 @@ from fairlib import (
     ToolRegistry,
     ToolResultBlock,
     WorkerAgentTool,
-    WorkingMemory,
     build_worker_manager,
     check_conformance,
 )
@@ -115,9 +114,7 @@ def build_analyst(llm: ChatModel) -> SimpleAgent:
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
         role_description="Analyst: works out one math question with a calculator.",
     )
 

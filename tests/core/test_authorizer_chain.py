@@ -68,7 +68,6 @@ from fairlib.core.types import (
     VerificationResult,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.bounded_tool import run_tool
 from fairlib.modules.security.local_workspace import LocalWorkspace
@@ -841,7 +840,7 @@ def test_the_verifier_reads_the_input_that_ran() -> None:
     planner = ReActPlanner(
         llm=model, tool_registry=executor.tool_registry, stream=False
     )
-    agent = SimpleAgent(model, planner, WorkingMemory(), tool_executor=executor)
+    agent = SimpleAgent(model, planner, tool_executor=executor)
     answer = asyncio.run(
         asyncio.wait_for(agent.arun("go", action_verifier=verifier), PATIENCE)
     )
@@ -981,7 +980,6 @@ def test_the_post_tool_hook_reads_the_input_that_ran() -> None:
     agent = SimpleAgent(
         model,
         planner,
-        WorkingMemory(),
         tool_executor=executor,
         lifecycle_hooks=CallableLifecycleHooks(post_tool=post_tool),
     )
@@ -1441,7 +1439,6 @@ def test_the_post_tool_hook_reads_that_a_denied_call_reached_no_tool() -> None:
     agent = SimpleAgent(
         model,
         planner,
-        WorkingMemory(),
         tool_executor=executor,
         lifecycle_hooks=CallableLifecycleHooks(post_tool=post_tool),
     )

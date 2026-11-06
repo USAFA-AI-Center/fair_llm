@@ -301,7 +301,7 @@ def build_committee(
     llm: ChatModel, case: Path, clerk: CaseClerk, run_tests: bool
 ) -> SimpleAgent:
     """Build the manager over the committee, every tool rooted at the case folder."""
-    # The reviewers are ordinary stateless SimpleAgents that read the case
+    # The reviewers are ordinary SimpleAgents that read the case
     # folder with read_file; wrapping one in a WorkerAgentTool puts it on
     # the manager's roster, and the manager model reads the description.
     # READ_ONLY is the author's assertion that a reviewer mutates nothing,

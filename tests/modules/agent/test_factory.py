@@ -166,7 +166,6 @@ def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
     worker_builder = researcher_tool.worker.planner.prompt_builder
     assert worker_builder.role_definition is None
     assert [fi.text for fi in worker_builder.format_instructions] == ["Answer tersely."]
-    assert researcher_tool.worker.stateless is True
     assert manager.role_description == "Coordinates the team."
     assert manager.max_steps == 5
 
@@ -231,7 +230,6 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.agent.factory import load_prompts_into_agent
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     registry = ToolRegistry()
@@ -240,7 +238,6 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     agent = SimpleAgent(
         llm,
         planner,
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
     )
     history = [Message.user("hi")]
@@ -471,7 +468,6 @@ def _worker(tool):
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     llm = ChatModel(ScriptedAdapter([]))
@@ -480,9 +476,7 @@ def _worker(tool):
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
     )
 
 

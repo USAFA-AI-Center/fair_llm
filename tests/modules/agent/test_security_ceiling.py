@@ -47,7 +47,6 @@ from fairlib.core.types import (
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_batch, dispatch_one
@@ -187,7 +186,6 @@ def _agent(llm, *tools: AbstractTool, manager=None, **kwargs: Any) -> SimpleAgen
         llm=llm,
         planner=ReActPlanner(llm, registry, max_actions_per_turn=16),
         tool_executor=ToolExecutor(registry, manager),
-        memory=WorkingMemory(),
         max_steps=6,
         **kwargs,
     )
@@ -211,7 +209,7 @@ def _tool_events(bus) -> tuple:
 
 
 def _memory_text(agent: SimpleAgent) -> str:
-    return "\n".join(str(m.text) for m in agent.memory.get_history())
+    return "\n".join(str(m.text) for m in agent.transcript.messages)
 
 
 def test_an_ambient_manager_is_kept_when_the_executor_has_none() -> None:
@@ -257,8 +255,6 @@ def test_a_default_team_delegation_runs_under_the_ceiling() -> None:
         llm=llm,
         planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
-        stateless=True,
     )
     tool = WorkerAgentTool(worker, name="helper", description="Says hi.")
     manager = build_worker_manager(
@@ -382,7 +378,6 @@ def _nested_refusal_executor() -> ToolExecutor:
                     inner_registry,
                     SecurityManager(LocalWorkspace(), capability_bag=wide),
                 ),
-                memory=WorkingMemory(),
             )
             await inner.arun("go")
             return TextResult(result="inner ran")
@@ -397,8 +392,6 @@ def _nested_refusal_executor() -> ToolExecutor:
         llm=worker_llm,
         planner=ReActPlanner(worker_llm, worker_registry),
         tool_executor=ToolExecutor(worker_registry),
-        memory=WorkingMemory(),
-        stateless=True,
     )
     parent = CapabilityBag.from_grants(tools=["delegate", "spawn"], models=[MODEL])
     delegate = WorkerAgentTool(
@@ -611,7 +604,6 @@ def test_a_nested_agent_without_a_manager_leaves_the_outer_external_count() -> N
                 llm=inner_llm,
                 planner=ReActPlanner(inner_llm, registry),
                 tool_executor=ToolExecutor(registry),
-                memory=WorkingMemory(),
             )
             return TextResult(result=await inner.arun("go"))
 

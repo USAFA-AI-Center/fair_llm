@@ -48,7 +48,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 
@@ -101,7 +100,8 @@ async def main():
     executor = ToolExecutor(tool_registry)
 
     # === (d) Memory: Conversation Context ===
-    memory = WorkingMemory()
+    # The agent keeps the conversation in a session log of its own, so there
+    # is nothing to build here; a compactor= would bound what the model reads.
 
     # === (e) Mind: Reasoning Engine ===
     # The ReActPlanner turns the request and the conversation so far into the
@@ -124,12 +124,7 @@ async def main():
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=memory,
         max_steps=10,  # Limit reasoning loops to prevent runaway execution
-        # Each question is a separate calculation, so every run starts from a
-        # clean history; carried-over results otherwise leak into the next
-        # answer ("15.0, pi/4" for a question about the integral alone).
-        stateless=True,
     )
 
     # Observability: the agent publishes a typed event after every tool call.
@@ -156,6 +151,12 @@ async def main():
             if user_input.lower() in ["exit", "quit"]:
                 print("Agent: Goodbye!")
                 break
+
+            # Each question is a separate calculation, so a reset starts every
+            # run from an empty session log; carried-over results otherwise
+            # leak into the next answer ("15.0, pi/4" for a question about the
+            # integral alone).
+            await agent.session_log.reset()
 
             # Run the agent's full Reason+Act cycle
             agent_response = await agent.arun(user_input)

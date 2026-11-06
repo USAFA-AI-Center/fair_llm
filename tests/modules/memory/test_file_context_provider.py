@@ -38,7 +38,6 @@ from fairlib.modules.memory._compaction_text import (
     SUMMARY_BANNER_CLOSE,
     SUMMARY_BANNER_OPEN,
 )
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.file_context import FileContextProvider
 
 _ZWSP = "\u200b"
@@ -391,7 +390,6 @@ class TestThroughTheAgent:
         return SimpleAgent(
             llm=ChatModel(ScriptedAdapter([])),
             planner=planner,
-            memory=WorkingMemory(),
             tool_executor=ToolExecutor(ToolRegistry(), events=bus),
             events=bus,
             context_providers=[provider],

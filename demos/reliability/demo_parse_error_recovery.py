@@ -32,7 +32,7 @@ Teaches:
         the agent will correct and run the planner again) and raw_output
     - the correction: a user turn holding the agent's frame and the parse
         error's message, with Provenance.CORRECTION as its provenance, kept
-        in memory
+        in the session log
     - SimpleAgent(max_parse_attempts=...): None reads
         agent.max_parse_attempts (2 in settings.yml); max_steps sits above
         it, because a retry needs a step left
@@ -68,7 +68,6 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
@@ -89,7 +88,6 @@ def build_agent(llm: ChatModel, max_parse_attempts: int | None) -> SimpleAgent:
             constrained_decoding=False,
         ),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=4,
         max_parse_attempts=max_parse_attempts,
     )
@@ -115,7 +113,7 @@ async def main() -> None:
     print(f"You: {QUESTION}")
     agent = build_agent(llm, max_parse_attempts=None)
     answer = await agent.arun(QUESTION)
-    for message in agent.memory.stored_history():
+    for message in agent.transcript.messages:
         if message.provenance is Provenance.CORRECTION:
             print("\n  [correction] the turn the model read before its retry:")
             for line in str(message.text).splitlines():

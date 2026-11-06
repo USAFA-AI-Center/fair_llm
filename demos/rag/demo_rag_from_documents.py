@@ -68,7 +68,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s")
@@ -243,7 +242,6 @@ async def demo_chroma_rag_agent() -> None:
 
     planner = ReActPlanner(llm, tool_registry)
     executor = ToolExecutor(tool_registry)
-    working_memory = WorkingMemory()
 
     # The role reaches the model through the planner's prompt builder, the
     # seam every planner renders its system prompt from.
@@ -259,12 +257,7 @@ async def demo_chroma_rag_agent() -> None:
         "definition that none of the passages contains, search again using "
         "the words it introduces before you answer."
     )
-    # Each question is its own lookup, so every run starts from a clean
-    # history: with the previous question's passages still in memory the
-    # model answers the next question from them instead of searching.
-    rag_agent = SimpleAgent(
-        llm, planner, working_memory, tool_executor=executor, stateless=True
-    )
+    rag_agent = SimpleAgent(llm, planner, tool_executor=executor)
     rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
     logger.info("RAG agent created.")
 
@@ -274,6 +267,11 @@ async def demo_chroma_rag_agent() -> None:
     ]
     for question in questions:
         print(f"\nYou: {question}")
+        # Each question is its own lookup, so a reset starts every run from an
+        # empty session log: with the previous question's passages still in
+        # the log the model answers the next question from them instead of
+        # searching.
+        await rag_agent.session_log.reset()
         try:
             response = await rag_agent.arun(question)
             print(f"Agent: {response}")

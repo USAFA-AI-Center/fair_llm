@@ -11,15 +11,15 @@ is an ordinary ToolCallBatch, with the batch loop's scheduling,
 observations, events, and guards applying to delegation unchanged.
 
 The adapter handles three hazards of agents as tools. A worker agent is not
-reentrant (its memory is shared state), so delegations to one worker
+reentrant (its session log is shared state), so delegations to one worker
 serialize on a lock shared by every adapter wrapping it, and one from another
 event loop while the worker runs is refused. A delegation chain
 that reaches the same worker tool again (a manager wired as its own worker,
 directly or through another manager) would recurse without bound, so the
 adapter tracks the active chain in a context variable and fails a cycle
-with a typed error. Isolation clears the worker's memory before each run
-and returns only a provenance-tagged WorkerSummaryResult, so the
-worker's internal transcript cannot pollute the parent's context.
+with a typed error. Isolation runs the worker on a fresh session log for
+each delegation and returns only a provenance-tagged WorkerSummaryResult, so
+the worker's internal transcript cannot pollute the parent's context.
 """
 
 import asyncio
@@ -71,6 +71,7 @@ from fairlib.core.security_context import (
     set_security_manager,
 )
 from fairlib.core.security_manager import SecurityManager
+from fairlib.core.session_log import SessionLog
 from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
 from fairlib.core.types import (
     SideEffect,
@@ -230,18 +231,26 @@ class WorkerAgentTool(AbstractTool):
     assertion that the worker neither mutates shared state nor needs
     barrier ordering, and is what lets several delegations in one turn run
     concurrently. Concurrency is across workers, not within one: a worker
-    agent instance is not reentrant (one memory, one loop), so delegations
+    agent instance is not reentrant (one session log, one loop), so delegations
     to the same worker serialize on a per-worker lock - shared by every
     adapter wrapping that agent - even when the turn's other delegations
     overlap. A worker runs on one event loop at a time: a delegation from
     another loop while the worker holds one is refused.
 
-    Isolation: each acall clears the worker's memory before arun, applies
-    capability attenuation when a parent bag is set, and optionally posts
-    the summary on an AbstractCommunicator, registering the delegator and
-    the worker on it at the start of the delegation. The worker's id there
-    is its declared agent_id, else the tool name, and the summary's
-    sender_id carries the same id, so a reader can reply to it.
+    Isolation: each acall reads the worker's declared session_log and, when
+    it holds a SessionLog, sets a fresh SessionLog() on the worker for the
+    delegation, before the subtask is composed, and gives the worker its own
+    log back when the delegation ends, however it ends; a worker whose
+    session_log is None runs with none, and one holding anything else is
+    refused with ConfigurationError before it runs. The delegation's records
+    reach the worker's event bus and no store: a log the worker holds, a
+    store-bound one included, hears nothing from a delegation, so a manager
+    that wants a worker's delegations kept subscribes on the worker's bus.
+    acall also applies capability attenuation when a parent bag is set, and
+    optionally posts the summary on an AbstractCommunicator, registering the
+    delegator and the worker on it at the start of the delegation. The
+    worker's id there is its declared agent_id, else the tool name, and the
+    summary's sender_id carries the same id, so a reader can reply to it.
 
     acall deliberately does not catch worker failures: the executor
     boundary converts any raise, typed or not, into a failed
@@ -634,11 +643,42 @@ class WorkerAgentTool(AbstractTool):
             return
         executor.security_manager = previous
 
-    def _clear_worker_memory(self) -> None:
-        """Fresh memory for this delegation (isolation primitive)."""
-        memory = getattr(self.worker, "memory", None)
-        if memory is not None and hasattr(memory, "clear"):
-            memory.clear()
+    def _worker_log(self) -> Optional[SessionLog]:
+        """The worker's declared session_log, or None for a worker that runs with none.
+
+        Raises:
+            ConfigurationError: When it holds anything but a SessionLog.
+        """
+        log = self.worker.session_log
+        if log is None:
+            return None
+        if not exact_isinstance(log, SessionLog):
+            raise ConfigurationError(
+                f"{type_name(self.worker)}.session_log takes a SessionLog; got "
+                f"{type_name(log)}. A worker holds its session's log there, or "
+                "None to run with no session."
+            )
+        return log
+
+    @contextmanager
+    def _fresh_worker_log(self) -> Iterator[None]:
+        """Run the worker on a fresh SessionLog, then give it its own back.
+
+        Nothing is set for a worker whose session_log is None.
+
+        Raises:
+            ConfigurationError: When the worker's session_log holds anything
+                but a SessionLog; nothing is set.
+        """
+        own = self._worker_log()
+        if own is None:
+            yield
+            return
+        self.worker.session_log = SessionLog()
+        try:
+            yield
+        finally:
+            self.worker.session_log = own
 
     async def _register_ids(self, worker_agent_id: str) -> None:
         """Make the delegator and this worker recipients on the communicator, if wired."""
@@ -680,10 +720,10 @@ class WorkerAgentTool(AbstractTool):
         # model/path/host guards read it even when the worker has no
         # tool_executor to install onto. It is bound before the subtask is
         # composed, so on a refused binding the worker never runs (no model
-        # call, no tool, no subtask composed or logged); acall's finally
-        # restores the worker executor's manager and clears the worker's memory.
-        with self._child_scope(child_manager):
-            self._clear_worker_memory()
+        # call, no tool, no subtask composed or logged, no log set); the
+        # worker's own log is given back before the binding is undone, and
+        # acall's finally restores the worker executor's manager.
+        with self._child_scope(child_manager), self._fresh_worker_log():
             subtask = self._compose_task(tool_input)
             # The full subtask travels on the audited event channel
             # (ToolCallPreEvent); the log line is a trace.
@@ -744,14 +784,14 @@ class WorkerAgentTool(AbstractTool):
     ) -> ToolOutput:
         """Run the wrapped worker on the delegated subtask.
 
-        Clears worker memory, applies capability attenuation when a parent
-        bag is set, and returns a condensed WorkerSummaryResult. The answer
-        must be a non-empty str, since a delegation is one call: NeedsInput
-        cannot cross it, and anything else or an empty/whitespace-only answer
-        breaks the AbstractAgent contract. Each raises ToolInvocationError so
-        the delegation surfaces as a named failure rather than a blank
-        observation the manager would reason against.
-        A child bag outside the bag of the run delegating to it raises
+        Runs the worker on a fresh session log, applies capability
+        attenuation when a parent bag is set, and returns a condensed
+        WorkerSummaryResult. The answer must be a non-empty str, since a
+        delegation is one call: NeedsInput cannot cross it, and anything else
+        or an empty/whitespace-only answer breaks the AbstractAgent contract.
+        Each raises ToolInvocationError so the delegation surfaces as a named
+        failure rather than a blank observation the manager would reason
+        against. A child bag outside the bag of the run delegating to it raises
         CapabilityAttenuationError before the worker runs, and a worker's
         own security refusal propagates unchanged; either ends the
         manager's run (ToolCallResult.security_refusal).
@@ -799,14 +839,9 @@ class WorkerAgentTool(AbstractTool):
                     )
                 finally:
                     # Only a delegation that held the worker cleans it up: one
-                    # cancelled while it waits must not clear the memory of
-                    # the run holding the worker. Clearing always runs, so a
-                    # failed or successful run leaves no transcript residue on
-                    # a shared worker instance.
-                    try:
-                        self._clear_worker_memory()
-                    finally:
-                        self._restore_bag(previous_sm)
+                    # cancelled while it waits must not touch the run holding
+                    # the worker. Its log was given back in _run_worker.
+                    self._restore_bag(previous_sm)
         finally:
             try:
                 _DELEGATION_CHAIN.reset(token)

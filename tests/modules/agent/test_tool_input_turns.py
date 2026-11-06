@@ -24,7 +24,6 @@ from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutp
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import fake_capabilities
 
@@ -84,7 +83,6 @@ async def test_a_refused_tool_input_never_runs_and_the_run_finishes(first_reply)
             llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
         ),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
     )
 
     answer = await agent.arun("List the files.")
@@ -117,7 +115,6 @@ async def test_a_json_tool_input_nested_too_deep_never_crashes_the_run(depth):
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
     )
 
     answer = await agent.arun("List the files.")
@@ -147,7 +144,6 @@ async def test_a_misspelled_key_is_refused_so_grep_never_searches_everything(tmp
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus,
     )
 

@@ -32,7 +32,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     PostToolHookContext,
     PreToolHookContext,
 )
-from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
@@ -73,7 +72,7 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.memory.summarization import SummarizingMemory
+from fairlib.modules.memory.compactors import WindowCompactor
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 from tests.tool_context import call_context
@@ -128,14 +127,13 @@ def _call(text: str, provider_call_id=None) -> ToolCallBatch:
     )
 
 
-def _agent(plans: Sequence[_Plan], **options) -> SimpleAgent:
+def _agent(plans: Sequence[_Plan] = (), **options) -> SimpleAgent:
+    """A SimpleAgent given only its model, its planner and keywords."""
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
-    memory = options.pop("memory", None) or WorkingMemory()
     return SimpleAgent(
         ChatModel(ScriptedAdapter([])),
         _ScriptPlanner(plans),
-        memory,
         tool_executor=ToolExecutor(registry),
         **options,
     )
@@ -146,12 +144,6 @@ def _commits(log: SessionLog) -> List[Commit]:
 
 
 class TestTheAgentHoldsALog:
-    def test_an_agent_holds_its_memory_log_from_construction(self):
-        memory = WorkingMemory()
-        agent = _agent([], memory=memory)
-        assert isinstance(agent.session_log, SessionLog)
-        assert agent.session_log is memory.session_log
-
     @pytest.mark.asyncio
     async def test_the_agent_binds_its_bus_to_the_log_it_takes(self):
         agent = _agent([])
@@ -170,14 +162,14 @@ class TestTheAgentHoldsALog:
         agent.events.subscribe(Commit, heard.append)
         assert await agent.arun("go") == "done"
         assert [record.kind for record in heard] == ["user", "step"]
-        assert [message.text for message in agent.memory.get_history()] == [
+        assert [message.text for message in agent.transcript.messages] == [
             "go",
             "done",
         ]
         assert first.records == ()
 
     @pytest.mark.asyncio
-    async def test_the_memory_views_a_log_a_runner_sets_at_once(self):
+    async def test_the_transcript_views_a_log_a_runner_sets_at_once(self):
         agent = _agent([])
         log = SessionLog()
         await log.append(
@@ -188,13 +180,13 @@ class TestTheAgentHoldsALog:
         )
         agent.session_log = log
         assert agent.session_log is log
-        assert [m.text for m in agent.memory.get_history()] == ["old", "older"]
-        agent.memory.clear()
+        assert [m.text for m in agent.transcript.messages] == ["old", "older"]
+        await agent.session_log.reset()
         assert agent.transcript.messages == ()
         assert isinstance(log.records[-1], Reset)
 
     @pytest.mark.asyncio
-    async def test_a_delegation_clears_the_log_the_workers_runner_set(self):
+    async def test_a_delegation_leaves_the_log_the_workers_runner_set(self):
         worker = _agent([FinalAnswer("done")])
         log = SessionLog()
         await log.append([Commit("user", Message.user("old"))])
@@ -206,20 +198,9 @@ class TestTheAgentHoldsALog:
         assert result.summary == "done"
         (read,) = worker.planner.read
         assert read == ["task"]
-        assert [type(record).__name__ for record in log.records][:4] == [
-            "Commit",
-            "Reset",
-            "Status",
-            "Commit",
-        ]
-
-    def test_two_agents_sharing_a_memory_read_and_write_one_log(self):
-        memory = WorkingMemory()
-        first, second = _agent([], memory=memory), _agent([], memory=memory)
-        log = SessionLog()
-        first.session_log = log
-        assert first.memory.session_log is first.session_log is log
-        assert second.session_log is second.memory.session_log
+        assert worker.session_log is log
+        assert [m.text for m in TranscriptView(log).messages] == ["old"]
+        assert len(log.records) == 1
 
     @pytest.mark.parametrize("value", [None, "log", WorkingMemory()])
     def test_a_log_that_is_not_a_session_log_is_refused_where_it_is_set(self, value):
@@ -228,7 +209,6 @@ class TestTheAgentHoldsALog:
         with pytest.raises(ConfigurationError, match="SessionLog"):
             agent.session_log = value
         assert agent.session_log is log
-        assert agent.memory.session_log is log
         assert agent.transcript.messages == ()
 
     @pytest.mark.asyncio
@@ -236,7 +216,7 @@ class TestTheAgentHoldsALog:
         agent = _agent([_call("look"), FinalAnswer("done")])
         await agent.arun("go")
         assert isinstance(agent.transcript, TranscriptView)
-        assert list(agent.transcript.messages) == agent.memory.get_history()
+        assert agent.transcript.messages == TranscriptView(agent.session_log).messages
 
 
 class TestTheLoopCommitsRecords:
@@ -269,7 +249,7 @@ class TestTheLoopCommitsRecords:
         ids = [call_id for step in steps for call_id in step.call_ids]
         assert len(set(ids)) == 2
         assert all(re.fullmatch("[0-9a-f]{32}", call_id) for call_id in ids)
-        assert [message.text for message in agent.memory.get_history()] == [
+        assert [message.text for message in agent.transcript.messages] == [
             "go",
             "one",
             '<observation tool="echo">\necho one\n</observation>',
@@ -279,12 +259,13 @@ class TestTheLoopCommitsRecords:
         ]
 
     @pytest.mark.asyncio
-    async def test_a_stateless_run_starts_from_a_reset(self):
-        agent = _agent([FinalAnswer("one"), FinalAnswer("two")], stateless=True)
+    async def test_a_reset_between_runs_starts_the_next_from_an_empty_view(self):
+        agent = _agent([FinalAnswer("one"), FinalAnswer("two")])
         await agent.arun("first")
+        await agent.session_log.reset()
         await agent.arun("second")
-        assert sum(isinstance(r, Reset) for r in agent.session_log.records) == 2
-        assert [message.text for message in agent.memory.get_history()] == [
+        assert sum(isinstance(r, Reset) for r in agent.session_log.records) == 1
+        assert [message.text for message in agent.transcript.messages] == [
             "second",
             "two",
         ]
@@ -293,11 +274,18 @@ class TestTheLoopCommitsRecords:
     async def test_the_window_holds_after_each_append(self):
         agent = _agent(
             [_call("a"), _call("b"), _call("c"), FinalAnswer("done")],
-            memory=WorkingMemory(max_size=3),
+            compactor=WindowCompactor(3),
         )
         await agent.arun("go")
-        texts = [message.text for message in agent.memory.get_history()]
-        assert texts == ["go", "done"]
+        texts = [message.text for message in agent.transcript.messages]
+        # The window trims at each step's start, so the view after the run is
+        # the window of the last step plus the final answer it committed.
+        assert texts == [
+            "go",
+            "c",
+            '<observation tool="echo">\necho c\n</observation>',
+            "done",
+        ]
         trims = [r for r in agent.session_log.records if isinstance(r, Range)]
         assert trims and all(r.cause == "trim" for r in trims)
 
@@ -337,7 +325,6 @@ def _keyed_agent(planner: _KeyedPlanner, seen: List[Optional[str]], **options):
     return SimpleAgent(
         ChatModel(ScriptedAdapter([])),
         planner,
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
         **options,
     )
@@ -562,54 +549,6 @@ class TestFactsAreTakenAtCommit:
         assert [c.boundary for c in second] == [False, False, True]
 
 
-class _CustomMemory(AbstractMemory):
-    """A memory of an adopter's own, which the agent refuses."""
-
-    def add_message(self, message: Message) -> None:
-        pass
-
-    def get_history(self) -> List[Message]:
-        return []
-
-    def clear(self) -> None:
-        pass
-
-
-class _WindowSubclass(WorkingMemory):
-    """A subclass of a shipped memory is a custom memory too."""
-
-
-class TestACustomMemoryIsRefused:
-    @pytest.mark.parametrize("memory_type", [_CustomMemory, _WindowSubclass])
-    def test_construction_refuses_a_custom_memory_saying_what_to_use(self, memory_type):
-        with pytest.raises(ConfigurationError) as refused:
-            _agent([], memory=memory_type())
-        text = str(refused.value)
-        assert memory_type.__name__ in text
-        assert "WorkingMemory" in text and "SummarizingMemory" in text
-        assert "session_log" in text
-
-    def test_the_setter_refuses_a_custom_memory_and_keeps_the_log(self):
-        agent = _agent([])
-        memory, log = agent.memory, agent.session_log
-        with pytest.raises(ConfigurationError, match="_CustomMemory"):
-            agent.memory = _CustomMemory()
-        assert agent.memory is memory
-        assert agent.session_log is log
-
-    def test_both_shipped_memories_are_taken(self):
-        llm = ChatModel(ScriptedAdapter([]))
-        for memory in (WorkingMemory(), SummarizingMemory(llm)):
-            agent = _agent([], memory=memory)
-            assert agent.memory is memory
-            assert agent.session_log is memory.session_log
-
-    def test_the_worker_manager_refuses_a_custom_memory(self):
-        llm = ChatModel(ScriptedAdapter([]))
-        with pytest.raises(ConfigurationError, match="_CustomMemory"):
-            build_worker_manager(llm, [_EchoTool()], memory=_CustomMemory())
-
-
 def _degraded() -> DegradedResponse:
     return DegradedResponse.for_kind(
         DegradedResponse.Kind.RATE_LIMIT, "scripted 429", provider="fake"
@@ -644,9 +583,7 @@ def _react_agent(replies: List[str], **capabilities) -> tuple:
     )
     model = ChatModel(adapter)
     planner = ReActPlanner(model, registry, stream=False)
-    agent = SimpleAgent(
-        model, planner, WorkingMemory(), tool_executor=ToolExecutor(registry)
-    )
+    agent = SimpleAgent(model, planner, tool_executor=ToolExecutor(registry))
     return agent, adapter
 
 
@@ -730,7 +667,6 @@ def _rendering_agent(plans: Sequence[_Plan], **options) -> tuple:
     agent = SimpleAgent(
         model,
         _RenderingPlanner(model, plans),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
         **options,
     )
@@ -922,7 +858,7 @@ class TestTheAgentWritesStatus:
     async def test_an_entry_refused_before_the_run_writes_nothing(
         self, user_input, options
     ):
-        agent = _agent([FinalAnswer("done")], stateless=True)
+        agent = _agent([FinalAnswer("done")])
         with pytest.raises(FairlibError):
             await agent.arun(user_input, **options)
         assert agent.session_log.records == ()
@@ -994,13 +930,15 @@ class TestARequestLeftWithoutAnAnswer:
         assert await agent.arun("third") == "two"
         assert agent.planner.read[-1] == ["first", "one", "third"]
         assert _appends(agent.session_log)[-2] == ["Rewound", "running", "user"]
-        history = [m.text for m in agent.memory.get_history()]
+        history = [m.text for m in agent.transcript.messages]
         assert history == ["first", "one", "third", "two"]
 
     @pytest.mark.asyncio
-    async def test_a_user_turn_a_caller_added_to_memory_stands(self):
+    async def test_a_user_turn_a_caller_appended_to_the_log_stands(self):
         agent = _agent([FinalAnswer("done")])
-        agent.memory.add_message(Message.user("rule", importance="pinned"))
+        await agent.session_log.append(
+            [Commit("user", Message.user("rule", importance="pinned"))]
+        )
         await agent.arun("go")
         assert agent.planner.read == [["rule", "go"]]
         assert not any(isinstance(r, Rewound) for r in agent.session_log.records)
@@ -1025,7 +963,7 @@ class TestARequestLeftWithoutAnAnswer:
         with pytest.raises(DegradedResponse):
             await agent.arun("lost")
         await agent.arun("third")
-        assert [m.text for m in agent.memory.get_history()] == [
+        assert [m.text for m in agent.transcript.messages] == [
             "first",
             "a",
             '<observation tool="echo">\necho a\n</observation>',
@@ -1037,13 +975,10 @@ class TestARequestLeftWithoutAnAnswer:
 
 
 class TestTheAgentTakesALogAtConstruction:
-    def test_a_session_log_passed_is_the_agents_and_its_memory_views_it(self):
+    def test_a_session_log_passed_is_the_agents(self):
         log = SessionLog()
-        memory = WorkingMemory()
-        agent = _agent([], memory=memory, session_log=log)
+        agent = _agent([], session_log=log)
         assert agent.session_log is log
-        assert memory.session_log is log
-        assert agent.memory is memory
 
     @pytest.mark.asyncio
     async def test_the_agent_binds_its_bus_to_the_log_passed(self):
@@ -1096,7 +1031,7 @@ class TestTheAgentTakesALogAtConstruction:
             [FinalAnswer("two")], session_log=await SessionLog.open(store, "job-7")
         )
         await second.arun("b")
-        assert [m.text for m in second.memory.get_history()] == ["a", "one", "b", "two"]
+        assert [m.text for m in second.transcript.messages] == ["a", "one", "b", "two"]
         assert [
             m.text
             for m in TranscriptView(await SessionLog.open(store, "job-7")).messages
@@ -1149,7 +1084,6 @@ def _compacting_agent(
     return SimpleAgent(
         ChatModel(ScriptedAdapter([])),
         _OrderedPlanner(plans, order),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
         compactor=compactor,
     )
@@ -1208,3 +1142,48 @@ class TestTheAgentCompactsOncePerStep:
             ChatModel(ScriptedAdapter([])), [_EchoTool()], compactor=compactor
         )
         assert manager.compactor is compactor
+
+
+class TestTheAgentTakesNoMemory:
+    def test_an_agent_given_no_log_holds_a_fresh_one_of_its_own(self):
+        first, second = _agent(), _agent()
+        assert type(first.session_log) is SessionLog
+        assert first.session_log.records == ()
+        assert first.session_log is not second.session_log
+        assert first.session_log.session_id != second.session_log.session_id
+        assert first.compactor is None
+
+    @pytest.mark.asyncio
+    async def test_a_run_commits_to_the_log_the_agent_holds(self):
+        agent = _agent([FinalAnswer("done")])
+        log = agent.session_log
+        assert await agent.arun("hi") == "done"
+        assert agent.session_log is log
+        assert [m.text for m in agent.transcript.messages] == ["hi", "done"]
+
+    def test_none_is_refused_as_the_agents_log(self):
+        agent = _agent()
+        log = agent.session_log
+        with pytest.raises(ConfigurationError, match="SessionLog"):
+            agent.session_log = None  # type: ignore[assignment]
+        assert agent.session_log is log
+
+    @pytest.mark.parametrize("value", [WorkingMemory(), 5])
+    def test_an_argument_after_the_planner_is_refused_by_position(self, value):
+        with pytest.raises(TypeError, match="positional"):
+            SimpleAgent(  # type: ignore[misc]
+                ChatModel(ScriptedAdapter([])), _ScriptPlanner([]), value
+            )
+
+    @pytest.mark.parametrize("keyword", ["memory", "stateless"])
+    def test_memory_and_stateless_are_not_keywords(self, keyword):
+        with pytest.raises(TypeError, match=keyword):
+            _agent(**{keyword: True})
+
+    @pytest.mark.parametrize("value", [0, -1, True, 2.0, "3", None])
+    def test_max_steps_that_is_not_an_exact_int_of_at_least_one_is_refused(self, value):
+        with pytest.raises(ConfigurationError, match="max_steps"):
+            _agent(max_steps=value)
+
+    def test_max_steps_of_one_is_taken(self):
+        assert _agent(max_steps=1).max_steps == 1

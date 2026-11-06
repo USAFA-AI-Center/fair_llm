@@ -56,7 +56,6 @@ from fairlib.core.types import (
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.modules.planning.scripted_model import reply_model
 
@@ -167,7 +166,6 @@ def _agent(
     return SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
         planner=_StepsPlanner(steps),
-        memory=WorkingMemory(),
         tool_executor=ToolExecutor(registry, manager, events=bus),
         events=bus,
         max_steps=len(steps) + 2,
@@ -343,7 +341,7 @@ def _deny_probe(request: AuthorizationRequest) -> Decision:
 
 
 def _manager_read(agent: SimpleAgent) -> str:
-    return "\n".join(str(m.text) for m in agent.memory.get_history())
+    return "\n".join(str(m.text) for m in agent.transcript.messages)
 
 
 def test_a_workers_run_ending_deny_crosses_the_delegation_and_ends_the_managers_run() -> (

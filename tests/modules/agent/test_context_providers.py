@@ -55,7 +55,6 @@ from fairlib.core.types import (
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter
 
@@ -184,7 +183,6 @@ def _agent(
     return SimpleAgent(
         llm=llm or ChatModel(ScriptedAdapter([])),
         planner=_StepsPlanner(steps),
-        memory=WorkingMemory(),
         tool_executor=ToolExecutor(registry, manager, events=bus),
         events=bus,
         max_steps=len(steps) + 3,
@@ -239,7 +237,6 @@ def test_a_bad_context_providers_value_is_refused_at_construction(providers):
         SimpleAgent(
             llm=ChatModel(ScriptedAdapter([])),
             planner=_StepsPlanner(),
-            memory=WorkingMemory(),
             tool_executor=ToolExecutor(registry),
             context_providers=providers,
         )

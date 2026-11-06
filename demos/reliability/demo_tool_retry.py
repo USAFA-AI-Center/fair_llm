@@ -56,7 +56,6 @@ from fairlib import (
     ToolInvocationError,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -125,7 +124,6 @@ async def main() -> None:
         llm=llm,
         planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=4,
         max_tool_retries=2,
     )

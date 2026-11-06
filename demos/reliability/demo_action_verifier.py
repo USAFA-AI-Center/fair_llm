@@ -66,7 +66,7 @@ from fairlib import (
     ToolRegistry,
     VerificationContext,
     VerificationResult,
-    WorkingMemory,
+    WindowCompactor,
 )
 
 # Default matches demos/file_tools/demo_write_run_fix.py, which also edits files;
@@ -216,7 +216,7 @@ async def main() -> None:
             llm=llm,
             planner=planner,
             tool_executor=ToolExecutor(tool_registry),
-            memory=WorkingMemory(max_size=30),
+            compactor=WindowCompactor(30),
             max_steps=12,
             action_verifier=check.verify,  # here we pass the callable verifying all tool outputs
         )
@@ -246,7 +246,7 @@ async def main() -> None:
         # The same request on a fresh settings.json, with a verifier passed
         # to arun. It replaces check.verify for this run only.
         write_settings(folder)
-        agent.memory.clear()
+        await agent.session_log.reset()
         print(f"\nYou: {QUESTION}   (verified by check.verify_unguarded)")
         try:
             answer = await agent.arun(QUESTION, action_verifier=check.verify_unguarded)

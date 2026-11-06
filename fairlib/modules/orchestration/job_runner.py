@@ -57,8 +57,8 @@ class JobRunner:
     sessions is the AbstractSessionStore every job's log is opened over,
     keyed by job_id. The runner saves nothing itself: a log opened on a store
     writes the store on every append, so a retried job opens the records its
-    earlier attempt wrote. For a SimpleAgent, setting session_log points its
-    memory at the log and binds the agent's bus, so nothing more happens at
+    earlier attempt wrote. For a SimpleAgent, setting session_log makes the
+    log its session and binds the agent's bus, so nothing more happens at
     run entry. The runner renews the lease at half of
     settings.limits.orchestration.claim_lease_seconds, read when it is built.
 

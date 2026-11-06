@@ -3,20 +3,22 @@
 A manager agent delegates independent subtasks to two worker agents at once.
 
 Overview:
-    Two stateless worker agents, a researcher with a country-facts tool and an
-    analyst with a calculator, are wrapped as READ_ONLY tools. Each worker's
-    role_description is also the description the manager sees for it. A
-    manager built by build_worker_manager, over a memory the demo holds and a
-    per-turn count of two, gets a two-part question and can delegate both
-    parts in one turn, which the executor runs concurrently. The first build
-    leaves out capability_bag and is refused.
+    Two worker agents, a researcher with a country-facts tool and an analyst
+    with a calculator, are wrapped as READ_ONLY tools; each delegation runs on
+    a fresh session log. Each worker's role_description is also the
+    description the manager sees for it. A manager built by
+    build_worker_manager, with a per-turn count of two, gets a two-part
+    question and can delegate both parts in one turn, which the executor runs
+    concurrently. The first build leaves out capability_bag and is refused.
 
 Teaches:
     - WorkerAgentTool: wraps an agent as a tool with its own side_effect
     - build_worker_manager: builds the manager, a plain SimpleAgent over the
         worker tools
-    - build_worker_manager(memory=, max_actions_per_turn=): the manager's own
-        memory, and the most delegations it asks for in one turn
+    - build_worker_manager(max_actions_per_turn=): the most delegations the
+        manager asks for in one turn
+    - SimpleAgent.transcript.messages: the manager's view of its own session
+        log, which holds one observation per delegation
     - SimpleAgent(role_description=) and the role_description setter: one
         role text for the worker's planner and the description the manager
         sees for the worker
@@ -28,7 +30,7 @@ You will see:
     Each worker's role (the analyst's before and after the setter), the
     refused build, the manager's per-turn count, the scheduler's groups, each
     delegation's result and time, the wall-clock against the combined worker
-    time, and the observations in the memory the demo passed. A PARALLEL
+    time, and the observations in the manager's transcript. A PARALLEL
     group of two delegations is the point; the model may instead delegate one
     subtask per turn.
 
@@ -70,7 +72,6 @@ from fairlib import (
     ToolOutput,
     ToolRegistry,
     WorkerAgentTool,
-    WorkingMemory,
     build_worker_manager,
 )
 
@@ -114,7 +115,7 @@ class _CountryFactsTool(AbstractTool):
 def create_worker(
     llm: ChatModel, tools: List[AbstractTool], role: Optional[str] = None
 ) -> SimpleAgent:
-    """Build an ordinary stateless worker agent around its own tools.
+    """Build an ordinary worker agent around its own tools.
 
     This is the same construction a standalone agent uses; nothing about a
     worker is manager-specific until WorkerAgentTool wraps it. The role is
@@ -126,9 +127,7 @@ def create_worker(
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
         role_description=role,
     )
 
@@ -227,13 +226,11 @@ async def main() -> None:
 
     # The manager is a plain SimpleAgent over the worker tools; the model
     # sees the workers through the rendered tool catalog and decides for
-    # itself when to fan out. It writes its turns into the memory passed
-    # here, and asks for at most two delegations per turn, one per subtask.
-    manager_memory = WorkingMemory()
+    # itself when to fan out. It writes its turns into its own session log,
+    # and asks for at most two delegations per turn, one per subtask.
     manager = build_worker_manager(
         llm,
         worker_tools,
-        memory=manager_memory,
         max_actions_per_turn=2,
         events=bus,
         security_manager=security,
@@ -282,8 +279,8 @@ async def main() -> None:
             "parallel fan-out turn."
         )
 
-    print("\nManager memory (one observation per delegation, in call order):")
-    for message in manager_memory.get_history():
+    print("\nManager transcript (one observation per delegation, in call order):")
+    for message in manager.transcript.messages:
         if message.provenance is Provenance.OBSERVATION:
             print(f"  {message.text[:160]}")
 

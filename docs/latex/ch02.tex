@@ -51,13 +51,13 @@ When you call agent.arun("your query"), this is what happens:
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  \textbf{Memory Check:} For "stateless" agents (often used as workers
-  in a multi-agent team), the agent first clears its WorkingMemory. For
-  a typical conversational agent, it preserves the history.
-\item
-  \textbf{History Retrieval:} The agent asks its WorkingMemory
-  (modules/memory/base.py) for the current conversation history. This
-  history is a list of Message objects (core/message.py).
+  \textbf{History Retrieval:} The agent reads its transcript, the view of
+  its SessionLog (core/session\_log.py), for the current conversation
+  history; a compactor, when the agent has one, bounds that view first.
+  This history is a sequence of Message objects (core/message.py). A worker
+  in a multi-agent team runs each delegation on a fresh session log, and a
+  caller that wants an unrelated run to start empty calls
+  session\_log.reset().
 \item
   \textbf{The Critical Step: Calling the Planner:} The agent passes the
   entire history, which ends on the current user request, to its
@@ -89,7 +89,7 @@ When you call agent.arun("your query"), this is what happens:
 \item
   \textbf{Memory Update:} The agent's Thought (as an
   assistant message) and the resulting observation (as a user message
-  carrying the observation marker) are added back to WorkingMemory.
+  carrying the observation marker) are appended to the session log.
 \item
   \textbf{Loop:} The process repeats, but this time the Planner has the
   previous turn's Thought and Observation as context to
@@ -326,7 +326,7 @@ message. The planner builds it (format\_observation\_for\_memory returns
 Message(role="user", content=observation\_text(tool\_name, result)), marked
 as an observation), so the result sits in a block that names its tool and
 closes, \texttt{<observation tool="NAME">} to \texttt{</observation>},
-and the SimpleAgent adds it back to WorkingMemory. This observation
+and the SimpleAgent appends it to its session log. This observation
 becomes the key piece of new information for the Planner
 in the \emph{next} loop iteration, allowing the agent to react to the
 results of its actions.

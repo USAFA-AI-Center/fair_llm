@@ -77,7 +77,6 @@ from fairlib import (
     SourceLookupStatus,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     extract_citations,
 )
 
@@ -200,7 +199,7 @@ async def main() -> None:
     bus.subscribe(CitationVerificationEvent, on_citation_verification)
 
     # The agent's anatomy: one RAG tool numbering its passages with
-    # numbered_sources, its default grounder, an executor, memory, and a planner.
+    # numbered_sources, its default grounder, an executor, and a planner.
     rag_tool = RAGQueryTool(InMemoryRetriever(KNOWLEDGE_BASE), top_k=2, event_bus=bus)
     tool_registry = ToolRegistry()
     tool_registry.register_tool(rag_tool)
@@ -210,15 +209,11 @@ async def main() -> None:
         "'search_knowledge_base' tool before answering, and your final answer "
         "must cite the passages it returns using only their [S#] markers."
     )
-    # The questions are unrelated, so the agent is stateless: each run starts
-    # from an empty memory, and no earlier run's [S1] can be cited by mistake.
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
-        memory=WorkingMemory(),
         max_steps=6,
-        stateless=True,
         events=bus,
     )
 
@@ -235,6 +230,9 @@ async def main() -> None:
     runs: list[tuple[str, GroundedContext]] = []
     for question in questions:
         print(f"\nYou: {question}")
+        # The questions are unrelated, so a reset starts each run from an
+        # empty session log, and no earlier run's [S1] can be cited by mistake.
+        await agent.session_log.reset()
         answer = await agent.arun(question)
         print(f"\nAgent: {answer}")
 

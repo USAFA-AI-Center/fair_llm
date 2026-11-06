@@ -61,7 +61,6 @@ from fairlib import (
     ToolLookupError,
     ToolNotFoundError,
     ToolRegistry,
-    WorkingMemory,
 )
 
 # The local model that drives the agent.
@@ -200,7 +199,6 @@ async def main() -> None:
             llm=llm,
             planner=planner,
             tool_executor=executor,
-            memory=WorkingMemory(),
             max_steps=12,
         )
         agent.events.subscribe(ToolCallPostEvent, on_tool_call)

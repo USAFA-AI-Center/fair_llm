@@ -76,7 +76,6 @@ from fairlib import (
     ToolInvocationError,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
     settings_overlay,
 )
 
@@ -126,7 +125,6 @@ def build_secure_agent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
         tool_executor=ToolExecutor(registry, security_manager=security),
-        memory=WorkingMemory(),
         max_steps=3,
     )
 
@@ -141,7 +139,6 @@ def build_isolated_agent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
         tool_executor=ToolExecutor(registry, security_manager=manager),
-        memory=WorkingMemory(),
         max_steps=6,
     )
 

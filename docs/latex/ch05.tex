@@ -63,8 +63,8 @@ achieving the framework's core principles:
   abstract interfaces, not the concrete implementations, you can
   "unplug" one component and "plug in" another without rewriting the
   agent's logic. For example, you can swap a simple
-  WorkingMemory for the more advanced SummarizingMemory because both
-  honor the AbstractMemory contract.
+  WindowCompactor for the more advanced SummarizingCompactor because both
+  honor the Compactor contract.
 \item
   \textbf{Agnosticism}: This is most evident with the ChatModel.
   The ReActPlanner doesn't know or care if
@@ -209,8 +209,9 @@ environment.
 
   \begin{itemize}
   \item
-    WorkingMemory provides short-term context, holding the list of
-    Message objects for the current conversation.
+    The agent's SessionLog provides short-term context, holding the
+    records of the current conversation; its transcript is the list of
+    Message objects the model reads.
   \item
     The RAG pipeline provides long-term, searchable knowledge. In the
     current codebase the main collaboration chain is:
@@ -232,7 +233,7 @@ environment.
       capability to the agent.
     \end{enumerate}
   \item
-    SummarizingMemory is an advanced component that uses an LLM to
+    SummarizingCompactor is an advanced component that uses an LLM to
     automatically compress long conversation histories, elegantly
     solving the problem of a limited context window.
   \end{itemize}

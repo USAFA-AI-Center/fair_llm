@@ -60,7 +60,6 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     load_prompts_into_agent,
     observation_text,
     save_agent_config,
@@ -127,7 +126,6 @@ def build_agent(llm, planner: ReActPlanner) -> SimpleAgent:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(planner.tool_registry),
-        memory=WorkingMemory(),
         max_steps=5,
     )
 
@@ -150,7 +148,7 @@ def on_prompts_reloaded(event: PromptsReloadedEvent) -> None:
 
 async def ask(agent: SimpleAgent, question: str) -> None:
     """Ask one question on a fresh conversation and print the answer."""
-    agent.memory.clear()
+    await agent.session_log.reset()
     answer = await agent.arun(question)
     print(f"  Q: {question}\n  A: {answer}")
 

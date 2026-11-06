@@ -53,7 +53,6 @@ from fairlib import (
     ToolOutput,
     ToolRegistry,
     UnverifiedCompletionEvent,
-    WorkingMemory,
 )
 
 MODEL_NAME = "qwen25-7b"
@@ -196,7 +195,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
 def print_history(agent: SimpleAgent) -> None:
     """Surface the loop transcript, whole, so any in-loop self-correction is visible."""
     print("\n=== Loop transcript (Feature 3 fires here if the model fumbles first) ===")
-    for message in agent.memory.stored_history():
+    for message in agent.transcript.messages:
         print(f"  [{message.role}]\n{message.text}")
 
 
@@ -220,7 +219,6 @@ async def main() -> None:
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=WorkingMemory(),
         max_steps=8,
     )
 

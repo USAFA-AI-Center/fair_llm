@@ -58,7 +58,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -170,7 +169,6 @@ async def main() -> None:
             llm=llm,
             planner=ReActPlanner(llm, registry),
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
             max_steps=4,
         )
         agent.events.subscribe(ToolCallPostEvent, on_tool_call)

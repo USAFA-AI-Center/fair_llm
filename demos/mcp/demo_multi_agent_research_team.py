@@ -3,7 +3,7 @@
 A manager agent leads a researcher, an analyst and a writer, with search over MCP.
 
 Overview:
-    Three stateless worker agents are wrapped as READ_ONLY tools: a researcher
+    Three worker agents are wrapped as READ_ONLY tools: a researcher
     whose only tools come from a Brave Search MCP server, an analyst with a
     calculator, and a writer with no tools. A manager built by
     build_worker_manager answers a scripted investment question, delegating
@@ -11,7 +11,8 @@ Overview:
     of input.
 
 Teaches:
-    - WorkerAgentTool: wraps an agent as a tool the manager delegates to
+    - WorkerAgentTool: wraps an agent as a tool the manager delegates to,
+        running each delegation on a fresh session log
     - build_worker_manager: builds the manager, a plain SimpleAgent over the
         worker tools
     - MCPToolSource: gives a worker the tools an MCP server declares
@@ -65,7 +66,6 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     WorkerAgentTool,
-    WorkingMemory,
     build_worker_manager,
 )
 
@@ -108,8 +108,7 @@ def create_worker_agent(
            declares)
         2. Create a Planner with the registry
         3. Create a ToolExecutor with the planner's registry
-        4. Create WorkingMemory
-        5. Assemble into a SimpleAgent
+        4. Assemble into a SimpleAgent, which keeps its own session log
 
     Nothing here is manager-specific: this is the same construction a
     standalone agent uses. A worker only becomes delegable when it is
@@ -129,15 +128,11 @@ def create_worker_agent(
 
     executor = ToolExecutor(planner.tool_registry)
 
-    memory = WorkingMemory()
-
     return SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=memory,
         max_steps=max_steps,
-        stateless=True,  # Workers clear memory between delegations
     )
 
 
@@ -325,8 +320,8 @@ async def run_scripted_question(
     for line in reporter.log:
         print(f"    {line}")
 
-    print("\n  Manager memory (one observation per delegation, in call order):")
-    for message in manager.memory.get_history():
+    print("\n  Manager transcript (one observation per delegation, in call order):")
+    for message in manager.transcript.messages:
         if message.provenance is Provenance.OBSERVATION:
             print(f"    {message.text[:140]}")
 

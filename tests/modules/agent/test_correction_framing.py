@@ -20,7 +20,6 @@ from fairlib.core.message import DoneReason, Message, Provenance, Usage
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import FakeAdapter
 
@@ -41,7 +40,6 @@ def _agent(adapter: FakeAdapter, **planner_options) -> SimpleAgent:
     return SimpleAgent(
         model,
         planner,
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
     )
 
@@ -56,7 +54,7 @@ def _parse_error_text(reply: str, **planner_options) -> str:
 
 
 async def _corrections(agent: SimpleAgent) -> list:
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     return [m for m in history if m.provenance is Provenance.CORRECTION]
 
 

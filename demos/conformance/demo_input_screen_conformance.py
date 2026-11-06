@@ -90,7 +90,6 @@ from fairlib import (
     ToolOutput,
     ToolRegistry,
     Verdict,
-    WorkingMemory,
     check_conformance,
 )
 
@@ -188,7 +187,6 @@ async def main() -> None:
             llm=llm,
             planner=ReActPlanner(llm, registry),
             tool_executor=ToolExecutor(registry, security),
-            memory=WorkingMemory(),
             max_steps=4,
         )
         agent.events.subscribe(ToolCallPostEvent, on_tool_call)

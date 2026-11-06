@@ -31,7 +31,6 @@ from fairlib.core.types import (
 )
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import FakeAdapter
 
@@ -147,7 +146,6 @@ def test_a_tool_call_cut_off_on_length_is_refused_by_the_agent(kind, stream):
         llm=llm,
         planner=_PLANNERS[kind](llm, registry, stream=stream),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus,
     )
 
@@ -184,7 +182,6 @@ def test_a_cut_reply_an_adapter_reports_never_reaches_the_tool(kind, stream):
         llm=llm,
         planner=_PLANNERS[kind](llm, registry, stream=stream),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
     )
 
     with pytest.raises(PlannerParseError, match="cut off") as caught:
@@ -226,7 +223,6 @@ def test_a_simple_agent_never_writes_the_cut_content(kind, stream):
         llm=llm,
         planner=_PLANNERS[kind](llm, registry, stream=stream),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus,
     )
 
@@ -253,7 +249,6 @@ def test_a_json_tool_call_cut_off_through_a_simple_agent_is_retried():
         llm=llm,
         planner=ReActPlanner(llm, registry, max_actions_per_turn=16, stream=False),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
     )
     assert asyncio.run(agent.arun("Write a.py.")) == "done"
     assert tool.received == []
@@ -285,7 +280,6 @@ def test_the_length_refusal_carries_the_models_own_text(kind, stream):
         llm=llm,
         planner=_PLANNERS[kind](llm, registry, stream=stream),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus,
     )
 

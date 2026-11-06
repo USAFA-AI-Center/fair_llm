@@ -55,7 +55,6 @@ from fairlib import (
     ReActPlanner,
     RoleDefinition,
     SimpleAgent,
-    WorkingMemory,
     settings_overlay,
 )
 
@@ -81,7 +80,7 @@ def build_agent(llm: ChatModel, temporal_context: Optional[bool]) -> SimpleAgent
     )
     builder.temporal_context = temporal_context
     planner = ReActPlanner(llm, prompt_builder=builder)
-    return SimpleAgent(llm, planner, WorkingMemory(), max_steps=3)
+    return SimpleAgent(llm, planner, max_steps=3)
 
 
 async def main() -> None:

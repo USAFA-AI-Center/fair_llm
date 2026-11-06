@@ -7,10 +7,10 @@ Overview:
     the tool input as a JSON object, or ANSWER and the answer. It builds its
     tool catalog with PromptBuilder from the registry, so no tool text is
     written by hand, and joins adjacent user turns with coalesce_user_turns
-    before each call. Each tool result reaches memory as fairlib's observation
-    block, which the planner builds with observation_text. The run's
-    generation options arrive in aplan as the generation_options keyword,
-    and the planner forwards them to the model.
+    before each call. Each tool result reaches the session log as fairlib's
+    observation block, which the planner builds with observation_text. The
+    run's generation options arrive in aplan as the generation_options
+    keyword, and the planner forwards them to the model.
     Each step carries the reply's usage, which the agent reads to tell a
     reply the output budget cut off from a complete one. One reply holds one
     call, and a tool name holding a space, which the CALL line cannot
@@ -53,7 +53,7 @@ Teaches:
         conformance suite builds the planner as LinePlanner(llm, registry)
         over a scripted model, scripts the replies the planner itself
         renders, and reports each row of the contract with what it saw
-    - SimpleAgent(llm, planner, memory): the agent checks that the planner
+    - SimpleAgent(llm, planner): the agent checks that the planner
         shares its llm and its executor's registry
 
 You will see:
@@ -96,7 +96,6 @@ from fairlib import (
     ToolCallBatch,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     check_conformance,
     coalesce_user_turns,
     observation_text,
@@ -258,7 +257,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm,
         planner,
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
         max_steps=4,
     )

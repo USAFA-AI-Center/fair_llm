@@ -61,7 +61,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -117,7 +116,6 @@ async def main() -> None:
                 llm=llm,
                 planner=ReActPlanner(llm, registry),
                 tool_executor=ToolExecutor(registry),
-                memory=WorkingMemory(),
                 max_steps=4,
             )
             agent.events.subscribe(ToolCallPostEvent, on_tool_call)

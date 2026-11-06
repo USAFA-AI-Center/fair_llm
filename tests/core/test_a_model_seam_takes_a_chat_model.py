@@ -47,7 +47,6 @@ from fairlib.modules.agent.factory import (
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.compactors import SummarizingCompactor
 from fairlib.modules.memory.summarization import SummarizingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -61,7 +60,7 @@ def _model() -> ChatModel:
 def _agent(llm: ChatModel) -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    return SimpleAgent(llm, ReActPlanner(llm, registry), WorkingMemory())
+    return SimpleAgent(llm, ReActPlanner(llm, registry))
 
 
 def _worker_tools() -> list:
@@ -132,8 +131,8 @@ def _absent(tmp_path: Path) -> str:
 _SEAMS = {
     "SimpleAgent": _Seam(
         "SimpleAgent",
-        lambda value, _: SimpleAgent(value, _planner_for(value), WorkingMemory()),  # type: ignore[arg-type]
-        lambda llm, _: SimpleAgent(llm, ReActPlanner(llm), WorkingMemory()),
+        lambda value, _: SimpleAgent(value, _planner_for(value)),  # type: ignore[arg-type]
+        lambda llm, _: SimpleAgent(llm, ReActPlanner(llm)),
     ),
     "ReActPlanner": _Seam(
         "ReActPlanner",

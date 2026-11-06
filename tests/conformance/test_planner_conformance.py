@@ -53,7 +53,6 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelNeeds
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 _ROWS = (
@@ -1013,9 +1012,7 @@ def _agent_over(make: Any, replies: Sequence[Any], native: bool) -> SimpleAgent:
     llm = ChatModel(ScriptedAdapter(list(replies), capabilities=capabilities))
     registry = ToolRegistry()
     registry.register_tool(MinimalTool())
-    return SimpleAgent(
-        llm, make(llm, registry), WorkingMemory(), tool_executor=ToolExecutor(registry)
-    )
+    return SimpleAgent(llm, make(llm, registry), tool_executor=ToolExecutor(registry))
 
 
 @pytest.mark.parametrize(

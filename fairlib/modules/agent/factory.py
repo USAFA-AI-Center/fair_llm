@@ -72,7 +72,6 @@ from fairlib.modules.agent.simple_agent import (
 )
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from fairlib.modules.security.local_workspace import LocalWorkspace
 
@@ -390,7 +389,6 @@ class AgentFactory:
                     stack=(),
                     include_nested_workers=True,
                     description=tool.description,
-                    is_worker=True,
                 )
             manager_doc = self._export_agent_node(
                 manager,
@@ -400,7 +398,7 @@ class AgentFactory:
             )
             manager_doc.workers = workers
             return MultiAgentConfigDocument(
-                version="1.4",
+                version="1.5",
                 type="multi_agent",
                 manager=manager_doc,
                 max_delegation_steps=manager.max_steps,
@@ -473,14 +471,6 @@ class AgentFactory:
                 is built.
         """
         manager_spec = doc.manager.agent
-        if (
-            "stateless" in manager_spec.model_fields_set
-            and manager_spec.stateless is not None
-        ):
-            raise ConfigurationError(
-                "manager.agent.stateless cannot be honored; omit the field "
-                "(managers are always stateful)."
-            )
         if (
             manager_spec.planner_type is not None
             and manager_spec.planner_type != _MANAGER_PLANNER_TYPE
@@ -569,9 +559,8 @@ class AgentFactory:
         include_nested_workers: bool,
         description: str | None = None,
         for_multi_agent_manager: bool = False,
-        is_worker: bool = False,
     ) -> AgentConfigDocument:
-        """Serialize one agent node, optionally forcing worker-stateless export."""
+        """Serialize one agent node, or a fan-out manager's when for_multi_agent_manager."""
         agent_id = id(agent)
         if agent_id in stack:
             raise ConfigurationError(
@@ -599,14 +588,12 @@ class AgentFactory:
             if for_multi_agent_manager:
                 agent_spec = AgentSpec(tools=tools, max_actions_per_turn=count)
             else:
-                effective_stateless = True if is_worker else bool(agent.stateless)
                 agent_spec = AgentSpec(
                     planner_type=planner.__class__.__name__,
                     planner_keywords=dict(capture.planner_keywords),
                     max_actions_per_turn=count,
                     tools=tools,
                     max_steps=agent.max_steps,
-                    stateless=effective_stateless,
                 )
             require_shared_llm(agent.planner, agent.llm)
             try:
@@ -636,10 +623,9 @@ class AgentFactory:
                             stack=stack,
                             include_nested_workers=True,
                             description=tool.description,
-                            is_worker=True,
                         )
             return AgentConfigDocument(
-                version="1.4",
+                version="1.5",
                 type="agent",
                 snapshot_id=new_snapshot_id(),
                 description=description,
@@ -701,11 +687,7 @@ class AgentFactory:
             llm=self._require_llm(),
             planner=planner,
             tool_executor=ToolExecutor(tool_registry, security_manager=security),
-            memory=WorkingMemory(),
             max_steps=max_steps,
-            stateless=agent_spec.stateless
-            if agent_spec.stateless is not None
-            else False,
             budget=budget,
         )
         return agent
@@ -766,16 +748,7 @@ class AgentFactory:
         worker: SimpleAgent,
         worker_doc: AgentConfigDocument,
     ) -> WorkerAgentTool:
-        """Force worker-stateless and wrap a loaded worker as a tool."""
-        explicit_false = (
-            "stateless" in worker_doc.agent.model_fields_set
-            and worker_doc.agent.stateless is False
-        )
-        self._force_worker_stateless(
-            worker_name,
-            worker,
-            explicit_false=explicit_false,
-        )
+        """Wrap a loaded worker as a tool, described by its document or its role."""
         description = worker_doc.description
         if description is None:
             description = worker.role_description
@@ -834,21 +807,6 @@ class AgentFactory:
             tool_registry,
             **recorded,
         )
-
-    def _force_worker_stateless(
-        self,
-        worker_name: str,
-        worker: SimpleAgent,
-        *,
-        explicit_false: bool = False,
-    ) -> None:
-        """Ensure nested workers run stateless; warn when config said otherwise."""
-        if explicit_false:
-            logger.warning(
-                "Worker %r had stateless=False in config; forcing stateless=True",
-                worker_name,
-            )
-        worker.stateless = True
 
     def _write_document(
         self,

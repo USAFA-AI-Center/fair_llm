@@ -6,8 +6,8 @@ plain SimpleAgent over worker tools.
 
 This module is a composition root, like the agent factory: it exists to
 pick and wire the concrete pieces (ReActPlanner, ToolExecutor,
-ToolRegistry, WorkingMemory) that make a fan-out manager, so it imports
-those concretes by design. Everything the manager does at runtime is the
+ToolRegistry) that make a fan-out manager, so it imports those concretes
+by design. Everything the manager does at runtime is the
 ordinary SimpleAgent batch loop; no dispatch code lives here. The adapter
 that turns a worker agent into a tool lives in
 fairlib.modules.agent.worker_tool.
@@ -26,7 +26,6 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.context_provider import ContextProvider
-from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import type_name
 from fairlib.core.log import get_logger
@@ -37,12 +36,11 @@ from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, _host_workspace
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 # Components the helper constructs itself; forwarding one via agent_kwargs
 # would otherwise surface as a raw TypeError from an internal frame.
-_HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
+_HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor")
 
 logger = get_logger(__name__)
 
@@ -325,7 +323,6 @@ def build_worker_manager(
     llm: ChatModel,
     worker_tools: Sequence[AbstractTool],
     *,
-    memory: Optional[AbstractMemory] = None,
     prompt_builder: Optional[PromptBuilder] = None,
     events: Optional[AgentEventBus] = None,
     security_manager: Optional[SecurityManager] = None,
@@ -368,9 +365,6 @@ def build_worker_manager(
         worker_tools: The tools the manager delegates through, typically
             WorkerAgentTool instances. Ordinary tools may be mixed in; the
             registry rejects duplicate names.
-        memory: The manager's memory, a WorkingMemory or a SummarizingMemory;
-            any other is refused with ConfigurationError. Defaults to a fresh
-            WorkingMemory.
         prompt_builder: Application prompt content for the manager planner
             (role, examples, workflow). fairlib ships no prompt content;
             the planner merges its mandatory format instructions either way.
@@ -421,12 +415,13 @@ def build_worker_manager(
             tool_dispatch.max_actions_per_turn from central config when the
             manager is built.
         compactor: The manager's compactor, asked for one change to its
-            view once per step; None compacts nothing. A worker built
+            view once per step; None compacts nothing, so the manager reads
+            its whole session. A worker built
             outside this helper takes its own.
         context_providers: The manager's context providers, asked for each
             model request the manager sends; a worker built outside this
             helper takes its own.
-        agent_kwargs: Forwarded to SimpleAgent (for example stateless or
+        agent_kwargs: Forwarded to SimpleAgent (for example session_log or
             the loop-guard threshold).
 
     Returns:
@@ -504,12 +499,10 @@ def build_worker_manager(
     if security_manager is not None:
         security_manager.bind_event_bus(bus)
     _propagate_security_manager(tools, security_manager)
-    manager_memory = memory if memory is not None else WorkingMemory()
     manager = SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=manager_memory,
         max_steps=max_steps,
         events=bus,
         compactor=compactor,

@@ -15,6 +15,7 @@ from fairlib.core.events import LoopGuardTrippedEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
 from fairlib.core.model_events import ModelRequest
+from fairlib.core.session_records import Commit
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import repeated_call_note
 from fairlib.core.tool_registry import ToolRegistry
@@ -28,7 +29,6 @@ from fairlib.core.types import (
 )
 from fairlib.modules.action.tools.rag_tool import RAGQueryTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
@@ -74,7 +74,7 @@ class _RunScopedTool(AbstractTool):
         return TextResult(result=tool_input.text)
 
 
-def _agent(model, *tools: AbstractTool, stateless: bool = True) -> SimpleAgent:
+def _agent(model, *tools: AbstractTool) -> SimpleAgent:
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
@@ -82,9 +82,7 @@ def _agent(model, *tools: AbstractTool, stateless: bool = True) -> SimpleAgent:
     return SimpleAgent(
         model,
         planner,
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
-        stateless=stateless,
     )
 
 
@@ -133,9 +131,7 @@ def test_the_same_search_repeated_in_a_run_trips_the_loop_guard_and_the_model_re
     agent = SimpleAgent(
         model,
         ReActPlanner(llm=model, tool_registry=registry, stream=False),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
-        stateless=True,
         repeated_call_threshold=2,
     )
     trips: List[LoopGuardTrippedEvent] = []
@@ -174,8 +170,10 @@ def test_a_resumed_run_starts_its_tools_too():
     model = ChatModel(
         ScriptedAdapter([_final("ok")], capabilities=fake_capabilities(streaming=False))
     )
-    agent = _agent(model, tool, stateless=False)
-    agent.memory.add_message(Message.user("restored request"))
+    agent = _agent(model, tool)
+    asyncio.run(
+        agent.session_log.append([Commit("user", Message.user("restored request"))])
+    )
     assert asyncio.run(agent.arun("restored request", resume=True)) == "ok"
     assert len(tool.run_ids) == 1
 

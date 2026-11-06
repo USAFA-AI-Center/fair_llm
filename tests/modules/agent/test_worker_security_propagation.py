@@ -46,7 +46,6 @@ from fairlib.modules.agent.factory import AgentFactory
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -133,7 +132,7 @@ def _team_document(tmp_path) -> str:
 
 
 def _delegation_observation(manager: SimpleAgent) -> str:
-    history = manager.memory.get_history()
+    history = list(manager.transcript.messages)
     return "\n".join(str(message.text) for message in history)
 
 
@@ -175,9 +174,7 @@ def _simple_worker(llm: ChatModel) -> SimpleAgent:
         llm=llm,
         planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=3,
-        stateless=True,
     )
 
 
@@ -353,9 +350,7 @@ def _worker_with(llm: ChatModel, tool: AbstractTool) -> SimpleAgent:
         llm=llm,
         planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=4,
-        stateless=True,
     )
 
 
@@ -827,7 +822,7 @@ def test_a_worker_tool_wired_after_the_build_with_a_wider_parent_bag_is_refused(
     assert "'late'" in str(info.value)
     assert worker.runs == []
     assert len(adapter.seen_bags) == 1
-    history = "\n".join(str(m.text) for m in manager.memory.get_history())
+    history = "\n".join(str(m.text) for m in manager.transcript.messages)
     assert "wider" not in history
 
 
@@ -902,7 +897,7 @@ def test_an_adopter_delegation_binding_a_wider_manager_ends_the_run_typed() -> N
     assert info.value.parent == narrow
     assert info.value.requested == _WIDE
     assert "shell" in str(info.value)
-    history = "\n".join(str(m.text) for m in manager.memory.get_history())
+    history = "\n".join(str(m.text) for m in manager.transcript.messages)
     assert "wider" not in history
 
 

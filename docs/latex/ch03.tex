@@ -132,7 +132,8 @@ autograder scripts.
   \end{itemize}
 \item
   \textbf{The Workers (SimpleAgent):} The workers in this pattern are
-  typically "stateless" SimpleAgent instances. They are configured with
+  ordinary SimpleAgent instances, each delegation run on a fresh session
+  log. They are configured with
   a very narrow RoleDefinition and a limited set of specialized tools,
   allowing them to excel at their specific function without being
   distracted by irrelevant capabilities.

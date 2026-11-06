@@ -302,7 +302,6 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import SideEffect, TextResult
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import schema_reply_model
 
@@ -341,7 +340,6 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus,
     )
     with TraceRecorder(bus) as recorder:
@@ -371,7 +369,6 @@ def test_a_traced_react_run_over_a_key_value_reply_records_its_refusal():
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import schema_reply_model
 
@@ -389,7 +386,6 @@ def test_a_traced_react_run_over_a_key_value_reply_records_its_refusal():
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus,
     )
     with TraceRecorder(bus) as recorder:
@@ -677,7 +673,6 @@ def _react_agent(llm, *tools, bus=None):
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     registry = ToolRegistry()
@@ -690,7 +685,6 @@ def _react_agent(llm, *tools, bus=None):
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         events=bus if bus is not None else AgentEventBus(),
     )
 

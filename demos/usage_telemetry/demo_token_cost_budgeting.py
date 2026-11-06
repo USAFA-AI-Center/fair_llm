@@ -77,7 +77,6 @@ from fairlib import (
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
     settings_overlay,
 )
 
@@ -131,7 +130,6 @@ def build_agent(llm: ChatModel, budget: CostBudget) -> SimpleAgent:
     agent = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm),
-        memory=WorkingMemory(),
         max_steps=2,
         budget=budget,
     )

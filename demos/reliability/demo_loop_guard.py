@@ -36,7 +36,8 @@ Teaches:
     - LoopGuardTrippedEvent: one per repeated call that reaches the
         threshold, with count, threshold and step
     - the note: a user turn after the observations, naming the repeated
-        call, with Provenance.CORRECTION as its provenance, kept in memory
+        call, with Provenance.CORRECTION as its provenance, kept in the
+        session log
     - agent.loop_guard.stop_on_trip, set with settings_overlay: the agent
         reads it once, when it is built, and on it the first trip raises
     - LoopGuardStoppedError out of arun, caught by its type
@@ -77,7 +78,6 @@ from fairlib import (
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
     settings_overlay,
 )
 
@@ -114,7 +114,6 @@ def build_agent(llm: ChatModel) -> SimpleAgent:
         llm=llm,
         planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=5,
         repeated_call_threshold=2,
     )
@@ -146,7 +145,7 @@ async def main() -> None:
     print(f"You: {QUESTION}")
     agent = build_agent(llm)
     answer = await agent.arun(QUESTION)
-    for message in agent.memory.stored_history():
+    for message in agent.transcript.messages:
         if message.provenance is Provenance.CORRECTION:
             print("\n  [note] the turn the model read after the repeated call:")
             for line in str(message.text).splitlines():

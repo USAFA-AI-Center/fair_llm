@@ -167,10 +167,11 @@ class RAGQueryTool(AbstractTool):
     async def on_run_start(self, context: ToolRunContext) -> None:
         """Forget the previous run's sources and markers, so this run starts at [S1].
 
-        A stateful agent's memory still holds the markers earlier runs
-        wrote, so an answer is verified against grounded_context read after
-        its own run, and an agent asking unrelated questions is built
-        stateless (or with a fresh memory) so an old [S1] cannot be cited.
+        An agent's session log still holds the markers earlier runs wrote,
+        so an answer is verified against grounded_context read after its own
+        run, and an agent asking unrelated questions resets its session
+        (await agent.session_log.reset()) between them so an old [S1] cannot
+        be cited.
         """
         with self._session_lock:
             self._session_sources.clear()

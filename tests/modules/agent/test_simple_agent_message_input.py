@@ -13,6 +13,7 @@ import pytest
 
 from fairlib.core.errors import InvalidAgentInputError
 from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.session_log import TranscriptView
 
 
 def _set_planner_final(comps, text="OK"):
@@ -37,7 +38,9 @@ def test_arun_accepts_message_and_preserves_importance_and_metadata(
     result = asyncio.run(agent.arun(pinned_msg))
 
     assert result == "OK"
-    add_calls = [message for message in mock_components["memory"].get_history()]
+    add_calls = [
+        message for message in TranscriptView(mock_components["session_log"]).messages
+    ]
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert len(user_msgs) == 1
     assert user_msgs[0] == pinned_msg
@@ -76,7 +79,9 @@ def test_arun_string_input_remains_supported(mock_components, build_agent):
     result = asyncio.run(agent.arun("plain string input"))
     assert result == "OK"
 
-    add_calls = [message for message in mock_components["memory"].get_history()]
+    add_calls = [
+        message for message in TranscriptView(mock_components["session_log"]).messages
+    ]
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert len(user_msgs) == 1
     added = user_msgs[0]
@@ -94,7 +99,9 @@ def test_arun_message_with_normal_importance_passes_through(
     msg = Message.user("hi", metadata={"trace_id": "abc"})
     asyncio.run(agent.arun(msg))
 
-    add_calls = [message for message in mock_components["memory"].get_history()]
+    add_calls = [
+        message for message in TranscriptView(mock_components["session_log"]).messages
+    ]
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert user_msgs[0].importance == "normal"
     assert user_msgs[0].metadata == {"trace_id": "abc"}

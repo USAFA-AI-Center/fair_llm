@@ -61,7 +61,6 @@ from fairlib import (
     ToolRegistry,
     TraceEventRecord,
     TraceRecorder,
-    WorkingMemory,
 )
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -121,7 +120,6 @@ async def main() -> None:
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=WorkingMemory(),
         max_steps=6,
     )
 

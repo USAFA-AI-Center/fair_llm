@@ -7,18 +7,19 @@ the first retry. The retry goes through a direct llm.ainvoke call (not
 the planner), so the agent's LLM is called exactly twice across the
 session - once per rejection turn.
 
-Validator feedback strings are NEVER committed to memory (ephemeral
+Validator feedback strings are NEVER committed to the session log (ephemeral
 retry context only). The long-session golden therefore checks:
   - retry success across the session (no ValidatorRejectedError raised)
   - pin preservation across summarization
-  - memory bounded by max_history_length
+  - the view bounded by max_history_length plus the last step's commit
   - validator call counts match expected (57 normal + 4 rejection = 61)
   - retry path was actually taken (llm.ainvoke called exactly twice)
-  - no validator-feedback message ever appeared in memory or in any
+  - no validator-feedback message ever appeared in the view or in any
     summarization event's dropped/summary content
 
 The test pattern matches the v0.3.2 golden test: a deterministic
-summarizer LLM, a real (in-memory) SummarizingMemory, and a hand-built
+summarizer LLM, a real SummarizingCompactor over the agent's in-memory
+session log, and a hand-built
 planner that returns FinalAnswers from a script. No real LLM provider,
 no real planner.
 """
@@ -36,9 +37,10 @@ from fairlib import (
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import FinalAnswer, Message, Provenance
+from fairlib.core.session_records import Commit
 from fairlib.core.types import ModelNeeds
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.summarization import SummarizingMemory
+from fairlib.modules.memory.compactors import SummarizingCompactor
 from tests.fake_adapter import FakeAdapter
 
 _PINNED_INDEX = 8  # turn at which the pinned constraint is added
@@ -98,10 +100,11 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     """Run a 60-turn agent session; on turns 30 and 50 the validator
     rejects the first attempt and approves the retry. Assert:
       (1) both retries succeed; the session ends without error
-      (2) NO validator-feedback message ever appears in memory or in
+      (2) NO validator-feedback message ever appears in the view or in
           summarization-event dropped/summary content
       (3) the pinned constraint at turn 8 survives every summarization
-      (4) memory length stays bounded by max_history_length
+      (4) the view stays bounded by max_history_length plus the one
+          message the last step commits after its compaction
       (5) total validator calls == 57 normal + 4 rejection (61)
       (6) llm.ainvoke retry path was taken twice (once per rejection turn)
           on top of the summarization calls
@@ -113,30 +116,27 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     # Separate LLM instances so the retry-call count can be read directly
     # off the agent adapter without subtracting summarization calls. A
     # single shared instance worked but made the retry-count assertion
-    # depend on SummarizingMemory's exact ainvoke usage; if that internal
+    # depend on SummarizingCompactor's exact ainvoke usage; if that internal
     # detail changes the assertion would fail with a confusing count
     # mismatch rather than a clear retry-path failure.
     agent_adapter = FakeAdapter(_SUMMARY)
     summarizer_adapter = FakeAdapter(_SUMMARY)
 
-    # Single shared bus carries both memory summarization events and the
+    # Single shared bus carries both the compactor's summarization events and the
     # agent's response-repeat events on one stream.
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, summary_events.append)
     bus.subscribe(ResponseRepeatEvent, repeat_events.append)
 
-    memory = SummarizingMemory(
-        ChatModel(summarizer_adapter),
-        max_history_length=20,
-        messages_to_keep_at_end=8,
-        events=bus,
-    )
-
     agent = SimpleAgent(
         llm=ChatModel(agent_adapter),
         planner=_ScriptedPlanner(),
         tool_executor=ToolExecutor(ToolRegistry()),
-        memory=memory,
+        compactor=SummarizingCompactor(
+            ChatModel(summarizer_adapter),
+            max_history_length=20,
+            messages_to_keep_at_end=8,
+        ),
         max_steps=2,
         events=bus,
     )
@@ -170,7 +170,8 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         state["calls_this_turn"] = 0
 
         if turn_index == _PINNED_INDEX:
-            memory.add_message(Message.user(_PINNED_CONTENT, importance="pinned"))
+            pinned = Message.user(_PINNED_CONTENT, importance="pinned")
+            await agent.session_log.append([Commit("user", pinned)])
             continue  # pinning turn does not run an agent attempt
 
         student_input = Message.user(f"Student turn {turn_index} input.")
@@ -209,17 +210,16 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     )
     # Sanity check: summarization fired on the separate LLM.
     assert len(summarizer_adapter.requests) >= 1, (
-        "expected SummarizingMemory to have called the summarizer LLM "
+        "expected SummarizingCompactor to have called the summarizer LLM "
         "at least once during the 60-turn loop"
     )
 
     # Assertion (2): NO validator-feedback messages anywhere - neither in
-    # current memory nor in any summarization event's dropped or summary
+    # the current view nor in any summarization event's dropped or summary
     # content. Feedback is ephemeral; the framework must not have
     # leaked it into the persistent record.
-    all_persisted = list(memory.history) + [
-        m for ev in summary_events for m in ev.dropped
-    ]
+    history = list(agent.transcript.messages)
+    all_persisted = history + [m for ev in summary_events for m in ev.dropped]
     feedback_seen = sum(
         1
         for m in all_persisted
@@ -227,7 +227,7 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     )
     assert feedback_seen == 0, (
         f"validator-feedback messages must be ephemeral; saw {feedback_seen} "
-        f"in memory or summarization-event drops"
+        f"in the view or summarization-event drops"
     )
     # The summary content must also not echo validator-feedback markers.
     summaries = [
@@ -242,18 +242,18 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         )
 
     # Assertion (3): pinned constraint survived every summarization.
-    pinned_in_memory = [m for m in memory.history if m.importance == "pinned"]
-    assert any(m.text == _PINNED_CONTENT for m in pinned_in_memory), (
-        "pinned HARD CONSTRAINT message was not preserved in final memory"
+    pinned_in_view = [m for m in history if m.importance == "pinned"]
+    assert any(m.text == _PINNED_CONTENT for m in pinned_in_view), (
+        "pinned HARD CONSTRAINT message was not preserved in the final view"
     )
     # And the pinned content must not appear in any summary message.
     for text in summaries:
         assert _PINNED_CONTENT not in text, "pinned content leaked into a summarization"
 
-    # Assertion (4): memory stays bounded.
-    assert len(memory.history) <= 20, (
-        f"memory grew unbounded: {len(memory.history)} > {20}"
-    )
+    # Assertion (4): the view stays bounded. The compactor holds it to 20
+    # messages at the start of each step, and the run's one step then
+    # commits its final answer, so a read after the run holds at most 21.
+    assert len(history) <= 20 + 1, f"the view grew unbounded: {len(history)} > {20 + 1}"
 
     # Assertion (7): at least one summarization fired.
     assert len(summary_events) >= 1, "expected summarization to fire at least once"

@@ -40,6 +40,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     observation_text,
 )
+from fairlib.core.session_log import TranscriptView
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -86,8 +87,8 @@ def _result(name, ok=True):
     )
 
 
-def _added_contents(memory):
-    return [message.text for message in memory.get_history()]
+def _added_contents(session_log):
+    return [message.text for message in TranscriptView(session_log).messages]
 
 
 def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_agent):
@@ -120,7 +121,7 @@ def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_age
     # One observation block per result, naming its tool, in original order.
     observations = [
         c
-        for c in _added_contents(mock_components["memory"])
+        for c in _added_contents(mock_components["session_log"])
         if c.startswith(OBSERVATION_OPEN)
     ]
     assert observations == [
@@ -187,7 +188,7 @@ def test_real_executor_emits_per_call_events_when_wired_only_to_agent(mock_compo
         llm=mock_components["llm"],
         planner=mock_components["planner"],
         tool_executor=_real_executor("a", "b"),
-        memory=mock_components["memory"],
+        session_log=mock_components["session_log"],
         events=bus,
     )
     batch = ToolCallBatch(
@@ -414,7 +415,7 @@ def test_batch_observation_carries_schema_hint_on_validation_error(
 
     asyncio.run(agent.arun("go"))
 
-    contents = _added_contents(mock_components["memory"])
+    contents = _added_contents(mock_components["session_log"])
     assert any(
         "Expected input for 'strict_tool'" in c and "field_a" in c for c in contents
     ), f"schema hint missing from batch observation; got {contents}"
@@ -447,7 +448,7 @@ def test_single_and_batch_observation_share_format_via_planner(
 
     observations = [
         c
-        for c in _added_contents(mock_components["memory"])
+        for c in _added_contents(mock_components["session_log"])
         if c.startswith(OBSERVATION_OPEN)
     ]
     # Both the single-call turn and the batch turn route through the same
@@ -488,7 +489,7 @@ def test_oversized_batch_takes_corrective_reprompt_path(mock_components, build_a
     assert result == "done"
     mock_components["tool_executor"].aexecute_batch.assert_not_awaited()
     assert len(parse_events) == 1
-    contents = _added_contents(mock_components["memory"])
+    contents = _added_contents(mock_components["session_log"])
     corrective = [c for c in contents if "could not be used" in c]
     assert corrective, "the corrective system message must be committed"
     # Self-correction requires the model to be TOLD the ceiling - the
@@ -542,7 +543,7 @@ def test_real_executor_batch_events_carry_call_index_and_pre_precedes_post(
         llm=mock_components["llm"],
         planner=mock_components["planner"],
         tool_executor=_real_executor("a", "b"),
-        memory=mock_components["memory"],
+        session_log=mock_components["session_log"],
         events=bus,
     )
     batch = ToolCallBatch(
@@ -697,7 +698,7 @@ def test_corrective_reprompt_wording_is_bounded_by_setting(
     assert asyncio.run(agent.arun("go")) == "done"
     corrective = [
         c
-        for c in _added_contents(mock_components["memory"])
+        for c in _added_contents(mock_components["session_log"])
         if "could not be used" in c
     ]
     assert corrective

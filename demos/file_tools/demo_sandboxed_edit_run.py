@@ -64,7 +64,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     WriteFileTool,
     WriteResult,
     settings,
@@ -237,7 +236,6 @@ async def main():
             llm=llm,
             planner=planner,
             tool_executor=executor,
-            memory=WorkingMemory(),
             max_steps=30,
         )
         agent.events.subscribe(BoundedRunEvent, on_bounded_run)

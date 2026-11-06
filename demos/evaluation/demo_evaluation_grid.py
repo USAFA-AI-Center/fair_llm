@@ -65,7 +65,6 @@ from fairlib import (
     SimpleAgent,
     TaskSpec,
     ToolRegistry,
-    WorkingMemory,
     arun_cell,
     write_report,
 )
@@ -132,16 +131,14 @@ def arithmetic_agents(llm: ChatModel, with_calculator: bool) -> AgentBuilder:
     """A builder of new arithmetic agents, with or without the calculator."""
 
     async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
-        # A new registry, planner and memory on every call, so no run sees
-        # another run's history.
+        # A new registry, planner and agent, with its own session log, on
+        # every call, so no run sees another run's history.
         registry = ToolRegistry()
         if with_calculator:
             registry.register_tool(SafeCalculatorTool())
         planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(ROLE)
-        return SimpleAgent(
-            llm=llm, planner=planner, memory=WorkingMemory(), max_steps=6
-        )
+        return SimpleAgent(llm=llm, planner=planner, max_steps=6)
 
     return build
 

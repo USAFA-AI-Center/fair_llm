@@ -35,7 +35,6 @@ from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.dispatching import dispatch_one
 from tests.evaluation.conftest import (
@@ -59,7 +58,6 @@ def _calculator_agent(llm: ChatModel) -> AbstractAgent:
             llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
         ),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=6,
     )
 
@@ -330,7 +328,6 @@ class StreamingCalculatorBuilder:
                 self.llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=True
             ),
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
             max_steps=6,
         )
 
@@ -1455,7 +1452,6 @@ def test_a_bus_shared_by_every_agent_is_counted_once_per_task_and_left_clean(
                     self.llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
                 ),
                 tool_executor=ToolExecutor(registry),
-                memory=WorkingMemory(),
                 max_steps=6,
                 events=shared,
             )
@@ -1938,7 +1934,6 @@ def test_the_adopters_path_imports_from_the_root_alone(
         SimpleAgent,
         TaskSpec,
         ToolRegistry,
-        WorkingMemory,
         arun_cell,
         settings_overlay,
         write_report,
@@ -1954,7 +1949,7 @@ def test_the_adopters_path_imports_from_the_root_alone(
             planner = ReActPlanner(
                 llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
             )
-            return SimpleAgent(llm=llm, planner=planner, memory=WorkingMemory())
+            return SimpleAgent(llm=llm, planner=planner)
 
         return build
 

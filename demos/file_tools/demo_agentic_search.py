@@ -6,7 +6,7 @@ Overview:
     The demo writes a small project into a temporary folder and gives one
     agent ListDirTool, GlobTool, GrepTool and ReadFileTool, all confined to
     that folder. It asks six questions, one per file, each with a fresh
-    WorkingMemory, so the agent finds every answer by listing, searching and
+    agent and session log, so the agent finds every answer by listing, searching and
     reading. A named format instruction, survey_first, tells it to look at
     every path before narrowing.
 
@@ -55,7 +55,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 # The local model that drives the search
@@ -198,13 +197,12 @@ async def main():
             print("=" * 60)
             print(f"Question {index}/{len(QUESTIONS)}:\n  {question}\n")
             print("Running agentic search...\n")
-            # A fresh agent and working memory per question: nothing found for
+            # A fresh agent and session log per question: nothing found for
             # an earlier question is in context, so each answer must be searched.
             agent = SimpleAgent(
                 llm=llm,
                 planner=planner,
                 tool_executor=executor,
-                memory=WorkingMemory(),
                 max_steps=12,
                 events=bus,
             )

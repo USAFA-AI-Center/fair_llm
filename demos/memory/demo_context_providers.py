@@ -65,7 +65,6 @@ from fairlib import (
     SimpleAgent,
     ToolRegistry,
     TranscriptView,
-    WorkingMemory,
     check_conformance,
 )
 
@@ -135,7 +134,6 @@ async def main() -> None:
         agent = SimpleAgent(
             llm=llm,
             planner=planner,
-            memory=WorkingMemory(),
             max_steps=3,
             events=bus,
             context_providers=[

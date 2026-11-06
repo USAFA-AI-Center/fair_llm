@@ -504,7 +504,6 @@ class TestActionBoundaryStop:
         """The cut reply fails to parse on every retry; nothing is dispatched."""
         from fairlib.core.tool_executor import ToolExecutor
         from fairlib.modules.agent.simple_agent import SimpleAgent
-        from fairlib.modules.memory.base import WorkingMemory
         from tests.modules.planning.scripted_model import reply_adapter
 
         # What the model sends once the stop cut its reply at a tool input line
@@ -516,7 +515,6 @@ class TestActionBoundaryStop:
             llm=llm,
             planner=_key_value(llm, registry),
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
         )
         with pytest.raises(PlannerParseError):
             asyncio.run(agent.arun("go"))

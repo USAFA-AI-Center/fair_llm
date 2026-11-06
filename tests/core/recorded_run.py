@@ -2,7 +2,8 @@
 """The scripted run the trace replay and capture tests record.
 
 An agent over one echo tool and a window of four messages runs twice on the
-replies in SCRIPT. Run 1 calls the tool and answers. Run 2 calls the tool,
+replies in SCRIPT. Run 1 calls the tool twice and answers, so the window trims
+its view at the start of its last step. Run 2 calls the tool,
 writes a reply the planner cannot read, answers with a draft the validator
 rejects, and rewrites twice more on the validator's feedback before a rewrite
 it approves. Each rejection's feedback names the answer it rejects, so each
@@ -22,7 +23,7 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.memory.compactors import WindowCompactor
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 ROLE = "You answer questions with the echo tool."
@@ -46,6 +47,7 @@ def final(text: str) -> str:
 
 SCRIPT = (
     plan("echo", {"input": "one"}),
+    plan("echo", {"input": "uno"}),
     final("first"),
     plan("echo", {"input": "two"}),
     "this is not a plan",
@@ -110,7 +112,7 @@ def build(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(max_size=4),
+        compactor=WindowCompactor(4),
         role_description=role,
         stream=False,
         context_providers=context_providers,

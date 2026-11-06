@@ -35,7 +35,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -118,9 +117,7 @@ def _ran(
         llm=llm,
         planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry, manager),
-        memory=WorkingMemory(),
         max_steps=3,
-        stateless=True,
     )
     seen: List[BoundedRunEvent] = []
     agent.events.subscribe(BoundedRunEvent, seen.append)

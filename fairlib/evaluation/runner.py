@@ -676,7 +676,7 @@ async def _built_agent(
             type and text), is not async, is past task_timeout_seconds, the
             result is not an AbstractAgent, or it is an agent the builder
             returned before in this cell (a reused agent carries one run's
-            memory into the next).
+            session into the next).
         FairlibError: The builder's own, as it raised it.
         ImportError: A missing optional dependency, as it was raised.
     """
@@ -707,7 +707,7 @@ async def _built_agent(
         raise ConfigurationError(
             "The agent builder returned an agent it returned before in this cell "
             f"(task {task.task_id}); build a new agent for every run, so no run "
-            "sees another run's memory."
+            "sees another run's session."
         )
     built[id(agent)] = agent
     return agent

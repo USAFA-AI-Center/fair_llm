@@ -15,7 +15,6 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.trace import TraceRecorder
 from fairlib.core.types import ModelNeeds
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 
 
 class _NoBusAgent(AbstractAgent):
@@ -84,9 +83,7 @@ async def test_a_recorder_refuses_an_events_shadowed_by_a_non_bus():
 )
 def test_setting_events_to_anything_but_a_bus_refuses(value):
     bus = AgentEventBus()
-    agent = SimpleAgent(
-        ChatModel(ScriptedAdapter([])), _planner(), WorkingMemory(), events=bus
-    )
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner(), events=bus)
     with pytest.raises(ConfigurationError, match="AgentEventBus"):
         agent.events = value
     assert agent.events is bus
@@ -94,9 +91,7 @@ def test_setting_events_to_anything_but_a_bus_refuses(value):
 
 def test_events_is_set_once_and_the_same_bus_again_is_a_no_op():
     bus = AgentEventBus()
-    agent = SimpleAgent(
-        ChatModel(ScriptedAdapter([])), _planner(), WorkingMemory(), events=bus
-    )
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner(), events=bus)
     agent.events = bus
     assert agent.events is bus
     with pytest.raises(ConfigurationError, match="already"):
@@ -122,22 +117,18 @@ async def test_a_subclass_that_sets_a_bus_traces_the_events_its_run_emits():
 
 def test_simple_agent_exposes_the_bus_it_was_given():
     bus = AgentEventBus()
-    agent = SimpleAgent(
-        ChatModel(ScriptedAdapter([])), _planner(), WorkingMemory(), events=bus
-    )
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner(), events=bus)
     assert agent.events is bus
 
 
 def test_simple_agent_without_a_bus_creates_a_fresh_one():
-    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner(), WorkingMemory())
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner())
     assert type(agent.events) is AgentEventBus
 
 
 def test_simple_agent_refuses_a_second_bus_after_construction():
     bus = AgentEventBus()
-    agent = SimpleAgent(
-        ChatModel(ScriptedAdapter([])), _planner(), WorkingMemory(), events=bus
-    )
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner(), events=bus)
     with pytest.raises(ConfigurationError, match="already"):
         agent.events = AgentEventBus()
     assert agent.events is bus
@@ -147,5 +138,5 @@ def test_simple_agent_refuses_a_non_bus_before_anything_binds():
     llm = ChatModel(ScriptedAdapter([]))
     planner = _planner()
     with pytest.raises(ConfigurationError, match="AgentEventBus"):
-        SimpleAgent(llm, planner, WorkingMemory(), events="bus")  # type: ignore[arg-type]
+        SimpleAgent(llm, planner, events="bus")  # type: ignore[arg-type]
     planner.bind_event_bus.assert_not_called()

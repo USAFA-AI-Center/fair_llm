@@ -22,7 +22,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     HookResult,
     PreToolHookContext,
 )
-from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
@@ -53,7 +52,7 @@ from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.memory.compactors import WindowCompactor
 from tests.modules.planning.scripted_model import reply_model
 
 PATIENCE = 5.0
@@ -195,7 +194,6 @@ def _turn(*calls: Tuple[str, Any]) -> ToolCallBatch:
 def _agent(
     *tools: AbstractTool,
     steps: Sequence[Any],
-    memory: Optional[AbstractMemory] = None,
     llm: Optional[ChatModel] = None,
     **kwargs: Any,
 ) -> SimpleAgent:
@@ -206,7 +204,6 @@ def _agent(
     return SimpleAgent(
         llm=llm if llm is not None else ChatModel(ScriptedAdapter([])),
         planner=_StepsPlanner(steps),
-        memory=memory if memory is not None else WorkingMemory(),
         tool_executor=ToolExecutor(registry, events=bus),
         events=bus,
         max_steps=len(steps) + 2,
@@ -365,7 +362,7 @@ def test_a_step_carries_the_taint_of_an_observation_a_trim_drops() -> None:
             _turn(("clean", {"input": "b"})),
             _turn(("clean", {"input": "c"})),
         ],
-        memory=WorkingMemory(max_size=2),
+        compactor=WindowCompactor(2),
     )
     assert _run(agent) == "done"
     assert any(isinstance(record, Range) for record in agent.session_log.records)
@@ -394,9 +391,13 @@ def test_a_workers_user_turn_reads_its_dispatchs_taint(
 ) -> None:
     worker_tool = _Silent()
     worker = _agent(worker_tool, steps=[_turn(_say("w"))])
+    # A delegation runs on a fresh log, so its records are read off the
+    # worker's bus, where a manager that keeps them subscribes.
+    heard: List[Commit] = []
+    worker.events.subscribe(Commit, heard.append)
     manager = _delegating(worker, *first)
     assert _run(manager) == "done"
-    assert _commits(worker)[0] == ("user", expected)
+    assert (heard[0].kind, heard[0].taint) == ("user", expected)
     assert worker_tool.taints == [expected]
 
 

@@ -53,7 +53,6 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     WorkerAgentTool,
-    WorkingMemory,
     build_worker_manager,
     load_multi_agent,
     save_multi_agent_config,
@@ -77,9 +76,7 @@ def build_worker(llm: ChatModel, tool: AbstractTool, role: str) -> SimpleAgent:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=5,
-        stateless=True,
     )
 
 

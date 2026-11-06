@@ -32,6 +32,7 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
+from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.types import (
     SideEffect,
     TextResult,
@@ -40,7 +41,6 @@ from fairlib.core.types import (
     VerificationResult,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 
 
 def test_hook_result_defaults():
@@ -65,7 +65,7 @@ def _build_agent(comps, **kwargs):
         llm=comps["llm"],
         planner=comps["planner"],
         tool_executor=comps["tool_executor"],
-        memory=comps["memory"],
+        session_log=comps["session_log"],
         **kwargs,
     )
 
@@ -236,7 +236,7 @@ async def test_pre_tool_veto_skips_executor(agent_components):
     agent_components["tool_executor"].aexecute.assert_not_awaited()
     memory_contents = [
         message.text
-        for message in agent_components["memory"].get_history()
+        for message in TranscriptView(agent_components["session_log"]).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     assert any("blocked by policy" in content for content in memory_contents)
@@ -285,7 +285,7 @@ async def test_post_tool_modify_changes_committed_observation(agent_components):
     await agent.arun("compute")
     memory_contents = [
         message.text
-        for message in agent_components["memory"].get_history()
+        for message in TranscriptView(agent_components["session_log"]).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     assert memory_contents == ["[audited] result 4"]
@@ -495,7 +495,7 @@ async def test_post_tool_veto_marks_outcome_failed(agent_components):
     await agent.arun("compute")
     memory_contents = [
         message.text
-        for message in agent_components["memory"].get_history()
+        for message in TranscriptView(agent_components["session_log"]).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     assert any("post-tool policy" in content for content in memory_contents)
@@ -543,7 +543,7 @@ async def test_a_post_tool_veto_of_a_pre_vetoed_call_says_it_did_not_run(
     assert seen_dispatched == [False]
     memory_contents = [
         message.text
-        for message in agent_components["memory"].get_history()
+        for message in TranscriptView(agent_components["session_log"]).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     (vetoed,) = [c for c in memory_contents if "post-tool policy" in c]
@@ -712,7 +712,7 @@ async def test_hooks_and_action_verifier_both_run(agent_components):
     await agent.arun("compute")
     memory_contents = [
         message.text
-        for message in agent_components["memory"].get_history()
+        for message in TranscriptView(agent_components["session_log"]).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     assert memory_contents == ["[hooked] result 4"]
@@ -760,14 +760,14 @@ async def test_no_hooks_observation_path_matches_baseline(agent_components):
             )
         )
         agent_components["tool_executor"].aexecute = AsyncMock(return_value=observation)
-        agent_components["memory"] = WorkingMemory(max_size=1000)
+        agent_components["session_log"] = SessionLog()
 
     _wire()
     baseline = _build_agent(agent_components)
     await baseline.arun("compute")
     baseline_obs = [
         message.text
-        for message in agent_components["memory"].get_history()
+        for message in TranscriptView(agent_components["session_log"]).messages
         if message.provenance is Provenance.OBSERVATION
     ]
 
@@ -779,7 +779,7 @@ async def test_no_hooks_observation_path_matches_baseline(agent_components):
     await no_hooks.arun("compute")
     no_hooks_obs = [
         message.text
-        for message in agent_components["memory"].get_history()
+        for message in TranscriptView(agent_components["session_log"]).messages
         if message.provenance is Provenance.OBSERVATION
     ]
 

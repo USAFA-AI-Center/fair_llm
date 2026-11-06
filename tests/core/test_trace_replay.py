@@ -32,7 +32,6 @@ from fairlib.core.session_records import (
 )
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
 from fairlib.modules.agent.simple_agent import SimpleAgent, _validator_rewrite_request
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.compactors import SummarizingCompactor
 from tests.core.log_view import log_of, view_of
 from tests.core.recorded_run import (
@@ -272,7 +271,6 @@ async def _record_a_summarized_run(path: Any) -> None:
         planner=base.planner,
         tool_executor=base.tool_executor,
         events=base.events,
-        memory=WorkingMemory(max_size=1000),
         role_description=base.role_description,
         stream=False,
         compactor=_summarizing(reply_model(*["the summary"] * 4)),
@@ -346,9 +344,9 @@ def test_a_run_with_a_context_provider_replays_from_its_contribution_events(
         (2, 3),
         (2, 4),
     ]
-    # Run 2 starts with the provider's third answer: run 1 sent two requests.
+    # Run 2 starts with the provider's fourth answer: run 1 sent three requests.
     assert [Message.from_dict(c["messages"][0]).text[:7] for c in contributions] == [
-        f"Note {n}:" for n in range(3, 9)
+        f"Note {n}:" for n in range(4, 10)
     ]
 
     rows = asyncio.run(_replayed(trace, build))

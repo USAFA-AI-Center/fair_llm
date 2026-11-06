@@ -61,7 +61,6 @@ from fairlib import (
     ToolInvocationError,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
 )
 
 # qwen25-14b by default: under greedy decoding the 7B model asks for one
@@ -209,8 +208,7 @@ async def main() -> None:
     catalog = planner.capture_prompt_configuration().tool_instructions
     print("\nThe tool catalog the model reads (each entry states its declared effect):")
     print(catalog)
-    memory = WorkingMemory()
-    agent = SimpleAgent(llm, planner, memory, tool_executor=executor, events=bus)
+    agent = SimpleAgent(llm, planner, tool_executor=executor, events=bus)
 
     question = "What is the capital of France and the population of France?"
     print(f"Model: {MODEL_NAME}")

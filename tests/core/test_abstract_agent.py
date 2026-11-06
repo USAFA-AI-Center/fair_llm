@@ -46,7 +46,6 @@ from fairlib.core.types import JobStatus, ModelNeeds
 from fairlib.core.work_queue import WorkQueue
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.orchestration.file_job_store import FileJobStore
 from fairlib.modules.orchestration.job_runner import JobRunner
 from tests.evaluation.conftest import scripted_chat_model
@@ -121,7 +120,6 @@ def _simple_agent(llm: Optional[ChatModel] = None) -> SimpleAgent:
     return SimpleAgent(
         llm if llm is not None else ChatModel(ScriptedAdapter([])),
         planner,
-        WorkingMemory(),
     )
 
 

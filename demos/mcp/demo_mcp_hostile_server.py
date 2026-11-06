@@ -56,7 +56,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     settings_overlay,
 )
 
@@ -139,7 +138,6 @@ def build_agent(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry, max_observation_chars=observation_cap),
-        memory=WorkingMemory(),
         max_steps=6,
         events=bus,
     )

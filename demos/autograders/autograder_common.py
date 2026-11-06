@@ -3,8 +3,8 @@
 Helpers the two committee autograder demos share.
 
 Overview:
-    create_agent builds one committee seat, a stateless SimpleAgent over its
-    tools. CaseClerk files each review a seat returns into the case folder
+    create_agent builds one committee seat, a SimpleAgent over its tools.
+    CaseClerk files each review a seat returns into the case folder
     and keeps the grade, both taken from the typed output a
     ToolCallPostEvent carries. watch_seat and show_schedule print what a
     seat and the manager's scheduler do, assistant_turn writes one turn of
@@ -42,7 +42,6 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     WorkerSummaryResult,
-    WorkingMemory,
 )
 
 
@@ -54,10 +53,11 @@ def create_agent(
     *,
     security_manager: Optional[SecurityManager] = None,
 ) -> SimpleAgent:
-    """Build one committee seat: a stateless SimpleAgent over the given tools.
+    """Build one committee seat: a SimpleAgent over the given tools.
 
-    The seat is stateless, so every delegation is planned fresh instead of
-    against the history of the previous submissions' reviews.
+    The WorkerAgentTool that seats it runs every delegation on a fresh
+    session log, so each one is planned fresh instead of against the history
+    of the previous submissions' reviews.
 
     Args:
         security_manager: The manager the executor binds for every dispatch.
@@ -73,9 +73,7 @@ def create_agent(
     return SimpleAgent(
         llm,
         planner,
-        WorkingMemory(),
         tool_executor=executor,
-        stateless=True,
         events=events,
     )
 

@@ -63,7 +63,6 @@ from fairlib.core.types import (
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import fake_capabilities
 
@@ -197,7 +196,6 @@ def _agent(steps, *, registry=None, planner_class=_StepsPlanner, llm=None, **kw)
     return SimpleAgent(
         llm=llm or ChatModel(ScriptedAdapter([])),
         planner=planner_class(steps),
-        memory=WorkingMemory(),
         tool_executor=ToolExecutor(registry or _registry()),
         events=AgentEventBus(),
         max_steps=len(steps) + 2,
@@ -245,7 +243,7 @@ async def test_a_same_input_call_with_a_different_result_does_not_trip():
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
     assert heard == []
-    assert _notes(await agent.memory.aget_history()) == []
+    assert _notes(list(agent.transcript.messages)) == []
 
 
 @pytest.mark.asyncio
@@ -275,7 +273,7 @@ async def test_each_trip_commits_one_stamped_note_after_the_turn_observations():
     agent = _agent([_turn(A), _turn(B), _turn(A), _turn(A)])
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     assert [m.role for m in history] == [
         "user",
         "assistant",
@@ -313,7 +311,7 @@ async def test_no_note_below_the_threshold_or_with_the_threshold_at_zero():
         heard = _trips(agent)
         assert await agent.arun("go") == "done"
         assert heard == []
-        assert _notes(await agent.memory.aget_history()) == []
+        assert _notes(list(agent.transcript.messages)) == []
 
 
 def test_the_keyword_overrides_the_setting(restore_settings_singleton):
@@ -337,7 +335,7 @@ async def test_a_batch_turn_gets_one_note_with_one_sentence_per_repeated_call():
     agent = _agent([_turn(A, B), _turn(B, fresh, A)])
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     (note,) = _notes(history)
     assert note.text == "\n".join([_sentence("lookup"), _sentence("lookup")])
     assert note.text == repeated_call_note(["lookup", "lookup"])
@@ -363,7 +361,7 @@ async def test_a_batch_note_names_each_repeated_tool_in_call_order():
     fail = _call("failing", "z")
     agent = _agent([_turn(fail, A), _turn(A, fail)])
     assert await agent.arun("go") == "done"
-    (note,) = _notes(await agent.memory.aget_history())
+    (note,) = _notes(list(agent.transcript.messages))
     assert note.text == f"{_sentence('lookup')}\n{_sentence('failing')}"
 
 
@@ -394,7 +392,7 @@ async def test_the_post_tool_hook_and_the_verifier_see_the_tool_text_unchanged()
     assert seen_by_hook == ["value of a", "value of a"]
     assert seen_by_verifier == ["value of a (seen 1)", "value of a (seen 2)"]
     assert [e.count for e in heard] == [2]
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     assert [n.text for n in _notes(history)] == [_sentence("lookup")]
 
 
@@ -406,8 +404,8 @@ async def test_the_note_survives_a_log_reopened_on_a_store(tmp_path: Path):
     assert await agent.arun("go") == "done"
     restored = _agent([])
     restored.session_log = await SessionLog.open(store, "s1")
-    history = await restored.memory.aget_history()
-    assert history == await agent.memory.aget_history()
+    history = list(restored.transcript.messages)
+    assert history == list(agent.transcript.messages)
     (note,) = _notes(history)
     assert note.role == "user"
     assert note.text == _sentence("lookup")
@@ -423,7 +421,7 @@ async def test_the_summary_transcript_labels_the_note_a_correction():
 
     agent = _agent([_turn(A), _turn(A)])
     assert await agent.arun("go") == "done"
-    (note,) = _notes(await agent.memory.aget_history())
+    (note,) = _notes(list(agent.transcript.messages))
     summarizer = FakeAdapter("A summary.")
     compactor = SummarizingCompactor(
         ChatModel(summarizer), max_history_length=1, messages_to_keep_at_end=0
@@ -437,7 +435,7 @@ async def test_the_summary_transcript_labels_the_note_a_correction():
 async def test_current_request_index_skips_the_note():
     agent = _agent([_turn(A), _turn(A)])
     assert await agent.arun("go") == "done"
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     note_at = history.index(_notes(history)[0])
     request_at = current_request_index(history[: note_at + 1])
     assert request_at == 0
@@ -455,7 +453,7 @@ async def test_the_note_follows_native_tool_turns_without_breaking_them():
     )
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     assert [m.role for m in history] == [
         "user",
         "assistant",
@@ -492,7 +490,7 @@ async def test_a_refused_call_that_repeats_with_the_same_refusal_trips(
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
     assert [(e.step, e.count) for e in heard] == [(2, 2)]
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     (note,) = _notes(history)
     assert note.text == _sentence("edit_file")
     # A tool's own refusal is a failure it reports; an input the schema
@@ -532,7 +530,7 @@ async def test_a_vetoed_call_counts_like_any_refused_call():
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
     assert [(e.step, e.count) for e in heard] == [(1, 2)]
-    (note,) = _notes(await agent.memory.aget_history())
+    (note,) = _notes(list(agent.transcript.messages))
     assert note.text == _sentence("lookup")
 
 
@@ -565,7 +563,7 @@ async def test_a_denied_call_that_repeats_trips_and_earns_the_note():
     heard = _trips(agent)
     assert await agent.arun("go", authorizers=[_Rewrites(deny=True)]) == "done"
     assert [(e.step, e.count) for e in heard] == [(1, 2)]
-    (note,) = _notes(await agent.memory.aget_history())
+    (note,) = _notes(list(agent.transcript.messages))
     assert note.text == _sentence("lookup")
 
 
@@ -575,7 +573,6 @@ async def test_a_call_the_bag_denies_that_repeats_trips_and_earns_the_note():
     agent = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
         planner=_StepsPlanner([_turn(A), _turn(A)]),
-        memory=WorkingMemory(),
         tool_executor=ToolExecutor(_registry(_Granted()), manager),
         events=AgentEventBus(),
         max_steps=4,
@@ -583,7 +580,7 @@ async def test_a_call_the_bag_denies_that_repeats_trips_and_earns_the_note():
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
     assert [(e.step, e.count) for e in heard] == [(1, 2)]
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     (note,) = _notes(history)
     assert note.text == _sentence("lookup")
     assert "not granted" in history[history.index(note) - 1].text
@@ -596,7 +593,7 @@ async def test_an_input_that_is_not_json_data_that_repeats_trips_and_earns_the_n
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
     assert [(e.step, e.count) for e in heard] == [(1, 2)]
-    (note,) = _notes(await agent.memory.aget_history())
+    (note,) = _notes(list(agent.transcript.messages))
     assert note.text == _sentence("lookup")
 
 

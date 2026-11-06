@@ -64,7 +64,6 @@ from fairlib import (
     OllamaAdapter,
     ReActPlanner,
     SimpleAgent,
-    WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -111,9 +110,7 @@ def show_retry(event: ModelRetryEvent) -> None:
 
 def build_agent(llm: ChatModel) -> SimpleAgent:
     """An agent with no tools over llm, printing its degraded and retry events."""
-    agent = SimpleAgent(
-        llm=llm, planner=ReActPlanner(llm), memory=WorkingMemory(), max_steps=3
-    )
+    agent = SimpleAgent(llm=llm, planner=ReActPlanner(llm), max_steps=3)
     agent.events.subscribe(DegradedResponseEvent, show_degraded_event)
     agent.events.subscribe(ModelRetryEvent, show_retry)
     return agent

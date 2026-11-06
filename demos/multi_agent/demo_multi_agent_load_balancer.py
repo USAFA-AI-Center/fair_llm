@@ -43,7 +43,6 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 # =============================================================================
@@ -62,7 +61,6 @@ def create_calculator_agent(llm, agent_id: int) -> SimpleAgent:
     tool_registry.register_tool(SafeCalculatorTool())
 
     executor = ToolExecutor(tool_registry)
-    memory = WorkingMemory()
 
     # reply_format decides the text path a call takes when the balancer
     # deployment declares no response_schema; a declaring deployment takes the
@@ -73,9 +71,7 @@ def create_calculator_agent(llm, agent_id: int) -> SimpleAgent:
         "Use the safe_calculator tool to compute results."
     )
 
-    return SimpleAgent(
-        llm=llm, planner=planner, tool_executor=executor, memory=memory, max_steps=5
-    )
+    return SimpleAgent(llm=llm, planner=planner, tool_executor=executor, max_steps=5)
 
 
 async def run_agent(agent: SimpleAgent, agent_id: int, task: str) -> dict:

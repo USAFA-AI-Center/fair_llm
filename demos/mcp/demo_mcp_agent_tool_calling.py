@@ -62,7 +62,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
@@ -116,7 +115,6 @@ def build_agent(
     return SimpleAgent(
         llm,
         planner,
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
         max_steps=8,
         events=bus,

@@ -192,7 +192,6 @@ from fairlib import (
     ToolRegistry,
     SafeCalculatorTool,
     ToolExecutor,
-    WorkingMemory,
     ReActPlanner,
     SimpleAgent,
 )
@@ -216,17 +215,15 @@ async def main():
     # 3. The "Hands": Create an executor that uses the toolbelt
     executor = ToolExecutor(tool_registry)
 
-    # 4. The "Memory": Set up short-term memory for the conversation
-    memory = WorkingMemory()
-
-    # 5. The "Mind": Create the planner that uses the brain and tools
+    # 4. The "Mind": Create the planner that uses the brain and tools
     planner = ReActPlanner(llm, tool_registry)
 
-    # 6. Assemble the Agent: Combine all parts into a functional unit
-    agent = SimpleAgent(llm=llm, planner=planner, tool_executor=executor, memory=memory)
+    # 5. Assemble the Agent: Combine all parts into a functional unit. The
+    # agent keeps the conversation in a session log of its own.
+    agent = SimpleAgent(llm=llm, planner=planner, tool_executor=executor)
     print(" Agent created. Ask a math question or type 'exit'.")
 
-    # 7. Run the agent in a loop
+    # 6. Run the agent in a loop
     while True:
         try:
             user_input = input("\n You: ")
@@ -268,7 +265,6 @@ from fairlib import (
     SimpleAgent,
     TaskSpec,
     ToolRegistry,
-    WorkingMemory,
     arun_cell,
     settings_overlay,
     write_report,
@@ -285,7 +281,7 @@ def calculator_agents(llm) -> AgentBuilder:
         registry = ToolRegistry()
         registry.register_tool(SafeCalculatorTool())
         planner = ReActPlanner(llm, registry)
-        return SimpleAgent(llm=llm, planner=planner, memory=WorkingMemory())
+        return SimpleAgent(llm=llm, planner=planner)
 
     return build
 

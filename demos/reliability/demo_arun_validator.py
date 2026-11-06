@@ -58,7 +58,7 @@ from fairlib import (
     ValidatorError,
     ValidatorRejectedError,
     Verdict,
-    WorkingMemory,
+    WindowCompactor,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -158,7 +158,7 @@ async def main() -> None:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
-        memory=WorkingMemory(max_size=30),
+        compactor=WindowCompactor(30),
         max_steps=4,
     )
 
@@ -177,7 +177,7 @@ async def main() -> None:
     for question in ("What is 13 * 17?", "What is 10 / 0?"):
         print(f"\nYou: {question}")
         # Each built-in question starts from a clean history.
-        agent.memory.clear()
+        await agent.session_log.reset()
         try:
             response = await agent.arun(
                 question,
@@ -200,7 +200,7 @@ async def main() -> None:
 
     question = "What is 13 * 17?"
     print(f"\nYou: {question}   (checked by unguarded_schema_policy)")
-    agent.memory.clear()
+    await agent.session_log.reset()
     try:
         response = await agent.arun(
             question,

@@ -34,9 +34,9 @@ Each component has a distinct role in processing information:
   tool---is encapsulated in a Message object. This standardization is
   critical for creating a consistent and reliable data flow.
 \item
-  \textbf{History / WorkingMemory (The Data Store)}: An
-  agent's WorkingMemory maintains the History, which is
-  an ordered \texttt{List[Message]} object. It serves as the primary
+  \textbf{History / SessionLog (The Data Store)}: An
+  agent's SessionLog maintains the History, which the agent reads as
+  an ordered sequence of Message objects. It serves as the primary
   data store for the current session, providing a complete and
   chronological record of all Message packets generated during the
   interaction. It is the single source of truth about the immediate
@@ -163,7 +163,7 @@ agent is equipped with a \texttt{safe\_calculator} tool.
     It sends the Action to the ToolExecutor, which runs the
     safe\_calculator tool and gets a result, e.g., "524.3".
   \item
-    It then logs two new messages back to WorkingMemory: the Thought (as
+    It then logs two new messages to its SessionLog: the Thought (as
     an assistant message) and the tool's result (as a user message
     holding the observation block \texttt{<observation
     tool="safe\_calculator">}, then "The result of ... is 524.3", then
@@ -197,7 +197,7 @@ agent is equipped with a \texttt{safe\_calculator} tool.
 \item
   \textbf{Step 6: SimpleAgent Concludes the First Task} The SimpleAgent
   receives the FinalAnswer object, terminates the loop, and returns the
-  final string to the user. The History in WorkingMemory now contains
+  final string to the user. The History in the SessionLog now contains
   the full record of this initial two-step interaction.
 \end{itemize}
 

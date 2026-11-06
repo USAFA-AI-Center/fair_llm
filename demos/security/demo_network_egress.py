@@ -58,7 +58,6 @@ from fairlib import (
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -145,7 +144,6 @@ def build_agent(llm: ChatModel, tools: list[AbstractTool]) -> SimpleAgent:
         llm=llm,
         planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry, security_manager=security),
-        memory=WorkingMemory(),
         max_steps=4,
     )
 

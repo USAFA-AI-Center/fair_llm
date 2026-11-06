@@ -74,7 +74,7 @@ same thing.
   The installable package is distributed as \texttt{fair-llm}.
 \item
   The Python import surface used in the demos is \texttt{fairlib}, as in
-  \texttt{from fairlib import SimpleAgent, ToolRegistry, WorkingMemory}.
+  \texttt{from fairlib import SimpleAgent, ToolRegistry, SessionLog}.
 \item
   The example code lives in a separate public repository:
   \url{https://github.com/USAFA-AI-Center/fair_llm_demos.git}.
@@ -130,7 +130,7 @@ After installation, a quick smoke test is to open Python and verify that the pub
 API imports cleanly:
 
 \begin{lstlisting}[language=Python,caption={Simple import smoke test}]
-from fairlib import SimpleAgent, ToolRegistry, WorkingMemory, HuggingFaceAdapter
+from fairlib import SimpleAgent, ToolRegistry, SessionLog, HuggingFaceAdapter
 print("FAIR import succeeded.")
 \end{lstlisting}
 
@@ -289,8 +289,8 @@ demo to study first.
 
 \textbf{What it teaches.} The script walks through the essential anatomy of a
 basic FAIR application: instantiate an LLM, register a tool in a
-\texttt{ToolRegistry}, wrap that registry in a \texttt{ToolExecutor}, create a
-\texttt{WorkingMemory}, attach a ReAct-style planner, and finally assemble the
+\texttt{ToolRegistry}, wrap that registry in a \texttt{ToolExecutor}, attach a
+ReAct-style planner, and finally assemble the
 whole system into a \texttt{SimpleAgent}. The interactive loop at the end makes the
 architecture easy to feel in practice. The code is intentionally straightforward,
 which makes it ideal for classroom walkthroughs and first modifications.

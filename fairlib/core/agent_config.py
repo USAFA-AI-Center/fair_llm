@@ -30,15 +30,18 @@ from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.prompts.models import PromptsSection, _validate_planner_keywords
 from fairlib.core.version import __version__ as fairlib_version
 
-_SUPPORTED_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3", "1.4"})
+_SUPPORTED_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3", "1.4", "1.5"})
 # Document versions that may carry the keys a document from 1.3 on does not
 # (prompts.rendered.date_context, prompts.content.worker_instructions and the
 # tool_dispatch record's max_actions_per_turn); _retired_keys_dropped drops
 # them.
 _RETIRED_KEY_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
-# Document versions that may carry agent.reply_format, which a 1.4 document
-# records in agent.planner_keywords; _retired_keys_dropped drops it.
+# Document versions that may carry agent.reply_format, which a document from
+# 1.4 on records in agent.planner_keywords; _retired_keys_dropped drops it.
 _REPLY_FORMAT_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3"})
+# Document versions that may carry agent.stateless, which a 1.5 document does
+# not; _retired_keys_dropped drops it.
+_STATELESS_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3", "1.4"})
 CONFIG_RECURSION_MSG = "config nesting exceeds the interpreter's recursion limit"
 # Reject version values whose string form would be pathological to compare.
 _MAX_VERSION_INT = 10**6
@@ -112,10 +115,11 @@ def _retired_keys_dropped(data: Any) -> Any:
 
     rendered.date_context, the prompt content's worker_instructions and
     resolved_settings.tool_dispatch's max_actions_per_turn are dropped from
-    a 1.0-1.2 document and refused from 1.3 on, and agent.reply_format is
-    dropped from a 1.0-1.3 document and refused at 1.4; the document's own
-    version decides for every manager and worker node inside it, so a
-    nested node without a version follows its document.
+    a 1.0-1.2 document and refused from 1.3 on, agent.reply_format is
+    dropped from a 1.0-1.3 document and refused from 1.4 on, and
+    agent.stateless is dropped from a 1.0-1.4 document and refused at 1.5;
+    the document's own version decides for every manager and worker node
+    inside it, so a nested node without a version follows its document.
     resolved_settings.sanitizer, in every version, is dropped when it turns
     nothing on (enabled false) and refused, naming the node's field path,
     when it turns on the degenerate-output recovery fairlib does not have.
@@ -238,11 +242,34 @@ def _without_reply_format(
     if not legacy:
         raise PydanticCustomError(
             "reply_format_retired",
-            "'{path}agent.reply_format' is a 1.0-1.3 key; a 1.4 document records "
-            "a planner's keywords in agent.planner_keywords.",
+            "'{path}agent.reply_format' is a 1.0-1.3 key; a document from 1.4 on "
+            "records a planner's keywords in agent.planner_keywords.",
             {"path": path},
         )
     kept = {key: value for key, value in agent.items() if key != "reply_format"}
+    return {**node, "agent": kept}
+
+
+def _without_stateless(
+    node: Dict[str, Any], path: str, *, legacy: bool
+) -> Dict[str, Any]:
+    """node without its own agent.stateless; refused unless legacy.
+
+    path is the node's field path in the document, so a refusal names the
+    key it refuses.
+    """
+    agent = node.get("agent")
+    if not isinstance(agent, dict) or "stateless" not in agent:
+        return node
+    if not legacy:
+        raise PydanticCustomError(
+            "stateless_retired",
+            "'{path}agent.stateless' is a 1.0-1.4 key; a 1.5 document does not "
+            "carry it. A delegation runs its worker on a fresh session log, and "
+            "an application clears an agent's session with session_log.reset().",
+            {"path": path},
+        )
+    kept = {key: value for key, value in agent.items() if key != "stateless"}
     return {**node, "agent": kept}
 
 
@@ -287,6 +314,7 @@ def _retired_keys_node(
     result = _without_reply_format(
         result, path, legacy=version in _REPLY_FORMAT_VERSIONS
     )
+    result = _without_stateless(result, path, legacy=version in _STATELESS_VERSIONS)
     manager = node.get("manager")
     if isinstance(manager, dict):
         walked_manager = walked.get(id(manager), manager)
@@ -459,8 +487,6 @@ class AgentSpec(BaseModel):
             return value
         return _validate_integer_field(str(info.field_name), value)
 
-    stateless: Optional[bool] = None
-
     @field_validator("planner_keywords")
     @classmethod
     def _validate_keywords(
@@ -484,7 +510,7 @@ class AgentConfigDocument(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal["1.0", "1.1", "1.2", "1.3", "1.4"] = "1.4"
+    version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"] = "1.5"
     type: Literal["agent"] = "agent"
     snapshot_id: Optional[str] = None
     description: Optional[str] = Field(
@@ -530,7 +556,7 @@ class MultiAgentConfigDocument(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal["1.0", "1.1", "1.2", "1.3", "1.4"] = "1.4"
+    version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"] = "1.5"
     type: Literal["multi_agent"] = "multi_agent"
     manager: AgentConfigDocument
     max_delegation_steps: int = Field(default=15, ge=1)

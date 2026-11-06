@@ -61,7 +61,6 @@ from fairlib import (
     ReActPlanner,
     SimpleAgent,
     TruncatedFinalAnswerEvent,
-    WorkingMemory,
     settings_overlay,
 )
 
@@ -116,14 +115,12 @@ async def main() -> None:
     llm = ChatModel(
         HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
-    # stateless: each run starts from an empty memory, so every run sends
-    # the same prompt and their token counts compare directly.
+    # A reset before each later run starts it from an empty session log, so
+    # every run sends the same prompt and their token counts compare directly.
     agent = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm),
-        memory=WorkingMemory(),
         max_steps=3,
-        stateless=True,
     )
     calls: list[ModelInvocationEvent] = []
     agent.events.subscribe(ModelInvocationEvent, calls.append)
@@ -143,6 +140,7 @@ async def main() -> None:
     # done.
     exact_budget = first_reply.completion_tokens - 1
     print(f"\n--- generation_options={{'max_tokens': {exact_budget}}} ---")
+    await agent.session_log.reset()
     answer = await agent.arun(QUESTION, generation_options={"max_tokens": exact_budget})
     print(f"answer: '{answer}'")
 
@@ -157,6 +155,7 @@ async def main() -> None:
     )
     # settings_overlay sets the policy for this block only and restores the
     # packaged values (both 0, the policy off) when the block ends.
+    await agent.session_log.reset()
     with settings_overlay(LENGTH_RETRY_POLICY):
         answer = await agent.arun(
             QUESTION, generation_options={"max_tokens": CUT_BUDGET}

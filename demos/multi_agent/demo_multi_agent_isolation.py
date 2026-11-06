@@ -4,8 +4,9 @@ Isolate a worker agent and narrow what it may do with a capability bag.
 
 Overview:
     A manager delegates an arithmetic subtask to a calculator worker under a
-    parent CapabilityBag. The worker starts each delegation with fresh memory,
-    is denied a tool the bag does not grant, and cannot be given a wider bag.
+    parent CapabilityBag. The worker runs each delegation on a fresh session
+    log, is denied a tool the bag does not grant, and cannot be given a wider
+    bag.
 
 Teaches:
     - build_worker_manager and WorkerAgentTool: a manager that delegates to a
@@ -15,13 +16,16 @@ Teaches:
     - InMemoryCommunicator: receives the worker's summary, not its transcript
     - build_worker_manager(parent_agent_id=): the communicator id the
         workers' summaries are addressed to
+    - SimpleAgent.session_log: the worker's own log, which WorkerAgentTool
+        sets aside for each delegation's fresh one and gives back after
 
 You will see:
     The refusal of a bagged manager built without capability_bag, the bag
     the workers run under, the manager's answer, the summary received under
-    the id "lead" with its metadata, the worker's memory before the
-    delegation (a planted prior turn) and after it (empty), the denied shell
-    call, and the blocked widening.
+    the id "lead" with its metadata, the worker's own session log before the
+    delegation (a planted prior turn) and after it (the same turn, and
+    nothing of the delegation), the denied shell call, and the blocked
+    widening.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -42,6 +46,7 @@ from fairlib import (
     CapabilityAttenuationError,
     CapabilityBag,
     ChatModel,
+    Commit,
     ConfigurationError,
     HuggingFaceAdapter,
     InMemoryCommunicator,
@@ -60,7 +65,6 @@ from fairlib import (
     ToolOutput,
     ToolRegistry,
     WorkerAgentTool,
-    WorkingMemory,
     build_worker_manager,
 )
 
@@ -90,11 +94,9 @@ def create_worker(llm: ChatModel) -> SimpleAgent:
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(),
         tool_executor=ToolExecutor(
             registry, SecurityManager(LocalWorkspace(), capability_bag=None)
         ),
-        stateless=True,
     )
 
 
@@ -119,16 +121,14 @@ def _shell_probe_worker(llm: ChatModel) -> _ShellProbeWorker:
     return _ShellProbeWorker(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(),
         tool_executor=ToolExecutor(
             registry, SecurityManager(LocalWorkspace(), capability_bag=None)
         ),
-        stateless=True,
     )
 
 
-def print_worker_memory(worker: SimpleAgent) -> None:
-    history = worker.memory.get_history()
+def print_worker_log(worker: SimpleAgent) -> None:
+    history = list(worker.transcript.messages)
     if not history:
         print("  (empty)")
     for message in history:
@@ -148,10 +148,10 @@ async def main() -> None:
     )
 
     worker = create_worker(llm)
-    # Plant prior history that isolation must erase on the first delegation.
-    worker.memory.add_message(Message.user("SECRET_PRIOR"))
-    print("\n--- Worker memory before the delegation ---")
-    print_worker_memory(worker)
+    # Plant a prior turn in the worker's own log that no delegation may read.
+    await worker.session_log.append([Commit("user", Message.user("SECRET_PRIOR"))])
+    print("\n--- Worker session log before the delegation ---")
+    print_worker_log(worker)
 
     researcher = WorkerAgentTool(
         worker,
@@ -198,11 +198,12 @@ async def main() -> None:
         print("communicator content:", msg.text)
         print("communicator metadata:", msg.metadata)
 
-    # WorkerAgentTool clears the worker's memory before and after each
-    # delegation: the planted turn never reaches the worker's model, and the
-    # delegation leaves no transcript behind. Only the summary goes back.
-    print("\n--- Worker memory after the delegation ---")
-    print_worker_memory(worker)
+    # WorkerAgentTool runs each delegation on a fresh session log and gives
+    # the worker its own log back after: the planted turn never reaches the
+    # worker's model, and the delegation leaves no transcript in the worker's
+    # log. Only the summary goes back.
+    print("\n--- Worker session log after the delegation ---")
+    print_worker_log(worker)
 
     print("\n--- Shell denial under attenuated bag ---")
     probe = WorkerAgentTool(

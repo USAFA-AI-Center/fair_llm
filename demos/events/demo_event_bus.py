@@ -55,7 +55,6 @@ from fairlib import (
     ToolCallPreEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 # The opening every run plays before handing the prompt to you.
@@ -241,7 +240,6 @@ async def main() -> None:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
-        memory=WorkingMemory(),
         compactor=compactor,
         max_steps=6,
         events=bus,

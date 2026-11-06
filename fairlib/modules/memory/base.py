@@ -42,12 +42,10 @@ def _commit_of(message: Message, taint: Taint = Taint.UNKNOWN) -> Commit:
 class _LogView(AbstractMemory):
     """A memory that holds no list: a read folds the log, a write appends to it.
 
-    session_log is the log the memory views. A SimpleAgent given the memory
-    takes this log as its own, and points the memory at a log a runner sets on
-    the agent. add_message, clear and replace_history write in process, since
-    they are sync, so on a log opened on a store they are refused, typed, and
-    the caller writes await session_log.append; an agent's loop appends to the
-    log itself.
+    session_log is the log the memory views. add_message, clear and
+    replace_history write in process, since they are sync, so on a log opened
+    on a store they are refused, typed, and the caller writes await
+    session_log.append.
     """
 
     def __init__(self) -> None:
@@ -144,9 +142,3 @@ class WorkingMemory(_LogView):
     async def trim(self) -> None:
         """Ask the window for the trim the view is due, through SessionLog.compact."""
         await self.session_log.compact(self._window, TranscriptView(self.session_log))
-
-
-async def _hold_window(memory: AbstractMemory) -> None:
-    """Hold a WorkingMemory's window after an agent's loop appends to its log."""
-    if exact_isinstance(memory, WorkingMemory):
-        await memory.trim()

@@ -67,7 +67,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 # qwen25-14b by default: after compaction the 7B model sometimes answers the
@@ -192,7 +191,7 @@ async def main() -> None:
         )
 
         # The system prompt and the tool catalog are sent on every step but
-        # live outside memory, so the budget counts them as overhead.
+        # live outside the session log, so the budget counts them as overhead.
         overhead = llm.estimate_token_count(planner.render_system_prompt())
         budget = overhead + 1200
         bus = AgentEventBus()
@@ -221,7 +220,6 @@ async def main() -> None:
             llm=llm,
             planner=planner,
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
             compactor=compactor,
             max_steps=6,
             events=bus,

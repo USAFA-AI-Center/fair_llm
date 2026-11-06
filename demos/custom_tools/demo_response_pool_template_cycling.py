@@ -50,7 +50,6 @@ from fairlib import (
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
 )
 
 # Qwen2.5-14B-Instruct by default. The 7B model reads each redirect as a step
@@ -113,7 +112,7 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     print("\n=== Part B: ResponsePool inside a real agent loop ===")
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
     # Greedy decoding (do_sample=False): a sampled run sometimes relays the
-    # hint alone or copies memory's observation label into the answer, where
+    # hint alone or copies the transcript's observation label into the answer, where
     # the greedy one relays the redirect sentence as the tool returned it.
     llm = ChatModel(
         HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
@@ -139,7 +138,6 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=WorkingMemory(),
         max_steps=6,
     )
     # Each tool call prints the redirect the pool rendered for it.

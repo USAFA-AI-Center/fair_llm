@@ -30,15 +30,15 @@ Teaches:
     - LifecycleHookError: raised when a hook itself raises; the run ends at
         once, and the cause is on __cause__
     - Message.provenance: Provenance.OBSERVATION picks the tool observations
-        out of memory
+        out of agent.transcript.messages
 
 You will see:
     Each turn's hook lines, with the before and after of every change, and a
     note that the model reads the original request and then the rewrite: the
     model asks recent_tickets for six tickets and the hook lowers the limit
-    to three. Then the observations memory holds: the three tickets the tool
-    returned, prefixed [audited], and the weather call blocked before it
-    ran. Then the third
+    to three. Then the observations the transcript holds: the three tickets
+    the tool returned, prefixed [audited], and the weather call blocked
+    before it ran. Then the third
     run's LifecycleHookError, with its step, hook point and cause.
 
 Prerequisites:
@@ -80,7 +80,7 @@ from fairlib import (
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
+    WindowCompactor,
 )
 
 # Default matches demos/getting_started/demo_single_agent_calculator.py; override with
@@ -170,8 +170,8 @@ class HelpDeskPolicy(AbstractLifecycleHooks):
     async def pre_model(self, context: PreModelHookContext) -> HookResult:
         # Only the first step carries the user's request; later steps
         # continue from the observations in history. The rewrite is for this
-        # step only: memory keeps the request as the user wrote it, and every
-        # step reads it from there.
+        # step only: the session log keeps the request as the user wrote it,
+        # and every step reads it from there.
         if context.current_request is None:
             return HookResult.proceed_default()
         request = context.current_request.removeprefix(MENTION)
@@ -260,7 +260,7 @@ async def main() -> None:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
-        memory=WorkingMemory(max_size=30),
+        compactor=WindowCompactor(30),
         max_steps=8,
         lifecycle_hooks=policy,
     )
@@ -281,10 +281,10 @@ async def main() -> None:
         print(f"You: {question}")
         # The questions are independent, so each starts from a clean
         # history.
-        agent.memory.clear()
+        await agent.session_log.reset()
         answer = await agent.arun(question)
-        print("  Observations this turn, as memory holds them:")
-        for message in agent.memory.get_history():
+        print("  Observations this turn, as the transcript holds them:")
+        for message in agent.transcript.messages:
             if message.provenance is Provenance.OBSERVATION:
                 print(f"    {message.text}")
         print(f"Agent: {answer}")
@@ -294,7 +294,7 @@ async def main() -> None:
     print("\n=== A hook that raises: the quota table has no safe_calculator row ===")
     question = "@helpdesk What is 12 * 7?"
     print(f"You: {question}")
-    agent.memory.clear()
+    await agent.session_log.reset()
     run_hooks = CallableLifecycleHooks(
         pre_model=policy.pre_model,
         pre_tool=check_quota,

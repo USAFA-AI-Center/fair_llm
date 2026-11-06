@@ -3,9 +3,9 @@
 """Shared agent-test fixtures.
 
 One mock_components fixture and one build_agent factory replace the six
-near-identical per-file copies. The components carry a real WorkingMemory
-whose window holds every test's turns, so a test reads what the agent
-committed from the view the memory folds from its session log.
+near-identical per-file copies. The components carry an in-memory
+SessionLog with no compactor, so a test reads what the agent committed
+from the view of that log.
 
 The mock tool executor's aexecute_batch default is load-bearing: it
 bridges a stubbed aexecute into the batch contract (one ToolCallResult per
@@ -32,12 +32,12 @@ from fairlib.core.message import (
     Provenance,
     observation_text,
 )
+from fairlib.core.session_log import SessionLog
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelNeeds, SideEffect, TextResult, ToolCallResult
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 # The id the mock executor's run yields when the caller passes none.
@@ -193,7 +193,7 @@ def _make_components():
             model_needs=ModelNeeds(),
         ),
         "tool_executor": ToolExecutor(ToolRegistry()),
-        "memory": WorkingMemory(max_size=1000),
+        "session_log": SessionLog(),
         "llm_adapter": adapter,
         "llm": ChatModel(adapter),
     }
@@ -250,7 +250,7 @@ def mock_components():
     """The parts a test agent is built from.
 
     A spec'd planner mock, a ToolExecutor with stubbed dispatch, a model over a
-    FakeAdapter, and a real memory.
+    FakeAdapter, and an in-memory session log.
     """
     return _make_components()
 
@@ -264,7 +264,7 @@ def build_agent():
             llm=components["llm"],
             planner=components["planner"],
             tool_executor=components["tool_executor"],
-            memory=components["memory"],
+            session_log=components["session_log"],
             **overrides,
         )
 

@@ -8,10 +8,10 @@ llm.ainvoke call carrying full history context. The retry preserves
 tool observations from the first attempt but does NOT re-enter the
 planner or re-run tools.
 
-Memory contract under the validator path:
+Session log contract under the validator path:
   - User message is pre-committed once at the start.
   - Intermediate Thought/Action/Observation from the first attempt
-    persist in memory.
+    persist in the session log.
   - Rejected final answers are NEVER committed.
   - Validator feedback strings are NEVER committed (ephemeral only).
   - The approved final answer is committed via
@@ -33,6 +33,7 @@ from fairlib import (
 )
 from fairlib.core.errors import AdapterError, MaxStepsExceeded, PlannerParseError
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.session_log import TranscriptView
 
 
 def _planner_returns_final_answer(comps, *response_texts):
@@ -73,7 +74,7 @@ async def test_validator_none_default_runs_v0_3_2_arun(mock_components, build_ag
     result = await agent.arun("hello")
     assert result == "the answer"
 
-    history = mock_components["memory"].history
+    history = list(TranscriptView(mock_components["session_log"]).messages)
     user_msgs = [m for m in history if m.role == "user"]
     assistant_msgs = [m for m in history if m.role == "assistant"]
     assert len(user_msgs) == 1
@@ -110,7 +111,7 @@ async def test_approve_on_first_try_returns_response_no_retries(
     assert result == "first response"
     validator.assert_awaited_once_with("first response")
 
-    history = mock_components["memory"].history
+    history = list(TranscriptView(mock_components["session_log"]).messages)
     user_msgs = [m for m in history if m.role == "user"]
     assistant_msgs = [m for m in history if m.role == "assistant"]
 
@@ -149,26 +150,26 @@ async def test_reject_then_approve_on_retry(mock_components, build_agent):
 
     assert result == "approved retry response"
 
-    history = mock_components["memory"].history
+    history = list(TranscriptView(mock_components["session_log"]).messages)
     user_msgs = [m for m in history if m.role == "user"]
     assistant_msgs = [m for m in history if m.role == "assistant"]
 
-    # Memory contract:
+    # Session log contract:
     # - One user msg (pre-committed)
-    # - NO rejected response in memory
-    # - The approved retry response IS in memory
-    # - NO validator feedback messages in memory (feedback is ephemeral)
+    # - NO rejected response in the log
+    # - The approved retry response IS in the log
+    # - NO validator feedback messages in the log (feedback is ephemeral)
     assert len(user_msgs) == 1
     assert not any(m.text == "rejected response" for m in assistant_msgs)
     assert any(m.text == "approved retry response" for m in assistant_msgs)
 
-    feedback_in_memory = [
+    feedback_in_log = [
         m
         for m in history
         if (getattr(m, "metadata", None) or {}).get("validator_feedback") is True
     ]
-    assert len(feedback_in_memory) == 0, (
-        "validator feedback must not be committed to memory"
+    assert len(feedback_in_log) == 0, (
+        "validator feedback must not be committed to the session log"
     )
 
     # Retry went through llm.ainvoke (direct), not a second planner.aplan.
@@ -207,7 +208,7 @@ async def test_all_rejects_exhausts_retries_and_raises(mock_components, build_ag
 
     # Memory contract: user msg pre-committed; NO assistant messages (all
     # rejected); NO feedback messages.
-    history = mock_components["memory"].history
+    history = list(TranscriptView(mock_components["session_log"]).messages)
     assert len([m for m in history if m.role == "user"]) == 1
     assert len([m for m in history if m.role == "assistant"]) == 0
     assert not any(
@@ -442,14 +443,14 @@ async def test_approved_retry_committed_via_planner_format_turn_for_memory(
     await agent.arun("hello", validator=_validator, max_retries=2)
 
     # At least one FinalAnswer carrying the approved text was formatted
-    # for memory commit.
+    # for the log's commit.
     final_answer_steps = [
         step
         for step in format_calls
         if isinstance(step, FinalAnswer) and step.text == "approved"
     ]
     assert final_answer_steps, (
-        "approved retry response was not serialized as a FinalAnswer for memory commit"
+        "approved retry response was not serialized as a FinalAnswer for its commit"
     )
 
 
@@ -840,7 +841,7 @@ async def test_accepts_message_input_with_pinned_importance(
     result = await agent.arun(pinned_user, validator=validator, max_retries=2)
     assert result == "ok"
 
-    history = mock_components["memory"].history
+    history = list(TranscriptView(mock_components["session_log"]).messages)
     user_msgs = [m for m in history if m.role == "user"]
     assert len(user_msgs) == 1
     assert user_msgs[0] == pinned_user
@@ -986,29 +987,50 @@ async def test_the_rewrite_after_a_batch_strictly_alternates(
     mock_components, build_agent
 ):
     """Observations and the request are joined into one user turn for the rewrite;
-    memory keeps them as separate stamped messages."""
-    from fairlib.core.message import (
-        Provenance,
-    )
+    the log keeps them as separate stamped messages."""
+    from fairlib.core.message import Provenance
+    from fairlib.core.session_records import Commit
 
-    memory = mock_components["memory"]
-    for message in (
-        Message.user("earlier request"),
-        Message.assistant("batch of two calls"),
-        Message.user("Observation: 1", provenance=Provenance.OBSERVATION),
-        Message.user("Observation: 2", provenance=Provenance.OBSERVATION),
-    ):
-        memory.add_message(message)
+    log = mock_components["session_log"]
+    await log.append(
+        [
+            Commit("user", Message.user("earlier request")),
+            Commit(
+                "step",
+                Message.assistant("batch of two calls"),
+                call_ids=("call_1", "call_2"),
+            ),
+            Commit(
+                "observation",
+                Message.user("Observation: 1", provenance=Provenance.OBSERVATION),
+                call_ids=("call_1",),
+            ),
+            Commit(
+                "observation",
+                Message.user("Observation: 2", provenance=Provenance.OBSERVATION),
+                call_ids=("call_2",),
+            ),
+        ]
+    )
     messages = await _rewrite_messages(mock_components, build_agent)
     roles = [m.role for m in messages]
     assert roles[0] == "system"
     assert roles[1:] == ["user", "assistant", "user", "assistant", "user"]
-    assert messages[3].text == ("Observation: 1\n\nObservation: 2\n\nwhat is 13 * 17?")
-    stored = [m.text for m in memory.history if m.role == "user"]
-    assert stored[:4] == [
+    # The earlier request ended after its batch with no final answer, so the
+    # run's note saying so joins the user turn before the new request.
+    note = (
+        "The previous request ended without an answer. "
+        "The next message is a new request."
+    )
+    assert messages[3].text == (
+        f"Observation: 1\n\nObservation: 2\n\n{note}\n\nwhat is 13 * 17?"
+    )
+    stored = [m.text for m in TranscriptView(log).messages if m.role == "user"]
+    assert stored[:5] == [
         "earlier request",
         "Observation: 1",
         "Observation: 2",
+        note,
         "what is 13 * 17?",
     ]
 

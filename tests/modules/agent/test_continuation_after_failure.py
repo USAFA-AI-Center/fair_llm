@@ -25,7 +25,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
@@ -76,7 +75,6 @@ async def test_follow_up_prompts_claim_no_success_after_a_failed_call():
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
     )
 
     answer = await agent.arun("Run the probe, then the check.")

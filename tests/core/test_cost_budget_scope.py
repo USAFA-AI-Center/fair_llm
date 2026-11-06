@@ -25,7 +25,6 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 CONVERSATION = [Message.user("hello")]
@@ -95,7 +94,6 @@ def _agent(
         llm=model,
         planner=ReActPlanner(model, tools),
         tool_executor=ToolExecutor(tools),
-        memory=WorkingMemory(),
         budget=budget,
     )
 

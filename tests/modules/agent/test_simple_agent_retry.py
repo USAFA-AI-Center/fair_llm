@@ -9,6 +9,7 @@ import pytest
 
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import FinalAnswer, Provenance
+from fairlib.core.session_log import TranscriptView
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 
@@ -18,7 +19,7 @@ def test_retry_once_then_succeed(mock_components):
         llm=mock_components["llm"],
         planner=mock_components["planner"],
         tool_executor=mock_components["tool_executor"],
-        memory=mock_components["memory"],
+        session_log=mock_components["session_log"],
     )
 
     mock_components["planner"].aplan = AsyncMock(
@@ -35,7 +36,7 @@ def test_retry_once_then_succeed(mock_components):
     # The parse failure's correction is a user turn the view reads.
     assert any(
         message.role == "user" and message.provenance is Provenance.CORRECTION
-        for message in mock_components["memory"].get_history()
+        for message in TranscriptView(mock_components["session_log"]).messages
     )
 
 
@@ -49,7 +50,7 @@ def test_two_consecutive_failures_propagates_planner_parse_error(mock_components
         llm=mock_components["llm"],
         planner=mock_components["planner"],
         tool_executor=mock_components["tool_executor"],
-        memory=mock_components["memory"],
+        session_log=mock_components["session_log"],
     )
 
     raised = PlannerParseError("always empty", raw_output="garbage")
@@ -69,7 +70,7 @@ def test_parse_error_counter_resets_on_success(mock_components):
         llm=mock_components["llm"],
         planner=mock_components["planner"],
         tool_executor=mock_components["tool_executor"],
-        memory=mock_components["memory"],
+        session_log=mock_components["session_log"],
     )
 
     mock_components["planner"].aplan = AsyncMock(

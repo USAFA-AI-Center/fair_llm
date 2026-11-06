@@ -57,7 +57,6 @@ from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -353,9 +352,7 @@ class TestADerivedManager:
             llm=llm,
             planner=ReActPlanner(llm, registry),
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
             max_steps=4,
-            stateless=True,
         )
         tool = WorkerAgentTool(
             worker,
@@ -687,9 +684,7 @@ class TestARealAgentMeetsTheRefusal:
             llm=llm,
             planner=ReActPlanner(llm, registry),
             tool_executor=ToolExecutor(registry, manager),
-            memory=WorkingMemory(),
             max_steps=8,
-            stateless=True,
         )
 
     def test_a_source_adding_a_rooted_tool_at_step_three(self, tmp_path: Path) -> None:
@@ -736,9 +731,7 @@ class TestARealAgentMeetsTheRefusal:
             llm=llm,
             planner=ReActPlanner(llm, registry),
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
             max_steps=2,
-            stateless=True,
         )
         with pytest.raises(ConfigurationError, match="both_tool"):
             _run(agent.arun("go"))
@@ -1010,9 +1003,7 @@ class TestADispatchIsHeldToItsDriver:
             llm=llm,
             planner=ReActPlanner(llm, registry),
             tool_executor=executor,
-            memory=WorkingMemory(),
             max_steps=8,
-            stateless=True,
         )
         with pytest.raises(ConfigurationError, match="reads_host") as caught:
             _run(agent.arun("go"))
@@ -1036,9 +1027,7 @@ class TestARefusalInAWorkerEndsTheTeamsRun:
             tool_executor=ToolExecutor(
                 registry, SecurityManager(_Backend(fairlib_inside=False))
             ),
-            memory=WorkingMemory(),
             max_steps=6,
-            stateless=True,
         )
         return build_worker_manager(
             ChatModel(manager_adapter),
@@ -1089,9 +1078,7 @@ class TestARefusalInAWorkerEndsTheTeamsRun:
             tool_executor=ToolExecutor(
                 registry, SecurityManager(_Backend(fairlib_inside=False))
             ),
-            memory=WorkingMemory(),
             max_steps=2,
-            stateless=True,
         )
         with pytest.raises(ConfigurationError) as caught:
             _run(agent.arun("go"))

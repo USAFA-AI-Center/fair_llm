@@ -87,7 +87,6 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     WorkQueue,
     check_conformance,
     settings_overlay,
@@ -157,7 +156,6 @@ def build_agent() -> SimpleAgent:
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
         max_steps=6,
     )

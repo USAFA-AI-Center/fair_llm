@@ -52,7 +52,6 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import JobRecord, JobStatus, ModelNeeds, SessionStatus
 from fairlib.core.work_queue import WorkQueue
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.orchestration import FileJobStore, JobRunner
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.conftest import CLOCK_START, Clock
@@ -1120,7 +1119,6 @@ async def test_a_simple_agent_runs_a_job_from_a_queue_over_a_minimal_store():
         llm=model,
         planner=ReActPlanner(model, tools),
         tool_executor=ToolExecutor(tools),
-        memory=WorkingMemory(),
     )
     await queue.enqueue({"goal": "What is 6 * 7?"}, job_id="answer")
 
@@ -1277,7 +1275,7 @@ async def test_a_retried_job_on_a_finished_log_plans_again(tmp_path: Path):
     assert opened.status is SessionStatus.COMPLETED
 
     planner = _OneAnswerPlanner("42")
-    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), planner, WorkingMemory())
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), planner)
     finished = await runner.run_one(agent)
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
@@ -1336,7 +1334,7 @@ async def test_a_retried_job_continues_the_turn_its_dead_worker_left(tmp_path: P
     assert not opened.turn.answered
 
     planner = _OneAnswerPlanner("42")
-    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), planner, WorkingMemory())
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), planner)
     finished = await runner.run_one(agent)
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED

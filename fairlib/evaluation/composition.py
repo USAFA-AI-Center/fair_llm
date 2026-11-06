@@ -10,7 +10,7 @@ gives the grid's AgentBuilder for one (route, planner). Each run gets a fresh re
 its tools, the file and shell tools rooted at the task's workspace, an
 executor whose security manager carries a capability bag granting exactly
 those tools (CapabilityBag.for_tools: by name and declared capability tag),
-that root and the route's model, and a WorkingMemory.
+that root and the route's model, and a session log of its own.
 """
 
 from __future__ import annotations
@@ -47,7 +47,6 @@ from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.mal.model_manager import ModelManager
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from fairlib.modules.security.local_workspace import LocalWorkspace
 
@@ -258,7 +257,6 @@ def grid_builder(llm: ChatModel, planner_name: str) -> AgentBuilder:
             llm=llm,
             planner=planner,
             tool_executor=executor,
-            memory=WorkingMemory(),
             max_steps=MAX_STEPS,
         )
 

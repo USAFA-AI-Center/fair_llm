@@ -69,7 +69,9 @@ class AbstractAgent(abc.ABC):
     """The log this agent's session is held in; None runs with no session.
 
     An implementation holds its session's log here, as a plain attribute that
-    can be read and assigned. A session's id is the log's.
+    can be read and assigned. A session's id is the log's. A delegating tool
+    assigns a fresh log for one delegation and the agent's own back after it,
+    so an implementation reads session_log when it runs.
     """
 
     @abc.abstractmethod

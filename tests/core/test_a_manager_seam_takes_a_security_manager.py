@@ -62,7 +62,6 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, _host_workspace
 from fairlib.modules.mcp.server.mcp_server import MCPServer
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -77,9 +76,7 @@ def _model() -> ChatModel:
 def _agent(executor: ToolExecutor | None = None) -> SimpleAgent:
     llm = _model()
     registry = executor.tool_registry if executor is not None else ToolRegistry()
-    return SimpleAgent(
-        llm, ReActPlanner(llm, registry), WorkingMemory(), tool_executor=executor
-    )
+    return SimpleAgent(llm, ReActPlanner(llm, registry), tool_executor=executor)
 
 
 def _worker_tools() -> list:
@@ -703,7 +700,6 @@ def _worker_with_no_manager(tool: _Sees) -> SimpleAgent:
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
     )
 
@@ -718,9 +714,7 @@ def _delegate(worker_tool: WorkerAgentTool, manager: Optional[SecurityManager]) 
     parent = SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry, manager),
-        stateless=True,
     )
     return asyncio.run(asyncio.wait_for(parent.arun("go"), 30))
 

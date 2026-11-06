@@ -53,7 +53,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 
@@ -109,7 +108,6 @@ def build_agent(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry, events=bus),
-        memory=WorkingMemory(),
         compactor=compactor,
         # Room for two calculator calls per turn even when a compaction
         # lands mid-turn.

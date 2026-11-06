@@ -515,7 +515,6 @@ def test_simple_agent_wires_event_bus_to_llm():
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.memory.base import WorkingMemory
 
     llm = ChatModel(ScriptedAdapter([]))
     llm.bind_event_bus = MagicMock(wraps=llm.bind_event_bus)
@@ -529,7 +528,6 @@ def test_simple_agent_wires_event_bus_to_llm():
             model_needs=ModelNeeds(),
         ),
         tool_executor=ToolExecutor(ToolRegistry()),
-        memory=WorkingMemory(),
     )
     # The model is bound for each run, not at construction.
     llm.bind_event_bus.assert_not_called()

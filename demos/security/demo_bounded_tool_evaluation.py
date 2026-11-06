@@ -88,7 +88,6 @@ from fairlib import (
     ToolExecutor,
     ToolInvocationError,
     ToolRegistry,
-    WorkingMemory,
     settings_overlay,
 )
 
@@ -251,7 +250,6 @@ async def main() -> None:
             llm=llm,
             planner=planner,
             tool_executor=executor,
-            memory=WorkingMemory(),
             max_steps=6,
             events=bus,
         )

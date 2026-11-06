@@ -53,7 +53,6 @@ from fairlib import (
     OllamaAdapter,
     ReActPlanner,
     SimpleAgent,
-    WorkingMemory,
     settings_overlay,
 )
 
@@ -167,9 +166,7 @@ def show_state_change(event: BreakerStateChangeEvent) -> None:
 
 def build_agent(llm: ChatModel) -> SimpleAgent:
     """An agent with no tools over llm, printing the breaker's state changes."""
-    agent = SimpleAgent(
-        llm=llm, planner=ReActPlanner(llm), memory=WorkingMemory(), max_steps=3
-    )
+    agent = SimpleAgent(llm=llm, planner=ReActPlanner(llm), max_steps=3)
     agent.events.subscribe(BreakerStateChangeEvent, show_state_change)
     return agent
 

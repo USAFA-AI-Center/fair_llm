@@ -53,7 +53,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 logging.basicConfig(
@@ -155,7 +154,6 @@ async def main():
 
     planner = ReActPlanner(llm, tool_registry)
     executor = ToolExecutor(tool_registry)
-    working_memory = WorkingMemory()
 
     # The role reaches the model through the planner's prompt builder, the
     # seam every planner renders its system prompt from.
@@ -171,7 +169,7 @@ async def main():
         "definition that none of the passages contains, search again using "
         "the words it introduces before you answer."
     )
-    rag_agent = SimpleAgent(llm, planner, working_memory, tool_executor=executor)
+    rag_agent = SimpleAgent(llm, planner, tool_executor=executor)
     rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
     logger.info("RAG Agent created with re-ranked retriever.")
 

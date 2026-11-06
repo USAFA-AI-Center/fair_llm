@@ -38,7 +38,6 @@ from fairlib.core.types import (
     ToolRunContext,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -126,9 +125,7 @@ def _agent(model: ChatModel, executor: ToolExecutor, **kwargs: Any) -> SimpleAge
     planner = ReActPlanner(
         llm=model, tool_registry=executor.tool_registry, stream=False
     )
-    return SimpleAgent(
-        model, planner, WorkingMemory(), tool_executor=executor, **kwargs
-    )
+    return SimpleAgent(model, planner, tool_executor=executor, **kwargs)
 
 
 # The run's duties
@@ -414,7 +411,6 @@ def test_simple_agent_refuses_an_executor_that_is_not_a_tool_executor() -> None:
         SimpleAgent(
             model,
             ReActPlanner(llm=model, tool_registry=ToolRegistry(), stream=False),
-            WorkingMemory(),
             tool_executor=_Duck(),  # type: ignore[arg-type]
         )
 

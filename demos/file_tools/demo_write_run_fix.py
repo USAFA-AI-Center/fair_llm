@@ -58,7 +58,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     settings,
 )
 
@@ -273,7 +272,6 @@ def build_agent(llm: ChatModel, case: Path) -> SimpleAgent:
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=WorkingMemory(),
         max_steps=MAX_STEPS,
     )
 

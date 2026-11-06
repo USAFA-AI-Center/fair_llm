@@ -3,7 +3,7 @@
 
 fixtures/session_log_differential.json was recorded once, by observe below, from
 the agent whose shipped memories each held a list of their own. For every cell of
-scenario, memory, planner and validator path it holds what each planner call
+scenario, compactor, planner and validator path it holds what each planner call
 received, a digest of each model request with and without the observations at its
 front, the answers and a digest of the event types in order. A cell matches its
 recording unless EXPECTED names it, and a named cell differs exactly as its kind
@@ -28,10 +28,10 @@ the planner reads the window without those observations, and nothing else
 differs. In the role gate kind, on the native planner, the recorded cut reached
 the model as a tool turn with no call and the role gate refused the turn with
 ConfigurationError; the agent refuses no turn, so the answers of those turns
-differ. In the aliasing kind, the recorded memory lost what a caller or a
-planner removed from the list it was handed; the agent's memory keeps it. In
-the resume continuation kind, a run resumed over a turn whose last user turn
-has no answer plans its first step as a continuation: the planner reads the
+differ. In the aliasing kind, the recorded memory lost what a planner
+removed from the list it was handed; the agent's log keeps it. In the resume
+continuation kind, a run resumed over a turn whose last user turn has no
+answer plans its first step as a continuation: the planner reads the
 same messages with no request, where the recording passed it the resume's
 input, so that step's model request is the only call that differs. Two kinds
 named together with "and" hold both.
@@ -55,18 +55,21 @@ as recorded, the cell is as its other kinds say, the messages that differ are
 that many corrections, and each reads the neutral frame or the budget sentence.
 In a cell that names a continuations count, that many model requests after a
 correction with no observation since its request reach the model without the
-continuation turn the recording ended on, and differ from it by that alone. A memory other than the two shipped ones is refused in every
-scenario.
+continuation turn the recording ended on, and differ from it by that alone.
 
-The SummarizingMemory summarizer's model publishes on the bus the memory is
-given, the agent's bus here, so each request it sends is heard as one
-ModelRequestEvent and one ModelInvocationEvent, which the recording lacks. Its
-model reports its own model name, so a cell that heard any holds them under
-"summarizer_requests", and its event digest leaves them out. In a cell that
-names a summaries count, the summarizer was called that many times, each call
-was heard as that pair and nothing else, and nothing else differs.
+A cell's compactor column names what its agent compacts with: working is a
+WindowCompactor of 20 messages, as the recorded WorkingMemory held, and
+summarizing a SummarizingCompactor. Each compacts at the start of a step.
 
-The WorkingMemory window trims through SessionLog.compact, which keeps every
+The SummarizingCompactor summarizer's model publishes on the bus the agent
+binds into the compactor for the run, the agent's bus here, so each request it
+sends is heard as one ModelRequestEvent and one ModelInvocationEvent, which the
+recording lacks. Its model reports its own model name, so a cell that heard any
+holds them under "summarizer_requests", and its event digest leaves them out. In
+a cell that names a summaries count, the summarizer was called that many times,
+each call was heard as that pair and nothing else, and nothing else differs.
+
+The WindowCompactor window trims through SessionLog.compact, which keeps every
 pinned group and publishes MemorySummarizedEvent for each trim; the recorded
 window dropped a pinned turn like any other and published nothing. In a cell
 that names a window count, run again with the window as recorded, the cell is
@@ -90,7 +93,6 @@ from typing import (
     List,
     NamedTuple,
     Optional,
-    Sequence,
     Set,
     Tuple,
     cast,
@@ -103,7 +105,6 @@ from fairlib.core import session_log as session_log_module
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.config import settings_overlay
 from fairlib.core.errors import (
-    ConfigurationError,
     DegradedResponse,
     FairlibError,
     PlannerParseError,
@@ -112,7 +113,7 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import Verdict
 from fairlib.core.file_session_store import FileSessionStore
-from fairlib.core.interfaces.memory import AbstractMemory
+from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
@@ -126,7 +127,6 @@ from fairlib.core.message import (
     ToolCallBlock,
     Usage,
     coalesce_user_turns,
-    current_request_index,
 )
 from fairlib.core.session_log import SessionLog
 from fairlib.core.tool_executor import ToolExecutor
@@ -142,8 +142,7 @@ from fairlib.core.types import (
 )
 from fairlib.modules.agent import simple_agent as simple_agent_module
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.memory.summarization import SummarizingMemory
+from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
 from fairlib.modules.planning import react_planner as react_planner_module
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -151,7 +150,7 @@ from tests.fake_adapter import FakeAdapter, fake_capabilities
 FIXTURE = Path(__file__).parent / "fixtures" / "session_log_differential.json"
 STOP = Usage(prompt_tokens=1, completion_tokens=1, done_reason=DoneReason.STOP)
 CUT = Usage(prompt_tokens=1, completion_tokens=1, done_reason=DoneReason.LENGTH)
-MEMORIES = ("working", "summarizing")
+COMPACTORS = ("working", "summarizing")
 PLANNERS = ("json", "native")
 PATHS = ("none", "validator_approve", "validator_rewrite", "validator_exhaust")
 CELL_SECONDS = 60
@@ -194,7 +193,7 @@ class Moved(NamedTuple):
     the continuation turn the recording ended on.
     window is how many planner inputs hold a pinned turn the
     recorded WorkingMemory window dropped. summaries is how many requests
-    the SummarizingMemory summarizer sent, each heard as a model request
+    the SummarizingCompactor summarizer sent, each heard as a model request
     the recording lacks.
     """
 
@@ -275,12 +274,6 @@ EXPECTED: Dict[Cell, Moved] = {
     ("aliasing_planner_edits_its_list", "summarizing", "native", "none"): Moved(
         "user turn at step zero", 3, authorizations=3, summaries=1
     ),
-    ("aliasing_caller_clears_its_list", "summarizing", "json", "none"): Moved(
-        "user turn at step zero", 4, authorizations=4, summaries=1
-    ),
-    ("aliasing_caller_clears_its_list", "summarizing", "native", "none"): Moved(
-        "user turn at step zero", 4, authorizations=4, summaries=1
-    ),
     ("4_parse_failure", "working", "json", "none"): Moved(
         "user turn at step zero and unanswered request",
         (4, 1),
@@ -355,12 +348,6 @@ EXPECTED: Dict[Cell, Moved] = {
     ),
     ("aliasing_planner_edits_its_list", "working", "native", "none"): Moved(
         "aliasing", 2, authorizations=3
-    ),
-    ("aliasing_caller_clears_its_list", "working", "json", "none"): Moved(
-        "aliasing", 4, authorizations=4
-    ),
-    ("aliasing_caller_clears_its_list", "working", "native", "none"): Moved(
-        "aliasing", 4, authorizations=4
     ),
     ("8_sixty_turn", "summarizing", "json", "validator_approve"): Moved(
         "pinned once",
@@ -774,38 +761,6 @@ class _Crash(AbstractTool):
         raise ValueError("raw crash " + tool_input.input)
 
 
-class _FileMemory(AbstractMemory):
-    """A memory kept in a JSON Lines file whose reads window to the newest messages."""
-
-    def __init__(self, path: Path, window: int = 3) -> None:
-        self.path = path
-        self.window = window
-        self.path.touch()
-
-    def add_message(self, message: Message) -> None:
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(message.to_dict()) + "\n")
-
-    def get_history(self) -> List[Message]:
-        stored = self.stored_history()
-        start = max(len(stored) - self.window, 0)
-        request_at = current_request_index(stored)
-        if request_at is None or request_at >= start:
-            return stored[start:]
-        return [stored[request_at]] + stored[start + 1 :]
-
-    def clear(self) -> None:
-        self.path.write_text("", encoding="utf-8")
-
-    def stored_history(self) -> List[Message]:
-        lines = self.path.read_text(encoding="utf-8").splitlines()
-        return [Message.from_dict(json.loads(line)) for line in lines]
-
-    def replace_history(self, messages: Sequence[Message]) -> None:
-        text = "".join(json.dumps(m.to_dict()) + "\n" for m in messages)
-        self.path.write_text(text, encoding="utf-8")
-
-
 class _NativePlanner(AbstractPlanner):
     """Calls tools by ToolCallBlock and reads results back as keyed tool turns."""
 
@@ -865,8 +820,9 @@ class _NativePlanner(AbstractPlanner):
 class _Cell:
     """One run of a scenario: its bus, models, agents and what they saw."""
 
-    def __init__(self, memory: str, planner: str, path: str, tmp: Path) -> None:
-        self.memory_kind, self.planner_kind, self.path = memory, planner, path
+    def __init__(self, compactor: str, planner: str, path: str, tmp: Path) -> None:
+        self.compactor_kind, self.planner_kind = compactor, planner
+        self.path = path
         self.tmp = tmp
         self.bus = AgentEventBus()
         self.events: List[str] = []
@@ -886,7 +842,6 @@ class _Cell:
         self.turns = 0
         self.agent: Optional[SimpleAgent] = None
         self.agents = 0
-        self.files = 0
 
     def _heard(self, event: Any) -> None:
         name = type(event).__name__
@@ -933,18 +888,12 @@ class _Cell:
         indices = [self._index(message) for message in messages]
         self.plans.append([self.turns, agent, digest(request), indices])
 
-    def new_memory(self) -> AbstractMemory:
-        if self.memory_kind == "working":
-            return WorkingMemory()
-        if self.memory_kind == "summarizing":
-            return SummarizingMemory(
-                self.summ,
-                max_history_length=SUMMARIZED_PAST,
-                messages_to_keep_at_end=4,
-                events=self.bus,
-            )
-        self.files += 1
-        return _FileMemory(self.tmp / f"mem{self.files}.jsonl")
+    def new_compactor(self) -> Compactor:
+        if self.compactor_kind == "working":
+            return WindowCompactor(20)
+        return SummarizingCompactor(
+            self.summ, max_history_length=SUMMARIZED_PAST, messages_to_keep_at_end=4
+        )
 
     def new_agent(self, batch: bool = False) -> SimpleAgent:
         registry = ToolRegistry()
@@ -973,7 +922,7 @@ class _Cell:
         agent = SimpleAgent(
             self.model,
             planner,
-            self.new_memory(),
+            compactor=self.new_compactor(),
             max_steps=12,
             tool_executor=ToolExecutor(registry, events=self.bus),
             events=self.bus,
@@ -1200,13 +1149,6 @@ async def _planner_edits_its_list(c: _Cell) -> None:
     await _filler(c, 3, "T")
 
 
-async def _caller_clears_its_list(c: _Cell) -> None:
-    agent = c.new_agent()
-    await _filler(c, 2, "T")
-    agent.memory.get_history().clear()
-    await _filler(c, 2, "U")
-
-
 SCENARIOS: Dict[str, Callable[[_Cell], Any]] = {
     "1_answer_only": _answer_only,
     "2_one_tool": _one_tool,
@@ -1218,32 +1160,31 @@ SCENARIOS: Dict[str, Callable[[_Cell], Any]] = {
     "8_sixty_turn": _sixty_turn,
     "9_rewind_reopen": _rewind_and_reopen,
     "aliasing_planner_edits_its_list": _planner_edits_its_list,
-    "aliasing_caller_clears_its_list": _caller_clears_its_list,
 }
 NINE = [name for name in SCENARIOS if name[0].isdigit()]
 
 
 def cell_names() -> List[Cell]:
     return [
-        (scenario, memory, planner, path)
+        (scenario, compactor, planner, path)
         for scenario in SCENARIOS
-        for memory in MEMORIES
+        for compactor in COMPACTORS
         for planner in PLANNERS
         for path in (PATHS if scenario in NINE else ("none",))
     ]
 
 
-def run_cell(scenario: str, memory: str, planner: str, path: str) -> _Cell:
+def run_cell(scenario: str, compactor: str, planner: str, path: str) -> _Cell:
     """Run one cell to its end, bounded, and return it."""
     with tempfile.TemporaryDirectory() as tmp:
-        cell = _Cell(memory, planner, path, Path(tmp))
+        cell = _Cell(compactor, planner, path, Path(tmp))
         asyncio.run(asyncio.wait_for(SCENARIOS[scenario](cell), CELL_SECONDS))
         return cell
 
 
-def observe(scenario: str, memory: str, planner: str, path: str) -> Dict[str, Any]:
+def observe(scenario: str, compactor: str, planner: str, path: str) -> Dict[str, Any]:
     """Run one cell to its end, bounded, and return what it saw."""
-    return run_cell(scenario, memory, planner, path).observation()
+    return run_cell(scenario, compactor, planner, path).observation()
 
 
 def _plans(observed: Dict[str, Any]) -> List[list]:
@@ -1644,7 +1585,7 @@ def _unanswered_inputs(
                 full = _unanswered_view(histories[i], user_set, dropped, noted)
                 assert full[len(full) - len(got) :] == got
                 continue
-            # SummarizingMemory compacts once its history runs past its limit.
+            # SummarizingCompactor compacts once the view runs past its limit.
             compacted = compacted or len(expected) > SUMMARIZED_PAST
             if before[i][3] == histories[i] and not compacted:
                 assert got == expected
@@ -1984,9 +1925,3 @@ def _held_to_its_kinds(
         assert observed == recorded
     else:
         CHECKS[moved.kind](cell, recorded, observed, moved.count)
-
-
-@pytest.mark.parametrize("scenario", NINE)
-def test_a_memory_of_its_own_is_refused_in_every_scenario(scenario: str):
-    with pytest.raises(ConfigurationError, match="_FileMemory"):
-        observe(scenario, "file", "json", "none")

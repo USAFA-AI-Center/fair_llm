@@ -25,6 +25,8 @@ Teaches:
     - SimpleAgent.planner = ...: installs another planner under the
         construction checks; it must share the agent's llm and the executor's
         registry
+    - agent.session_log.reset(): run before each run, so neither run reads
+        the other's turns
     - ReActPlanner.aplan(messages, request, step=, generation_options=):
         one reply parsed into a ToolCallBatch or a FinalAnswer, which carries
         the reply text as raw_text; the request is the last user turn of
@@ -63,7 +65,6 @@ from fairlib import (
     ToolCallBatch,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -103,15 +104,11 @@ async def main() -> None:
         llm, registry, reply_format=ReplyFormat.JSON_ACTION, constrained_decoding=False
     )
 
-    # stateless=True clears memory at the start of each run, so the second
-    # planner never reads turns stored in the first planner's format.
     agent = SimpleAgent(
         llm,
         key_value,
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
         max_steps=4,
-        stateless=True,
     )
     requests: List[ModelRequestEvent] = []
     agent.events.subscribe(ModelRequestEvent, requests.append)
@@ -123,6 +120,9 @@ async def main() -> None:
         agent.planner = planner
         print(f"\n=== {planner.reply_format.name} ===")
 
+        # A reset starts each run from an empty session log, so the second
+        # planner never reads turns stored in the first planner's format.
+        await agent.session_log.reset()
         requests.clear()
         answer = await agent.arun(QUESTION)
 

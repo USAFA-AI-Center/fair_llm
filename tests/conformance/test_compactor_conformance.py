@@ -47,7 +47,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
 from tests.fake_adapter import FakeAdapter
 
@@ -404,7 +403,6 @@ def test_the_last_row_a_simple_agent_runs_with_the_compactor(make: Any) -> None:
     agent = SimpleAgent(
         ChatModel(ScriptedAdapter([])),
         _Calls(6),
-        WorkingMemory(),
         tool_executor=ToolExecutor(registry),
         compactor=compactor,
     )

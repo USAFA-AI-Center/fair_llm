@@ -3,12 +3,12 @@
 
 """SimpleAgent, the framework's reasoning agent.
 
-SimpleAgent composes a planner, a tool executor, and a memory into the ReAct
-loop: plan, act, observe, repeat until the planner returns a final answer.
-arun() is the single entry point. With a validator, the final answer is
-handed to the consumer's async validator and, on rejection, rewritten by a
+SimpleAgent composes a planner, a tool executor, and a session log into the
+ReAct loop: plan, act, observe, repeat until the planner returns a final
+answer. arun() is the single entry point. With a validator, the final answer
+is handed to the consumer's async validator and, on rejection, rewritten by a
 direct model call that keeps the run's history; the planner and tools do
-not re-run, and rejected answers never reach memory.
+not re-run, and rejected answers never reach the log.
 
 The per-step machinery lives in sibling modules: turn_normalize (plan
 shapes), hooks (lifecycle interception), tool_retry (re-dispatch),
@@ -85,7 +85,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     LifecycleHookRunner,
 )
-from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.validator import Validator
 from fairlib.core.limits import (
@@ -120,7 +119,6 @@ from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import (
     Commit,
     LogRecord,
-    Reset,
     ResumeInput,
     Rewound,
     Status,
@@ -145,8 +143,6 @@ from fairlib.modules.agent.screening import ToolCallScreeningOutcome, feedback_c
 from fairlib.modules.agent.tool_retry import retry_retryable_tool_failures
 from fairlib.modules.agent.turn_normalize import normalize_step, step_to_store
 from fairlib.modules.agent.verification import verify_observation
-from fairlib.modules.memory.base import WorkingMemory, _hold_window
-from fairlib.modules.memory.summarization import SummarizingMemory
 
 logger = get_logger(__name__)
 
@@ -170,26 +166,6 @@ _TRUNCATED_CORRECTION = (
     "Your previous response was cut off by the output budget before it was "
     "complete. Reply again, more briefly."
 )
-
-
-def _checked_memory(memory: object) -> Union[WorkingMemory, SummarizingMemory]:
-    """Return memory when it is a WorkingMemory or a SummarizingMemory.
-
-    Both view the agent's session log. Any other memory, a subclass of
-    either included, is refused, since the conversation lives in the log.
-
-    Raises:
-        ConfigurationError: When memory is any other object.
-    """
-    if type(memory) is WorkingMemory or type(memory) is SummarizingMemory:
-        return memory
-    raise ConfigurationError(
-        "SimpleAgent takes a WorkingMemory or a SummarizingMemory as its "
-        f"memory; got {type_name(memory)}. A custom memory is not supported: "
-        "the conversation lives in agent.session_log, which both shipped "
-        "memories view. Pass WorkingMemory(max_size=...) for a window, or "
-        "SummarizingMemory(llm) to compact."
-    )
 
 
 def _checked_context_providers(
@@ -251,7 +227,7 @@ def _checked_contribution(provider_id: str, answer: object) -> List[Message]:
 
 
 class _TurnEnd(NamedTuple):
-    """How a run's loop ended: the answer text, its memory message, its step and its taint.
+    """How a run's loop ended: the answer text, its stored message, its step and its taint.
 
     taint is the taint of the view the answer was planned from.
     """
@@ -383,9 +359,12 @@ def require_shared_llm(planner: AbstractPlanner, llm: ChatModel) -> None:
 
 class SimpleAgent(AbstractAgent):
     """
-    An agent that uses a planner to reason and act in a loop. It can be
-    configured to be stateful (for conversations) or stateless (for
-    single-task execution as a worker).
+    An agent that uses a planner to reason and act in a loop.
+
+    Its session lives in session_log: every run appends to it and every step
+    plans from its view, so a conversation carries from one run to the next
+    until the log is reset (await agent.session_log.reset()). A compactor
+    bounds the view; with none, the model reads the whole session.
     """
 
     # The bus the events property holds, set once by the constructor.
@@ -395,8 +374,8 @@ class SimpleAgent(AbstractAgent):
     # reads it, and falls back to _default_role_description when unset.
     _role_description: Optional[str] = None
 
-    # The memory the memory property holds; the log it views is session_log.
-    _memory: Union[WorkingMemory, SummarizingMemory]
+    # The log the session_log property holds.
+    _session_log: SessionLog
 
     # Construction
 
@@ -404,10 +383,8 @@ class SimpleAgent(AbstractAgent):
         self,
         llm: ChatModel,
         planner: AbstractPlanner,
-        memory: AbstractMemory,
-        max_steps: int = 10,
-        stateless: bool = False,
         *,
+        max_steps: int = 10,
         role_description: Optional[str] = None,
         tool_executor: Optional[ToolExecutor] = None,
         events: Optional[AgentEventBus] = None,
@@ -431,15 +408,10 @@ class SimpleAgent(AbstractAgent):
                 count it states through max_actions_per_turn is the agent's
                 per-turn ceiling. Assigning planner later runs the same
                 checks.
-            memory: Conversation history, a WorkingMemory or a
-                SummarizingMemory. Anything else, a subclass of either
-                included, is refused with ConfigurationError naming its type,
-                before anything is bound. The agent takes the log the memory
-                views as its session_log, and binds its bus to it, unless
-                session_log is given.
-            max_steps: Hard ceiling on reasoning steps per run.
-            stateless: If True, the session log is reset before each run
-                (worker use).
+            max_steps: Hard ceiling on reasoning steps per run, an exact int
+                of at least 1; anything else is refused with
+                ConfigurationError. Every argument after planner is passed
+                by keyword.
             role_description: The agent's role, one text in three places:
                 the planner's role definition (written through
                 apply_prompt_configuration), the system message of the
@@ -517,12 +489,13 @@ class SimpleAgent(AbstractAgent):
                 other run to none. A budget that is not a CostBudget raises
                 ConfigurationError, before it is attached.
             session_log: A log the agent takes as its own at once, as a runner
-                sets one on agent.session_log: the memory views it and the
-                agent's bus publishes its records. A log opened on a store
-                with SessionLog.open persists every record a run appends, so
-                a log opened later on the same store and id reads the same
-                session. None keeps the log the memory views. Anything else
-                is refused with ConfigurationError.
+                sets one on agent.session_log, and whose records the agent's
+                bus publishes. A log opened on a store with SessionLog.open
+                persists every record a run appends, so a log opened later on
+                the same store and id reads the same session. None gives the
+                agent a fresh SessionLog() of its own, held in this process
+                under a new id. Anything else is refused with
+                ConfigurationError.
             compactor: Asked for one change to the view once per step,
                 before the planner reads it, through SessionLog.compact, and
                 bound to the agent's bus for each run so its own model calls
@@ -548,7 +521,7 @@ class SimpleAgent(AbstractAgent):
 
         # A bare adapter is refused here, with how to wrap it, not at its first call.
         llm = checked_chat_model(llm, "SimpleAgent")
-        memory = _checked_memory(memory)
+        max_steps = _checked_count(max_steps, "max_steps", 1)
         # The contract declares each of these four as optional, as plain
         # attributes; this agent always has them, and holds three behind
         # properties whose setters check what they are given.
@@ -575,10 +548,7 @@ class SimpleAgent(AbstractAgent):
         # tool_executor setter runs the executor's checks and binds it.
         self._max_actions_per_turn = self._checked_planner(planner)
         self._planner = planner
-        # The memory setter takes the log the memory views and binds the bus.
-        self.memory = memory
-        if session_log is not None:
-            self._take_log(session_log)
+        self._take_log(SessionLog() if session_log is None else session_log)
         if compactor is not None and not exact_isinstance(compactor, Compactor):
             raise ConfigurationError(
                 f"SimpleAgent compactor must be a Compactor; got {type_name(compactor)}."
@@ -586,7 +556,6 @@ class SimpleAgent(AbstractAgent):
         self.compactor: Optional[Compactor] = compactor
         self._context_providers = _checked_context_providers(context_providers)
         self.max_steps = max_steps
-        self.stateless = stateless
         self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
         self.role_description = role_description  # pyright: ignore[reportIncompatibleVariableOverride]
 
@@ -641,30 +610,13 @@ class SimpleAgent(AbstractAgent):
         self._lifecycle_hooks = lifecycle_hooks
 
     @property
-    def memory(self) -> AbstractMemory:
-        """The conversation memory, a view over session_log."""
-        return self._memory
-
-    @memory.setter
-    def memory(self, memory: AbstractMemory) -> None:
-        """Install memory and take the log it views as session_log.
-
-        Raises:
-            ConfigurationError: When memory is not a WorkingMemory or a
-                SummarizingMemory; the agent keeps its memory and log.
-        """
-        memory = _checked_memory(memory)
-        self._memory = memory
-        memory.session_log.bind_event_bus(self.events)
-
-    @property
     def session_log(self) -> SessionLog:
-        """The log this agent's session is held in: the one its memory views."""
-        return self._memory.session_log
+        """The log this agent's session is held in."""
+        return self._session_log
 
     @session_log.setter
     def session_log(self, log: SessionLog) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
-        """Take log: the memory views it and this agent's bus publishes its records.
+        """Take log as this agent's session; this agent's bus publishes its records.
 
         Raises:
             ConfigurationError: When log is not a SessionLog; the agent keeps
@@ -678,7 +630,7 @@ class SimpleAgent(AbstractAgent):
             raise ConfigurationError(
                 f"SimpleAgent.session_log takes a SessionLog; got {type_name(log)}."
             )
-        self._memory.session_log = log
+        self._session_log = log
         log.bind_event_bus(self.events)
 
     @property
@@ -893,21 +845,22 @@ class SimpleAgent(AbstractAgent):
         With validator= set, runs the cycle and hands the final answer
         text to the validator. If approved, returns immediately. If
         rejected, the rejected answer is dropped (never committed to
-        memory), and the agent retries up to max_retries times by
+        the session log), and the agent retries up to max_retries times by
         calling the LLM directly - preserving the full conversation
         history (user turn, intermediate Thought/Action/Observation,
         tool results) and passing the rejected response plus the
         validator's feedback as ephemeral context. The retry does NOT
         re-enter the planner or re-run tools; the contract is "your
         work was correct, only the wrap-up needs to change." Validator
-        feedback strings are never committed to memory.
+        feedback strings are never committed to the session log.
 
         Args:
             user_input: Either a plain string (the agent constructs a
                 default user Message internally) or a pre-built Message
                 with role="user". The Message form lets callers attach
                 importance="pinned" or metadata to the user turn so
-                those signals survive summarization in SummarizingMemory.
+                those signals survive compaction (a shipped compactor keeps
+                a pinned turn verbatim).
                 This agent does not pause, so it refuses a ResumeInput.
             resume: When True, continue the recorded turn while the log's
                 last user turn has no final answer (session_log.turn.answered
@@ -1001,7 +954,7 @@ class SimpleAgent(AbstractAgent):
                 refusal, a worker bag wider than its parent, a delegation's
                 child manager bound wider than the run's bag): the batch
                 settles, no retry is dispatched, and the refusal is raised
-                before any observation of it reaches the model or memory.
+                before any observation of it reaches the model or the session log.
             ConfigurationError: when generation_options carries a name
                 outside the provider-neutral vocabulary, raised at the
                 run's entry before any model call; when a security
@@ -1024,7 +977,7 @@ class SimpleAgent(AbstractAgent):
                 error, and one that raised anything else, returned something
                 other than a Decision, or asked for a person's approval ends it
                 with ConfigurationError. Either is raised before any
-                observation of it reaches the model or memory.
+                observation of it reaches the model or the session log.
             ValidatorRejectedError: when every attempt under validator=
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.
@@ -1044,9 +997,9 @@ class SimpleAgent(AbstractAgent):
                 malformed HookResult. A hook that raises a FairlibError
                 subtype propagates unwrapped. A post-tool hook raising
                 aborts the run AFTER the turn's batch dispatched but
-                BEFORE the turn commits to memory: side effects already
-                executed in that turn are real and on the event bus but
-                unrecorded in memory, so rerunning after catching this
+                BEFORE the turn commits to the session log: side effects
+                already executed in that turn are real and on the event bus
+                but unrecorded in the log, so rerunning after catching this
                 may re-issue an already-executed mutating call.
 
         Returns:
@@ -1101,11 +1054,10 @@ class SimpleAgent(AbstractAgent):
                 self.llm.unbind_event_bus(self.events)
 
     async def _commit(self, records: Sequence[LogRecord]) -> None:
-        """Append one turn's records to the log, then hold a WorkingMemory's window."""
+        """Append one turn's records to the log."""
         if not records:
             return
         await self.session_log.append(records)
-        await _hold_window(self._memory)
 
     async def _arun_in_run(
         self,
@@ -1193,8 +1145,7 @@ class SimpleAgent(AbstractAgent):
     def _entry_records(self, user_msg: Message, *, resume: bool) -> List[LogRecord]:
         """The run's first records, appended together.
 
-        A stateless worker starts each task from an empty view. Otherwise a bare
-        user turn, one whose run committed nothing after it, is dropped by a
+        A bare user turn, one whose run committed nothing after it, is dropped by a
         Rewound, and a request whose last step settled with no final answer is
         followed by a correction saying so, so the next request is read as its
         own. resume=True continues the recorded turn while the log's last user
@@ -1212,8 +1163,6 @@ class SimpleAgent(AbstractAgent):
         user_turn = Commit(
             "user", user_msg, taint=self.tool_executor.effective_taint(Taint.CLEAN)
         )
-        if self.stateless:
-            return [Reset(), Status(SessionStatus.RUNNING), user_turn]
         records: List[LogRecord] = []
         rewind_to, unanswered = last_request or (None, False)
         if rewind_to is not None:
@@ -1354,7 +1303,7 @@ class SimpleAgent(AbstractAgent):
         planner gets with no request.
 
         commit_final_answer controls whether the FinalAnswer planner
-        message is added to memory before return. The no-validator path
+        message is committed to the session log before return. The no-validator path
         commits it (the public contract is "this is the final answer");
         the validator path defers the commit until after the validator
         approves so a rejected attempt leaves no trace beyond intermediate
@@ -1363,7 +1312,7 @@ class SimpleAgent(AbstractAgent):
 
         Returns:
             (response_text, final_answer_msg). final_answer_msg is already
-            in memory when commit_final_answer was True; otherwise the
+            in the session log when commit_final_answer was True; otherwise the
             caller commits it on approval.
         """
         request = initial_request
@@ -1400,7 +1349,7 @@ class SimpleAgent(AbstractAgent):
 
             if self.compactor is not None:
                 await self.session_log.compact(self.compactor, self.transcript)
-            history = await self.memory.aget_history()
+            history = list(self.transcript.messages)
             # The taint of the view this step plans from: its step, its
             # dispatch and any retry of it run under it.
             view_taint = self.transcript.taint
@@ -1822,7 +1771,7 @@ class SimpleAgent(AbstractAgent):
                 exc = LoopGuardStoppedError(
                     threshold=self.repeated_call_threshold,
                     step=step,
-                    partial_history=await self.memory.aget_history(),
+                    partial_history=list(self.transcript.messages),
                 )
                 logger.warning(str(exc))
                 raise exc
@@ -1832,7 +1781,7 @@ class SimpleAgent(AbstractAgent):
 
         exc = MaxStepsExceeded(
             self.max_steps,
-            partial_history=await self.memory.aget_history(),
+            partial_history=list(self.transcript.messages),
         )
         logger.warning(str(exc))
         raise exc
@@ -2198,7 +2147,7 @@ class SimpleAgent(AbstractAgent):
         the returned text is identical either way. The planner is
         bypassed; tools do not re-run. The rejected response is shown
         ephemerally - passed to this call but never committed to
-        memory. The system message is role_description; the user turn
+        the session log. The system message is role_description; the user turn
         states the rejection reason and asks for only the rewritten
         answer, without mention of the rejection or the request.
 
@@ -2211,7 +2160,7 @@ class SimpleAgent(AbstractAgent):
         is stored with its own usage, and UNTRUSTED when a provider added to
         the call, else CLEAN.
         """
-        history = await self.memory.aget_history()
+        history = list(self.transcript.messages)
         contributions = await self._contributions(
             history, run_id=run_id, step=step, attempt=attempt
         )
@@ -2533,7 +2482,7 @@ class SimpleAgent(AbstractAgent):
         workspace, or an authorizer's run-ending refusal, a worker's
         included) settles in the batch like any failure; the run ends here
         with the refusal, typed, before any observation, hook, verifier or
-        memory append sees it, so the model never reads it.
+        log append sees it, so the model never reads it.
         """
         for result in results:
             refusal = result.security_refusal

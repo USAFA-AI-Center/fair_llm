@@ -39,6 +39,7 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
+from fairlib.core.session_log import TranscriptView
 
 
 def _planner_returns_final_answer(comps, text="answer"):
@@ -606,7 +607,7 @@ class TestParseErrorEventStepAndRetryOrdering:
 
         assert await agent.arun("What is 2+2?") == "four"
 
-        history = mock_components["memory"].history
+        history = list(TranscriptView(mock_components["session_log"]).messages)
         roles = [(m.role, m.text) for m in history]
         user_idx = next(
             i for i, (r, c) in enumerate(roles) if r == "user" and c == "What is 2+2?"
@@ -703,7 +704,6 @@ class TestRunScopedModelBus:
         from fairlib.core.tool_executor import ToolExecutor
         from fairlib.core.tool_registry import ToolRegistry
         from fairlib.modules.agent.simple_agent import SimpleAgent
-        from fairlib.modules.memory.base import WorkingMemory
         from tests.modules.agent.test_simple_agent_abstract import _FakePlanner
 
         model = ChatModel(ScriptedAdapter(["ready.", "ready."]))
@@ -718,7 +718,6 @@ class TestRunScopedModelBus:
                 llm=model,
                 planner=_AskingPlanner([]),
                 tool_executor=ToolExecutor(ToolRegistry()),
-                memory=WorkingMemory(),
             )
 
         running, idle = _agent(), _agent()
@@ -797,12 +796,11 @@ class TestRunStartAndEnd:
     ):
         from fairlib import AgentRunStartEvent, AgentStepEvent, TranscriptView
         from fairlib.core.session_records import SESSION_RECORD_TYPES
-        from fairlib.modules.memory.base import WorkingMemory
+        from fairlib.modules.memory.compactors import WindowCompactor
         from tests.core.log_view import view_of
 
         _real_executor(mock_components)
-        mock_components["memory"] = WorkingMemory(max_size=3)
-        agent = build_agent(mock_components)
+        agent = build_agent(mock_components, compactor=WindowCompactor(3))
         _planner_returns_final_answer(mock_components, text="first")
         await agent.arun("one")
         await agent.arun("two")
