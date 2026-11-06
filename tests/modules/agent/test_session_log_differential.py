@@ -38,8 +38,8 @@ named together with "and" hold both.
 
 The session log publishes its records on the agent's bus, so the event types it
 adds (RECORD_EVENTS) are left out of the comparison, and so are the events the
-agent publishes as a run starts, as a validator rejects a draft and as a run
-ends (RUN_EVENTS). The executor publishes one
+agent publishes as a run starts, as a context provider adds to a request, as
+a validator rejects a draft and as a run ends (RUN_EVENTS). The executor publishes one
 AuthorizationEvent for each tool call it decides, in a run with no authorizer
 too, and none for a call refused before a decision, such as an unknown tool; a
 cell that heard any holds their count under "authorizations", and its event
@@ -160,7 +160,14 @@ REFUSED = "EXC ConfigurationError"
 OBSERVATION_OPEN = "<observation"
 OBSERVATION_CLOSE = "</observation>"
 RECORD_EVENTS = frozenset({"Commit", "Range", "Reset", "Rewound", "Status"})
-RUN_EVENTS = frozenset({"AgentRunStartEvent", "AgentRunEndEvent", "DraftRejectedEvent"})
+RUN_EVENTS = frozenset(
+    {
+        "AgentRunStartEvent",
+        "AgentRunEndEvent",
+        "ContextContributedEvent",
+        "DraftRejectedEvent",
+    }
+)
 AUTHORIZATION_EVENT = "AuthorizationEvent"
 # The model name the summarizer's model reports, which its model events carry.
 SUMMARIZER = "summarizer"

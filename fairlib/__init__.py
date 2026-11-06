@@ -41,6 +41,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     coalesce_user_turns,
     current_request_index,
+    with_context,
     normalize_user_input,
     observation_text,
     tool_turn_violation,
@@ -72,6 +73,7 @@ from fairlib.core.errors import (
     ValidatorError,
     ActionVerificationError,
     LifecycleHookError,
+    ContextProviderError,
     EventBusError,
     ConfigurationError,
     DocumentProcessingError,
@@ -94,6 +96,7 @@ from fairlib.core.events import (
     AgentRunStartEvent,
     AgentStepEvent,
     DraftRejectedEvent,
+    ContextContributedEvent,
     CitationVerificationEvent,
     DegradedResponseEvent,
     FairlibEvent,
@@ -265,7 +268,6 @@ _LAZY_LOAD_MAP = {
     "ToolSourceContext": "fairlib.core.types",
     "VERIFIED_NO_AGENT_SIDE_EGRESS": "fairlib.core.tool_declarations",
     "AbstractMemory": "fairlib.core.interfaces.memory",
-    "AbstractArtifactReGrounder": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
     "AbstractRetriever": "fairlib.core.interfaces.memory",
     "CrossEncoderScorer": "fairlib.core.interfaces.memory",
@@ -284,6 +286,7 @@ _LAZY_LOAD_MAP = {
     "AbstractCommunicator": "fairlib.core.interfaces.communicator",
     "AbstractSessionStore": "fairlib.core.interfaces.session_store",
     "Compactor": "fairlib.core.interfaces.compactor",
+    "ContextProvider": "fairlib.core.interfaces.context_provider",
     # Agent Primitives & Orchestrators
     "AbstractAgent": "fairlib.core.interfaces.agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
@@ -316,7 +319,7 @@ _LAZY_LOAD_MAP = {
     "WindowCompactor": "fairlib.modules.memory.compactors",
     "SummarizingCompactor": "fairlib.modules.memory.compactors",
     "SummarizingMemory": "fairlib.modules.memory.summarization",
-    "PathArtifactReGrounder": "fairlib.modules.memory.artifact_re_grounding",
+    "FileContextProvider": "fairlib.modules.memory.file_context",
     "ChromaDBVectorStore": "fairlib.modules.memory.vector_chroma",
     "InMemoryVectorStore": "fairlib.modules.memory.vector_inmemory",
     "FaissVectorStore": "fairlib.modules.memory.vector_faiss",
@@ -436,6 +439,7 @@ _LAZY_LOAD_MAP = {
     "GroundedContextBuilderCase": "fairlib.conformance",
     "CommunicatorCase": "fairlib.conformance",
     "CompactorCase": "fairlib.conformance",
+    "ContextProviderCase": "fairlib.conformance",
     "StreamFilterCase": "fairlib.conformance",
     "PlannerCase": "fairlib.conformance",
     "CostLedgerCase": "fairlib.conformance",
@@ -486,6 +490,7 @@ __all__ = [
     "ToolCallBatch",
     "coalesce_user_turns",
     "current_request_index",
+    "with_context",
     "observation_text",
     "tool_turn_violation",
     "SideEffect",
@@ -530,6 +535,7 @@ __all__ = [
     "ValidatorError",
     "ActionVerificationError",
     "LifecycleHookError",
+    "ContextProviderError",
     "EventBusError",
     "ConfigurationError",
     "DocumentProcessingError",
@@ -544,6 +550,7 @@ __all__ = [
     "AgentRunStartEvent",
     "AgentStepEvent",
     "DraftRejectedEvent",
+    "ContextContributedEvent",
     "CitationVerificationEvent",
     "FairlibEvent",
     "GroundingAppliedEvent",
@@ -700,7 +707,6 @@ __all__ = [
     "ToolSourceContext",
     "VERIFIED_NO_AGENT_SIDE_EGRESS",
     "AbstractMemory",
-    "AbstractArtifactReGrounder",
     "AbstractVectorStore",
     "AbstractRetriever",
     "CrossEncoderScorer",
@@ -719,6 +725,7 @@ __all__ = [
     "AbstractCommunicator",
     "AbstractSessionStore",
     "Compactor",
+    "ContextProvider",
     # Agent Primitives & Orchestrators
     "AbstractAgent",
     "SimpleAgent",
@@ -750,7 +757,7 @@ __all__ = [
     "WindowCompactor",
     "SummarizingCompactor",
     "SummarizingMemory",
-    "PathArtifactReGrounder",
+    "FileContextProvider",
     "ChromaDBVectorStore",
     "InMemoryVectorStore",
     "FaissVectorStore",
@@ -865,6 +872,7 @@ __all__ = [
     "GroundedContextBuilderCase",
     "CommunicatorCase",
     "CompactorCase",
+    "ContextProviderCase",
     "StreamFilterCase",
     "PlannerCase",
     "CostLedgerCase",
@@ -1007,7 +1015,6 @@ if TYPE_CHECKING:
     )
     from fairlib.core.interfaces.memory import (
         AbstractMemory,
-        AbstractArtifactReGrounder,
         AbstractVectorStore,
         AbstractRetriever,
         CrossEncoderScorer,
@@ -1034,6 +1041,7 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.communicator import AbstractCommunicator
     from fairlib.core.interfaces.session_store import AbstractSessionStore
     from fairlib.core.interfaces.compactor import Compactor
+    from fairlib.core.interfaces.context_provider import ContextProvider
     from fairlib.core.file_session_store import FileSessionStore
     from fairlib.core.sqlite_session_store import SqliteSessionStore
     from fairlib.core.interfaces.action_verifier import ActionVerifier
@@ -1115,7 +1123,7 @@ if TYPE_CHECKING:
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
     from fairlib.modules.memory.summarization import SummarizingMemory
-    from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
+    from fairlib.modules.memory.file_context import FileContextProvider
     from fairlib.modules.memory.embedder import SentenceTransformerEmbedder
     from fairlib.modules.memory.retriever import SimpleRetriever
     from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
@@ -1248,6 +1256,7 @@ if TYPE_CHECKING:
         GroundedContextBuilderCase,
         CommunicatorCase,
         CompactorCase,
+        ContextProviderCase,
         StreamFilterCase,
         PlannerCase,
         CostLedgerCase,

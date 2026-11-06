@@ -37,6 +37,8 @@ from fairlib.conformance.communicators import SUITE as _COMMUNICATORS
 from fairlib.conformance.communicators import CommunicatorCase
 from fairlib.conformance.compactors import SUITE as _COMPACTORS
 from fairlib.conformance.compactors import CompactorCase
+from fairlib.conformance.context_providers import SUITE as _CONTEXT_PROVIDERS
+from fairlib.conformance.context_providers import ContextProviderCase
 from fairlib.conformance.cost_ledgers import SUITE as _COST_LEDGERS
 from fairlib.conformance.cost_ledgers import CostLedgerCase
 from fairlib.conformance.embedders import SUITE as _EMBEDDERS
@@ -73,6 +75,7 @@ _SUITES: Dict[type, Suite] = {
     ChunkerCase: _CHUNKERS,
     CommunicatorCase: _COMMUNICATORS,
     CompactorCase: _COMPACTORS,
+    ContextProviderCase: _CONTEXT_PROVIDERS,
     CostLedgerCase: _COST_LEDGERS,
     CrossEncoderScorerCase: _SCORERS,
     EmbedderCase: _EMBEDDERS,

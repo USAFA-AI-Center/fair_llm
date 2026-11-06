@@ -213,7 +213,7 @@ limits:
   memory:
     max_summary_chars: 0         # model-written summary reinjected after compaction
     observation_snip_chars: 0    # head + tail kept when snipping; 0 never snips
-    max_artifact_chars: 0        # re-grounded artifact body
+    max_file_chars: 0            # one file's body a FileContextProvider adds to a request
   mcp:
     max_schema_text_chars: 0     # one schema property description or field name
     max_tool_name_chars: 0       # server-declared tool name

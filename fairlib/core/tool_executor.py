@@ -1816,19 +1816,24 @@ class ToolExecutor:
         security_manager_scope's bag, or the enclosing scope's manager when
         it holds none. It reads None with no manager, and with a manager
         passed no screen, since default_input_screen judges tool input only:
-        a user turn and an observation are screened only by a screen passed
-        in. SimpleAgent calls it on the user turn before the run starts and on
-        each dispatched result's observation text before the post-tool hook
-        and the verifier read it; a custom loop that screens its own user turn
-        or observations calls it the same way and acts on the Verdict.
+        a user turn, an observation and a context provider's message are
+        screened only by a screen passed in. SimpleAgent calls it on the user
+        turn before the run starts, on each dispatched result's observation
+        text before the post-tool hook and the verifier read it, and on each
+        context provider message before the model reads it; a custom loop
+        that screens its own user turn, observations or context calls it the
+        same way and acts on the Verdict.
 
         A rejection of a tool call's input refuses the call in dispatch. A
         rejected user turn is refused with InvalidAgentInputError, so no run
         starts. A rejected observation is withheld: the model reads
         withheld_tool_observation's text, saying the call ran and its result
         is withheld, the hook and the verifier read that text too, and the
-        call counts as one with no result. A custom loop frames a rejected
-        observation with withheld_tool_observation.
+        call counts as one with no result. A rejected context provider
+        message is withheld the same way: the model reads withheld_context's
+        text in its place. A custom loop frames a rejected observation with
+        withheld_tool_observation and a rejected context message with
+        withheld_context.
 
         Raises:
             FairlibError: The screen's own, as it raised it.

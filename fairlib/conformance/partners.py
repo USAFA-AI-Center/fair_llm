@@ -82,6 +82,7 @@ from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.compactor import Compactor
+from fairlib.core.interfaces.context_provider import ContextProvider
 from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
@@ -233,6 +234,29 @@ class MinimalCompactor(Compactor):
             if not (group.request or group.pinned):
                 return Compaction(index, index + 1, cause="trim")
         return None
+
+
+class MinimalContextProvider(ContextProvider):
+    """Answers one user message of fixed text for every request.
+
+    It reads nothing of the view or the request and calls no model, so it
+    keeps bind_event_bus's default.
+    """
+
+    def __init__(
+        self, text: str = "Context the application supplies.", id: str = "minimal"
+    ) -> None:
+        self._text = text
+        self._id = id
+
+    @property
+    def id(self) -> str:
+        return self._id
+
+    async def provide(
+        self, view: TranscriptView, request: Optional[Message]
+    ) -> Sequence[Message]:
+        return (Message.user(self._text),)
 
 
 class MinimalCostLedger(AbstractCostLedger):
@@ -1445,6 +1469,7 @@ __all__ = [
     "MinimalAuthorizer",
     "MinimalCommunicator",
     "MinimalCompactor",
+    "MinimalContextProvider",
     "MinimalCostLedger",
     "MinimalEmbedder",
     "MinimalNativePlanner",

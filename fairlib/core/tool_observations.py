@@ -1,9 +1,10 @@
 # <NOT_REVIEWED>
-"""Fixed text the agent gives the model about tool calls.
+"""Fixed text the agent gives the model about tool calls and contributed context.
 
 The text for a call whose result the model cannot use, the text for a call
-whose result the input screen withheld, and the note for a call that repeats
-an earlier call of the task with the same result.
+whose result the input screen withheld, the text for a context provider's
+message the input screen withheld, and the note for a call that repeats an
+earlier call of the task with the same result.
 """
 
 from typing import Sequence
@@ -39,6 +40,19 @@ def withheld_tool_observation(tool_name: str) -> str:
     """
     return (
         f"The call to tool '{tool_name}' ran, but its result is withheld: it holds "
+        "text the security screen does not allow."
+    )
+
+
+def withheld_context(provider_id: str) -> str:
+    """Return the text that stands for a context provider's message the input screen withheld.
+
+    The message itself is not shown, and neither is the screen's reason. A
+    loop that screens a contribution through ToolExecutor.screen_text gives
+    the model this text, stamped Provenance.CONTEXT, on a rejection.
+    """
+    return (
+        f"Context from '{provider_id}' for this request is withheld: it holds "
         "text the security screen does not allow."
     )
 

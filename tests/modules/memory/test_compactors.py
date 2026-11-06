@@ -1,7 +1,6 @@
 # <NOT_REVIEWED>
 """The shipped compactors: the window, the summarizer, and the memories over them."""
 
-import asyncio
 from typing import List
 
 import pytest
@@ -17,7 +16,6 @@ from fairlib.core.events import (
     ModelRequestEvent,
 )
 from fairlib.core.interfaces.compactor import Compactor
-from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
 from fairlib.core.message import DoneReason, Message, Provenance, Usage
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, Compaction, Range
@@ -265,77 +263,6 @@ class TestTheSummarizingCompactor:
         assert [(type(e), e.error_type) for e in events] == [
             (CompactionFailedEvent, "DegradedResponse")
         ]
-
-    @pytest.mark.asyncio
-    async def test_a_failing_re_grounder_is_published_typed_on_its_bus(self):
-        class _Broken(AbstractArtifactReGrounder):
-            def refresh(self):
-                raise OSError("disk gone")
-
-            async def arefresh(self):
-                raise OSError("disk gone")
-
-        log = await _log(*_turns(5))
-        events = _seen(log)
-        compactor = SummarizingCompactor(
-            _summarizer(),
-            max_history_length=6,
-            messages_to_keep_at_end=2,
-            artifact_re_grounder=_Broken(),
-        )
-        compactor.bind_event_bus(log._bus)
-        await log.compact(compactor, TranscriptView(log))
-        degraded = [e for e in events if isinstance(e, DegradedResponseEvent)]
-        assert len(degraded) == 1
-        assert "artifact_re_grounder" in degraded[0].message
-        assert [
-            type(e) for e in events if not isinstance(e, DegradedResponseEvent)
-        ] == [MemorySummarizedEvent]
-
-    @pytest.mark.asyncio
-    async def test_two_interleaved_calls_each_ask_the_re_grounder_for_their_own(
-        self,
-    ):
-        first_asked, release = asyncio.Event(), asyncio.Event()
-        asked = 0
-
-        async def reply(request: object) -> str:
-            nonlocal asked
-            asked += 1
-            if asked == 1:
-                first_asked.set()
-                await asyncio.wait_for(release.wait(), 5)
-            return "the summary"
-
-        class _Counting(AbstractArtifactReGrounder):
-            def __init__(self) -> None:
-                self.calls = 0
-
-            def refresh(self):
-                raise NotImplementedError
-
-            async def arefresh(self):
-                self.calls += 1
-                return [Message.user(f"fresh {self.calls}")]
-
-        grounder = _Counting()
-        compactor = SummarizingCompactor(
-            ChatModel(FakeAdapter(reply)),
-            max_history_length=6,
-            messages_to_keep_at_end=2,
-            artifact_re_grounder=grounder,
-        )
-        view_a = TranscriptView(await _log(*_turns(5)))
-        view_b = TranscriptView(await _log(*_turns(5)))
-        first = asyncio.ensure_future(compactor.compact(view_a))
-        await asyncio.wait_for(first_asked.wait(), 5)
-        second = await asyncio.wait_for(compactor.compact(view_b), 5)
-        release.set()
-        first_done = await asyncio.wait_for(first, 5)
-        assert first_done is not None and second is not None
-        assert grounder.calls == 2
-        assert first_done.messages[-1].text == "fresh 2"
-        assert second.messages[-1].text == "fresh 1"
 
     @pytest.mark.asyncio
     async def test_bind_event_bus_routes_its_model_calls_and_none_detaches(self):

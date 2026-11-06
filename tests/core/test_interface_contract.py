@@ -42,6 +42,9 @@ SYNC_BY_CONTRACT: dict[str, str] = {
     "compactor.py::Compactor.bind_event_bus": (
         "No I/O by its docstring: it replaces the bus the compactor's model calls reach."
     ),
+    "context_provider.py::ContextProvider.bind_event_bus": (
+        "No I/O by its docstring: it replaces the bus the provider's own events reach."
+    ),
     "model_adapter.py::AbstractModelAdapter.control_token_texts": (
         "No I/O by its docstring: a declaration read before a request is built."
     ),

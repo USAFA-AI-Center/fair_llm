@@ -20,7 +20,12 @@ import pytest
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.message import Message, Provenance
+from fairlib.core.message import (
+    Message,
+    Provenance,
+    current_request_index,
+    with_context,
+)
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.fake_adapter import FakeAdapter
@@ -211,3 +216,34 @@ def test_an_unstamped_observation_text_does_not_count():
     unstamped = Message.user(SUCCESS.text)
     messages = planner._prepare_and_build_messages([REQUEST, CALL, unstamped], None)
     assert planner._continuation_prompt() not in messages[-1].text
+
+
+CONTRIBUTION = Message.user(
+    "The project uses tabs, never spaces.", provenance=Provenance.CONTEXT
+)
+
+
+def test_a_contribution_before_the_request_starts_no_continuation():
+    """A step answering a resumed request reads the contribution joined into it."""
+    planner = _plain_planner()
+    history = with_context([REQUEST], [CONTRIBUTION])
+    messages = planner._prepare_and_build_messages(history, None)
+    assert messages[-1].text == f"{CONTRIBUTION.text}\n\n{REQUEST.text}"
+    assert planner._continuation_prompt() not in messages[-1].text
+
+
+def test_a_contribution_is_never_read_as_the_request():
+    """The observation after the request still starts the continuation."""
+    planner = _plain_planner()
+    history = with_context(HISTORIES["success"], [CONTRIBUTION])
+    assert history[current_request_index(history)] is REQUEST
+    assert history.index(CONTRIBUTION) == history.index(REQUEST) - 1
+    messages = planner._prepare_and_build_messages(history, None)
+    assert messages[-1].text.endswith(planner._continuation_prompt())
+
+
+def test_a_contribution_with_no_request_starts_no_continuation():
+    planner = _plain_planner()
+    history = with_context([CALL], [CONTRIBUTION])
+    messages = planner._prepare_and_build_messages(history, None)
+    assert messages[-1].text == CONTRIBUTION.text

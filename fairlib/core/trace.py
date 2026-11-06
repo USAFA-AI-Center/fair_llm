@@ -28,6 +28,7 @@ from fairlib.core.events import (
     ChatTemplateFallbackEvent,
     CompactionFailedEvent,
     ConstrainedDecodingDeclinedEvent,
+    ContextContributedEvent,
     DegradedResponseEvent,
     DraftRejectedEvent,
     FairlibEvent,
@@ -137,6 +138,9 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # screen's reason and never the text, so the withheld result the model
     # read is reproducible from its trace.
     ObservationWithheldEvent,
+    # What each context provider added to a model request, which the session
+    # log never holds, so each request is reproducible from its trace.
+    ContextContributedEvent,
 )
 
 

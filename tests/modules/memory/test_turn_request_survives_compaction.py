@@ -62,7 +62,7 @@ class TestCurrentRequestIndex:
             _user("the real request"),
             _call("a"),
             Message.user("recap", provenance=Provenance.SUMMARY),
-            Message.user("file text", provenance=Provenance.RE_GROUND),
+            Message.user("file text", provenance=Provenance.CONTEXT),
             Message.user("keyed obs", provenance=Provenance.OBSERVATION),
         ]
         assert current_request_index(history) == 0

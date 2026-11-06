@@ -636,8 +636,8 @@ class MemoryLimits(BaseModel):
     observation_snip_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Head plus tail characters kept when a long observation is snipped; 0 never snips."""
 
-    max_artifact_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Characters of a re-grounded artifact body."""
+    max_file_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
+    """Characters of one file's body a FileContextProvider adds to a request."""
 
 
 class MCPLimits(BaseModel):

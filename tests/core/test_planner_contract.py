@@ -68,6 +68,15 @@ def test_the_contract_states_that_a_summary_turn_is_history() -> None:
     assert "reads it as history, never as one of its own steps" in doc
 
 
+def test_the_contract_states_that_a_context_turn_joins_the_request() -> None:
+    doc = " ".join(inspect.getdoc(AbstractPlanner).split())
+    assert "A user turn of Provenance.CONTEXT just before the request" in doc
+    assert (
+        "is part of the request's user turn, joined with it by "
+        "coalesce_user_turns, and never the request itself" in doc
+    )
+
+
 def test_the_contract_states_that_a_degraded_response_passes_through() -> None:
     doc = " ".join(inspect.getdoc(AbstractPlanner).split())
     assert "A DegradedResponse the model raises passes through aplan unchanged" in doc

@@ -48,9 +48,6 @@ lifecycle_hooks.py::_validate_hook_result_fields::working-body
 lifecycle_hooks.py::serialize_hook_audit_value::module-function
 lifecycle_hooks.py::serialize_hook_audit_value::working-body
 memory.py::<module>::file-length
-memory.py::AbstractArtifactReGrounder.arefresh::working-body
-memory.py::AbstractArtifactReGrounder.refresh+arefresh::sync-twin
-memory.py::AbstractArtifactReGrounder.refresh::sync-method
 memory.py::AbstractMemory.aadd_message::working-body
 memory.py::AbstractMemory.add_message+aadd_message::sync-twin
 memory.py::AbstractMemory.add_message::sync-method

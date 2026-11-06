@@ -43,6 +43,7 @@ __all__ = [
     "AgentRunStartEvent",
     "AgentStepEvent",
     "DraftRejectedEvent",
+    "ContextContributedEvent",
     "CitationVerificationEvent",
     "GroundingAppliedEvent",
     "BreakerStateChangeEvent",
@@ -175,7 +176,7 @@ class MemorySummarizedEvent(FairlibEvent):
 
     Attributes:
         compactor_id: The id of the compactor that asked for the change.
-        cause: The Range's cause: "trim", "compaction", "snip" or "re-ground".
+        cause: The Range's cause: "trim", "compaction" or "snip".
         dropped: The messages the view read that it no longer reads.
         messages: The messages the Range holds, which the view reads in the
             span's place.
@@ -371,6 +372,41 @@ class DraftRejectedEvent(FairlibEvent):
     attempt: int
     draft: str
     feedback: str
+
+
+@dataclass(frozen=True)
+class ContextContributedEvent(FairlibEvent):
+    """Fired for each context provider that adds messages to a model request.
+
+    The agent asks each ContextProvider for each model request sent: the
+    step's planner request and each validator rewrite. A validator rewrite
+    the agent sends again after a cut-off reply asks again and fires again
+    under the same step and attempt; a planner retry is a step of its own.
+    The agent places what one answers just before the turn's request and
+    keeps none of it in the session log, so this event is how a trace
+    records what that request read. A provider that answers nothing fires
+    none.
+
+    Attributes:
+        run_id: The id of the executor run.
+        step: The agent step the request belongs to.
+        attempt: 1 for the step's planner request, 2 and on for each validator
+            rewrite, numbered as DraftRejectedEvent numbers the answer it asks
+            for.
+        provider_id: The id of the provider that answered.
+        messages: What the model read, stamped Provenance.CONTEXT, with the
+            text of withheld_context in place of a message the input screen
+            withheld.
+        reason: The screen's reason when it withheld a message, else None;
+            never the withheld text.
+    """
+
+    run_id: str
+    step: int
+    attempt: int
+    provider_id: str
+    messages: Tuple[Message, ...]
+    reason: Optional[str] = None
 
 
 @dataclass(frozen=True)

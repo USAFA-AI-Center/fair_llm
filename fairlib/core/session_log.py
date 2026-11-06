@@ -410,9 +410,8 @@ def _rewrite(
     a log holds, the Ranges in effect stay few.
 
     The Range takes the strongest taint of the groups and the Ranges in effect
-    it covers, so a summary or a trim never lowers the view's taint. One that
-    re-grounds, or holds a re-grounded message, reads UNTRUSTED: it holds file
-    text. folded is the fold of records when the caller holds it.
+    it covers, so a summary or a trim never lowers the view's taint. folded
+    is the fold of records when the caller holds it.
     """
     if folded is None:
         folded = _fold_all(records)
@@ -459,10 +458,6 @@ def _rewrite(
         groups[head:tail],
         [effect for effect in ranges if low <= effect.from_position < high],
     )
-    if cause == "re-ground" or any(
-        message.provenance is Provenance.RE_GROUND for message in literal
-    ):
-        taint = Taint.UNTRUSTED
     return Range(low, high, cause, literal, compactor_id, taint=taint)
 
 
@@ -850,11 +845,11 @@ class SessionLog:
         MemorySummarizedEvent follows it on the bus. None, or a change that
         leaves the view as it reads, records nothing. A raise, a return that
         is not a Compaction, a span past the view, a tool's result among the
-        messages with no provenance, a span reaching an unfinished step, a log
-        that moved while compactor ran, or a store refusing the Range records
-        nothing and publishes CompactionFailedEvent instead. A cancel during
-        the store's write records and announces what the store wrote, as
-        append does.
+        messages with no provenance, a message stamped Provenance.CONTEXT
+        among them, a span reaching an unfinished step, a log that moved while
+        compactor ran, or a store refusing the Range records nothing and
+        publishes CompactionFailedEvent instead. A cancel during the store's
+        write records and announces what the store wrote, as append does.
 
         Raises:
             ConfigurationError: When compactor is not a Compactor, its id is
@@ -933,7 +928,8 @@ class SessionLog:
 
         Raises:
             ConfigurationError: When compaction is not a Compaction, spans past
-                the view, or holds a tool's result with no provenance.
+                the view, or holds a tool's result with no provenance or a
+                message stamped Provenance.CONTEXT.
             PositionConflict: When the log is no longer at position.
             InvalidAgentInputError: When the Range would reach an unfinished step.
         """
@@ -963,6 +959,12 @@ class SessionLog:
                 raise ConfigurationError(
                     "The compaction's messages hold a tool's result with no "
                     "provenance; an observation keeps Provenance.OBSERVATION."
+                )
+            if message.provenance is Provenance.CONTEXT:
+                raise ConfigurationError(
+                    "The compaction's messages hold a message stamped "
+                    "Provenance.CONTEXT; a context provider's contribution is "
+                    "never stored, so no compaction carries one."
                 )
         flat = [
             *(m for group in groups[: compaction.start] for m in group.messages),

@@ -63,6 +63,11 @@ class AbstractPlanner(abc.ABC):
     Provenance.SUMMARY, in either role, stands for turns the log no longer
     reads, and the planner reads it as history, never as one of its own steps.
 
+    A user turn of Provenance.CONTEXT just before the request is a context
+    provider's contribution to this model request: it is part of the
+    request's user turn, joined with it by coalesce_user_turns, and never
+    the request itself.
+
     A class named in an agent document is built as cls(llm, tool_registry),
     with the keywords the document records, and is refused with
     ConfigurationError when it cannot take them.

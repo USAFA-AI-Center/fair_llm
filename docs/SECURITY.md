@@ -498,9 +498,8 @@ are opt-in: with no policy that reads it, taint changes nothing a run does.
 - **The view reads the strongest.** `TranscriptView.taint` is the strongest
   taint of the records the view reads, `CLEAN` when it reads none. The
   `Range` a trim, a summary, a snip or a compaction writes keeps the
-  strongest taint of what it covers, so none lowers the view's taint, and
-  one that re-grounds file text, or holds a re-grounded message, reads
-  `UNTRUSTED`. The agent passes the view's taint to each step's
+  strongest taint of what it covers, so none lowers the view's taint. The
+  agent passes the view's taint to each step's
   `aexecute_batch` and to its retries.
 - **A loop that says nothing reads `UNKNOWN`.** `aexecute_batch(calls,
   taint=Taint.UNKNOWN)` is the default, so a custom loop that passes no
@@ -511,9 +510,12 @@ are opt-in: with no policy that reads it, taint changes nothing a run does.
 - **A nested loop reads no weaker.** A dispatch runs under the stronger of
   the taint its loop passes and the taint of the dispatch it runs inside, so
   a loop a tool runs, a worker's, cannot lower it.
-- **Text outside the session log.** fairlib has no context provider yet;
-  when one is added, its text is screened as an observation and counts as
-  `UNTRUSTED`.
+- **Text outside the session log.** A `ContextProvider`'s messages, such as
+  the files a `FileContextProvider` reads, reach one model request and are
+  never a record. The agent screens their text as it screens an observation
+  and counts them `UNTRUSTED` toward the step's taint, so a step that reads
+  them is `UNTRUSTED` whatever the view reads. `SessionLog.compact` refuses
+  a compaction that carries one.
 
 **What reaches a run a tool opens.** Two things reach a run a tool opens,
 such as a worker's, with no parameter: the per-run chain (the

@@ -6,14 +6,18 @@ replies in SCRIPT. Run 1 calls the tool and answers. Run 2 calls the tool,
 writes a reply the planner cannot read, answers with a draft the validator
 rejects, and rewrites twice more on the validator's feedback before a rewrite
 it approves. Each rejection's feedback names the answer it rejects, so each
-rewrite request is built from its own draft and feedback.
+rewrite request is built from its own draft and feedback. A build given
+NumberedContext adds a context provider whose answer differs on every request.
 """
 
 import json
-from typing import Any
+from typing import Any, Optional, Sequence
 
 from fairlib.core.events import Verdict
+from fairlib.core.interfaces.context_provider import ContextProvider
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import Message
+from fairlib.core.session_log import TranscriptView
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolCallContext
@@ -59,7 +63,30 @@ async def validator(answer: str) -> Verdict:
     return Verdict.reject(f"'{answer}' does not name the word the tool echoed.")
 
 
-def build(llm: Any, *, echo_description: str = ECHO, role: str = ROLE) -> SimpleAgent:
+class NumberedContext(ContextProvider):
+    """Answers one note numbered by how many requests it has answered."""
+
+    def __init__(self) -> None:
+        self.answered = 0
+
+    @property
+    def id(self) -> str:
+        return "numbered"
+
+    async def provide(
+        self, view: TranscriptView, request: Optional[Message]
+    ) -> Sequence[Message]:
+        self.answered += 1
+        return (Message.user(f"Note {self.answered}: the echo tool is loud."),)
+
+
+def build(
+    llm: Any,
+    *,
+    echo_description: str = ECHO,
+    role: str = ROLE,
+    context_providers: Sequence[ContextProvider] = (),
+) -> SimpleAgent:
     """The build the run used: an agent over one echo tool and a small window."""
 
     class _Echo(AbstractTool):
@@ -86,4 +113,5 @@ def build(llm: Any, *, echo_description: str = ECHO, role: str = ROLE) -> Simple
         memory=WorkingMemory(max_size=4),
         role_description=role,
         stream=False,
+        context_providers=context_providers,
     )

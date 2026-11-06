@@ -6,7 +6,6 @@ from typing import Any, List, Mapping, Optional
 
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
 from fairlib.core.message import Message
 from fairlib.core.session_log import TranscriptView
 from fairlib.modules.memory.base import _LogView
@@ -34,7 +33,6 @@ class SummarizingMemory(_LogView):
         max_context_tokens: Optional[int] = None,
         overhead_token_count: int = 0,
         observation_snip_chars: Optional[int] = None,
-        artifact_re_grounder: Optional[AbstractArtifactReGrounder] = None,
         max_summary_chars: Optional[int] = None,
         generation_options: Optional[Mapping[str, Any]] = None,
     ):
@@ -56,7 +54,6 @@ class SummarizingMemory(_LogView):
             max_context_tokens=max_context_tokens,
             overhead_token_count=overhead_token_count,
             observation_snip_chars=observation_snip_chars,
-            artifact_re_grounder=artifact_re_grounder,
             max_summary_chars=max_summary_chars,
             generation_options=generation_options,
         )

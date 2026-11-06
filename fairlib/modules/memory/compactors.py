@@ -1,7 +1,7 @@
 # <NOT_REVIEWED>
 """The compactors fairlib ships, each one change a view asks of its log."""
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import (
     Any,
     Dict,
@@ -21,13 +21,10 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import DegradedResponseEvent
 from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.compactor import Compactor
-from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
 from fairlib.core.limits import (
     exact_int,
-    exact_isinstance,
     exact_str,
     exception_text,
-    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
@@ -174,11 +171,10 @@ def _summary_refusal(reply: Message) -> Optional[DegradedResponse]:
 
 @dataclass
 class _Call:
-    """What one compact call holds: token estimates by message, the
-    re-grounder's reply, and the fallbacks already published."""
+    """What one compact call holds: token estimates by message and the
+    fallbacks already published."""
 
     token_cache: Dict[int, Tuple[Message, int]] = field(default_factory=dict)
-    refreshed: Optional[List[Message]] = None
     zero_estimate_warned: bool = False
     degraded: Set[str] = field(default_factory=set)
 
@@ -204,21 +200,18 @@ class SummarizingCompactor(Compactor):
     It compacts a view holding more than max_history_length messages, or,
     with max_context_tokens set, one whose estimated tokens plus
     overhead_token_count pass that budget. Each call returns one Compaction
-    over the whole view holding the list the view then reads: re-ground
-    messages of an earlier compaction stripped, long tool observations
-    snipped, the earlier turns summarized before the request of the turn in
-    progress and that request's own steps summarized after it, the newest
-    groups holding at least messages_to_keep_at_end messages kept as they
-    are, and the re-grounder's fresh messages appended when they fit. The
-    request group and every pinned group are kept whole and verbatim, a
+    over the whole view holding the list the view then reads: long tool
+    observations snipped, the earlier turns summarized before the request of
+    the turn in progress and that request's own steps summarized after it,
+    and the newest groups holding at least messages_to_keep_at_end messages
+    kept as they are. The request group and every pinned group are kept whole and verbatim, a
     pinned observation never snipped. A summary goes in as a user and
     assistant exchange with Provenance.SUMMARY, so roles keep alternating.
 
     compact raises, and the log records nothing, when the summarizer model
     fails (AdapterError, or CapabilityDeniedError when its capability bag
     denies it) or its summary was cut off by its output budget or held no
-    text (DegradedResponse). A re-grounder or token estimate that fails
-    falls back, and the fallback is published on the bound bus as a
+    text (DegradedResponse). A token estimate that fails falls back, and the fallback is published on the bound bus as a
     DegradedResponseEvent naming it.
     """
 
@@ -231,7 +224,6 @@ class SummarizingCompactor(Compactor):
         max_context_tokens: Optional[int] = None,
         overhead_token_count: int = 0,
         observation_snip_chars: Optional[int] = None,
-        artifact_re_grounder: Optional[AbstractArtifactReGrounder] = None,
         max_summary_chars: Optional[int] = None,
         generation_options: Optional[Mapping[str, Any]] = None,
     ) -> None:
@@ -249,8 +241,6 @@ class SummarizingCompactor(Compactor):
             observation_snip_chars: The characters kept, head and tail, of a
                 long observation outside a pinned group; 0 never snips. None
                 reads limits.memory.observation_snip_chars.
-            artifact_re_grounder: Fresh artifact text appended after a
-                compaction strips the earlier one.
             max_summary_chars: The cap on a summary's body; 0 is no cap. None
                 reads limits.memory.max_summary_chars.
             generation_options: Provider-neutral options for the summarizer's
@@ -278,7 +268,6 @@ class SummarizingCompactor(Compactor):
         self.observation_snip_chars = exact_int(
             0 if snip is None else snip, "SummarizingCompactor observation_snip_chars"
         )
-        self.artifact_re_grounder = artifact_re_grounder
         cap = resolve_setting(
             max_summary_chars, "limits", "memory", "max_summary_chars"
         )
@@ -335,16 +324,8 @@ class SummarizingCompactor(Compactor):
             )
             return None
         held = [group.request or group.pinned for group in groups]
-        parts = [
-            list(group.messages)
-            if keep
-            else [m for m in group.messages if m.provenance is not Provenance.RE_GROUND]
-            for group, keep in zip(groups, held)
-        ]
-        stripped = len(_flat(parts)) < len(history)
-        cause: Optional[RangeCause] = "re-ground" if stripped else None
-        if not self._needs_compaction(call, _flat(parts)):
-            return await self._settled(call, groups, parts, cause, stripped)
+        parts = [list(group.messages) for group in groups]
+        cause: Optional[RangeCause] = None
 
         message_over = self._over_message_limit(_flat(parts))
         token_over = self._over_token_budget(call, _flat(parts))
@@ -355,7 +336,7 @@ class SummarizingCompactor(Compactor):
             snipped = self._snipped(parts, held, range(len(parts)))
             if snipped != parts:
                 parts, cause = snipped, "snip"
-                prospective = _flat(parts) + await self._refresh(call)
+                prospective = _flat(parts)
                 if not self._needs_compaction(call, prospective):
                     return Compaction(0, len(groups), tuple(prospective), "snip")
                 message_over = self._over_message_limit(_flat(parts))
@@ -363,16 +344,16 @@ class SummarizingCompactor(Compactor):
 
         layout = self._layout(groups, parts, held)
         if not layout.earlier and not layout.steps:
-            return await self._settled(call, groups, parts, cause, stripped)
+            return self._settled(groups, parts, cause)
         if message_over and not self._shrinks(layout, parts):
-            return await self._settled(call, groups, parts, cause, stripped)
+            return self._settled(groups, parts, cause)
 
         # The cheap pass: long observations of the groups a summary would
         # replace are snipped, and that may be enough on its own.
         summarized_at = layout.earlier_at + layout.steps_at
         snipped = self._snipped(parts, held, summarized_at)
         if snipped != parts:
-            prospective = _flat(snipped) + await self._refresh(call)
+            prospective = _flat(snipped)
             if not self._needs_compaction(call, prospective):
                 return Compaction(0, len(groups), tuple(prospective), "snip")
         summarizable = _flat(snipped[i] for i in summarized_at)
@@ -389,7 +370,7 @@ class SummarizingCompactor(Compactor):
                     "Token budget still exceeded; the summarizable part is "
                     "summaries already and the newest groups hold the tokens."
                 )
-            return await self._settled(call, groups, parts, cause, stripped)
+            return self._settled(groups, parts, cause)
 
         earlier_exchange, steps_exchange = await self._summaries(layout, snipped)
         compacted = (
@@ -399,7 +380,7 @@ class SummarizingCompactor(Compactor):
             + list(steps_exchange)
             + layout.last_n
         )
-        return await self._finished(call, len(groups), compacted, parts, held)
+        return self._finished(call, len(groups), compacted, parts, held)
 
     def _layout(
         self,
@@ -497,7 +478,7 @@ class SummarizingCompactor(Compactor):
             )
         return earlier_exchange, steps_exchange
 
-    async def _finished(
+    def _finished(
         self,
         call: _Call,
         group_count: int,
@@ -505,15 +486,7 @@ class SummarizingCompactor(Compactor):
         parts: List[List[Message]],
         held: Sequence[bool],
     ) -> Compaction:
-        """The summarized view with fresh re-grounds when they fit, snipped when still over."""
-        re_grounded = await self._refresh(call)
-        if re_grounded and not self._needs_compaction(call, compacted + re_grounded):
-            compacted += re_grounded
-        elif re_grounded:
-            _logger.warning(
-                "Skipping %d re-ground message(s): would exceed compaction budget.",
-                len(re_grounded),
-            )
+        """The summarized view, its observations snipped when still over the budget."""
         if self._over_token_budget(call, compacted) and not self._over_message_limit(
             compacted
         ):
@@ -521,32 +494,16 @@ class SummarizingCompactor(Compactor):
             compacted = [m if id(m) in held_ids else self._snip(m) for m in compacted]
         return Compaction(0, group_count, tuple(compacted), "compaction")
 
-    async def _settled(
+    def _settled(
         self,
-        call: _Call,
         groups: Sequence[ViewGroup],
         parts: List[List[Message]],
         cause: Optional[RangeCause],
-        stripped: bool,
     ) -> Optional[Compaction]:
-        """The Compaction of what this call changed short of a summary, or None.
-
-        A strip of earlier re-ground messages is followed by fresh ones when
-        they fit.
-        """
-        history = _flat(parts)
-        if stripped:
-            re_grounded = await self._refresh(call)
-            if re_grounded and not self._needs_compaction(call, history + re_grounded):
-                history += re_grounded
-            elif re_grounded:
-                _logger.warning(
-                    "Skipping %d re-ground message(s) after strip: would exceed budget.",
-                    len(re_grounded),
-                )
+        """The Compaction of what this call changed short of a summary, or None."""
         if cause is None:
             return None
-        return Compaction(0, len(groups), tuple(history), cause)
+        return Compaction(0, len(groups), tuple(_flat(parts)), cause)
 
     def _tail_start(self, parts: Sequence[Sequence[Message]]) -> int:
         """The index of the first group of the newest messages_to_keep_at_end messages."""
@@ -630,37 +587,6 @@ class SummarizingCompactor(Compactor):
             ),
             **self.generation_options,
         )
-
-    async def _refresh(self, call: _Call) -> List[Message]:
-        """The re-grounder's fresh messages, asked once per call; a failure gives none."""
-        if self.artifact_re_grounder is None:
-            return []
-        if call.refreshed is not None:
-            return call.refreshed
-        try:
-            refreshed = list(await self.artifact_re_grounder.arefresh())
-        except Exception as exc:
-            _logger.warning(
-                "Artifact re-grounder failed after compaction: %s. Continuing without refresh.",
-                exception_text(exc),
-            )
-            self._degrade(call, "artifact_re_grounder", exc)
-            refreshed = []
-        marked: List[Message] = []
-        for message in refreshed:
-            if not exact_isinstance(message, Message):
-                _logger.warning(
-                    "Artifact re-grounder returned %s, not a Message; skipping.",
-                    type_name(message),
-                )
-                continue
-            # A re-ground message is replaced by the next compaction, so it is
-            # never pinned: a pin is never dropped.
-            marked.append(
-                replace(message, importance="normal", provenance=Provenance.RE_GROUND)
-            )
-        call.refreshed = marked
-        return marked
 
     def _degrade(self, call: _Call, plugin: str, exc: BaseException) -> None:
         """Publish, once per call, that plugin failed and its fallback ran."""

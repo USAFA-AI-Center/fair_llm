@@ -45,6 +45,7 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
     ToolCallBlock,
+    coalesce_user_turns,
     observation_text,
 )
 from fairlib.core.prompts.models import PromptCapture, PromptContent
@@ -67,6 +68,7 @@ _ROWS = (
     "renderers_are_pure",
     "a_step_carries_usage_and_raw_text",
     "the_request_is_read_once",
+    "a_context_turn_joins_the_request",
     "a_continuation_answers_the_view",
     "the_model_request_is_well_formed",
     "a_compacted_view_is_read",
@@ -242,6 +244,18 @@ class _DropsRawText(MinimalPlanner):
 class _AppendsTheRequest(MinimalPlanner):
     async def aplan(self, messages, request, *, step, generation_options):
         sent = [*messages, request] if request is not None else list(messages)
+        return await super().aplan(
+            sent, request, step=step, generation_options=generation_options
+        )
+
+
+class _TakesTheLastUserTurnAsTheRequest(MinimalPlanner):
+    """Sends the request it was given in place of the last user turn it composed."""
+
+    async def aplan(self, messages, request, *, step, generation_options):
+        sent = coalesce_user_turns(messages)
+        if request is not None and sent and sent[-1].role == "user":
+            sent = [*sent[:-1], request]
         return await super().aplan(
             sent, request, step=step, generation_options=generation_options
         )
@@ -771,7 +785,13 @@ _BROKEN: Sequence[Tuple[type, str, bool, Dict[str, Any]]] = (
     (_SignsItsTurns, "renderers_are_pure", True, {}),
     (_DropsUsage, "a_step_carries_usage_and_raw_text", True, {}),
     (_DropsRawText, "a_step_carries_usage_and_raw_text", True, {}),
-    (_AppendsTheRequest, "the_request_is_read_once", True, {}),
+    (_AppendsTheRequest, "the_request_is_read_once", False, {}),
+    (
+        _TakesTheLastUserTurnAsTheRequest,
+        "a_context_turn_joins_the_request",
+        True,
+        {},
+    ),
     (_ResendsTheGoal, "a_continuation_answers_the_view", True, {}),
     (_JoinsNoTurns, "the_model_request_is_well_formed", False, {}),
     (

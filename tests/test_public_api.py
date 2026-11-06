@@ -84,6 +84,11 @@ PROMOTED_NAMES = [
     "AppSettings",
     "DEFAULT_SHELL_EXECUTABLES",
     "ModelNeeds",
+    "ContextProvider",
+    "ContextProviderCase",
+    "ContextContributedEvent",
+    "ContextProviderError",
+    "with_context",
 ]
 
 

@@ -42,13 +42,13 @@ class TestTheField:
             Message(role="user", content=(), provenance=value)
 
     def test_every_copy_keeps_it(self):
-        message = Message.user("x", provenance=Provenance.RE_GROUND)
-        assert message.with_text("y").provenance is Provenance.RE_GROUND
+        message = Message.user("x", provenance=Provenance.CONTEXT)
+        assert message.with_text("y").provenance is Provenance.CONTEXT
         assert (
             dataclasses.replace(message, importance="pinned").provenance
-            is Provenance.RE_GROUND
+            is Provenance.CONTEXT
         )
-        assert copy.deepcopy(message).provenance is Provenance.RE_GROUND
+        assert copy.deepcopy(message).provenance is Provenance.CONTEXT
         assert pickle.loads(pickle.dumps(message)) == message
 
     def test_it_takes_part_in_equality(self):

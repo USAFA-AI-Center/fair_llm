@@ -89,6 +89,7 @@ from fairlib.core.message import (
     ToolCallBlock,
     Usage,
     tool_turn_violation,
+    with_context,
 )
 from fairlib.core.model_events import ModelEvent, ModelRequest
 from fairlib.core.prompts.models import PromptCapture, PromptContent
@@ -115,6 +116,9 @@ _RESULT = "heliotrope"
 
 # The text a compacted view's summary turns state.
 _SUMMARY = "Summary of earlier steps: the word was echoed twice."
+
+# What a context provider contributes to the request in the context row.
+_CONTEXT = "Project note: the word names a flower."
 
 # Names the registry admits that a reply format may find hard to write.
 _ADMITTED_NAMES = (
@@ -627,6 +631,39 @@ async def _the_request_is_read_once(case: PlannerCase, subject: AbstractPlanner)
     for index, times in enumerate(_times_sent(bench.model, _REQUEST), 1):
         if times != 1:
             return f"model call {index} holds the request {times} times, not once"
+    return ""
+
+
+async def _a_context_turn_joins_the_request(
+    case: PlannerCase, subject: AbstractPlanner
+) -> str:
+    """A contribution with_context places before the request joins it, sent once."""
+    bench = await _bench(case, subject)
+    earlier = [
+        Message.user("An earlier question."),
+        await _rendered(case, bench, FinalAnswer("An earlier answer.")),
+    ]
+    bench.model.script(await _rendered(case, bench, FinalAnswer(_ANSWER)))
+    request = Message.user(_REQUEST)
+    contribution = Message.user(_CONTEXT, provenance=Provenance.CONTEXT)
+    messages = with_context([*earlier, request], [contribution])
+    step = await _step(case, bench, messages, request)
+    if not exact_isinstance(step, FinalAnswer) or step.text != _ANSWER:
+        return "aplan over a contribution and the request did not read its own answer"
+    problem = _ill_formed(bench.model)
+    if problem:
+        return problem
+    for index, sent in enumerate(bench.model.requests, 1):
+        for text, what in ((_REQUEST, "the request"), (_CONTEXT, "the contribution")):
+            times = sum(message.text.count(text) for message in sent.messages)
+            if times != 1:
+                return f"model call {index} holds {what} {times} times, not once"
+        turn = next(m.text for m in sent.messages if _REQUEST in m.text)
+        if _CONTEXT not in turn or turn.index(_CONTEXT) > turn.index(_REQUEST):
+            return (
+                f"model call {index} does not send the contribution in the "
+                "request's user turn, before the request"
+            )
     return ""
 
 
@@ -1148,6 +1185,11 @@ SUITE: Suite[PlannerCase, AbstractPlanner] = Suite(
             "the_request_is_read_once",
             "AbstractPlanner.aplan",
             _the_request_is_read_once,
+        ),
+        body_check(
+            "a_context_turn_joins_the_request",
+            "AbstractPlanner.aplan",
+            _a_context_turn_joins_the_request,
         ),
         body_check(
             "a_continuation_answers_the_view",

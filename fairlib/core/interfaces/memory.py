@@ -2,7 +2,6 @@
 """The contracts of the framework's memory components."""
 
 import abc
-import asyncio
 from typing import (
     Any,
     Iterable,
@@ -84,28 +83,6 @@ class AbstractMemory(abc.ABC):
             f"{type_name(self)} does not implement replace_history; implement "
             "stored_history and replace_history on the memory."
         )
-
-
-class AbstractArtifactReGrounder(abc.ABC):
-    """
-    Re-reads ground-truth artifacts after a destructive memory compaction.
-
-    SummarizingCompactor calls arefresh after it compacts so external facts
-    (source files an agent is editing, notes on disk) are re-injected, marked
-    Provenance.RE_GROUND and replaced by the next compaction, instead of
-    trusting the summary to have retained them.
-    Implementations must not raise across the memory boundary for routine IO
-    failure; they return what they could refresh.
-    """
-
-    @abc.abstractmethod
-    def refresh(self) -> Sequence[Message]:
-        """Return pinned messages carrying fresh artifact content."""
-        ...
-
-    async def arefresh(self) -> Sequence[Message]:
-        """Asynchronously return pinned messages carrying fresh artifact content."""
-        return await asyncio.to_thread(self.refresh)
 
 
 class AbstractVectorStore(abc.ABC):

@@ -30,6 +30,7 @@ from fairlib.conformance.callables import (
 )
 from fairlib.conformance.communicators import CommunicatorCase
 from fairlib.conformance.compactors import CompactorCase
+from fairlib.conformance.context_providers import ContextProviderCase
 from fairlib.conformance.cost_ledgers import CostLedgerCase
 from fairlib.conformance.embedders import EmbedderCase
 from fairlib.conformance.model_adapters import (
@@ -61,6 +62,7 @@ __all__ = [
     "ConformanceCase",
     "ConformanceFinding",
     "ConformanceReport",
+    "ContextProviderCase",
     "CostLedgerCase",
     "CrossEncoderScorerCase",
     "EmbedderCase",

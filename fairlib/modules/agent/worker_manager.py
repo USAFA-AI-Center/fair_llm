@@ -25,6 +25,7 @@ from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.compactor import Compactor
+from fairlib.core.interfaces.context_provider import ContextProvider
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.log import get_logger
@@ -331,6 +332,7 @@ def build_worker_manager(
     max_steps: int = 10,
     max_actions_per_turn: Optional[int] = None,
     compactor: Optional[Compactor] = None,
+    context_providers: Sequence[ContextProvider] = (),
     **agent_kwargs: Any,
 ) -> SimpleAgent:
     """Build a fan-out manager as a plain SimpleAgent over worker tools.
@@ -418,6 +420,9 @@ def build_worker_manager(
         compactor: The manager's compactor, asked for one change to its
             view once per step; None compacts nothing. A worker built
             outside this helper takes its own.
+        context_providers: The manager's context providers, asked for each
+            model request the manager sends; a worker built outside this
+            helper takes its own.
         agent_kwargs: Forwarded to SimpleAgent (for example stateless or
             the loop-guard threshold).
 
@@ -505,6 +510,7 @@ def build_worker_manager(
         max_steps=max_steps,
         events=bus,
         compactor=compactor,
+        context_providers=context_providers,
         **agent_kwargs,
     )
     return manager

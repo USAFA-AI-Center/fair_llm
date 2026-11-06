@@ -9,6 +9,7 @@ before a Message is committed.
 
 import base64
 import copy
+from collections.abc import Sequence as SequenceABC
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
@@ -413,14 +414,14 @@ class Provenance(Enum):
     CORRECTION is a user-role turn the agent commits when a reply was cut off
     or could not be used, or after a turn whose calls repeat earlier calls of
     the run with the same result. SUMMARY is a turn of a compaction summary
-    exchange. RE_GROUND is an artifact re-read after compaction, which replaces
-    an earlier one rather than accumulating.
+    exchange. CONTEXT is a turn a ContextProvider contributed to one model
+    request, which nothing stores.
     """
 
     OBSERVATION = "observation"
     CORRECTION = "correction"
     SUMMARY = "summary"
-    RE_GROUND = "re_ground"
+    CONTEXT = "context"
 
 
 class DoneReason(Enum):
@@ -935,7 +936,7 @@ def current_request_index(messages: Sequence[Message]) -> Optional[int]:
 
     The request is the latest user message the conversation itself supplied.
     A user-role message the framework wrote (a tool observation, an agent
-    correction, a compaction summary exchange, a re-grounded artifact) holds
+    correction, a compaction summary exchange, a context contribution) holds
     a Message.provenance and is never the request. A memory that bounds its
     history keeps this message verbatim, at its place in the returned history.
     """
@@ -944,6 +945,63 @@ def current_request_index(messages: Sequence[Message]) -> Optional[int]:
         if message.role == "user" and message.provenance is None:
             return index
     return None
+
+
+def with_context(
+    messages: Sequence[Message], contributions: Sequence[Message]
+) -> List[Message]:
+    """Return messages with contributions placed just before the turn's request.
+
+    The request is the message current_request_index finds; with none, the
+    contributions go at the end. Each contribution holds Provenance.CONTEXT,
+    as the agent stamps it, so it is never read as the request, and
+    coalesce_user_turns joins it into the request's user turn. The result is
+    a new list and neither input is mutated.
+
+    Raises:
+        ConfigurationError: When a contribution is not a Message holding
+            Provenance.CONTEXT.
+    """
+    for contribution in contributions:
+        if (
+            not exact_isinstance(contribution, Message)
+            or contribution.provenance is not Provenance.CONTEXT
+        ):
+            raise ConfigurationError(
+                f"with_context: a contribution is a {type_name(contribution)} "
+                "that does not hold Provenance.CONTEXT; stamp each one "
+                "Provenance.CONTEXT before it is placed."
+            )
+    index = current_request_index(messages)
+    if index is None:
+        return [*messages, *contributions]
+    return [*messages[:index], *contributions, *messages[index:]]
+
+
+def contribution_problem(answer: object) -> str:
+    """Return what is wrong with answer as a context provider's answer, or "".
+
+    A provider answers a sequence (never a str or bytes) of Message objects,
+    each of the Message class itself, in the user role and holding only text
+    and media blocks. The text names the first thing wrong and no provider,
+    so each caller adds its own subject.
+    """
+    if exact_isinstance(answer, (str, bytes, bytearray)) or not exact_isinstance(
+        answer, SequenceABC
+    ):
+        return f"answered a {type_name(answer)}, not a sequence of user Messages"
+    for item in cast(Sequence[object], answer):
+        if type(item) is not Message:
+            return f"answered a {type_name(item)} where a user Message goes"
+        if item.role != "user":
+            return f"answered a Message of role {item.role!r}, not a user Message"
+        for block in item.content:
+            if not exact_isinstance(block, (TextBlock, MediaBlock)):
+                return (
+                    f"answered a user Message holding a {type_name(block)}; a "
+                    "contribution holds only text and media blocks"
+                )
+    return ""
 
 
 def coalesce_user_turns(messages: Sequence[Message]) -> List[Message]:
@@ -1063,7 +1121,7 @@ def normalize_user_input(user_input: object) -> Tuple[Message, str]:
     Only a role="user" Message or a non-empty str is accepted: an empty turn
     would give the model neither a request nor anything to continue from. A
     Message holding a provenance is refused, so user input never claims to be
-    an observation, a correction, a summary or a re-grounded artifact. A
+    an observation, a correction, a summary or a context contribution. A
     Message comes back as a copy whose metadata holds its own copy of every
     value, so no later edit of a container the caller holds reaches a record
     the agent keeps.

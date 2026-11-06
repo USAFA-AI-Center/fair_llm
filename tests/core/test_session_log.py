@@ -201,6 +201,16 @@ class TestPurity:
         await _append_each(second, records)
         assert _texts(first) == _texts(second)
 
+    def test_a_stored_range_with_the_retired_re_ground_cause_is_refused(
+        self,
+    ) -> None:
+        """No build reads a re-ground Range back; the cause names no change."""
+        document = json.loads(json.dumps(Range(0, 1, "trim").to_dict()))
+        assert document["cause"] == "trim"
+        document["cause"] = "re-ground"
+        with pytest.raises(ConfigurationError, match="cause"):
+            record_from_dict(document)
+
     @pytest.mark.asyncio
     async def test_a_record_read_back_from_json_folds_the_same(self) -> None:
         """What the fold reads is exactly what a store could hold."""
@@ -1452,29 +1462,6 @@ class TestTaint:
         summary = Message.user("summary", provenance=Provenance.SUMMARY)
         change = await _rewritten(log, [summary], "compaction")
         assert (change.from_position, change.to_position) == (0, 3)
-        assert change.taint is Taint.UNTRUSTED
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
-
-    @pytest.mark.asyncio
-    async def test_a_re_ground_reads_untrusted(self) -> None:
-        log = SessionLog()
-        await log.append([_tainted(_user("a"), Taint.CLEAN)])
-        file_text = Message.user("file body", provenance=Provenance.RE_GROUND)
-        change = await _rewritten(
-            log, [*TranscriptView(log).messages, file_text], "re-ground"
-        )
-        assert change.taint is Taint.UNTRUSTED
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
-
-    @pytest.mark.asyncio
-    async def test_file_text_a_compaction_writes_reads_untrusted(self) -> None:
-        """Re-grounded text is file text whichever write carries it."""
-        log = SessionLog()
-        await log.append([_tainted(_user("a"), Taint.CLEAN)])
-        await log.append([_tainted(_user("b"), Taint.CLEAN)])
-        file_text = Message.user("file body", provenance=Provenance.RE_GROUND)
-        summary = Message.user("summary", provenance=Provenance.SUMMARY)
-        change = await _rewritten(log, [summary, file_text], "compaction")
         assert change.taint is Taint.UNTRUSTED
         assert TranscriptView(log).taint is Taint.UNTRUSTED
 

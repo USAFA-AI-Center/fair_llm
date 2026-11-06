@@ -8,9 +8,7 @@ import pytest
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
-from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
 from fairlib.core.message import Message, Provenance, current_request_index
-from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
 from fairlib.modules.memory.summarization import SummarizingMemory
 from tests.fake_adapter import FakeAdapter
 
@@ -72,49 +70,3 @@ async def test_the_summary_exchange_is_stamped_and_the_event_holds_its_body():
     assert any("short summary" in m.text for m in held)
     assert current_request_index(history) is not None
     assert history[current_request_index(history)].text == "u4"
-
-
-@pytest.mark.asyncio
-async def test_a_re_grounder_writes_nothing_and_memory_stamps_its_message():
-    class _OwnReGrounder(AbstractArtifactReGrounder):
-        def refresh(self):
-            return [Message.user("ground truth", metadata={"source": "own"})]
-
-    mem = _memory(
-        ChatModel(FakeAdapter("short summary")), artifact_re_grounder=_OwnReGrounder()
-    )
-    for index in range(5):
-        mem.add_message(Message.user(f"u{index}"))
-        mem.add_message(Message.assistant(f"a{index}"))
-    history = await mem.aget_history()
-    (ground,) = [m for m in history if m.provenance is Provenance.RE_GROUND]
-    assert ground.text == "ground truth"
-    assert ground.importance == "normal"
-    assert ground.metadata == {"source": "own"}
-
-
-@pytest.mark.asyncio
-async def test_a_stale_re_ground_is_replaced_by_the_field_alone(tmp_path):
-    artifact = tmp_path / "notes.txt"
-    artifact.write_text("FRESH\n", encoding="utf-8")
-    grounder = PathArtifactReGrounder([artifact], root=tmp_path)
-    (fresh,) = grounder.refresh()
-    assert fresh.provenance is Provenance.RE_GROUND
-    assert fresh.metadata == {}
-    mem = _memory(
-        ChatModel(FakeAdapter("short summary")), artifact_re_grounder=grounder
-    )
-    # A re-ground an earlier compaction wrote, which carries importance normal.
-    mem.add_message(Message.user("stale", provenance=Provenance.RE_GROUND))
-    mem.add_message(
-        Message.user(
-            "kept", metadata={"fairlib.re_grounded": True}, importance="pinned"
-        )
-    )
-    for index in range(4):
-        mem.add_message(Message.user(f"u{index}"))
-        mem.add_message(Message.assistant(f"a{index}"))
-    texts = [m.text for m in await mem.aget_history()]
-    assert "stale" not in texts
-    assert "kept" in texts
-    assert any("FRESH" in text for text in texts)

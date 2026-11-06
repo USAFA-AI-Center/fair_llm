@@ -618,9 +618,10 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### memory
 
   * `demos/memory/demo_checkpoint_resume.py`: Bookmark an agent's session with `session_log.position` and return the view to it with `await session_log.rewind(position)`; the records the rewind leaves behind stay in the log.
+  * `demos/memory/demo_context_providers.py`: `SimpleAgent(context_providers=)` adds text to every model request: a `ContextProvider` of the demo's own (project instructions the application holds), proved by the context provider conformance suite, and the shipped `FileContextProvider` reading `config.py` afresh for each request; each contribution prints as the `ContextContributedEvent` a subscriber sees, an edit to the file between two questions reaches the second request, and the view after the run holds no contribution.
   * `demos/memory/demo_custom_memory.py`: A session store of the application's own, `JsonLinesSessionStore`, implementing `AbstractSessionStore` with the shared checks, proved by the session store conformance suite; two agents built over the same directory carry one conversation, and the log is rewound to a held position and reset.
   * `demos/memory/demo_pinned_messages.py`: Pinned messages survive a `SummarizingCompactor`'s compaction verbatim, and each compaction is a `MemorySummarizedEvent` naming the compactor, the cause, the messages dropped and the messages read in their place.
-  * `demos/memory/demo_smarter_compaction.py`: A `SummarizingCompactor` keeps a live agent's view inside a token budget, one compaction at most per step, with the summary and per-file caps, and re-grounds after each compaction through an `AbstractArtifactReGrounder` of the demo's own (a file plus an application record); a compaction forced through `session_log.compact` with a cut-off summary records nothing and publishes `CompactionFailedEvent`.
+  * `demos/memory/demo_smarter_compaction.py`: A `SummarizingCompactor` keeps a live agent's view inside a token budget, one compaction at most per step, snipping a long observation without the model before it summarizes, with the summary cap; a compaction forced through `session_log.compact` with a cut-off summary records nothing and publishes `CompactionFailedEvent`.
 
 ### reliability
 
@@ -722,7 +723,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `planning/`: Reasoning engines - `ReActPlanner`, the one text planner, whose `reply_format` (`ReplyFormat.JSON_ACTION` by default, or `ReplyFormat.KEY_VALUE` for smaller/local models) and `max_actions_per_turn` (several tool calls per turn above 1) are settings, and the key-value reply reader (`key_value_reply`). Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
       * `mcp/`: Full **Model Context Protocol** support - `MCPToolSource` (connects to MCP servers and offers each server's tools as fairlib tools) and `MCPServer`. The client supports the `stdio`, `SSE` and `Streamable HTTP` transports, with a bearer token on the HTTP ones; the server serves stdio.
       * `action/`: The `ToolExecutor`, `ToolRegistry` (fed by any `ToolSource`, such as MCP, tool search or per-step filtering), and the tool library - built-in tools (`SafeCalculatorTool`, the rooted file tools `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`, `WriteFileTool` (creates a new file), `EditFileTool` (replaces one exact, unique substring of an existing file) and `ReplaceFileTool` (replaces an existing file's whole text), and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and fed to its registry by an `MCPToolSource`.
-      * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`), the shipped compactors (`WindowCompactor`, `SummarizingCompactor`) and long-term/RAG memory components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
+      * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`), the shipped compactors (`WindowCompactor`, `SummarizingCompactor`), the shipped context provider (`FileContextProvider`) and long-term/RAG memory components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
       * `security/`: `LocalWorkspace`, the backend a `SecurityManager` is given to run on this host, with the bounded and isolated child runner behind it (the runner, the launcher a child starts on, Landlock and seccomp confinement, and the code tools' drivers; the child worker is `core/sandbox_worker.py`, and the driver over any backend is `core/managed_workspace.py` with `core/stream_run.py`).
   * `config/`: Centralized YAML configuration (`settings.yml`).
@@ -800,6 +801,7 @@ fair_llm/
 |   |   |   |-- base.py
 |   |   |   |-- compactors.py
 |   |   |   |-- embedder.py
+|   |   |   |-- file_context.py            (FileContextProvider)
 |   |   |   |-- retriever.py
 |   |   |   |-- retriever_rerank.py
 |   |   |   |-- summarization.py

@@ -103,6 +103,7 @@ __all__ = [
     "ValidatorError",
     "ActionVerificationError",
     "LifecycleHookError",
+    "ContextProviderError",
     "EventBusError",
     "ConfigurationError",
     "PromptConfigurationUnsupportedError",
@@ -1404,6 +1405,18 @@ class LifecycleHookError(FairlibError):
         super().__init__(message)
         self.step = step
         self.hook_point = hook_point
+
+
+class ContextProviderError(FairlibError):
+    """Raised when a context provider raises anything but a FairlibError; the cause is on __cause__ and the run aborts.
+
+    Attributes:
+        provider_id: The id of the provider that raised.
+    """
+
+    def __init__(self, message: str, *, provider_id: str) -> None:
+        super().__init__(message)
+        self.provider_id = provider_id
 
 
 class EventBusError(FairlibError):

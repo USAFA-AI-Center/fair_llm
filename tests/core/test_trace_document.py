@@ -26,6 +26,7 @@ from fairlib.core.events import (
     ChatTemplateFallbackReason,
     CompactionFailedEvent,
     ConstrainedDecodingDeclinedEvent,
+    ContextContributedEvent,
     DegradedResponseEvent,
     DraftRejectedEvent,
     LoopGuardTrippedEvent,
@@ -217,6 +218,14 @@ def _samples() -> dict[type, Any]:
         ),
         ObservationWithheldEvent(
             step=0, tool_name="calc", call_id="c1", reason="screened"
+        ),
+        ContextContributedEvent(
+            run_id="run-1",
+            step=0,
+            attempt=1,
+            provider_id="project-instructions",
+            messages=(Message.user("rules", provenance=Provenance.CONTEXT),),
+            reason=None,
         ),
     ]
     return {type(event): event for event in events}

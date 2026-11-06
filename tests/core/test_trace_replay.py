@@ -5,7 +5,10 @@ The run's AgentRunStartEvent holds the records its view read at the start, and
 every record the run published after it is in the trace, so the two fold to
 the view each step read. The build then rebuilds each request from that view:
 the planner's request at its step, and the validator's rewrite from the
-draft and feedback its DraftRejectedEvent holds. Each rebuilt request's digest
+draft and feedback its DraftRejectedEvent holds. A context provider's messages
+are in no record, so each request places the messages of the
+ContextContributedEvents since the request before it just before the turn's
+request, as the agent does. Each rebuilt request's digest
 equals the one the trace's ModelRequestEvent holds, and a changed build shows
 as the first digest that differs.
 
@@ -20,7 +23,7 @@ from typing import Any, Callable, Optional
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelRequestEvent
-from fairlib.core.message import Message, coalesce_user_turns
+from fairlib.core.message import Message, coalesce_user_turns, with_context
 from fairlib.core.session_log import TranscriptView
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
@@ -32,15 +35,23 @@ from fairlib.modules.agent.simple_agent import SimpleAgent, _validator_rewrite_r
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.compactors import SummarizingCompactor
 from tests.core.log_view import log_of, view_of
-from tests.core.recorded_run import MAX_RETRIES, SCRIPT, build, final, plan, validator
+from tests.core.recorded_run import (
+    MAX_RETRIES,
+    SCRIPT,
+    NumberedContext,
+    build,
+    final,
+    plan,
+    validator,
+)
 from tests.modules.planning.scripted_model import reply_model
 
 _RECORD_NAMES = frozenset(cls.__name__ for cls in SESSION_RECORD_TYPES)
 
 
-async def _record_run_2(path: Any) -> SimpleAgent:
+async def _record_run_2(path: Any, **build_options: Any) -> SimpleAgent:
     """Run the agent twice and save the second run's trace to path."""
-    agent = build(reply_model(*SCRIPT))
+    agent = build(reply_model(*SCRIPT), **build_options)
     await asyncio.wait_for(agent.arun("first question"), 5)
     recorder = TraceRecorder(agent.events)
     try:
@@ -69,11 +80,13 @@ async def _replayed(
     *,
     start_view: Optional[list] = None,
     rewrite_request: Callable[[str], str] = _validator_rewrite_request,
+    unread: frozenset = frozenset(),
 ) -> list[tuple[str, int, str, str]]:
     """Each model request of the run as (kind, step, digest sent, digest rebuilt).
 
     rebuild makes the build's agent, and rewrite_request is the build's text
-    asking for a rewrite on the validator's feedback.
+    asking for a rewrite on the validator's feedback. The events named in
+    unread are left out of the trace.
 
     A request after a DraftRejectedEvent of its step is the validator's
     rewrite; any other is the planner's request at the step the latest
@@ -93,9 +106,12 @@ async def _replayed(
     request: Optional[Message] = None
     step = 0
     rejected: Optional[dict] = None
+    contributed: list[Message] = []
     async with agent.tool_executor.run():
         for event in trace.events:
             name, payload = event.event_type, event.payload
+            if name in unread:
+                continue
             if name == "AgentRunStartEvent":
                 records = (
                     _records(payload["view"]) if start_view is None else start_view
@@ -107,8 +123,11 @@ async def _replayed(
                 step, rejected = payload["step"], None
             elif name == "DraftRejectedEvent":
                 rejected = payload
+            elif name == "ContextContributedEvent":
+                contributed += [Message.from_dict(m) for m in payload["messages"]]
             elif name == "ModelRequestEvent":
-                view = list(await view_of(records))
+                view = with_context(list(await view_of(records)), contributed)
+                contributed = []
                 if rejected is None:
                     kind = "planner"
                     await agent.tool_executor.refresh_tools(step)
@@ -306,3 +325,51 @@ def test_a_summarizer_request_is_traced_and_replays_from_the_view_it_compacted(
         )
     )
     assert changed != sent
+
+
+def test_a_run_with_a_context_provider_replays_from_its_contribution_events(
+    tmp_path,
+):
+    """Every request, each rewrite included, read a note no record holds."""
+    path = tmp_path / "run.json"
+    asyncio.run(_record_run_2(path, context_providers=[NumberedContext()]))
+    trace = asyncio.run(AgentRunTrace.load(path))
+
+    contributions = [
+        e.payload for e in trace.events if e.event_type == "ContextContributedEvent"
+    ]
+    assert [(c["step"], c["attempt"]) for c in contributions] == [
+        (0, 1),
+        (1, 1),
+        (2, 1),
+        (2, 2),
+        (2, 3),
+        (2, 4),
+    ]
+    # Run 2 starts with the provider's third answer: run 1 sent two requests.
+    assert [Message.from_dict(c["messages"][0]).text[:7] for c in contributions] == [
+        f"Note {n}:" for n in range(3, 9)
+    ]
+
+    rows = asyncio.run(_replayed(trace, build))
+    assert [(kind, step) for kind, step, _, _ in rows] == [
+        ("planner", 0),
+        ("planner", 1),
+        ("planner", 2),
+        ("rewrite", 2),
+        ("rewrite", 2),
+        ("rewrite", 2),
+    ]
+    assert [sent == rebuilt for _, _, sent, rebuilt in rows] == [True] * 6
+
+
+def test_a_trace_without_its_contribution_events_does_not_replay(tmp_path):
+    path = tmp_path / "run.json"
+    asyncio.run(_record_run_2(path, context_providers=[NumberedContext()]))
+    trace = asyncio.run(AgentRunTrace.load(path))
+
+    rows = asyncio.run(
+        _replayed(trace, build, unread=frozenset({"ContextContributedEvent"}))
+    )
+    assert _first_mismatch(rows) == ("planner", 0)
+    assert [sent == rebuilt for _, _, sent, rebuilt in rows] == [False] * 6

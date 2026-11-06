@@ -15,8 +15,10 @@ shapes), hooks (lifecycle interception), tool_retry (re-dispatch),
 verification (post-action checks), and screening (the shared outcome shape).
 """
 
+import collections.abc
 import dataclasses
 import difflib
+import inspect
 from contextlib import contextmanager
 from typing import (
     Any,
@@ -29,12 +31,14 @@ from typing import (
     Sequence,
     Tuple,
     Union,
+    cast,
 )
 
 from fairlib.core.budget import CostBudget, cost_budget_scope, require_cost_budget
 from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import (
     ConfigurationError,
+    ContextProviderError,
     DegradedResponse,
     FairlibError,
     InvalidAgentInputError,
@@ -52,6 +56,7 @@ from fairlib.core.events import (
     AgentRunEndEvent,
     AgentRunStartEvent,
     AgentStepEvent,
+    ContextContributedEvent,
     DegradedResponseEvent,
     DraftRejectedEvent,
     LifecycleHookPoint,
@@ -75,6 +80,7 @@ from fairlib.core.interfaces.action_verifier import ActionVerifier
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.compactor import Compactor
+from fairlib.core.interfaces.context_provider import ContextProvider
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     LifecycleHookRunner,
@@ -103,8 +109,11 @@ from fairlib.core.message import (
     ToolCallBatch,
     Usage,
     coalesce_user_turns,
+    contribution_problem,
+    current_request_index,
     normalize_user_input,
     tool_turn_violation,
+    with_context,
 )
 from fairlib.core.model_invocation import reply_usage
 from fairlib.core.session_log import SessionLog, TranscriptView
@@ -121,6 +130,7 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import (
     repeated_call_note,
     synthetic_tool_observation,
+    withheld_context,
     withheld_tool_observation,
 )
 from fairlib.core.tool_registry import ToolRegistry
@@ -180,6 +190,64 @@ def _checked_memory(memory: object) -> Union[WorkingMemory, SummarizingMemory]:
         "memories view. Pass WorkingMemory(max_size=...) for a window, or "
         "SummarizingMemory(llm) to compact."
     )
+
+
+def _checked_context_providers(
+    value: object,
+) -> Tuple[Tuple[str, ContextProvider], ...]:
+    """Each provider with the id it names, refused unless a sequence of ContextProviders with distinct ids.
+
+    Each id is read once, here; the contract keeps it the same.
+    """
+    if exact_isinstance(value, (str, bytes, bytearray)) or not exact_isinstance(
+        value, collections.abc.Sequence
+    ):
+        raise ConfigurationError(
+            "SimpleAgent context_providers must be a sequence of ContextProviders; "
+            f"got {type_name(value)}."
+        )
+    providers: List[Tuple[str, ContextProvider]] = []
+    for provider in tuple(value):
+        if not exact_isinstance(provider, ContextProvider):
+            raise ConfigurationError(
+                "SimpleAgent context_providers holds a "
+                f"{type_name(provider)}, not a ContextProvider."
+            )
+        try:
+            provider_id = provider.id
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise ConfigurationError(
+                "SimpleAgent context_providers holds a provider whose id raised "
+                f"{exception_type_name(exc)}: {exception_text(exc)}."
+            ) from exc
+        if not exact_isinstance(provider_id, str) or not provider_id:
+            raise ConfigurationError(
+                "SimpleAgent context_providers holds a provider whose id is not "
+                f"a non-empty str; got {type_name(provider_id)}."
+            )
+        provider_id = exact_str(provider_id)
+        if any(provider_id == seen for seen, _ in providers):
+            raise ConfigurationError(
+                f"SimpleAgent context_providers holds two providers with the id "
+                f"'{provider_id}'; each names its own events and errors, so ids "
+                "are distinct."
+            )
+        providers.append((provider_id, provider))
+    return tuple(providers)
+
+
+def _checked_contribution(provider_id: str, answer: object) -> List[Message]:
+    """The messages a provider answered, each a user Message holding only text and media.
+
+    Raises:
+        ConfigurationError: When the answer is not such a sequence.
+    """
+    problem = contribution_problem(answer)
+    if problem:
+        raise ConfigurationError(f"Context provider '{provider_id}' {problem}.")
+    return list(cast(Sequence[Message], answer))
 
 
 class _TurnEnd(NamedTuple):
@@ -352,6 +420,7 @@ class SimpleAgent(AbstractAgent):
         budget: Optional[CostBudget] = None,
         session_log: Optional[SessionLog] = None,
         compactor: Optional[Compactor] = None,
+        context_providers: Sequence[ContextProvider] = (),
     ):
         """Assemble the agent.
 
@@ -460,6 +529,20 @@ class SimpleAgent(AbstractAgent):
                 publish there, so one compactor serves one agent's run at
                 a time. None compacts nothing. Anything but a Compactor is
                 refused with ConfigurationError.
+            context_providers: Asked in order, once for every model request
+                the run sends (each step's planner request and each
+                validator rewrite), with the view and the turn's stored
+                request, and bound to the agent's bus for each run. What one
+                answers is stamped Provenance.CONTEXT, screened by a passed
+                input screen as a tool's result is, placed just before the
+                request, counted as untrusted toward the step's taint and
+                published on ContextContributedEvent; none of it reaches the
+                log, so a resume asks again. A provider that raises fails the
+                run: a FairlibError as raised, anything else as
+                ContextProviderError, and an answer that is not user messages
+                as ConfigurationError. Anything but a sequence of
+                ContextProviders with distinct ids is refused with
+                ConfigurationError.
         """
         from fairlib.core.config import resolve_setting
 
@@ -501,6 +584,7 @@ class SimpleAgent(AbstractAgent):
                 f"SimpleAgent compactor must be a Compactor; got {type_name(compactor)}."
             )
         self.compactor: Optional[Compactor] = compactor
+        self._context_providers = _checked_context_providers(context_providers)
         self.max_steps = max_steps
         self.stateless = stateless
         self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -987,6 +1071,8 @@ class SimpleAgent(AbstractAgent):
             try:
                 if self.compactor is not None:
                     self.compactor.bind_event_bus(self.events)
+                for _, provider in self._context_providers:
+                    provider.bind_event_bus(self.events)
                 # What the run's entry refuses starts no run: no begin_run, no
                 # source opened and no on_run_start for a call that never got to run.
                 generation_options = checked_generation_options(generation_options)
@@ -1013,6 +1099,8 @@ class SimpleAgent(AbstractAgent):
                         generation_options=generation_options,
                     )
             finally:
+                for _, provider in self._context_providers:
+                    provider.bind_event_bus(None)
                 if self.compactor is not None:
                     self.compactor.bind_event_bus(None)
                 self.llm.unbind_event_bus(self.events)
@@ -1198,10 +1286,12 @@ class SimpleAgent(AbstractAgent):
         # Retries are direct model rewrites over the same history; the
         # planner is bypassed and tools do not re-run.
         for attempt in range(2, total_attempts + 1):
-            retry_response, retry_usage = await self._whole_rewrite(
+            retry_response, retry_usage, retry_taint = await self._whole_rewrite(
+                run_id=run_id,
                 previous_response=last_response,
                 feedback=last_feedback,
                 step=ended.step,
+                attempt=attempt,
                 generation_options=generation_options,
             )
 
@@ -1223,10 +1313,13 @@ class SimpleAgent(AbstractAgent):
                 # with what its parser expects.
                 approved_msg = self.planner.format_turn_for_memory(approved)
                 # The rewrite reads the view the rejected answer was planned
-                # from, which no turn has changed since.
+                # from, which no turn has changed since, and what the
+                # providers added to it.
                 await self._commit(
                     [
-                        Commit("step", approved_msg, taint=ended.taint),
+                        Commit(
+                            "step", approved_msg, taint=max(ended.taint, retry_taint)
+                        ),
                         Status(SessionStatus.COMPLETED),
                     ]
                 )
@@ -1333,15 +1426,6 @@ class SimpleAgent(AbstractAgent):
                 history=history,
                 current_request=request_before_hook,
             )
-            # A rewritten request is the last user turn the planner reads,
-            # after the stored one, and never reaches the log; the planner
-            # gets it as the step's request.
-            planner_messages = history
-            if hook_text is None:
-                request = None
-            elif hook_text != request_before_hook:
-                request = Message.user(hook_text)
-                planner_messages = [*history, request]
             if blocked_answer is not None:
                 return await self._finalize_answer(
                     final_answer=blocked_answer,
@@ -1352,6 +1436,24 @@ class SimpleAgent(AbstractAgent):
                     commit_final_answer=commit_final_answer,
                     veto=True,
                 )
+
+            # The providers add to the request this step sends, and what they
+            # add is text nothing vouches for.
+            contributions = await self._contributions(
+                history, run_id=run_id, step=step, attempt=1
+            )
+            planner_messages = history
+            if contributions:
+                view_taint = max(view_taint, Taint.UNTRUSTED)
+                planner_messages = with_context(history, contributions)
+            # A rewritten request is the last user turn the planner reads,
+            # after the stored one, and never reaches the log; the planner
+            # gets it as the step's request.
+            if hook_text is None:
+                request = None
+            elif hook_text != request_before_hook:
+                request = Message.user(hook_text)
+                planner_messages = [*planner_messages, request]
 
             # What this step plans over and dispatches: a tool source may
             # answer differently per step.
@@ -2023,11 +2125,13 @@ class SimpleAgent(AbstractAgent):
     async def _whole_rewrite(
         self,
         *,
+        run_id: str,
         previous_response: str,
         feedback: str,
         step: int,
+        attempt: int,
         generation_options: Optional[Mapping[str, Any]] = None,
-    ) -> Tuple[str, Optional[Usage]]:
+    ) -> Tuple[str, Optional[Usage], Taint]:
         """A validator rewrite (_retry_via_direct_llm) judged by the final answer's LENGTH rule.
 
         A rewrite whose model call reports done_reason LENGTH is not
@@ -2037,7 +2141,8 @@ class SimpleAgent(AbstractAgent):
         asked again within max_parse_attempts calls, at a larger max_tokens
         when the run set one and at the adapter's own budget otherwise. With
         the policy off it is returned, and an approved one fires
-        TruncatedFinalAnswerEvent.
+        TruncatedFinalAnswerEvent. The taint returned is UNTRUSTED when a
+        provider added to any of its calls, else CLEAN.
 
         Raises:
             PlannerParseError: When the policy is on and the rewrite is still
@@ -2046,16 +2151,21 @@ class SimpleAgent(AbstractAgent):
         """
         options = dict(generation_options or {})
         calls = 0
+        taint = Taint.CLEAN
         while True:
-            text, usage = await self._retry_via_direct_llm(
+            text, usage, call_taint = await self._retry_via_direct_llm(
+                run_id=run_id,
                 previous_response=previous_response,
                 feedback=feedback,
+                step=step,
+                attempt=attempt,
                 generation_options=options,
             )
+            taint = max(taint, call_taint)
             calls += 1
             cut = usage is not None and usage.done_reason is DoneReason.LENGTH
             if not cut or not self._length_retry_policy_on():
-                return text, usage
+                return text, usage, taint
             error = PlannerParseError(
                 "The validator rewrite was cut off by the output budget, "
                 "so the answer is incomplete.",
@@ -2076,10 +2186,13 @@ class SimpleAgent(AbstractAgent):
     async def _retry_via_direct_llm(
         self,
         *,
+        run_id: str,
         previous_response: str,
         feedback: str,
+        step: int,
+        attempt: int,
         generation_options: Optional[Mapping[str, Any]] = None,
-    ) -> Tuple[str, Optional[Usage]]:
+    ) -> Tuple[str, Optional[Usage], Taint]:
         """Direct LLM rewrite of a rejected final answer, with its usage.
 
         Assembles a message list of [role system, *history, rejected
@@ -2093,11 +2206,22 @@ class SimpleAgent(AbstractAgent):
         states the rejection reason and asks for only the rewritten
         answer, without mention of the rejection or the request.
 
-        Returns the rewritten text and the usage record of the model call
-        that wrote it (None when the model reports none), so an approved
-        rewrite is stored with its own usage.
+        The context providers are asked for this call as for a step, under
+        the step and attempt of the answer it asks for, and what they add is
+        placed in history just before the request.
+
+        Returns the rewritten text, the usage record of the model call that
+        wrote it (None when the model reports none), so an approved rewrite
+        is stored with its own usage, and UNTRUSTED when a provider added to
+        the call, else CLEAN.
         """
         history = await self.memory.aget_history()
+        contributions = await self._contributions(
+            history, run_id=run_id, step=step, attempt=attempt
+        )
+        taint = Taint.UNTRUSTED if contributions else Taint.CLEAN
+        if contributions:
+            history = with_context(history, contributions)
         system_msg = Message.system(self.role_description)
         rejected_turn = Message.assistant(previous_response)
         feedback_msg = Message.user(_validator_rewrite_request(feedback))
@@ -2116,14 +2240,119 @@ class SimpleAgent(AbstractAgent):
                     source=StreamSource.VALIDATOR_REWRITE,
                     generation_options=generation_options,
                 )
-                return streamed.text, streamed.usage
+                return streamed.text, streamed.usage, taint
             response_msg = await self.llm.ainvoke(
                 rewrite_messages, **dict(generation_options or {})
             )
         except DegradedResponse as exc:
             self._emit_degraded_response(exc)
             raise
-        return response_msg.text, reply_usage(response_msg)
+        return response_msg.text, reply_usage(response_msg), taint
+
+    async def _contributions(
+        self, history: Sequence[Message], *, run_id: str, step: int, attempt: int
+    ) -> List[Message]:
+        """What the context providers add to one model request, in provider order.
+
+        Each provider is asked with the view and the stored request history
+        holds, or None when it holds none. What one answers is stamped
+        Provenance.CONTEXT, screened, and published on one
+        ContextContributedEvent when it is not empty.
+
+        Raises:
+            FairlibError: A provider's own, as it raised it.
+            ContextProviderError: When a provider raises anything else.
+            ConfigurationError: When provide gives nothing to await, or its
+                answer is not a sequence of user Messages holding only text
+                and media.
+        """
+        if not self._context_providers:
+            return []
+        at = current_request_index(history)
+        request = None if at is None else history[at]
+        view = self.transcript
+        added: List[Message] = []
+        for provider_id, provider in self._context_providers:
+            answer = await self._provided(provider_id, provider, view, request)
+            if not answer:
+                continue
+            stamped = [
+                dataclasses.replace(message, provenance=Provenance.CONTEXT)
+                for message in answer
+            ]
+            messages, reason = await self._screened_context(provider_id, stamped, step)
+            self.events.emit(
+                ContextContributedEvent(
+                    run_id=run_id,
+                    step=step,
+                    attempt=attempt,
+                    provider_id=provider_id,
+                    messages=tuple(messages),
+                    reason=reason,
+                )
+            )
+            added.extend(messages)
+        return added
+
+    @staticmethod
+    async def _provided(
+        provider_id: str,
+        provider: ContextProvider,
+        view: TranscriptView,
+        request: Optional[Message],
+    ) -> List[Message]:
+        """One provider's answer, checked, with a raise that is not fairlib's wrapped."""
+        try:
+            pending = provider.provide(view, request)
+            if not inspect.isawaitable(pending):
+                raise ConfigurationError(
+                    f"Context provider '{provider_id}' gave a "
+                    f"{type_name(pending)} from provide, nothing to await; "
+                    "provide is async."
+                )
+            answer = await pending
+            return _checked_contribution(provider_id, answer)
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise ContextProviderError(
+                f"Context provider '{provider_id}' raised "
+                f"{exception_type_name(exc)}: {exception_text(exc)}.",
+                provider_id=provider_id,
+            ) from exc
+
+    async def _screened_context(
+        self, provider_id: str, messages: Sequence[Message], step: int
+    ) -> Tuple[List[Message], Optional[str]]:
+        """The messages as the model reads them, withheld on a screen hit, and the first hit's reason.
+
+        A message the passed input screen rejects becomes withheld_context's
+        text, stamped Provenance.CONTEXT. The reason goes to the log and the
+        event, never to the model.
+        """
+        screened: List[Message] = []
+        reason: Optional[str] = None
+        for message in messages:
+            verdict = await self.tool_executor.screen_text(message.text)
+            if verdict is None or verdict.approved:
+                screened.append(message)
+                continue
+            hit = exact_str(verdict.feedback)
+            logger.warning(
+                "The input screen refused a message from context provider '%s' "
+                "at step %d, so the model reads that it is withheld: %s",
+                provider_id,
+                step,
+                hit,
+            )
+            if reason is None:
+                reason = hit
+            screened.append(
+                Message.user(
+                    withheld_context(provider_id), provenance=Provenance.CONTEXT
+                )
+            )
+        return screened, reason
 
     def _checked_observation(self, step_turn: Message, observation: Any) -> Message:
         """Return the planner's observation, stamped, when every model carries its shape.

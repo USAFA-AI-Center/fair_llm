@@ -53,7 +53,7 @@ from fairlib.core.types import SessionStatus, Taint
 SESSION_LOG_FORMAT_VERSION = 1
 
 CommitKind = Literal["user", "step", "observation", "correction"]
-RangeCause = Literal["trim", "compaction", "snip", "re-ground"]
+RangeCause = Literal["trim", "compaction", "snip"]
 RequestOrigin = Literal["tool", "authorizer"]
 
 _RUN_STATE_COUNTS = (
@@ -662,7 +662,7 @@ class Range(_RecordStamp, FairlibEvent):
     from_position and to_position are log positions, the first covered and the
     first not covered, as SessionLog.position reads them, so a record the view
     skips shifts nothing. messages replace whatever the span held, literally,
-    and may be empty. cause is "trim", "compaction", "snip" or "re-ground", and
+    and may be empty. cause is "trim", "compaction" or "snip", and
     compactor_id names the compactor that wrote it, if one did. taint says how
     far its messages can be trusted, no weaker than what the span held; a writer
     that says nothing reads UNKNOWN. Each message's metadata is held as

@@ -140,6 +140,10 @@ class TestTheContract:
         with pytest.raises(ConfigurationError):
             Compaction(start, stop, messages, cause)  # type: ignore[arg-type]
 
+    def test_a_compaction_refuses_the_retired_re_ground_cause(self) -> None:
+        with pytest.raises(ConfigurationError, match="cause"):
+            Compaction(0, 1, (), "re-ground")  # type: ignore[arg-type]
+
     def test_the_names_are_exported_from_the_root(self) -> None:
         assert fairlib.Compactor is Compactor
         assert fairlib.Compaction is Compaction
@@ -540,6 +544,17 @@ class TestAFailedCompaction:
         await _three_steps(log)
         failure = await self._refused(log, seen, _span(1, 2, _summary(), stray))
         assert "provenance" in failure.reason
+
+    @pytest.mark.asyncio
+    async def test_a_context_message_among_the_messages_records_nothing(
+        self,
+    ) -> None:
+        log, seen = await _bound_log()
+        await _three_steps(log)
+        context = Message.user("file text", provenance=Provenance.CONTEXT)
+        failure = await self._refused(log, seen, _span(1, 2, _summary(), context))
+        assert failure.error_type == "ConfigurationError"
+        assert "Provenance.CONTEXT" in failure.reason
 
     @pytest.mark.asyncio
     async def test_a_log_that_moved_during_compact_records_nothing_more(self) -> None:
