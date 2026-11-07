@@ -628,7 +628,7 @@ class LoggingLimits(BaseModel):
 
 
 class MemoryLimits(BaseModel):
-    """Caps on text that compaction writes back into memory. 0 = unlimited or off."""
+    """Caps on text compaction writes into the session log. 0 = unlimited or off."""
 
     max_summary_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a model-written summary reinjected after compaction."""

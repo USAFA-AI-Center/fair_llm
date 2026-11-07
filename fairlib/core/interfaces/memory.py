@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""The contracts of the framework's memory components."""
+"""The retrieval contracts: the vector store, the retriever and the scorer."""
 
 import abc
 from typing import (
@@ -9,80 +9,10 @@ from typing import (
     Mapping,
     Optional,
     Protocol,
-    Sequence,
     SupportsFloat,
 )
 
-from ..errors import ConfigurationError
-from ..limits import type_name
-from ..message import Message
 from ..types import Document
-
-
-class AbstractMemory(abc.ABC):
-    """
-    A high-level interface for an agent's conversational memory.
-
-    An implementation that bounds its history (trimming, summarizing, or any
-    other compaction) keeps the request of the turn in progress verbatim, at
-    its place in the returned history: the planner reads the history to find
-    what it is answering, so a request compacted away mid-turn makes it
-    answer an older one. The function fairlib.core.message.current_request_index
-    names that message, so every implementation recognizes it alike.
-    """
-
-    @abc.abstractmethod
-    def add_message(self, message: Message):
-        """Adds a message to the memory."""
-        ...
-
-    async def aadd_message(self, message: Message):
-        """Asynchronously adds a message to the memory."""
-        return self.add_message(message)
-
-    @abc.abstractmethod
-    def get_history(self) -> List[Message]:
-        """Retrieves the full conversational history."""
-        ...
-
-    async def aget_history(self) -> List[Message]:
-        """Asynchronously retrieves the full conversational history."""
-        return self.get_history()
-
-    @abc.abstractmethod
-    def clear(self):
-        """Clears the memory of all messages."""
-        ...
-
-    def stored_history(self) -> List[Message]:
-        """Return a copy of every message this memory stores, in order.
-
-        This is the stored list, not the planner's view: get_history may
-        drop, compact or replace messages for the next model call, while
-        stored_history returns exactly what replace_history would restore.
-        The default refuses.
-
-        Raises:
-            ConfigurationError: When the memory does not implement it.
-        """
-        raise ConfigurationError(
-            f"{type_name(self)} does not implement stored_history; implement "
-            "stored_history and replace_history on the memory."
-        )
-
-    def replace_history(self, messages: Sequence[Message]) -> None:
-        """Replace every message this memory stores with messages, in order.
-
-        After the call stored_history returns messages. The default refuses.
-
-        Raises:
-            ConfigurationError: When the memory does not implement it, or a
-                messages entry is not a Message.
-        """
-        raise ConfigurationError(
-            f"{type_name(self)} does not implement replace_history; implement "
-            "stored_history and replace_history on the memory."
-        )
 
 
 class AbstractVectorStore(abc.ABC):

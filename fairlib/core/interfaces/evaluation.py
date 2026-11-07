@@ -25,7 +25,7 @@ task is the declaration the run is for, whose tools it may read. workspace is
 the run's directory, already populated.
 
 Every builder keeps three rules. Each call returns a new agent, so a run never
-sees another run's memory. Tools that touch files are rooted at workspace, the
+sees another run's session log. Tools that touch files are rooted at workspace, the
 directory the task's checker reads after the run. The agent's run publishes on
 agent.events (AbstractAgent.events), the bus its counts and its trace come from.
 

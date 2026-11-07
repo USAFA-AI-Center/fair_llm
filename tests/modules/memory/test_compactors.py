@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""The shipped compactors: the window, the summarizer, and the memories over them."""
+"""The shipped compactors: the window and the summarizer, each through the log."""
 
 from typing import List
 
@@ -19,9 +19,8 @@ from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.message import DoneReason, Message, Provenance, Usage
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, Compaction, Range
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
-from fairlib.modules.memory.summarization import SummarizingMemory
+from tests.core.compacting_log import summarizing_log
 from tests.fake_adapter import FakeAdapter
 
 
@@ -102,46 +101,22 @@ class TestTheWindow:
         assert _texts(log) == ["keep me", "q2", "a3"]
 
 
-class TestWorkingMemoryTrimsThroughTheWindow:
+class TestTheWindowThroughTheLog:
     @pytest.mark.asyncio
     async def test_trim_records_a_range_named_window_and_publishes_it(self):
-        memory = WorkingMemory(max_size=2)
-        log = memory.session_log
+        log = SessionLog()
         heard: List[MemorySummarizedEvent] = []
         bus = AgentEventBus()
         bus.subscribe(MemorySummarizedEvent, heard.append)
         log.bind_event_bus(bus)
         await log.append([_user("q1"), _answer("a1"), _user("q2"), _answer("a2")])
-        await memory.trim()
+        await log.compact(WindowCompactor(max_size=2), TranscriptView(log))
         ranges = [record for record in log.records if isinstance(record, Range)]
         assert [(r.cause, r.compactor_id) for r in ranges] == [("trim", "window")]
         summarized = heard
         assert [(e.compactor_id, e.cause) for e in summarized] == [("window", "trim")]
         assert [m.text for m in summarized[0].dropped] == ["q1", "a1"]
         assert _texts(log) == ["q2", "a2"]
-
-    def test_a_sync_add_message_trims_through_the_window_and_publishes_it(self):
-        memory = WorkingMemory(max_size=2)
-        heard: List[MemorySummarizedEvent] = []
-        bus = AgentEventBus()
-        bus.subscribe(MemorySummarizedEvent, heard.append)
-        memory.session_log.bind_event_bus(bus)
-        for text in ("q1", "a1", "q2"):
-            memory.add_message(
-                Message.user(text) if text[0] == "q" else Message.assistant(text)
-            )
-        assert [m.text for m in memory.get_history()] == ["a1", "q2"]
-        ranges = [r for r in memory.session_log.records if isinstance(r, Range)]
-        assert ranges
-        assert {r.compactor_id for r in ranges} == {"window"}
-        assert [e.compactor_id for e in heard] == ["window"] * len(ranges)
-
-    def test_a_sync_add_message_keeps_a_pinned_message(self):
-        memory = WorkingMemory(max_size=2)
-        memory.add_message(Message.user("rule", importance="pinned"))
-        for text in ("a1", "a2", "a3"):
-            memory.add_message(Message.assistant(text))
-        assert [m.text for m in memory.get_history()] == ["rule", "a3"]
 
 
 def _seen(log: SessionLog) -> List[object]:
@@ -280,17 +255,17 @@ class TestTheSummarizingCompactor:
         assert len(requests) == 1
 
 
-class TestSummarizingMemory:
+class TestTheSummarizerThroughTheLog:
     @pytest.mark.asyncio
-    async def test_a_read_records_one_range_named_summarizing(self):
-        memory = SummarizingMemory(
+    async def test_a_compaction_records_one_range_named_summarizing(self):
+        held = summarizing_log(
             _summarizer("earlier"), max_history_length=6, messages_to_keep_at_end=2
         )
         for index in range(5):
-            memory.add_message(Message.user(f"q{index}"))
-            memory.add_message(Message.assistant(f"a{index}"))
-        history = await memory.aget_history()
-        ranges = [r for r in memory.session_log.records if isinstance(r, Range)]
+            await held.commit(Message.user(f"q{index}"))
+            await held.commit(Message.assistant(f"a{index}"))
+        history = await held.read()
+        ranges = [r for r in held.session_log.records if isinstance(r, Range)]
         assert [(r.compactor_id, r.cause) for r in ranges] == [
             ("summarizing", "compaction")
         ]

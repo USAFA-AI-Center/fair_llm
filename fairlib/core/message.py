@@ -243,7 +243,7 @@ class ToolCallBlock:
     arguments is a mapping, and an adapter whose provider wants a JSON string
     converts it at its own wire. The call is copied when the block is built and
     stored read-only, each mapping as a read-only mapping and each list as a
-    tuple, so no holder of a message can change the calls memory stores. It is
+    tuple, so no holder of a message can change the calls the log stores. It is
     plain JSON data or the block is refused when it is built; that is the walk
     a request to a model that declares control-token texts reads it with, so a
     turn no request could carry is refused here, once. tool_turn_violation
@@ -535,7 +535,7 @@ def _provenance_from_wire(value: Any) -> Optional[Provenance]:
 
 @dataclass(frozen=True)
 class Message:
-    """One conversation turn; the unit stored in an agent's memory.
+    """One conversation turn; the unit stored in an agent's session log.
 
     The content is a tuple of blocks. A turn of plain text is one line with
     Message.user, Message.system or Message.assistant, and a tool's result with
@@ -546,9 +546,9 @@ class Message:
     dataclasses.replace(message, content=...), or message.with_text(text) to
     change only its text. metadata is a read-only mapping over a private copy
     and content a tuple of frozen blocks, so no holder of a message (an event
-    subscriber, a lifecycle hook, a memory reader) can add, remove or replace a
-    metadata key or a block memory stores. Values nested inside metadata are
-    not copied.
+    subscriber, a lifecycle hook, a reader of the log) can add, remove or
+    replace a metadata key or a block the log stores. Values nested inside
+    metadata are not copied.
 
     Raises:
         ConfigurationError: When metadata is not a mapping, provenance is
@@ -937,8 +937,8 @@ def current_request_index(messages: Sequence[Message]) -> Optional[int]:
     The request is the latest user message the conversation itself supplied.
     A user-role message the framework wrote (a tool observation, an agent
     correction, a compaction summary exchange, a context contribution) holds
-    a Message.provenance and is never the request. A memory that bounds its
-    history keeps this message verbatim, at its place in the returned history.
+    a Message.provenance and is never the request. A compactor that bounds the
+    view keeps this message verbatim, at its place in the view.
     """
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
@@ -1012,7 +1012,7 @@ def coalesce_user_turns(messages: Sequence[Message]) -> List[Message]:
     empty, its importance normal, and it has no other block and no usage. A run
     of one is returned as the same object, other roles and the order are
     untouched, and the input is never mutated. This works on the list sent to
-    a model, never on memory, which keeps the separate messages. The
+    a model, never on the session log, which keeps the separate messages. The
     join adds no boundary a reader could recover from the text, so nothing in
     fairlib parses a joined turn back apart.
     """

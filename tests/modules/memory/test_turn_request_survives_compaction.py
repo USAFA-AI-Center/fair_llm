@@ -11,7 +11,6 @@ summarized like any other unpinned message once a later request exists.
 import pytest
 
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import CompactionFailedEvent, MemorySummarizedEvent
 from fairlib.core.message import (
@@ -21,8 +20,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.model_events import ModelRequest
 from fairlib.modules.memory._compaction_text import SUMMARY_BANNER_OPEN
-from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.memory.summarization import SummarizingMemory
+from tests.core.compacting_log import summarizing_log, window_log
 from tests.fake_adapter import FakeAdapter
 
 
@@ -106,7 +104,7 @@ class TestCurrentRequestIndex:
 
 class TestMidTurnCompaction:
     def _memory(self, bus=None, llm=None):
-        return SummarizingMemory(
+        return summarizing_log(
             llm or ChatModel(FakeAdapter("Summary of the earlier turns.")),
             max_history_length=8,
             messages_to_keep_at_end=3,
@@ -134,9 +132,9 @@ class TestMidTurnCompaction:
             _call("subtract 4"),
             _observation("87"),
         ):
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         requests = _genuine_requests(history)
         assert requests, history
@@ -174,9 +172,9 @@ class TestMidTurnCompaction:
             _call("d"),
             _observation("4"),
         ):
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         position = history.index(current)
         before = history[:position]
@@ -190,12 +188,12 @@ class TestMidTurnCompaction:
     async def test_a_single_long_turn_keeps_its_request_first(self):
         memory = self._memory()
         request = _user("one long task")
-        memory.add_message(request)
+        await memory.commit(request)
         for step in range(6):
-            memory.add_message(_call(f"step {step}"))
-            memory.add_message(_observation(str(step)))
+            await memory.commit(_call(f"step {step}"))
+            await memory.commit(_observation(str(step)))
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         assert history[0] is request
         assert len(history) <= 8
@@ -219,9 +217,9 @@ class TestMidTurnCompaction:
             _call("b"),
             _observation("2"),
         ):
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         assert pinned in history
         assert current in history
@@ -237,44 +235,45 @@ async def test_a_sixty_five_turn_session_keeps_the_contract():
     events = []
     bus.subscribe(MemorySummarizedEvent, events.append)
     llm = ChatModel(FakeAdapter("Summary of the earlier turns."))
-    memory = SummarizingMemory(
+    memory = summarizing_log(
         llm, max_history_length=6, messages_to_keep_at_end=2, events=bus
     )
     pinned = Message.user("PINNED: grade on the rubric", importance="pinned")
-    memory.add_message(pinned)
-    memory.add_message(_final("understood"))
+    await memory.commit(pinned)
+    await memory.commit(_final("understood"))
 
     for turn in range(65):
         request = _user(f"question {turn}")
-        memory.add_message(request)
+        await memory.commit(request)
         for step in range(3):
-            memory.add_message(_call(f"turn {turn} step {step}"))
-            memory.add_message(_observation(f"{turn}.{step}"))
-            history = await memory.aget_history()
+            await memory.commit(_call(f"turn {turn} step {step}"))
+            await memory.commit(_observation(f"{turn}.{step}"))
+            history = await memory.read()
             requests = _genuine_requests(history)
             assert history[requests[-1]] is request, (turn, step)
             assert pinned in history, (turn, step)
-        memory.add_message(_final(f"answer {turn}"))
+        await memory.commit(_final(f"answer {turn}"))
 
     assert events
     for event in events:
         assert event.dropped
         assert any(m.provenance is Provenance.SUMMARY for m in event.messages)
         assert pinned not in event.dropped
-    assert len(memory.history) <= 6 + 2
+    assert len(memory.view) <= 6 + 2
 
 
-def test_working_memory_trimming_keeps_the_request():
-    memory = WorkingMemory(max_size=4)
+@pytest.mark.asyncio
+async def test_a_window_trim_keeps_the_request():
+    memory = window_log(4)
     request = _user("the task")
-    memory.add_message(_user("old task"))
-    memory.add_message(_final("done"))
-    memory.add_message(request)
+    await memory.commit(_user("old task"))
+    await memory.commit(_final("done"))
+    await memory.commit(request)
     for step in range(4):
-        memory.add_message(_call(str(step)))
-        memory.add_message(_observation(str(step)))
+        await memory.commit(_call(str(step)))
+        await memory.commit(_observation(str(step)))
 
-    history = memory.get_history()
+    history = await memory.read()
 
     # A trim takes a call with its observation, so the window reads under its size.
     assert len(history) == 3
@@ -285,27 +284,16 @@ def test_working_memory_trimming_keeps_the_request():
     ]
 
 
-@pytest.mark.parametrize("max_size", [1, 0, -1])
-def test_a_working_memory_window_too_small_for_the_request_is_refused(max_size):
-    with pytest.raises(ConfigurationError, match="at least 2"):
-        WorkingMemory(max_size=max_size)
-
-
-@pytest.mark.parametrize("max_size", [2.0, True, "3"])
-def test_a_working_memory_max_size_that_is_not_an_int_is_refused(max_size):
-    with pytest.raises(ConfigurationError, match="must be an int"):
-        WorkingMemory(max_size=max_size)
-
-
-def test_the_smallest_working_memory_window_keeps_the_request_and_the_newest():
-    memory = WorkingMemory(max_size=2)
+@pytest.mark.asyncio
+async def test_the_smallest_window_keeps_the_request_and_the_newest():
+    memory = window_log(2)
     request = _user("the task")
-    memory.add_message(request)
+    await memory.commit(request)
     for step in range(3):
-        memory.add_message(_call(str(step)))
-        memory.add_message(_observation(str(step)))
+        await memory.commit(_call(str(step)))
+        await memory.commit(_observation(str(step)))
 
-    history = memory.get_history()
+    history = await memory.read()
 
     # The request and the newest call with its observation read over the size.
     assert history[0] is request
@@ -343,7 +331,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         return q1, a1, q2, steps
 
     def _memory(self, llm, bus=None):
-        return SummarizingMemory(
+        return summarizing_log(
             llm, max_history_length=8, messages_to_keep_at_end=2, events=bus
         )
 
@@ -359,9 +347,9 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         memory = self._memory(llm, bus)
         q1, a1, q2, steps = self._history()
         for message in (q1, a1, q2, *steps):
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         at = history.index(q2)
         before, after = history[:at], history[at + 1 :]
@@ -414,9 +402,9 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         q1, a1, q2, steps = self._history(pinned_step=True)
         pinned = steps[2]
         for message in (q1, a1, q2, *steps):
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         assert pinned in history
         recap_body, steps_body = self._summary_bodies(history)
@@ -441,7 +429,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         """With no tail, the steps summary follows the pinned step's whole group."""
         from fairlib.modules.memory import compactors
 
-        memory = SummarizingMemory(
+        memory = summarizing_log(
             ChatModel(_numbered_adapter()),
             max_history_length=8,
             messages_to_keep_at_end=0,
@@ -449,9 +437,9 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         q1, a1, q2, steps = self._history(pinned_step=True)
         pinned = steps[2]
         for message in (q1, a1, q2, *steps):
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         recap_body, steps_body = self._summary_bodies(history)
         at = history.index(pinned)
@@ -467,18 +455,18 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
 
     @pytest.mark.asyncio
     async def test_a_single_long_turn_frames_its_summary_as_steps_taken(self):
-        memory = SummarizingMemory(
+        memory = summarizing_log(
             ChatModel(_numbered_adapter()),
             max_history_length=8,
             messages_to_keep_at_end=3,
         )
         request = _user("one long task")
-        memory.add_message(request)
+        await memory.commit(request)
         for step in range(6):
-            memory.add_message(_call(f"step {step}"))
-            memory.add_message(_observation(str(step)))
+            await memory.commit(_call(f"step {step}"))
+            await memory.commit(_observation(str(step)))
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         assert history[0] is request
         assert "steps already taken" in history[1].text.lower()
@@ -493,9 +481,9 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         q1, a1, q2, steps = self._history()
         full = [q1, a1, q2, *steps]
         for message in full:
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         assert history == full
         assert len(events) == 1

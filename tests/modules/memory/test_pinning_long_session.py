@@ -1,9 +1,9 @@
 # <NOT_REVIEWED>
 """
-Golden test for Memory pinning in a 60-turn adversarial-tutor session.
+Golden test for pinning in a 60-turn adversarial-tutor session.
 
 This is the named acceptance bar: the student's answer-submission turn must remain
-reachable from memory.get_history() after summarization, without any
+reachable from the view after summarization, without any
 evidence-detector-style inference.
 """
 
@@ -20,7 +20,7 @@ from fairlib.core.message import (
     Usage,
     current_request_index,
 )
-from fairlib.modules.memory.summarization import SummarizingMemory
+from tests.core.compacting_log import summarizing_log
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 _PINNED_INDEX = 8
@@ -71,19 +71,19 @@ def _build_60_turn_session():
 
 @pytest.mark.asyncio
 async def test_e1_pinned_answer_submission_in_returned_history_after_summarization():
-    """E1: After aget_history triggers summarization, the pinned answer-
+    """After a read triggers summarization, the pinned answer-
     submission message at index 8 is in the returned history.
     """
     llm = ChatModel(FakeAdapter(_SUMMARY))
-    mem = SummarizingMemory(
+    mem = summarizing_log(
         llm,
         max_history_length=50,
         messages_to_keep_at_end=12,
     )
     for m in _build_60_turn_session():
-        mem.add_message(m)
+        await mem.commit(m)
 
-    out = await mem.aget_history()
+    out = await mem.read()
 
     pinned_in_out = [m for m in out if m.importance == "pinned"]
     assert len(pinned_in_out) == 1, "exactly one pinned message must survive"
@@ -99,16 +99,16 @@ async def test_the_event_holds_the_pinned_message_and_never_drops_it():
     received_events = []
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, received_events.append)
-    mem = SummarizingMemory(
+    mem = summarizing_log(
         llm,
         max_history_length=50,
         messages_to_keep_at_end=12,
         events=bus,
     )
     for m in _build_60_turn_session():
-        mem.add_message(m)
+        await mem.commit(m)
 
-    await mem.aget_history()
+    await mem.read()
 
     assert len(received_events) == 1
     event = received_events[0]
@@ -134,16 +134,16 @@ async def test_the_pinned_content_is_not_in_the_summary():
     received_events = []
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, received_events.append)
-    mem = SummarizingMemory(
+    mem = summarizing_log(
         llm,
         max_history_length=50,
         messages_to_keep_at_end=12,
         events=bus,
     )
     for m in _build_60_turn_session():
-        mem.add_message(m)
+        await mem.commit(m)
 
-    await mem.aget_history()
+    await mem.read()
 
     event = received_events[0]
     summaries = [m for m in event.messages if m.provenance is Provenance.SUMMARY]
@@ -159,41 +159,18 @@ async def test_e_pinned_content_not_in_llm_summarization_input():
     """
     adapter = FakeAdapter(_SUMMARY)
     llm = ChatModel(adapter)
-    mem = SummarizingMemory(
+    mem = summarizing_log(
         llm,
         max_history_length=50,
         messages_to_keep_at_end=12,
     )
     for m in _build_60_turn_session():
-        mem.add_message(m)
+        await mem.commit(m)
 
-    await mem.aget_history()
+    await mem.read()
 
     user_block = adapter.requests[-1].messages[1].text
     assert _PINNED_CONTENT not in user_block
-
-
-@pytest.mark.asyncio
-async def test_e_subsequent_sync_get_history_also_contains_pinned():
-    """Once aget_history has summarized and mutated self.history, a sync
-    get_history call sees the pinned message too. This is the property
-    'reachable from memory.get_history() alone'.
-    """
-    llm = ChatModel(FakeAdapter(_SUMMARY))
-    mem = SummarizingMemory(
-        llm,
-        max_history_length=50,
-        messages_to_keep_at_end=12,
-    )
-    for m in _build_60_turn_session():
-        mem.add_message(m)
-
-    await mem.aget_history()
-    sync_out = mem.get_history()
-
-    pinned_in_sync = [m for m in sync_out if m.importance == "pinned"]
-    assert len(pinned_in_sync) == 1
-    assert pinned_in_sync[0].text == _PINNED_CONTENT
 
 
 def _build_agent_session_with_user_role_observations():
@@ -243,15 +220,15 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     events = []
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, events.append)
-    mem = SummarizingMemory(
+    mem = summarizing_log(
         llm, max_history_length=50, messages_to_keep_at_end=12, events=bus
     )
     session = _build_agent_session_with_user_role_observations()
     assert len(session) > 60
     for m in session:
-        mem.add_message(m)
+        await mem.commit(m)
 
-    out = await mem.aget_history()
+    out = await mem.read()
 
     # The pinned turn survives verbatim, in the event's kept and not dropped.
     assert [m.text for m in out if m.importance == "pinned"] == [_PINNED_CONTENT]
@@ -300,7 +277,7 @@ async def test_a_length_cut_summary_keeps_a_60_turn_session_verbatim_until_a_who
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, received_events.append)
     bus.subscribe(CompactionFailedEvent, received_events.append)
-    mem = SummarizingMemory(
+    mem = summarizing_log(
         llm,
         max_history_length=50,
         messages_to_keep_at_end=12,
@@ -308,18 +285,18 @@ async def test_a_length_cut_summary_keeps_a_60_turn_session_verbatim_until_a_who
     )
     session = _build_60_turn_session()
     for m in session:
-        mem.add_message(m)
+        await mem.commit(m)
 
-    out = await mem.aget_history()
+    out = await mem.read()
     # The cut summary replaces nothing: every message, the pinned answer
     # submission and the latest request among them, stays verbatim.
     assert out == session
-    assert mem.history == session
+    assert mem.view == session
     assert [(type(e), e.error_type) for e in received_events] == [
         (CompactionFailedEvent, "DegradedResponse")
     ]
 
-    out = await mem.aget_history()
+    out = await mem.read()
     assert len(out) < len(session)
     pinned_in_out = [m for m in out if m.importance == "pinned"]
     assert [m.text for m in pinned_in_out] == [_PINNED_CONTENT]

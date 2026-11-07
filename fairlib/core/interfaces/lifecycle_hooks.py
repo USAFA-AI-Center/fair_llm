@@ -6,10 +6,10 @@ Use hooks for policy intercept/modify/veto (block a tool, rewrite planner
 input, relabel an observation). Use the action verifier for deterministic
 post-dispatch checks on real tool output (schema probes, linters, expected
 values). Hooks see the observation before verification; a post-tool hook
-veto or modify is what the verifier and memory receive.
+veto or modify is what the verifier and the session log receive.
 
 Trust boundary: override_observation from a post-tool hook is committed
-to memory without the executor's input-validation path. Only install hooks
+to the session log without the executor's input-validation path. Only install hooks
 from trusted code; tool inputs rewritten by pre-tool hooks still pass
 through the executor's normalize/validate pipeline on dispatch.
 """
@@ -172,7 +172,7 @@ class HookResult:
 
     @classmethod
     def modify_observation(cls, observation: str, *, reason: str = "") -> "HookResult":
-        """Replace the observation committed to memory.
+        """Replace the observation committed to the session log.
 
         Trust boundary: this value bypasses the executor input-validation
         path. Only use from trusted hook implementations.
@@ -403,11 +403,11 @@ class AbstractLifecycleHooks(abc.ABC):
         Runs after the turn's batch has dispatched, so any MUTATING or
         EXTERNAL side effects in the turn have already happened. An
         exception raised here aborts the run before the turn commits to
-        memory: the side effects are real and visible on the event bus
-        (ToolCallPost and LifecycleHookEvent both emitted), but the agent's
-        memory carries no record of them, so a caller that catches the error
-        and reruns may re-issue an already-executed call. Raise only for
-        unrecoverable conditions; express policy decisions as
+        the session log: the side effects are real and visible on the event
+        bus (ToolCallPost and LifecycleHookEvent both emitted), but the
+        agent's session log carries no record of them, so a caller that
+        catches the error and reruns may re-issue an already-executed call.
+        Raise only for unrecoverable conditions; express policy decisions as
         HookResult.veto or modify_observation instead.
         """
         return HookResult.proceed_default()

@@ -1658,7 +1658,7 @@ class SimpleAgent(AbstractAgent):
             # A screen passed to the run's security manager judges each
             # dispatched result's text, the text the model would read, before
             # the post-tool hook and the verifier: a hit withholds it, so the
-            # hook, the verifier, the memory and the model read that the call
+            # hook, the verifier, the session log and the model read that the call
             # ran and its result is withheld. A call that never reached its tool holds fairlib's
             # or a policy's text and is not screened.
             outcomes = [await self._screened(outcome, step) for outcome in outcomes]

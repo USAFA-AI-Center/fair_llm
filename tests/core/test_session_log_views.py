@@ -5,10 +5,11 @@ from typing import List
 
 import pytest
 
+from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.message import Message, Provenance, ToolCallBlock
 from fairlib.core.session_log import SessionLog, TranscriptView
-from fairlib.core.session_records import Commit, Range
-from fairlib.modules.memory.base import WorkingMemory
+from fairlib.core.session_records import Commit, Compaction, Range
+from fairlib.modules.memory.compactors import WindowCompactor
 
 
 def _user(text: str) -> Commit:
@@ -82,12 +83,12 @@ class TestTheRead:
 class TestTheTrim:
     @pytest.mark.asyncio
     async def test_a_trim_removes_whole_groups_oldest_first(self):
-        memory = WorkingMemory(max_size=4)
-        log = memory.session_log
+        window = WindowCompactor(max_size=4)
+        log = SessionLog()
         await log.append([_user("q1"), _step("s1", "a"), _observation("a")])
         await log.append([_step("f1")])
         await log.append([_user("q2"), _step("s2", "b"), _observation("b")])
-        await memory.trim()
+        await log.compact(window, TranscriptView(log))
         assert _texts(log) == ["f1", "q2", "s2", "result b"]
         (trim,) = _ranges(log)
         assert (trim.cause, trim.from_position, trim.to_position) == ("trim", 0, 3)
@@ -95,8 +96,8 @@ class TestTheTrim:
 
     @pytest.mark.asyncio
     async def test_a_window_that_would_cut_a_pair_reads_under_its_size(self):
-        memory = WorkingMemory(max_size=4)
-        log = memory.session_log
+        window = WindowCompactor(max_size=4)
+        log = SessionLog()
         await log.append(
             [
                 _user("q"),
@@ -106,13 +107,13 @@ class TestTheTrim:
                 _observation("b"),
             ]
         )
-        await memory.trim()
+        await log.compact(window, TranscriptView(log))
         assert _texts(log) == ["q", "s2", "result b"]
 
     @pytest.mark.asyncio
     async def test_the_request_stays_while_the_groups_around_it_go(self):
-        memory = WorkingMemory(max_size=4)
-        log = memory.session_log
+        window = WindowCompactor(max_size=4)
+        log = SessionLog()
         await log.append([_user("q1"), _step("f1")])
         await log.append(
             [
@@ -125,29 +126,66 @@ class TestTheTrim:
                 _observation("c"),
             ]
         )
-        await memory.trim()
+        await log.compact(window, TranscriptView(log))
         assert _texts(log) == ["q2", "s3", "result c"]
-        assert memory.get_history()[0].text == "q2"
+        assert TranscriptView(log).messages[0].text == "q2"
 
     @pytest.mark.asyncio
     async def test_a_window_too_small_for_the_request_and_newest_group_reads_over_it(
         self,
     ):
-        memory = WorkingMemory(max_size=2)
-        log = memory.session_log
+        window = WindowCompactor(max_size=2)
+        log = SessionLog()
         await log.append(
             [_user("q"), _step("s", "a", "b"), _observation("a"), _observation("b")]
         )
-        await memory.trim()
+        await log.compact(window, TranscriptView(log))
         assert _texts(log) == ["q", "s", "result a", "result b"]
         assert _ranges(log) == []
 
     @pytest.mark.asyncio
     async def test_a_trimmed_view_trims_again_from_where_it_stands(self):
-        memory = WorkingMemory(max_size=3)
-        log = memory.session_log
+        window = WindowCompactor(max_size=3)
+        log = SessionLog()
         for index in range(4):
             await log.append([_user(f"q{index}"), _step(f"f{index}")])
-            await memory.trim()
+            await log.compact(window, TranscriptView(log))
         assert _texts(log) == ["f2", "q3", "f3"]
         assert [record.cause for record in _ranges(log)] == ["trim"] * 3
+
+
+class _Once(Compactor):
+    """A compactor asking for one fixed change."""
+
+    id = "once"
+
+    def __init__(self, change: Compaction) -> None:
+        self.change = change
+
+    async def compact(self, view: TranscriptView) -> Compaction:
+        return self.change
+
+
+class TestARewriteStoresNoOrphan:
+    @pytest.mark.asyncio
+    async def test_an_orphan_left_out_of_a_rewrite_never_reads_after_a_later_one(self):
+        log = SessionLog()
+        await log.append(
+            [
+                _user("u0"),
+                _step("act", "x"),
+                _observation("x"),
+                _step("a1"),
+            ]
+        )
+        _, _, observation, _ = TranscriptView(log).messages
+        await log.compact(
+            _Once(Compaction(1, 2, (observation,), "snip")), TranscriptView(log)
+        )
+        assert _texts(log) == ["u0", "a1"]
+        for record in log.records:
+            if isinstance(record, Range):
+                assert observation not in record.messages
+        summary = Message.assistant("SUM", provenance=Provenance.SUMMARY)
+        await log.compact(_Once(Compaction(1, 2, (summary,))), TranscriptView(log))
+        assert _texts(log) == ["u0", "SUM"]

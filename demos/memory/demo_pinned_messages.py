@@ -1,6 +1,6 @@
 # <NOT_REVIEWED>
 """
-Pinned messages survive memory compaction verbatim, and each compaction is an event.
+Pinned messages survive compaction verbatim, and each compaction is an event.
 
 Overview:
     A budget-planning calculator agent with a SummarizingCompactor runs five
@@ -20,7 +20,7 @@ Teaches:
         cut-off summary, and why; the view stays verbatim
 
 You will see:
-    A [memory] notice at each compaction with its cause, any pinned message
+    A [compaction] notice at each compaction with its cause, any pinned message
     it carried and the summary exchange; the calculator calls; the totals the
     prices imply beside the agent's answers; and the view with the budget
     still marked [pinned].
@@ -58,26 +58,26 @@ from fairlib import (
 
 def announce_compaction(event: MemorySummarizedEvent) -> None:
     """Print what one compaction did, read from the event alone."""
-    print(f"\n  [memory] {event.compactor_id} compaction, cause {event.cause}")
+    print(f"\n  [compaction] {event.compactor_id} compaction, cause {event.cause}")
     print(
-        f"  [memory] {len(event.dropped)} older messages dropped, "
+        f"  [compaction] {len(event.dropped)} older messages dropped, "
         f"{len(event.messages)} read in their place"
     )
     for message in event.messages:
         if message.importance == "pinned":
-            print(f"  [memory] carried [pinned]: {message.text}")
+            print(f"  [compaction] carried [pinned]: {message.text}")
         elif message.provenance is Provenance.SUMMARY:
             # The summary goes in as an exchange, so roles keep alternating:
             # one message holds the summary, the other frames it.
             text = message.text.replace("\n", " ")
-            print(f"  [memory] summary exchange ({message.role}): {text}")
+            print(f"  [compaction] summary exchange ({message.role}): {text}")
     print()
 
 
 def announce_failure(event: CompactionFailedEvent) -> None:
     """Print a compaction that recorded nothing, so the view stays verbatim."""
-    print(f"\n  [memory] {event.compactor_id} recorded nothing: {event.error_type}")
-    print(f"  [memory] {event.reason}\n")
+    print(f"\n  [compaction] {event.compactor_id} recorded nothing: {event.error_type}")
+    print(f"  [compaction] {event.reason}\n")
 
 
 def show_tool_call(event: ToolCallPostEvent) -> None:

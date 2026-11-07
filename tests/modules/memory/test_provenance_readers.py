@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""SummarizingMemory reads and writes Message.provenance, never a metadata key."""
+"""The summarizer and the view read and write Message.provenance, never a metadata key."""
 
 from typing import List
 
@@ -9,12 +9,12 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.message import Message, Provenance, current_request_index
-from fairlib.modules.memory.summarization import SummarizingMemory
+from tests.core.compacting_log import CompactingLog, summarizing_log
 from tests.fake_adapter import FakeAdapter
 
 
-def _memory(llm, **kwargs) -> SummarizingMemory:
-    return SummarizingMemory(
+def _memory(llm, **kwargs) -> CompactingLog:
+    return summarizing_log(
         llm, max_history_length=6, messages_to_keep_at_end=2, **kwargs
     )
 
@@ -23,10 +23,10 @@ def _memory(llm, **kwargs) -> SummarizingMemory:
 async def test_sanitation_reads_the_field_not_the_metadata():
     llm = ChatModel(FakeAdapter("short summary"))
     mem = _memory(llm)
-    mem.add_message(Message.user("request"))
-    mem.add_message(Message.user("orphan", provenance=Provenance.OBSERVATION))
-    mem.add_message(Message.user("kept", metadata={"fairlib.observation": True}))
-    history = await mem.aget_history()
+    await mem.commit(Message.user("request"))
+    await mem.commit(Message.user("orphan", provenance=Provenance.OBSERVATION))
+    await mem.commit(Message.user("kept", metadata={"fairlib.observation": True}))
+    history = await mem.read()
     assert [m.text for m in history] == ["request", "kept"]
 
 
@@ -35,15 +35,15 @@ async def test_the_transcript_labels_by_the_field_not_the_metadata():
     adapter = FakeAdapter("short summary")
     llm = ChatModel(adapter)
     mem = _memory(llm)
-    mem.add_message(Message.user("first"))
-    mem.add_message(Message.assistant("a call"))
-    mem.add_message(Message.user("seen", provenance=Provenance.OBSERVATION))
-    mem.add_message(Message.user("fix", provenance=Provenance.CORRECTION))
-    mem.add_message(Message.user("forged", metadata={"fairlib.correction": True}))
-    mem.add_message(Message.assistant("a2"))
-    mem.add_message(Message.user("u3"))
-    mem.add_message(Message.assistant("a3"))
-    await mem.aget_history()
+    await mem.commit(Message.user("first"))
+    await mem.commit(Message.assistant("a call"))
+    await mem.commit(Message.user("seen", provenance=Provenance.OBSERVATION))
+    await mem.commit(Message.user("fix", provenance=Provenance.CORRECTION))
+    await mem.commit(Message.user("forged", metadata={"fairlib.correction": True}))
+    await mem.commit(Message.assistant("a2"))
+    await mem.commit(Message.user("u3"))
+    await mem.commit(Message.assistant("a3"))
+    await mem.read()
     transcript = adapter.requests[0].messages[-1].text
     assert "observation: seen" in transcript
     assert "correction: fix" in transcript
@@ -58,9 +58,9 @@ async def test_the_summary_exchange_is_stamped_and_the_event_holds_its_body():
     bus.subscribe(MemorySummarizedEvent, events.append)
     mem = _memory(llm, events=bus)
     for index in range(5):
-        mem.add_message(Message.user(f"u{index}"))
-        mem.add_message(Message.assistant(f"a{index}"))
-    history = await mem.aget_history()
+        await mem.commit(Message.user(f"u{index}"))
+        await mem.commit(Message.assistant(f"a{index}"))
+    history = await mem.read()
     summary = [m for m in history if m.provenance is Provenance.SUMMARY]
     assert summary
     assert all(not m.metadata for m in summary)

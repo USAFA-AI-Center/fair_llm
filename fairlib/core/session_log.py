@@ -280,11 +280,6 @@ def _readable(messages: Sequence[Message]) -> List[Message]:
     return [messages[index] for index in _readable_at(messages)]
 
 
-def _fold_groups(records: Sequence[LogRecord]) -> List[_Group]:
-    """Return the atomic groups the records fold to, in order."""
-    return _fold_all(records).groups
-
-
 @dataclass(frozen=True)
 class _Folded:
     """One fold of a log: what is left after the Ranges, its groups, and the Ranges in effect."""
@@ -302,7 +297,7 @@ def _fold_all(records: Sequence[LogRecord]) -> _Folded:
     not in the view and the first observation of a call stands. An observation
     whose call id names no step in the view, and a Range's literal messages, are
     placed by the one orphan rule (_place), so an observation whose call is not
-    in the view is left out, whichever memory or compactor made the view. A
+    in the view is left out, whichever compactor made the view. A
     correction appended just before a user turn, in the same append, opens
     that turn; a literal correction opens the request literal after it.
     """
@@ -358,13 +353,6 @@ def _strongest(groups: Sequence[_Group], ranges: Sequence[Range]) -> Taint:
     return max(
         (*(group.taint for group in groups), *(effect.taint for effect in ranges)),
         default=Taint.CLEAN,
-    )
-
-
-def _fold_messages(records: Sequence[LogRecord]) -> Tuple[Message, ...]:
-    """Return the messages the records fold to."""
-    return tuple(
-        message for group in _fold_groups(records) for message in group.messages
     )
 
 
@@ -820,11 +808,12 @@ class SessionLog:
         None when there is none. A bare user turn is one a run appended with its
         Status and nothing but corrections after it, as a run whose planner
         replies never parsed leaves; a user turn appended with no Status, as a
-        memory's add_message writes one, stands. The second value says whether,
-        once that turn is dropped, the last request has a settled step after it
-        and no final answer: it ended without an answer, and the new request
-        reads as its own only after a correction saying so. None means the
-        scope holds no user turn, so a run that would resume has none to resume.
+        caller appending a Commit alone writes one, stands. The second value
+        says whether, once that turn is dropped, the last request has a settled
+        step after it and no final answer: it ended without an answer, and the
+        new request reads as its own only after a correction saying so. None
+        means the scope holds no user turn, so a run that would resume has none
+        to resume.
         """
         return _last_request(self._records, self._boundaries)
 
@@ -1029,46 +1018,6 @@ class SessionLog:
                 self._session_id, stamped, expected_position=self.position
             ),
             hold,
-        )
-
-    def _append_in_process(self, records: Sequence[LogRecord]) -> None:
-        """Do what append does with nothing to await, for a log bound to no store.
-
-        A memory's sync add_message, clear and replace_history write here.
-
-        Raises:
-            ConfigurationError: When the log is bound to a store, which only
-                await session_log.append writes.
-        """
-        if self._store is not None:
-            raise ConfigurationError(
-                "This log is bound to a store, which a sync write cannot reach; "
-                "write it with await session_log.append."
-            )
-        stamped = self._stamped(records)
-        self._write(stamped)
-        self._publish(stamped)
-
-    def _compact_in_process(self, compaction: Compaction, compactor_id: str) -> None:
-        """Record compaction as compact does, for a log bound to no store.
-
-        A memory's sync add_message holds its window here, under the same
-        guards and with the same event.
-
-        Raises:
-            ConfigurationError: When the log is bound to a store, or the
-                compaction breaks a guard compact holds.
-            InvalidAgentInputError: When the Range would reach an unfinished step.
-        """
-        change = self._change_of(
-            compaction, self.position, self._fold_now(), compactor_id
-        )
-        if change is None:
-            return
-        entry, dropped = change
-        self._append_in_process([entry])
-        self._emit(
-            MemorySummarizedEvent(compactor_id, entry.cause, dropped, entry.messages)
         )
 
     def _publish(self, stamped: Sequence[LogRecord]) -> None:

@@ -38,7 +38,7 @@ Prerequisites:
     - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
-    python demos/memory/demo_custom_memory.py
+    python demos/memory/demo_custom_session_store.py
 """
 
 import asyncio

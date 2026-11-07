@@ -23,7 +23,7 @@ from fairlib.core.message import (
     ToolCallBlock,
     observation_text,
 )
-from fairlib.core.session_log import TranscriptView, _readable
+from fairlib.core.session_log import SessionLog, TranscriptView, _readable
 from fairlib.core.session_records import Commit
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -34,9 +34,9 @@ from fairlib.core.types import (
     ToolCallContext,
     ToolOutput,
 )
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.compactors import SummarizingCompactor
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
+from tests.core.compacting_log import commit_of, summarizing_log
 from tests.dispatching import dispatch_batch
 from tests.fake_adapter import FakeAdapter, result_block
 
@@ -182,7 +182,7 @@ def _keyed_observation(text: str, call_id: str) -> Message:
 @pytest.mark.asyncio
 async def test_the_summary_transcript_labels_by_the_provenance_only():
     """Only a stamped observation reads "observation"; any other reads its role."""
-    memory = WorkingMemory()
+    log = SessionLog()
     for message in (
         Message.user("q"),
         _calling("c1"),
@@ -192,12 +192,12 @@ async def test_the_summary_transcript_labels_by_the_provenance_only():
         Message.assistant("reply"),
         Message.user("next"),
     ):
-        memory.add_message(message)
+        await log.append([commit_of(message)])
     summarizer = FakeAdapter("A summary.")
     compactor = SummarizingCompactor(
         ChatModel(summarizer), max_history_length=1, messages_to_keep_at_end=0
     )
-    assert await compactor.compact(TranscriptView(memory.session_log)) is not None
+    assert await compactor.compact(TranscriptView(log)) is not None
     (request,) = summarizer.requests
     lines = request.messages[-1].text.splitlines()
     assert "observation: 42" in lines
@@ -232,9 +232,7 @@ def test_sanitize_keeps_paired_keyed_observations_and_drops_orphans():
 async def test_summarization_walk_back_covers_keyed_observations():
     # The kept tail takes a keyed observation run whole with its assistant
     # head, exactly as it does for the user-role text shape.
-    from fairlib.modules.memory.summarization import SummarizingMemory
-
-    memory = SummarizingMemory(
+    memory = summarizing_log(
         ChatModel(FakeAdapter("A summary.")),
         max_history_length=6,
         messages_to_keep_at_end=2,
@@ -257,8 +255,8 @@ async def test_summarization_walk_back_covers_keyed_observations():
             Commit("observation", second, call_ids=("c2",)),
         ]
     )
-    assert len(memory.history) == 11
-    history = await memory.aget_history()
+    assert len(memory.view) == 11
+    history = await memory.read()
     # The boundary two messages from the end falls inside the observation
     # run; the tail keeps the run whole from its assistant head.
     assert history[-3:] == [calling, first, second]

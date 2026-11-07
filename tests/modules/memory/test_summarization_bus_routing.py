@@ -1,10 +1,10 @@
 # <NOT_REVIEWED>
-"""Tests for the event-bus routing on SummarizingMemory.
+"""Tests for the event-bus routing of a SummarizingCompactor over a log.
 
 Pins these contracts:
 1. When events= is passed, MemorySummarizedEvent fires on the bus.
-2. When no bus is passed, no event is emitted (memory still compresses).
-3. aget_history returns sanitized history (orphan observations dropped).
+2. When no bus is passed, no event is emitted (the view still compresses).
+3. A read returns the sanitized view (orphan observations dropped).
 """
 
 from typing import List
@@ -18,14 +18,14 @@ from fairlib.core.message import (
     Provenance,
 )
 from fairlib.core.session_records import Commit
-from fairlib.modules.memory.summarization import SummarizingMemory
+from tests.core.compacting_log import summarizing_log
 from tests.fake_adapter import FakeAdapter
 
 
-def _fill_memory(memory, n):
+async def _fill(memory, n):
     """Append n distinct user messages to force length over the threshold."""
     for i in range(n):
-        memory.add_message(Message.user(f"msg {i}"))
+        await memory.commit(Message.user(f"msg {i}"))
 
 
 # Bus routing
@@ -38,30 +38,30 @@ class TestBusRouting:
         received: List[MemorySummarizedEvent] = []
         bus.subscribe(MemorySummarizedEvent, received.append)
 
-        memory = SummarizingMemory(
+        memory = summarizing_log(
             llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=5,
             messages_to_keep_at_end=2,
             events=bus,
         )
-        _fill_memory(memory, 8)
+        await _fill(memory, 8)
 
-        await memory.aget_history()
+        await memory.read()
 
         assert len(received) == 1
         assert received[0].cause == "compaction"
 
     @pytest.mark.asyncio
     async def test_no_bus_means_no_event_emission(self):
-        # No bus - no event, no error. Memory still compresses.
-        memory = SummarizingMemory(
+        # No bus - no event, no error. The view still compresses.
+        memory = summarizing_log(
             llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=5,
             messages_to_keep_at_end=2,
         )
-        _fill_memory(memory, 8)
+        await _fill(memory, 8)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         # Compression still happened (history shrank).
         assert len(history) < 8
@@ -80,8 +80,8 @@ def _observation(text: str, call_id: str) -> Commit:
 
 class TestSanitizationOnRead:
     @pytest.mark.asyncio
-    async def test_aget_history_drops_orphan_observation(self):
-        memory = SummarizingMemory(
+    async def test_a_read_drops_orphan_observation(self):
+        memory = summarizing_log(
             llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=20,
             messages_to_keep_at_end=4,
@@ -96,7 +96,7 @@ class TestSanitizationOnRead:
             ]
         )
 
-        returned = await memory.aget_history()
+        returned = await memory.read()
 
         # Orphan dropped; the rest in order.
         assert len(returned) == 3
@@ -105,8 +105,8 @@ class TestSanitizationOnRead:
         assert returned[2].text == "Observation: paired"
 
     @pytest.mark.asyncio
-    async def test_aget_history_does_not_mutate_stored_history(self):
-        memory = SummarizingMemory(
+    async def test_a_read_does_not_mutate_the_log(self):
+        memory = summarizing_log(
             llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=20,
             messages_to_keep_at_end=4,
@@ -119,14 +119,14 @@ class TestSanitizationOnRead:
         )
         records = memory.session_log.records
 
-        await memory.aget_history()
+        await memory.read()
 
         # The log still holds the orphan; the rule applies on read only.
         assert memory.session_log.records == records
 
     @pytest.mark.asyncio
-    async def test_get_history_sync_also_sanitizes(self):
-        memory = SummarizingMemory(
+    async def test_the_view_before_a_compaction_also_sanitizes(self):
+        memory = summarizing_log(
             llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=20,
             messages_to_keep_at_end=4,
@@ -138,7 +138,7 @@ class TestSanitizationOnRead:
             ]
         )
 
-        returned = memory.get_history()
+        returned = memory.view
 
         assert len(returned) == 1
         assert returned[0].text == "hi"

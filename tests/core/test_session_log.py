@@ -34,7 +34,8 @@ from fairlib.core.session_records import (
     record_from_dict,
 )
 from fairlib.core.types import SessionStatus, Taint
-from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.memory.compactors import WindowCompactor
+from tests.core.compacting_log import window_log
 
 
 def _user(text: str) -> Commit:
@@ -1415,14 +1416,13 @@ class TestTaint:
 
     @pytest.mark.asyncio
     async def test_a_trim_takes_the_strongest_taint_it_covers(self) -> None:
-        memory = WorkingMemory(max_size=2)
-        log = memory.session_log
+        log = SessionLog()
         await log.append([_tainted(_user("a"), Taint.CLEAN)])
         await log.append([_tainted(_step("s", "c1"), Taint.CLEAN)])
         await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
         await log.append([_tainted(_user("b"), Taint.CLEAN)])
         await log.append([_tainted(_step("t"), Taint.CLEAN)])
-        await memory.trim()
+        await log.compact(WindowCompactor(max_size=2), TranscriptView(log))
         trims = [record for record in log.records if isinstance(record, Range)]
         assert [trim.taint for trim in trims] == [Taint.UNTRUSTED]
         assert TranscriptView(log).taint is Taint.UNTRUSTED
@@ -1465,41 +1465,6 @@ class TestTaint:
         assert change.taint is Taint.UNTRUSTED
         assert TranscriptView(log).taint is Taint.UNTRUSTED
 
-    def test_a_message_a_memory_is_handed_reads_unknown(self) -> None:
-        """add_message says nothing of where the text came from."""
-        memory = WorkingMemory()
-        memory.add_message(Message.user("hi"))
-        memory.add_message(Message.assistant("hello"))
-        commits = [r for r in memory.session_log.records if isinstance(r, Commit)]
-        assert [commit.taint for commit in commits] == [Taint.UNKNOWN] * 2
-        assert TranscriptView(memory.session_log).taint is Taint.UNKNOWN
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("before", [Taint.CLEAN, Taint.UNKNOWN, Taint.UNTRUSTED])
-    @pytest.mark.parametrize("keep", [1, 2])
-    async def test_replace_history_never_lowers_the_views_taint(
-        self, before: Taint, keep: int
-    ) -> None:
-        """A rollback or a load rewrites the same log, so the view is never less tainted."""
-        memory = WorkingMemory()
-        await memory.session_log.append(
-            [_tainted(_user("a"), before), _tainted(_user("b"), Taint.CLEAN)]
-        )
-        view = TranscriptView(memory.session_log)
-        assert view.taint is before
-        memory.replace_history(memory.stored_history()[:keep])
-        assert view.taint is max(before, Taint.UNKNOWN)
-        commits = [r for r in memory.session_log.records if isinstance(r, Commit)]
-        assert [c.taint for c in commits[2:]] == [max(before, Taint.UNKNOWN)] * keep
-
-    def test_a_restore_into_an_empty_log_reads_unknown(self) -> None:
-        """Nothing says where restored messages came from."""
-        memory = WorkingMemory()
-        memory.replace_history([Message.user("hi"), Message.assistant("hello")])
-        commits = [r for r in memory.session_log.records if isinstance(r, Commit)]
-        assert [commit.taint for commit in commits] == [Taint.UNKNOWN] * 2
-        assert TranscriptView(memory.session_log).taint is Taint.UNKNOWN
-
 
 async def _log_trimmed_then_compacted() -> SessionLog:
     """A log whose view reads past a trim Range and a compaction Range in effect."""
@@ -1539,11 +1504,12 @@ async def _log_rewound_and_reset() -> SessionLog:
 
 
 async def _log_held_by_a_window() -> SessionLog:
-    memory = WorkingMemory(max_size=3)
+    held = window_log(3)
     for index in range(7):
-        memory.add_message(Message.user(f"m{index}"))
-        memory.add_message(Message.assistant(f"r{index}"))
-    return memory.session_log
+        for message in (Message.user(f"m{index}"), Message.assistant(f"r{index}")):
+            await held.commit(message)
+            await held.read()
+    return held.session_log
 
 
 _READ_LOGS = {
@@ -1584,8 +1550,6 @@ class TestRecordsTheViewReads:
         await log.append([_user("next")])
         await log.append([_step("s9", "c9")])
         await log.append([_observation("c9")])
-        from fairlib.modules.memory.compactors import WindowCompactor
-
         trim = await log.compact(WindowCompactor(2), TranscriptView(log))
         assert trim is not None
         later = log.records[earlier:]

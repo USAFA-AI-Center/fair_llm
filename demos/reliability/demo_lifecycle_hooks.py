@@ -230,7 +230,7 @@ def _on_hook(event: LifecycleHookEvent) -> None:
         if event.hook_point is LifecycleHookPoint.PRE_MODEL:
             print(
                 "    note: until a later fairlib change, the model reads the "
-                "original request from memory and then this rewrite"
+                "original request from the session log and then this rewrite"
             )
 
 

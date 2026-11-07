@@ -71,7 +71,6 @@ from fairlib.core.types import (
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
-from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.compactors import WindowCompactor
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -202,7 +201,7 @@ class TestTheAgentHoldsALog:
         assert [m.text for m in TranscriptView(log).messages] == ["old"]
         assert len(log.records) == 1
 
-    @pytest.mark.parametrize("value", [None, "log", WorkingMemory()])
+    @pytest.mark.parametrize("value", [None, "log"])
     def test_a_log_that_is_not_a_session_log_is_refused_where_it_is_set(self, value):
         agent = _agent([])
         log = agent.session_log
@@ -989,7 +988,7 @@ class TestTheAgentTakesALogAtConstruction:
         await log.append([Commit("user", Message.user("hi"))])
         assert [record.message.text for record in heard] == ["hi"]
 
-    @pytest.mark.parametrize("value", [object(), "log", WorkingMemory()])
+    @pytest.mark.parametrize("value", [object(), "log"])
     def test_anything_but_a_session_log_is_refused(self, value):
         with pytest.raises(ConfigurationError, match="SessionLog"):
             _agent([], session_log=value)
@@ -1093,7 +1092,7 @@ class TestTheAgentCompactsOncePerStep:
     def test_with_no_compactor_the_agent_holds_none(self):
         assert _agent([]).compactor is None
 
-    @pytest.mark.parametrize("compactor", [object(), "window", WorkingMemory()])
+    @pytest.mark.parametrize("compactor", [object(), "window"])
     def test_a_compactor_that_is_not_a_compactor_is_refused(self, compactor):
         with pytest.raises(ConfigurationError, match="compactor"):
             _agent([], compactor=compactor)
@@ -1168,7 +1167,7 @@ class TestTheAgentTakesNoMemory:
             agent.session_log = None  # type: ignore[assignment]
         assert agent.session_log is log
 
-    @pytest.mark.parametrize("value", [WorkingMemory(), 5])
+    @pytest.mark.parametrize("value", [SessionLog(), 5])
     def test_an_argument_after_the_planner_is_refused_by_position(self, value):
         with pytest.raises(TypeError, match="positional"):
             SimpleAgent(  # type: ignore[misc]

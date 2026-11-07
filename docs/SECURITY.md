@@ -411,15 +411,15 @@ The one screen judges text at three sites:
 - **A tool result.** Each result of a call that reached its tool, as the
   observation text the model would read, before the post-tool hook and the
   action verifier. A rejection withholds it: the hook, the verifier, the
-  memory and the model read the fixed text shown under "What the model reads
-  for a refused call" below, the
-  result reads `succeeded` False with no output, and
+  session log and the model read the fixed text shown under "What the model
+  reads for a refused call" below, the result reads `succeeded` False with no
+  output, and
   `ObservationWithheldEvent(step, tool_name, call_id, reason)` fires with the
   screen's reason and never the text. The call is not a refusal: its tool
   ran, and any change it made stands. A call that never reached its tool (a
   `Deny`, a veto, an unknown tool) holds fairlib's or a policy's text and is
   not screened. The screen keeps text from the model, the hook, the
-  verifier and the memory, not from the developer's own trace:
+  verifier and the session log, not from the developer's own trace:
   `ToolCallPostEvent` fires in dispatch, before the screen, and carries the
   tool's observation and output, so a run a `TraceRecorder` records holds a
   withheld result's text, as it holds every tool result. Recording a trace
@@ -428,9 +428,9 @@ The one screen judges text at three sites:
   session record the run publishes (its user turn, each step, observation
   and answer, and each `Range` with the messages a summary wrote) and, on
   `AgentRunStartEvent`, the records the view read when the run started.
-  A trace saved to a file is not removed with its session: a reset, a
-  rewind or a cleared memory leaves the file and what it holds, so a
-  developer deletes a saved trace when its session's data must go.
+  A trace saved to a file is not removed with its session: a reset or a
+  rewind leaves the file and what it holds, so a developer deletes a saved
+  trace when its session's data must go.
 
 Screening beyond tool input is opt-in. A manager given no screen screens no
 user turn and no tool result, since `default_input_screen` judges tool input
@@ -484,15 +484,11 @@ are opt-in: with no policy that reads it, taint changes nothing a run does.
   inside a tool call (a worker's run), as the taint that call was dispatched
   under; each step as the taint of the view it was planned from; each
   observation as its result's taint (`CLEAN` for a call a hook vetoed or
-  whose input was refused); and each correction as `CLEAN`. A message handed
-  to a memory through `add_message` records `UNKNOWN`. `replace_history`
-  rewrites the same log, so each message it writes records the stronger of
-  `UNKNOWN` and the taint of the view it replaces, and the view is never
-  less tainted than before; into an empty log it records `UNKNOWN`. A
+  whose input was refused); and each correction as `CLEAN`. A
   `Rewound` (`await session_log.rewind(position)`) returns the view to the
   scope it had at that position, and the view reads the taint of the records
-  in that scope; the records it leaves behind stay in the log. `clear` is
-  the fresh start.
+  in that scope; the records it leaves behind stay in the log.
+  `await session_log.reset()` is the fresh start.
 - **The view reads the strongest.** `TranscriptView.taint` is the strongest
   taint of the records the view reads, `CLEAN` when it reads none. The
   `Range` a trim, a summary, a snip or a compaction writes keeps the

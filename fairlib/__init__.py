@@ -268,7 +268,6 @@ _LAZY_LOAD_MAP = {
     "ToolRunContext": "fairlib.core.types",
     "ToolSourceContext": "fairlib.core.types",
     "VERIFIED_NO_AGENT_SIDE_EGRESS": "fairlib.core.tool_declarations",
-    "AbstractMemory": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
     "AbstractRetriever": "fairlib.core.interfaces.memory",
     "CrossEncoderScorer": "fairlib.core.interfaces.memory",
@@ -317,10 +316,8 @@ _LAZY_LOAD_MAP = {
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "ReplyFormat": "fairlib.modules.planning.react_planner",
     # Memory & RAG Components
-    "WorkingMemory": "fairlib.modules.memory.base",
     "WindowCompactor": "fairlib.modules.memory.compactors",
     "SummarizingCompactor": "fairlib.modules.memory.compactors",
-    "SummarizingMemory": "fairlib.modules.memory.summarization",
     "FileContextProvider": "fairlib.modules.memory.file_context",
     "ChromaDBVectorStore": "fairlib.modules.memory.vector_chroma",
     "InMemoryVectorStore": "fairlib.modules.memory.vector_inmemory",
@@ -709,7 +706,6 @@ __all__ = [
     "ToolRunContext",
     "ToolSourceContext",
     "VERIFIED_NO_AGENT_SIDE_EGRESS",
-    "AbstractMemory",
     "AbstractVectorStore",
     "AbstractRetriever",
     "CrossEncoderScorer",
@@ -757,10 +753,8 @@ __all__ = [
     # Planners
     "ReActPlanner",
     # Memory & RAG Components
-    "WorkingMemory",
     "WindowCompactor",
     "SummarizingCompactor",
-    "SummarizingMemory",
     "FileContextProvider",
     "ChromaDBVectorStore",
     "InMemoryVectorStore",
@@ -1019,7 +1013,6 @@ if TYPE_CHECKING:
         WorkQueueBusyError,
     )
     from fairlib.core.interfaces.memory import (
-        AbstractMemory,
         AbstractVectorStore,
         AbstractRetriever,
         CrossEncoderScorer,
@@ -1126,9 +1119,7 @@ if TYPE_CHECKING:
     from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
     # Memory & RAG Components
-    from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
-    from fairlib.modules.memory.summarization import SummarizingMemory
     from fairlib.modules.memory.file_context import FileContextProvider
     from fairlib.modules.memory.embedder import SentenceTransformerEmbedder
     from fairlib.modules.memory.retriever import SimpleRetriever

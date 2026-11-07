@@ -697,23 +697,23 @@ class ToolInvocationError(FairlibError):
 
         Single owner of the tool-failure observation format: the executor's
         per-call paths, the batch default, and the agent loop all call this,
-        so the text stored in memory and carried on ToolCallPostEvent is
-        identical no matter which boundary caught the failure. A refusal
+        so the text stored in the session log and carried on ToolCallPostEvent
+        is identical no matter which boundary caught the failure. A refusal
         (refused) reads "The call to tool 'x' was refused: " and its reason,
-        then that it has no result and the same call will be refused again,
-        so a model reading it changes the call or its plan instead of
-        resending it. A failure names the tool and the failure, then says the
-        call did not work and there is no result from it, so a model reading
-        it neither reports a result nor treats the call as done. The closing
-        sentence follows the message after a space when the message ends
-        with '.', '!' or '?' (trailing whitespace aside). A one-line message
-        that does not gets a period first, so the sentence starts a sentence
-        of its own. A message of several lines whose last line does not, such
-        as one that ends with a shown line of a file, gets no period, and the
-        sentence starts on a line of its own, so nothing is added to the text
-        the message shows. A refusal with no message reads "was refused."
-        Subclasses extend the text with their own guidance after that line
-        (see ToolInputValidationError).
+        then that it has no result and the same call will be refused again, so
+        a model reading it changes the call or its plan instead of resending
+        it. A failure names the tool and the failure, then says the call did
+        not work and there is no result from it, so a model reading it neither
+        reports a result nor treats the call as done. The closing sentence
+        follows the message after a space when the message ends with '.', '!'
+        or '?' (trailing whitespace aside). A one-line message that does not
+        gets a period first, so the sentence starts a sentence of its own. A
+        message of several lines whose last line does not, such as one that
+        ends with a shown line of a file, gets no period, and the sentence
+        starts on a line of its own, so nothing is added to the text the
+        message shows. A refusal with no message reads "was refused."
+        Subclasses extend the text with their own guidance after that line (see
+        ToolInputValidationError).
 
         The detail can quote text from whatever the tool talked to (an MCP
         server's error message, an HTTP error body), so when

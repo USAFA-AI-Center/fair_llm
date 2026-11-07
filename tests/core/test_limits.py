@@ -575,14 +575,14 @@ def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
-    from fairlib.modules.memory.summarization import SummarizingMemory
+    from fairlib.modules.memory.compactors import SummarizingCompactor
 
     if site == "write_tool_max_bytes":
         WriteFileTool(tmp_path, max_bytes=value)  # type: ignore[arg-type]
     elif site == "executor_max_observation_chars":
         ToolExecutor(ToolRegistry(), max_observation_chars=value)  # type: ignore[arg-type]
     elif site in ("observation_snip_chars", "max_summary_chars"):
-        SummarizingMemory(ChatModel(ScriptedAdapter([])), **{site: value})
+        SummarizingCompactor(ChatModel(ScriptedAdapter([])), **{site: value})
     elif site == "budget_estimated_completion_tokens":
         CostBudget(estimated_completion_tokens=value)  # type: ignore[arg-type]
     elif site == "budget_from_settings":

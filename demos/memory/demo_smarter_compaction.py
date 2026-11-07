@@ -100,25 +100,25 @@ TURNS = (
 def on_compaction(event: MemorySummarizedEvent) -> None:
     """Print one compaction: its cause, what it dropped, and what reads in its place."""
     print(
-        f"  [memory] {event.compactor_id} compacted, cause={event.cause} "
+        f"  [compaction] {event.compactor_id} compacted, cause={event.cause} "
         f"dropped={len(event.dropped)} in their place={len(event.messages)}"
     )
     verb = "snipped" if event.cause == "snip" else "dropped"
     for message in event.dropped[:1]:
         print(
-            f"           {verb} message was {len(message.text)} chars ({message.role})"
+            f"               {verb} message was {len(message.text)} chars ({message.role})"
         )
     for message in event.messages:
         if event.cause == "snip" and "[snipped" in message.text:
-            print(f"           snipped observation now:\n{message.text}")
+            print(f"               snipped observation now:\n{message.text}")
         elif message.provenance is Provenance.SUMMARY:
-            print(f"           summary exchange ({message.role}):\n{message.text}")
+            print(f"               summary exchange ({message.role}):\n{message.text}")
 
 
 def on_compaction_failed(event: CompactionFailedEvent) -> None:
     """Print a compaction that recorded nothing; the view reads as it did."""
-    print(f"  [memory] {event.compactor_id} recorded nothing: {event.error_type}")
-    print(f"           {event.reason}")
+    print(f"  [compaction] {event.compactor_id} recorded nothing: {event.error_type}")
+    print(f"               {event.reason}")
 
 
 def on_model_request(event: ModelRequestEvent) -> None:

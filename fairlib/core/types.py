@@ -383,7 +383,7 @@ class ToolCallResult:
         authorizer's run-ending refusal), read by identity, so an error the
         tool raises for itself is not one. An agent loop that dispatches
         through aexecute_batch raises it before it renders any observation of
-        the batch, so the refusal never reaches the model or memory.
+        the batch, so the refusal never reaches the model or the session log.
         """
         if self.error is None:
             return None
@@ -399,7 +399,7 @@ class ToolCallResult:
 
 @dataclass(frozen=True)
 class VerificationContext:
-    """Inputs for verifying one tool outcome before it is committed to memory.
+    """Inputs for verifying one tool outcome before the session log stores it.
 
     output is a copy of the ToolOutput the tool returned, an instance of its
     output_schema, whole even when the observation was cut to the

@@ -308,7 +308,7 @@ class AgentStepEvent(FairlibEvent):
     Attributes:
         step: Zero-indexed step position.
         max_steps: The configured ceiling for this run.
-        history_length: Messages in memory when the step begins.
+        history_length: Messages in the transcript when the step begins.
     """
 
     step: int
@@ -822,7 +822,7 @@ class ObservationWithheldEvent(FairlibEvent):
     rejection the model reads, in the result's place, the text of
     withheld_tool_observation: the call ran, but its result is withheld. The
     call is not a refusal, since its tool was reached. Neither the hook, the
-    verifier nor the memory sees the text. The event carries the screen's
+    verifier nor the session log sees the text. The event carries the screen's
     reason and never the text; the observation the tool gave is on the call's
     ToolCallPostEvent. A call that never reached its tool is not screened, so
     none is fired for it, and a run with no screen passed fires none.
@@ -1161,7 +1161,7 @@ class ToolCallPostEvent(FairlibEvent):
             authorizer rewrote it, the rewritten arguments when one did, and
             the model's input for a call that did not run.
         succeeded: True iff the tool returned without raising.
-        observation: The result text the memory commit wraps for the next planner step.
+        observation: The result text the log's commit wraps for the next planner step.
         call_index: The call's position within the turn's batch, matching the pre event.
         error: The typed ToolInvocationError when succeeded is False; None otherwise.
         output: When succeeded is True, a defensive copy of the ToolOutput the

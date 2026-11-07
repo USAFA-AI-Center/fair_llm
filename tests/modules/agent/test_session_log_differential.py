@@ -23,7 +23,7 @@ a pinned turn holds it once.
 In the unanswered request kind, a user turn whose run failed with no settled
 step is dropped by the next run, and after a request that failed past a settled
 step the next request opens with a note saying so; answers stand. In the orphan rule
-kind, where the recorded WorkingMemory window cut a step from its observations,
+kind, where the recorded window of 20 messages cut a step from its observations,
 the planner reads the window without those observations, and nothing else
 differs. In the role gate kind, on the native planner, the recorded cut reached
 the model as a tool turn with no call and the role gate refused the turn with
@@ -58,7 +58,7 @@ correction with no observation since its request reach the model without the
 continuation turn the recording ended on, and differ from it by that alone.
 
 A cell's compactor column names what its agent compacts with: working is a
-WindowCompactor of 20 messages, as the recorded WorkingMemory held, and
+WindowCompactor of 20 messages, as the recorded window held, and
 summarizing a SummarizingCompactor. Each compacts at the start of a step.
 
 The SummarizingCompactor summarizer's model publishes on the bus the agent
@@ -192,7 +192,7 @@ class Moved(NamedTuple):
     continuations is how many model requests after such a correction lack
     the continuation turn the recording ended on.
     window is how many planner inputs hold a pinned turn the
-    recorded WorkingMemory window dropped. summaries is how many requests
+    recorded window dropped. summaries is how many requests
     the SummarizingCompactor summarizer sent, each heard as a model request
     the recording lacks.
     """

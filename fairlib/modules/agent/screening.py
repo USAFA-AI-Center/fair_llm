@@ -22,7 +22,7 @@ class ToolCallScreeningOutcome(NamedTuple):
     Batch dispatch yields a ToolCallResult per call and a lifecycle-hook veto
     synthesizes one for a call that never ran; both convert to this shape so
     the post-tool hook, verification, observation build, loop guard, tallies,
-    and memory commit are written once. output is the ToolOutput the call
+    and the commit to the log are written once. output is the ToolOutput the call
     returned when it succeeded, and None for a call that failed, never ran,
     or a post-tool hook vetoed. call_id is fairlib's id for the call, the
     one the agent minted when the step entered its loop. taint is how far its

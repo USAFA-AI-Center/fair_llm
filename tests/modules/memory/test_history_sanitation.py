@@ -4,9 +4,10 @@
 An observation (a message with Provenance.OBSERVATION) reads only after the
 assistant turn holding its call, with nothing but observations between them,
 so a planner never reads a malformed history shape. These tests exercise the
-rule through a memory's read of messages it was given.
+rule through the view of a log the messages were committed to.
 """
 
+import asyncio
 from typing import List, Sequence
 
 from fairlib.core.message import (
@@ -14,14 +15,20 @@ from fairlib.core.message import (
     Provenance,
     TextBlock,
 )
-from fairlib.modules.memory.base import WorkingMemory
+from fairlib.core.session_log import SessionLog, TranscriptView
+from tests.core.compacting_log import commit_of
 
 
 def read_back(messages: Sequence[Message]) -> List[Message]:
-    """Return what a memory given messages reads."""
-    memory = WorkingMemory(max_size=1000)
-    memory.replace_history(messages)
-    return memory.get_history()
+    """Return what a log holding messages, committed as a caller hands them in, reads."""
+
+    async def read() -> List[Message]:
+        log = SessionLog()
+        if messages:
+            await log.append([commit_of(message) for message in messages])
+        return list(TranscriptView(log).messages)
+
+    return asyncio.run(read())
 
 
 def _msg(role, content):
