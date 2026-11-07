@@ -405,8 +405,11 @@ def _event_record_from_dict(entry: Any, index: int) -> TraceEventRecord:
     )
 
 
-def _trace_input_text(user_input: Union[str, Message]) -> str:
-    return user_input.text if isinstance(user_input, Message) else str(user_input)
+def _trace_input_text(user_input: object) -> str:
+    """The text of a turn, or the type name of an input that is not one."""
+    if exact_isinstance(user_input, Message):
+        return user_input.text
+    return type_name(user_input)
 
 
 class TraceRecorder:
@@ -447,6 +450,7 @@ class TraceRecorder:
         self.started_at = _utc_now()
         self.trace: Optional[AgentRunTrace] = None
         self._run_id: Optional[str] = None
+        self._input: Optional[str] = None
         self._records: list[TraceEventRecord] = []
         # An event emitted from a thread is recorded under this lock, so its
         # sequence is taken and its record appended as one step.
@@ -512,6 +516,7 @@ class TraceRecorder:
         if self in recording:
             if self._run_id is None and exact_isinstance(event, AgentRunStartEvent):
                 self._run_id = event.run_id
+                self._input = _trace_input_text(event.input)
             self._record(event)
         elif not recording and current_run_id() is None:
             self._record(event)
@@ -546,7 +551,7 @@ class TraceRecorder:
     async def arun(
         self,
         agent: AbstractAgent,
-        user_input: Union[str, Message],
+        user_input: object,
         *,
         metadata: Optional[Mapping[str, Any]] = None,
         **arun_kwargs: Any,
@@ -561,7 +566,10 @@ class TraceRecorder:
         counts, so an agent that binds the same bus around its own run leaves it
         bound here. metadata is added to what the recorder was built with, and
         any other keyword goes to the agent's arun. The recorder judges no input:
-        what the agent refuses is that run's failure, held in self.trace.
+        what the agent refuses is that run's failure, held in self.trace. The
+        trace's input is the text of the turn the run started with, so a
+        Perception's redaction holds there too; before a run starts it is the
+        text of a Message input, or the input's type name for any other.
 
         Raises:
             ConfigurationError: Before arun runs, when the agent's events is not
@@ -595,10 +603,10 @@ class TraceRecorder:
                     "run, which ends in an answer or a failure."
                 )
         except BaseException as exc:
-            self.finish(input_text=input_text, error=exc)
+            self.finish(input_text=self._input or input_text, error=exc)
             raise
         else:
-            self.finish(input_text=input_text, output=output)
+            self.finish(input_text=self._input or input_text, output=output)
             return output
         finally:
             if bound is not None:

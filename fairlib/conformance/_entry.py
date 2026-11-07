@@ -17,6 +17,7 @@ from fairlib.conformance.callables import (
     GROUNDED_CONTEXT_BUILDER_SUITE as _GROUNDED_CONTEXT_BUILDERS,
 )
 from fairlib.conformance.callables import INPUT_SCREEN_SUITE as _INPUT_SCREENS
+from fairlib.conformance.callables import PERCEPTION_SUITE as _PERCEPTIONS
 from fairlib.conformance.callables import PRICING_SUITE as _PRICINGS
 from fairlib.conformance.callables import SOURCE_LOOKUP_SUITE as _SOURCE_LOOKUPS
 from fairlib.conformance.callables import TEXT_EXTRACTOR_SUITE as _TEXT_EXTRACTORS
@@ -28,6 +29,7 @@ from fairlib.conformance.callables import (
     ChunkerCase,
     GroundedContextBuilderCase,
     InputScreenCase,
+    PerceptionCase,
     PricingCase,
     SourceLookupCase,
     TextExtractorCase,
@@ -86,6 +88,7 @@ _SUITES: Dict[type, Suite] = {
     InputScreenCase: _INPUT_SCREENS,
     JobStoreCase: _JOB_STORES,
     ModelAdapterCase: _MODEL_ADAPTERS,
+    PerceptionCase: _PERCEPTIONS,
     PlannerCase: _PLANNERS,
     PricingCase: _PRICINGS,
     RetrieverCase: _RETRIEVERS,

@@ -96,6 +96,7 @@ from fairlib.core.message import (
     ToolCallBlock,
     Usage,
     coalesce_user_turns,
+    normalize_user_input,
     observation_text,
 )
 from fairlib.core.metadata_filter import (
@@ -1210,6 +1211,11 @@ async def minimal_input_screen(text: str) -> Verdict:
     return Verdict.approve()
 
 
+async def minimal_perception(raw: object) -> Message:
+    """Takes a str or a user Message as the turn, and refuses any other input."""
+    return normalize_user_input(raw)[0]
+
+
 async def minimal_checker(context: CheckContext) -> CheckResult:
     """Passes a run that answered; it reads nothing in the workspace."""
     return CheckResult(passed=bool(context.answer))
@@ -1313,5 +1319,6 @@ __all__ = [
     "minimal_source_lookup",
     "minimal_text_extractor",
     "minimal_input_screen",
+    "minimal_perception",
     "minimal_validator",
 ]

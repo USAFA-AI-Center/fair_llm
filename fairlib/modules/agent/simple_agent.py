@@ -30,7 +30,6 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
-    Union,
     cast,
 )
 
@@ -85,6 +84,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     LifecycleHookRunner,
 )
+from fairlib.core.interfaces.perception import Perception
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.validator import Validator
 from fairlib.core.limits import (
@@ -438,6 +438,7 @@ class SimpleAgent(AbstractAgent):
         repeated_call_threshold: Optional[int] = None,
         max_parse_attempts: Optional[int] = None,
         max_tool_retries: Optional[int] = None,
+        perception: Optional[Perception] = None,
         action_verifier: Optional[ActionVerifier] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
@@ -515,6 +516,12 @@ class SimpleAgent(AbstractAgent):
                 calls are never retried, and nothing before a later barrier
                 is either. Retries emit ToolCallRetryEvent and skip pre-tool
                 hooks.
+            perception: Turns what arun is given into the user turn, an async
+                callable from the input to a user Message. It runs before the
+                input screen and before anything is written, so what it
+                returns is all the log, the model and the trace keep of the
+                input. None takes a str or a user Message as the turn.
+                Anything not callable is refused with ConfigurationError.
             action_verifier: Post-action check on each successful
                 observation, an async callable from VerificationContext to
                 VerificationResult. Rejections
@@ -652,6 +659,11 @@ class SimpleAgent(AbstractAgent):
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
+        if perception is not None and not callable(perception):
+            raise ConfigurationError(
+                f"SimpleAgent perception must be callable; got {type_name(perception)}."
+            )
+        self._perception = perception
         self._action_verifier = action_verifier
         warn_if_hooks_register_no_points(lifecycle_hooks)
         self._lifecycle_hooks = lifecycle_hooks
@@ -872,7 +884,7 @@ class SimpleAgent(AbstractAgent):
 
     async def arun(
         self,
-        user_input: Union[str, Message, ResumeInput],
+        user_input: object,
         *,
         resume: bool = False,
         validator: Optional[Validator] = None,
@@ -912,9 +924,10 @@ class SimpleAgent(AbstractAgent):
         feedback strings are never committed to the session log.
 
         Args:
-            user_input: Either a plain string (the agent constructs a
-                default user Message internally) or a pre-built Message
-                with role="user". The Message form lets callers attach
+            user_input: What the perception turns into the user turn, of any
+                type. With no perception it is a plain string (the agent
+                constructs a default user Message internally) or a pre-built
+                Message with role="user". The Message form lets callers attach
                 importance="pinned" or metadata to the user turn so
                 those signals survive compaction (a shipped compactor keeps
                 a pinned turn verbatim).
@@ -926,7 +939,8 @@ class SimpleAgent(AbstractAgent):
                 recorded turn is the request (orchestration crash resume). On
                 a log whose last turn is answered, or with no user turn, the
                 run reads user_input as a plain arun does, so a retried job
-                on a finished log plans again.
+                on a finished log plans again. A continued turn reads no
+                user_input, so nothing is perceived or screened.
             validator: Optional async callable receiving the final
                 answer string and returning a Verdict. Pure pass/fail
                 oracle on the response; extra context is the consumer's
@@ -976,8 +990,10 @@ class SimpleAgent(AbstractAgent):
                 before any model call.
 
         Raises:
-            InvalidAgentInputError: when user_input is a ResumeInput or a
-                Message whose role is not "user", or when validator is set and
+            InvalidAgentInputError: when user_input is a ResumeInput, when
+                the turn the perception made (or user_input, with none) is not
+                a non-empty str or a user Message with no provenance, or when
+                the perception refuses the input, or when validator is set and
                 max_retries is not a non-negative int. max_retries is not
                 validated when validator is None. Also when the security
                 manager's input screen rejects the user turn, before any run
@@ -1023,7 +1039,10 @@ class SimpleAgent(AbstractAgent):
                 of a call is; when the executor's own manager holds
                 begin_run as something not callable, or reading it raises,
                 raised before any model call.
-            FairlibError: the input screen's own, as it raised it, when it
+            FairlibError: the perception's own, as it raised it, and a
+                perception that raises anything else or answers anything but
+                a Message ends the call with ConfigurationError; either way
+                no run starts. The input screen's own, as it raised it, when it
                 cannot judge the user turn or a tool result's text; at the
                 user turn no run starts. A screen that raises anything else,
                 answers anything but a Verdict, or an input_screen that cannot
@@ -1084,13 +1103,23 @@ class SimpleAgent(AbstractAgent):
                 # A planner stating fewer calls than a stored step, or one that
                 # cannot render the view, is refused before anything is written.
                 _check_stored_steps(self.planner, self._planner_count, self.session_log)
-                user_msg, request_text = normalize_user_input(user_input)
-                # A screen passed to the run's security manager judges the
-                # user turn here, before the run starts, so a refused turn
-                # starts no run, reaches no log and publishes no event. A
-                # resume that continues an unanswered turn commits no user
-                # turn, so it screens nothing new.
-                if not self._continues_recorded_turn(resume):
+                if type(user_input) is ResumeInput:
+                    raise InvalidAgentInputError(
+                        "SimpleAgent does not pause, so it refuses a ResumeInput."
+                    )
+                # A resume that continues an unanswered turn reads no input:
+                # the recorded turn is the request, so nothing is perceived or
+                # screened. Otherwise the perception makes the turn, and a
+                # screen passed to the run's security manager judges it here,
+                # before the run starts, so a refused turn starts no run,
+                # reaches no log and publishes no event.
+                if self._continues_recorded_turn(resume):
+                    messages = self.transcript.messages
+                    user_msg = messages[current_request_index(messages) or 0]
+                else:
+                    user_msg, request_text = normalize_user_input(
+                        await self._perceived(user_input)
+                    )
                     await self._screen_user_turn(request_text)
                 # The executor owns the run's duties: its id, the security
                 # binding, begin_run, the tool sources and every tool's on_run_start.
@@ -1112,6 +1141,29 @@ class SimpleAgent(AbstractAgent):
                 if self.compactor is not None:
                     self.compactor.bind_event_bus(None)
                 self.llm.unbind_event_bus(self.events)
+
+    async def _perceived(self, user_input: object) -> object:
+        """The turn the perception makes of user_input, or user_input with none.
+
+        Raises:
+            ConfigurationError: When the perception raises anything but a
+                FairlibError, or answers anything but a Message.
+        """
+        if self._perception is None:
+            return user_input
+        try:
+            turn = await self._perception(user_input)
+        except Exception as exc:
+            if exact_isinstance(exc, FairlibError):
+                raise
+            raise ConfigurationError(
+                f"The perception raised {exception_type_name(exc)}."
+            ) from exc
+        if not exact_isinstance(turn, Message):
+            raise ConfigurationError(
+                f"The perception answered a {type_name(turn)}, not a Message."
+            )
+        return turn
 
     async def _commit(self, records: Sequence[LogRecord]) -> None:
         """Append one turn's records to the log."""

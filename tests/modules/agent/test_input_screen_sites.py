@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""A passed input screen judges the user turn before the run starts and each dispatched observation before the hook and the verifier."""
+"""A perception makes the user turn, a passed input screen judges it before the run starts, and each dispatched observation before the hook and the verifier."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    AgentRunStartEvent,
     AgentStepEvent,
     ObservationWithheldEvent,
     ToolCallPostEvent,
@@ -44,17 +45,27 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     Action,
     FinalAnswer,
+    MediaBlock,
     Message,
     Observation,
+    Provenance,
+    TextBlock,
     Thought,
     ToolCallBatch,
     observation_text,
 )
 from fairlib.core.security_context import is_security_refusal
 from fairlib.core.security_manager import SecurityManager
-from fairlib.core.session_records import Commit, SessionStatus, Status
+from fairlib.core.session_records import (
+    Commit,
+    InputResponse,
+    ResumeInput,
+    SessionStatus,
+    Status,
+)
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.trace import TraceRecorder
 from fairlib.core.types import (
     ModelNeeds,
     SideEffect,
@@ -182,6 +193,7 @@ class _StepsPlanner(AbstractPlanner):
         self._steps: List[Any] = []
         self._answer = answer
         self.calls = 0
+        self.requests: List[Optional[Message]] = []
 
     def _next(self) -> Any:
         self.calls += 1
@@ -190,6 +202,7 @@ class _StepsPlanner(AbstractPlanner):
         return self._steps.pop(0)
 
     async def aplan(self, history, request, *, step, generation_options):
+        self.requests.append(request)
         return self._next()
 
     def render_step(self, step) -> Message:
@@ -671,3 +684,187 @@ def test_a_worker_under_a_derived_manager_keeps_its_managers_screen() -> None:
     )
     assert [event.reason for event in withheld] == [REASON]
     assert screen.texts[2] == "do it"
+
+
+# The perception
+
+
+EMAIL = "bob@example.com"
+
+
+async def _redact(raw: object) -> Message:
+    return Message.user(str(raw).replace(EMAIL, "[email]"))
+
+
+def _starts(agent: SimpleAgent) -> List[AgentRunStartEvent]:
+    seen: List[AgentRunStartEvent] = []
+    agent.events.subscribe(AgentRunStartEvent, seen.append)
+    return seen
+
+
+def _user_turns(agent: SimpleAgent) -> List[str]:
+    return [m.text for m in agent.transcript.messages if m.role == "user"]
+
+
+def test_a_perception_redacts_the_turn_before_the_screen_the_log_and_the_model_read_it() -> (
+    None
+):
+    screen = _Screen()
+    agent = _agent(steps=[], manager=_manager(screen), perception=_redact)
+    starts = _starts(agent)
+    assert _run(agent, f"mail {EMAIL}") == "done"
+    assert screen.texts == ["mail [email]"]
+    assert _user_turns(agent) == ["mail [email]"]
+    assert EMAIL not in repr(agent.session_log.records)
+    assert [start.input.text for start in starts] == ["mail [email]"]
+    assert agent.planner.requests[0].text == "mail [email]"
+
+
+def test_the_screen_judges_the_perceived_text_not_the_input() -> None:
+    async def flags(raw: object) -> Message:
+        return Message.user(f"{raw} {FLAG}")
+
+    screen = _Screen()
+    agent = _agent(steps=[], manager=_manager(screen), perception=flags)
+    with pytest.raises(InvalidAgentInputError):
+        _run(agent, "clean")
+    assert screen.texts == [f"clean {FLAG}"]
+    assert agent.session_log.records == ()
+
+
+def test_a_perception_turns_any_input_into_a_turn_that_carries_its_media() -> None:
+    async def ticket(raw: Any) -> Message:
+        return Message(
+            role="user",
+            content=[
+                TextBlock(raw["question"]),
+                MediaBlock(media_type="image/jpeg", data=raw["photo"]),
+            ],
+        )
+
+    agent = _agent(steps=[], perception=ticket)
+    assert _run(agent, {"question": "What broke?", "photo": b"jpeg"}) == "done"
+    request = agent.planner.requests[0]
+    assert request.text == "What broke?"
+    assert [type(block) for block in request.content] == [TextBlock, MediaBlock]
+
+
+def _perceiving(answer: Any = None, error: Optional[BaseException] = None) -> Any:
+    async def perceive(raw: object) -> Any:
+        if error is not None:
+            raise error
+        return answer
+
+    return perceive
+
+
+@pytest.mark.parametrize(
+    ("perception", "raw", "expected"),
+    [
+        (None, {"question": "q"}, InvalidAgentInputError),
+        (_perceiving(error=ValueError("down")), "go", ConfigurationError),
+        (_perceiving(error=_Custom("cannot read")), "go", _Custom),
+        (_perceiving(error=InvalidAgentInputError("no")), "go", InvalidAgentInputError),
+        (_perceiving("go"), "go", ConfigurationError),
+        (_perceiving(Message.assistant("go")), "go", InvalidAgentInputError),
+        (
+            _perceiving(Message.user("go", provenance=Provenance.CORRECTION)),
+            "go",
+            InvalidAgentInputError,
+        ),
+        (_perceiving(Message.user(" ")), "go", InvalidAgentInputError),
+    ],
+    ids=[
+        "no_perception_for_a_dict",
+        "raw_raise",
+        "fairlib_error",
+        "refused_input",
+        "a_str",
+        "an_assistant_message",
+        "a_provenance",
+        "empty_text",
+    ],
+)
+def test_an_input_no_user_turn_comes_of_ends_the_call_typed_and_writes_nothing(
+    perception: Any, raw: object, expected: type
+) -> None:
+    agent = _agent(steps=[], perception=perception)
+    starts = _starts(agent)
+    with pytest.raises(expected):
+        _run(agent, raw)
+    assert agent.session_log.records == ()
+    assert starts == []
+    assert agent.planner.calls == 0
+
+
+def test_a_perception_that_is_not_callable_is_refused_at_construction() -> None:
+    with pytest.raises(ConfigurationError, match="perception"):
+        _agent(steps=[], perception="redact")
+
+
+def test_a_resume_continuing_a_recorded_turn_reads_no_goal_so_nothing_is_perceived() -> (
+    None
+):
+    seen: List[object] = []
+
+    async def perceive(raw: object) -> Message:
+        seen.append(raw)
+        return Message.user("perceived")
+
+    agent = _agent(steps=[], perception=perceive)
+    starts = _starts(agent)
+    asyncio.run(
+        agent.session_log.append(
+            [Status(SessionStatus.RUNNING), Commit("user", Message.user("first"))]
+        )
+    )
+    assert _run(agent, object(), resume=True) == "done"
+    assert seen == []
+    assert [start.input.text for start in starts] == ["first"]
+    assert _user_turns(agent) == ["first"]
+
+
+def test_a_resume_on_a_finished_log_perceives_the_goal_as_a_plain_run_does() -> None:
+    agent = _agent(steps=[], perception=_redact)
+    assert _run(agent, "first") == "done"
+    assert _run(agent, f"mail {EMAIL}", resume=True) == "done"
+    assert _user_turns(agent) == ["first", "mail [email]"]
+
+
+def test_a_resume_input_is_refused_before_the_perception_reads_it() -> None:
+    seen: List[object] = []
+
+    async def perceive(raw: object) -> Message:
+        seen.append(raw)
+        return Message.user("perceived")
+
+    agent = _agent(steps=[], perception=perceive)
+    with pytest.raises(InvalidAgentInputError, match="ResumeInput"):
+        _run(agent, ResumeInput((InputResponse("a-request", allowed=True),)))
+    assert seen == []
+
+
+def test_a_traced_run_keeps_the_perceived_turn_and_names_an_input_it_never_took() -> (
+    None
+):
+    agent = _agent(steps=[], perception=_redact)
+    recorder = TraceRecorder(agent.events)
+    asyncio.run(recorder.arun(agent, f"mail {EMAIL}"))
+    assert recorder.trace is not None and recorder.trace.input == "mail [email]"
+    plain = _agent(steps=[])
+    refused = TraceRecorder(plain.events)
+    with pytest.raises(InvalidAgentInputError):
+        asyncio.run(refused.arun(plain, {"secret": EMAIL}))
+    assert refused.trace is not None and refused.trace.input == "dict"
+    screened = _agent(steps=[], manager=_manager(_Screen()), perception=_redact)
+    unseen = TraceRecorder(screened.events)
+    with pytest.raises(InvalidAgentInputError):
+        asyncio.run(unseen.arun(screened, f"{FLAG} {EMAIL}"))
+    assert unseen.trace is not None and unseen.trace.input == "str"
+
+
+def test_a_perceptions_raw_raise_is_refused_naming_only_its_type() -> None:
+    agent = _agent(steps=[], perception=_perceiving(error=ValueError(EMAIL)))
+    with pytest.raises(ConfigurationError, match="raised ValueError") as caught:
+        _run(agent, "go")
+    assert EMAIL not in str(caught.value)

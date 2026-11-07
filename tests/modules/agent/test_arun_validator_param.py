@@ -1079,3 +1079,27 @@ async def test_an_approved_rewrite_is_stored_with_its_usage(
     assert answer == "approved"
     assert _stored_steps(agent) == [FinalAnswer("approved", usage=rewrite_usage)]
     assert agent.transcript.messages[-1].text == "approved"
+
+
+@pytest.mark.asyncio
+async def test_a_validator_retry_does_not_perceive_the_input_again(
+    mock_components, build_agent
+):
+    """The perception runs once per call, whatever the validator rejects."""
+    seen = []
+
+    async def perceive(raw):
+        seen.append(raw)
+        return Message.user(raw)
+
+    agent = build_agent(mock_components, perception=perceive)
+    _planner_returns_final_answer(mock_components, "rejected response")
+    _llm_returns_in_sequence(mock_components, "approved retry response")
+    verdicts = iter([Verdict.reject("again"), Verdict.approve()])
+
+    async def _validator(response):
+        return next(verdicts)
+
+    result = await agent.arun("hello", validator=_validator, max_retries=2)
+    assert result == "approved retry response"
+    assert seen == ["hello"]

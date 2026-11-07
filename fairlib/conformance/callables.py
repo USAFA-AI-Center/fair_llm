@@ -53,7 +53,11 @@ from fairlib.conformance._runner import (
     touch,
     typed_refusal,
 )
-from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.errors import (
+    ConfigurationError,
+    FairlibError,
+    InvalidAgentInputError,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import Verdict
 from fairlib.core.grounding import (
@@ -64,8 +68,13 @@ from fairlib.core.grounding import (
     extract_citations,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.limits import exact_isinstance, optional_float, type_name
-from fairlib.core.message import Usage
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    optional_float,
+    type_name,
+)
+from fairlib.core.message import Message, Usage, normalize_user_input
 from fairlib.core.metadata_filter import checked_document_metadata
 from fairlib.core.trace import AgentRunTrace
 from fairlib.core.types import (
@@ -443,6 +452,47 @@ INPUT_SCREEN_SUITE = callable_suite(
             _outcome_with_feedback(Verdict, lambda answer: answer.approved, False),
         ),
     ),
+)
+
+
+# Perception
+
+
+@dataclass(frozen=True, kw_only=True)
+class PerceptionCase(CallableCase):
+    """A Perception to check.
+
+    raw is an input it takes, a str when None. make takes no arguments.
+    """
+
+    raw: object = None
+
+
+_PERCEPTION = "Perception"
+
+
+def _raw(case: PerceptionCase) -> object:
+    return "A sample request." if case.raw is None else case.raw
+
+
+def _a_user_turn(answer: Any) -> str:
+    """What keeps answer from being a user turn an agent commits, or nothing."""
+    if not exact_isinstance(answer, Message):
+        return f"it returned a {type_name(answer)}, not a Message"
+    try:
+        normalize_user_input(answer)
+    except InvalidAgentInputError as exc:
+        return exception_text(exc)
+    return ""
+
+
+PERCEPTION_SUITE = callable_suite(
+    CallableContract(
+        name=_PERCEPTION,
+        arguments=lambda case, scratch: (_raw(case),),
+        returns=Message,
+    ),
+    (_sample_row("returns_a_user_turn", _PERCEPTION, "raw", _raw, _a_user_turn),),
 )
 
 
@@ -1339,6 +1389,7 @@ __all__ = [
     "CHUNKER_SUITE",
     "GROUNDED_CONTEXT_BUILDER_SUITE",
     "INPUT_SCREEN_SUITE",
+    "PERCEPTION_SUITE",
     "PRICING_SUITE",
     "SOURCE_LOOKUP_SUITE",
     "TEXT_EXTRACTOR_SUITE",
@@ -1351,6 +1402,7 @@ __all__ = [
     "ChunkerCase",
     "GroundedContextBuilderCase",
     "InputScreenCase",
+    "PerceptionCase",
     "PricingCase",
     "SourceLookupCase",
     "TextExtractorCase",

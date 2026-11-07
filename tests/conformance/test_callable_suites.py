@@ -22,6 +22,7 @@ from fairlib.conformance import (
     ConformanceReport,
     GroundedContextBuilderCase,
     InputScreenCase,
+    PerceptionCase,
     SourceLookupCase,
     TextExtractorCase,
     ValidatorCase,
@@ -35,6 +36,7 @@ from fairlib.conformance.partners import (
     minimal_chunker,
     minimal_grounded_context_builder,
     minimal_input_screen,
+    minimal_perception,
     minimal_source_lookup,
     minimal_text_extractor,
     minimal_validator,
@@ -48,6 +50,7 @@ from fairlib.core.grounding import (
     SourceLookupStatus,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.message import Message, Provenance
 from fairlib.core.security_manager import default_input_screen
 from fairlib.core.types import (
     CheckContext,
@@ -108,6 +111,13 @@ async def _screen_report(subject: Any, **kwargs: Any) -> ConformanceReport:
         kwargs.setdefault("never_fails", True)
     return await check_conformance(
         InputScreenCase(make=lambda: subject, timeout_seconds=5.0, **kwargs)
+    )
+
+
+async def _perception_report(subject: Any, **kwargs: Any) -> ConformanceReport:
+    kwargs.setdefault("failing_arguments", (42,))
+    return await check_conformance(
+        PerceptionCase(make=lambda: subject, timeout_seconds=5.0, **kwargs)
     )
 
 
@@ -172,6 +182,13 @@ async def test_the_default_input_screen_conforms() -> None:
     report = await _screen_report(default_input_screen)
     assert report.ok, report.render()
     assert report.interface == "InputScreen"
+
+
+@pytest.mark.asyncio
+async def test_the_minimal_perception_conforms() -> None:
+    report = await _perception_report(minimal_perception)
+    assert report.ok, report.render()
+    assert report.interface == "Perception"
 
 
 @pytest.mark.asyncio
@@ -259,6 +276,7 @@ async def test_never_fails_reads_the_failure_row_not_applicable() -> None:
         ActionVerifierCase,
         ValidatorCase,
         InputScreenCase,
+        PerceptionCase,
         CheckerCase,
         AgentBuilderCase,
         GroundedContextBuilderCase,
@@ -267,6 +285,7 @@ async def test_never_fails_reads_the_failure_row_not_applicable() -> None:
         "action_verifier",
         "validator",
         "input_screen",
+        "perception",
         "checker",
         "agent_builder",
         "grounder",
@@ -548,6 +567,69 @@ async def test_an_input_screen_case_calls_the_arm_with_its_clean_text() -> None:
     report = await _screen_report(recording)
     assert report.ok, report.render()
     assert set(seen) == {_CLEAN, _FLAGGED}
+
+
+async def _perceives_a_str(raw: object) -> Any:
+    return (await minimal_perception(raw)).text
+
+
+async def _perceives_an_assistant_turn(raw: object) -> Message:
+    return Message.assistant((await minimal_perception(raw)).text)
+
+
+async def _perceives_a_correction(raw: object) -> Message:
+    text = (await minimal_perception(raw)).text
+    return Message.user(text, provenance=Provenance.CORRECTION)
+
+
+async def _perception_raises_raw(raw: object) -> Message:
+    if raw == 42:
+        raise ValueError("the reader is down")
+    return await minimal_perception(raw)
+
+
+async def _perception_blocks_the_loop(raw: object) -> Message:
+    time.sleep(0.4)
+    return await minimal_perception(raw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject", "checks"),
+    [
+        (_perceives_a_str, {"returns_the_contract_type", "returns_a_user_turn"}),
+        (_perceives_an_assistant_turn, {"returns_a_user_turn"}),
+        (_perceives_a_correction, {"returns_a_user_turn"}),
+        (_perception_raises_raw, {"failure_is_typed"}),
+        (_perception_blocks_the_loop, {"cooperates_with_the_loop"}),
+    ],
+    ids=lambda value: value.__name__ if callable(value) else None,
+)
+async def test_a_perception_that_breaks_a_rule_fails_exactly_its_rows(
+    subject: Any, checks: set
+) -> None:
+    report = await _perception_report(subject)
+    failed = {
+        finding.check
+        for finding in report.findings
+        if finding.status is CheckStatus.FAILED
+    }
+    assert failed == checks, report.render()
+
+
+@pytest.mark.asyncio
+async def test_a_perception_case_calls_the_subject_with_its_raw_input() -> None:
+    seen: List[object] = []
+
+    async def recording(raw: object) -> Message:
+        seen.append(raw)
+        return Message.user("perceived")
+
+    report = await _perception_report(
+        recording, raw={"q": 1}, never_fails=True, failing_arguments=None
+    )
+    assert report.ok, report.render()
+    assert seen and all(raw == {"q": 1} for raw in seen)
 
 
 async def _reads_with_no_care(context: CheckContext) -> CheckResult:
@@ -845,6 +927,7 @@ async def _raises_raw(*arguments: Any) -> Any:
         _action_report,
         _validator_report,
         _screen_report,
+        _perception_report,
         _checker_report,
         _lookup_report,
         _grounder_report,
@@ -853,6 +936,7 @@ async def _raises_raw(*arguments: Any) -> Any:
         "action_verifier",
         "validator",
         "input_screen",
+        "perception",
         "checker",
         "source_lookup",
         "grounder",

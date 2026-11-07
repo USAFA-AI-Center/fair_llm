@@ -177,6 +177,7 @@ _LAZY_LOAD_MAP = {
     "Taint": "fairlib.core.types",
     "Validator": "fairlib.core.interfaces.validator",
     "InputScreen": "fairlib.core.interfaces.input_screen",
+    "Perception": "fairlib.core.interfaces.perception",
     "VerificationContext": "fairlib.core.types",
     "VerificationResult": "fairlib.core.types",
     # Two-sided RAG grounding
@@ -433,6 +434,7 @@ _LAZY_LOAD_MAP = {
     "ActionVerifierCase": "fairlib.conformance",
     "ValidatorCase": "fairlib.conformance",
     "InputScreenCase": "fairlib.conformance",
+    "PerceptionCase": "fairlib.conformance",
     "CheckerCase": "fairlib.conformance",
     "ChunkerCase": "fairlib.conformance",
     "TextExtractorCase": "fairlib.conformance",
@@ -610,6 +612,7 @@ __all__ = [
     "BreakerStateChangeEvent",
     "Validator",
     "InputScreen",
+    "Perception",
     "Verdict",
     "ActionVerifier",
     "Authorizer",
@@ -870,6 +873,7 @@ __all__ = [
     "ActionVerifierCase",
     "ValidatorCase",
     "InputScreenCase",
+    "PerceptionCase",
     "CheckerCase",
     "ChunkerCase",
     "TextExtractorCase",
@@ -1067,6 +1071,7 @@ if TYPE_CHECKING:
     from fairlib.core.types import Taint
     from fairlib.core.interfaces.validator import Validator
     from fairlib.core.interfaces.input_screen import InputScreen
+    from fairlib.core.interfaces.perception import Perception
     from fairlib.core.types import VerificationContext, VerificationResult
     from fairlib.core.interfaces.grounding import (
         GroundedContextBuilder,
@@ -1257,6 +1262,7 @@ if TYPE_CHECKING:
         ActionVerifierCase,
         ValidatorCase,
         InputScreenCase,
+        PerceptionCase,
         CheckerCase,
         ChunkerCase,
         TextExtractorCase,

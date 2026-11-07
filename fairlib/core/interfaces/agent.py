@@ -13,9 +13,8 @@ from typing import TYPE_CHECKING, Optional, Union
 if TYPE_CHECKING:
     from fairlib.core.chat_model import ChatModel
     from fairlib.core.event_bus import AgentEventBus
-    from fairlib.core.message import Message
     from fairlib.core.session_log import SessionLog
-    from fairlib.core.session_records import NeedsInput, ResumeInput
+    from fairlib.core.session_records import NeedsInput
     from fairlib.core.tool_executor import ToolExecutor
 
 
@@ -76,7 +75,7 @@ class AbstractAgent(abc.ABC):
 
     @abc.abstractmethod
     async def arun(
-        self, user_input: Union[str, Message, ResumeInput], *, resume: bool = False
+        self, user_input: object, *, resume: bool = False
     ) -> Union[str, NeedsInput]:
         """Run one user turn and return its final answer, a non-empty str.
 
@@ -84,7 +83,7 @@ class AbstractAgent(abc.ABC):
         storing that as it chooses; one that never pauses returns the str. One with a
         session_log appends the user turn before its first model call; resume=True
         continues the recorded turn and adds no user turn while the last one has no
-        final answer, and otherwise reads user_input as a plain arun does. Non-user
-        input is refused with InvalidAgentInputError. A failure crossing this
-        boundary is a FairlibError, cancellation propagates, added keywords are its own.
+        final answer, and otherwise reads user_input, any object, as its user turn,
+        refusing one it cannot take with InvalidAgentInputError. A failure crossing
+        this boundary is a FairlibError, cancellation propagates, added keywords are its own.
         """

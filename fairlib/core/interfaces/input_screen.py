@@ -17,9 +17,10 @@ the kind of finding and never repeats the text.
 
 One screen judges text at three sites, and it must expect the text each
 hands it: a tool call's input, as the input's JSON text, before the call
-runs; a user turn, as the request text the caller passed, before the run
-starts; and an observation, as the text the model would read for one tool
-result that reached its tool, before the planner frames it.
+runs; a user turn, as the text of the turn a Perception made of the
+caller's input, before the run starts; and an observation, as the text the
+model would read for one tool result that reached its tool, before the
+planner frames it.
 
 The screen may do I/O, such as asking a classifier, and awaits it. One that
 cannot judge raises a FairlibError, and a raise never reads as an approval.

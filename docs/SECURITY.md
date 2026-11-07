@@ -430,8 +430,10 @@ The one screen judges text at three sites:
   reads for a refused call" below.
   A manager given no screen screens tool input with `default_input_screen`,
   the screen of `DEFAULT_PROMPT_INJECTION_PATTERNS`.
-- **The user turn.** `SimpleAgent.arun` screens the request text after
-  normalizing it and before the run starts. A rejection raises
+- **The user turn.** `SimpleAgent.arun` screens the text of the user turn
+  after its `Perception` (`SimpleAgent(perception=)`) made the turn and
+  before the run starts, so a perception that redacts hands the screen, the
+  session log, the model and the trace the redacted text only. A rejection raises
   `InvalidAgentInputError` reading "The request holds text the security
   screen does not allow, so no run starts.", which holds neither the text
   nor the reason. No run starts, so nothing is written to the session log,
