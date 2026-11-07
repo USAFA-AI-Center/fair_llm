@@ -171,6 +171,18 @@ class TestTheAgentHoldsALog:
         assert first.records == ()
 
     @pytest.mark.asyncio
+    async def test_a_run_publishes_the_log_on_the_running_agents_bus(self):
+        """One log handed to a later agent is published on whichever agent runs it."""
+        first = _agent([FinalAnswer("one")])
+        later = _agent([], session_log=first.session_log)
+        heard: dict = {"first": [], "later": []}
+        first.events.subscribe(Commit, heard["first"].append)
+        later.events.subscribe(Commit, heard["later"].append)
+        assert await first.arun("go") == "one"
+        assert [record.kind for record in heard["first"]] == ["user", "step"]
+        assert heard["later"] == []
+
+    @pytest.mark.asyncio
     async def test_the_transcript_views_a_log_a_runner_sets_at_once(self):
         agent = _agent([])
         log = SessionLog()
@@ -1122,7 +1134,7 @@ class TestTheAgentCompactsOncePerStep:
 
     @pytest.mark.parametrize("compactor", [object(), "window"])
     def test_a_compactor_that_is_not_a_compactor_is_refused(self, compactor):
-        with pytest.raises(ConfigurationError, match="compactor"):
+        with pytest.raises(ConfigurationError, match="SimpleAgent takes a Compactor"):
             _agent([], compactor=compactor)
 
     @pytest.mark.asyncio

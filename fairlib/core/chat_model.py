@@ -64,6 +64,7 @@ from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     bounded,
+    checked,
     exact_isinstance,
     exception_text,
     exception_type_name,
@@ -274,16 +275,12 @@ def checked_chat_model(value: object, owner: str) -> "ChatModel":
         ConfigurationError: When it is not, naming owner and the type got, and saying
             to wrap an AbstractModelAdapter.
     """
-    if exact_isinstance(value, ChatModel):
-        return value
     wrap = (
-        ", an AbstractModelAdapter: wrap it, as ChatModel(adapter)"
+        " It is an AbstractModelAdapter: wrap it, as ChatModel(adapter)."
         if exact_isinstance(value, AbstractModelAdapter)
         else ""
     )
-    raise ConfigurationError(
-        f"{owner} takes a ChatModel; got {type_name(value)}{wrap}."
-    )
+    return checked(value, ChatModel, owner, wrap)
 
 
 class ChatModel:
@@ -396,10 +393,7 @@ class ChatModel:
         timeout: Optional[float] = None,
         max_retries: int = 0,
     ) -> None:
-        if not exact_isinstance(adapter, AbstractModelAdapter):
-            raise ConfigurationError(
-                f"ChatModel drives an AbstractModelAdapter; got {type_name(adapter)}."
-            )
+        checked(adapter, AbstractModelAdapter, "ChatModel")
         self._adapter = adapter
         options, seconds = checked_construction(
             type_name(adapter), options, capture_rendered_prompt, timeout, max_retries
@@ -497,7 +491,7 @@ class ChatModel:
         """
         return self._adapter.response_schema_refusal(schema)
 
-    def bind_event_bus(self, bus: AgentEventBus) -> None:
+    def bind_event_bus(self, events: AgentEventBus) -> None:
         """Add a bus that receives this model's events.
 
         Each event reaches every bound bus once, in bind order. Binding adds, never
@@ -505,42 +499,39 @@ class ChatModel:
         unbound twice. Whoever binds a bus unbinds it. SimpleAgent binds its bus for
         each run, so a consumer subscribes to the agent's bus, and a call made outside
         a run reaches a bus only if the caller bound it. Binding and unbinding are safe
-        from several threads.
+        from several threads. None is refused, since agents share a model: each
+        unbinds its own bus with unbind_event_bus.
 
         The identity the events carry is resolved here from describe_config, so a
         description that cannot be read fails at wiring time.
 
         Raises:
             ConfigurationError: When describe_config cannot supply a non-empty
-                model_name and provider, or bus is not an AgentEventBus.
+                model_name and provider, or events is not an AgentEventBus.
         """
-        if not exact_isinstance(bus, AgentEventBus):
-            raise ConfigurationError(
-                f"{type_name(self._adapter)}: a bound event bus is an AgentEventBus; "
-                f"got {type_name(bus)}."
-            )
+        checked(events, AgentEventBus, "ChatModel.bind_event_bus")
         self._invocation_identity = resolve_model_identity(self.describe_config)
         with _BUS_BINDING_LOCK:
             buses = dict(self._bound_buses)
-            held = buses.get(id(bus))
-            buses[id(bus)] = (bus, held[1] + 1 if held is not None else 1)
+            held = buses.get(id(events))
+            buses[id(events)] = (events, held[1] + 1 if held is not None else 1)
             self._bound_buses = buses
 
-    def unbind_event_bus(self, bus: AgentEventBus) -> None:
-        """Remove one binding of a bus; unbinding a bus never bound does nothing.
+    def unbind_event_bus(self, events: AgentEventBus) -> None:
+        """Remove one binding of events; unbinding a bus never bound does nothing.
 
         A bus bound twice stays bound after one unbind. Unbinding the last bus leaves
         the resolved identity in place: it is the adapter's static configuration.
         """
         with _BUS_BINDING_LOCK:
             buses = dict(self._bound_buses)
-            held = buses.get(id(bus))
-            if held is None or held[0] is not bus:
+            held = buses.get(id(events))
+            if held is None or held[0] is not events:
                 return
             if held[1] > 1:
-                buses[id(bus)] = (bus, held[1] - 1)
+                buses[id(events)] = (events, held[1] - 1)
             else:
-                del buses[id(bus)]
+                del buses[id(events)]
             self._bound_buses = buses
 
     def _observed(self) -> bool:

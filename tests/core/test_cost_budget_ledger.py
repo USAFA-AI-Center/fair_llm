@@ -1213,7 +1213,10 @@ class TestWiring:
         ids=["object", "text", "path", "zero", "false"],
     )
     def test_a_ledger_that_is_no_ledger_is_refused(self, bad: Any) -> None:
-        with pytest.raises(ConfigurationError, match="AbstractCostLedger"):
+        with pytest.raises(
+            ConfigurationError,
+            match=r"^CostBudget\.ledger takes an AbstractCostLedger; got .*\. None is",
+        ):
             CostBudget(ledger=bad)
 
     def test_a_duck_with_the_three_members_is_no_ledger(self) -> None:

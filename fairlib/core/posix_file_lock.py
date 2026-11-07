@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""POSIX flock helper shared by the CostBudget day ledger and FileJobStore."""
+"""An exclusive POSIX flock on a lock file, waited for under a bound."""
 
 from __future__ import annotations
 
@@ -28,8 +28,8 @@ class PosixFileLock:
     """Exclusive flock on a lock file; fail closed when fcntl is unavailable.
 
     Uses LOCK_NB with a bounded retry so a stuck peer cannot freeze the caller
-    for an unbounded wait. timeout_s and retry_s are constructor knobs; the
-    day ledger and the work queue each size the wait for a stuck peer.
+    for an unbounded wait. timeout_s and retry_s are constructor knobs, so each
+    caller sizes the wait for a stuck peer.
     The lock file is opened without following a symbolic link and created
     with mode 0600, so a link planted at its path never makes the lock open
     or create the file it names.

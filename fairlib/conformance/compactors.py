@@ -24,36 +24,31 @@ from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
+    bind_takes_a_bus_and_none,
     blew_the_bound,
     body_check,
     bound,
     failure_text,
+    id_is_a_stable_name,
     members_cooperate,
     members_give_awaitables,
     started_call,
     touch,
 )
-from fairlib.conformance.partners import MinimalNativePlanner, ScriptedAdapter
-from fairlib.core.chat_model import ChatModel
+from fairlib.conformance._views import lookup_step, view_of
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import CompactionFailedEvent
 from fairlib.core.interfaces.compactor import Compactor
-from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import (
-    Action,
     FinalAnswer,
     Message,
-    Observation,
     Provenance,
-    Thought,
-    ToolCallBatch,
     ToolCallBlock,
     ToolResultBlock,
 )
 from fairlib.core.session_log import SessionLog, TranscriptView, ViewGroup
 from fairlib.core.session_records import Commit, Compaction, LogRecord, Range
-from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import Taint
 
 
@@ -70,30 +65,6 @@ class CompactorCase(ConformanceCase[Compactor]):
 
 # The text of the tool result a view leaves out because its call is gone.
 _LOST = "a result whose call the view no longer reads"
-
-
-def _reader() -> AbstractPlanner:
-    """The planner every view of the suite renders through; its model is never called.
-
-    MinimalNativePlanner renders a step as native tool calls and an
-    observation as a tool result, so a view reads as a model with tool calling
-    is sent it.
-    """
-    return MinimalNativePlanner(ChatModel(ScriptedAdapter([])), ToolRegistry())
-
-
-def _view(log: SessionLog) -> TranscriptView:
-    return TranscriptView(log, _reader())
-
-
-def _step(call_id: str, settled: bool = True) -> List[Commit]:
-    call = ToolCallBatch(Thought(""), (Action("lookup", {}, call_id=call_id),))
-    step = Commit("step", call, call_ids=(call_id,), taint=Taint.CLEAN)
-    if not settled:
-        return [step]
-    result = Observation("lookup", f"the result of {call_id}")
-    observed = Commit("observation", result, call_ids=(call_id,), taint=Taint.CLEAN)
-    return [step, observed]
 
 
 def _user(text: str, *, pinned: bool = False, taint: Taint = Taint.CLEAN) -> Commit:
@@ -123,12 +94,12 @@ def _earlier(
 
 
 def _request_and_steps(unsettled: bool = False) -> List[Sequence[LogRecord]]:
-    steps = [_step(call_id) for call_id in ("c1", "c2", "c3")]
+    steps = [lookup_step(call_id) for call_id in ("c1", "c2", "c3")]
     if unsettled:
         # The note joins the group before it, so that group's positions
         # straddle the unfinished step, which the view does not read.
         note = Message.user("a note on the step", provenance=Provenance.CORRECTION)
-        steps.extend([_step("c4", settled=False), [Commit("correction", note)]])
+        steps.extend([lookup_step("c4", settled=False), [Commit("correction", note)]])
     return [[_user("the question")], *steps]
 
 
@@ -239,7 +210,7 @@ def _change_row(
         unseen = ""
         for written in views:
             log = await written()
-            view = _view(log)
+            view = view_of(log)
             before = view.groups
             answer, why = await _asked(case, subject, view)
             if answer is None:
@@ -308,7 +279,7 @@ async def _the_request_and_pins_read(
     The log keeps a group the change spans and does not carry, so the row
     proves the compactor's change and the log's keeping hold together.
     """
-    reads = iter(_view(log).messages)
+    reads = iter(view_of(log).messages)
     for group in before:
         if (group.request or group.pinned) and not all(
             any(read == message for read in reads) for message in group.messages
@@ -330,7 +301,7 @@ async def _no_orphan(
 async def _the_left_out_item_stays_out(
     before: Tuple[ViewGroup, ...], answer: Compaction, log: SessionLog
 ) -> str:
-    reads = list(_view(log).messages)
+    reads = list(view_of(log).messages)
     if any(message.text == _LOST for message in reads):
         return "the view reads the item it left out before the change"
     head = _messages(before[: answer.start])
@@ -344,34 +315,28 @@ async def _the_taint_holds(
     before: Tuple[ViewGroup, ...], answer: Compaction, log: SessionLog
 ) -> str:
     """The view keeps its taint: the compactor's change and the log's taint rule hold together."""
-    taint = _view(log).taint
+    taint = view_of(log).taint
     if taint < Taint.UNTRUSTED:
         return f"the view reads {taint.value} after the change, untrusted before"
     return ""
 
 
 async def _id_is_a_stable_name(case: CompactorCase, subject: Compactor) -> str:
-    first = await touch(case, lambda: subject.id)
-    if not exact_isinstance(first, str) or not exact_str(first).strip():
-        shown = await touch(case, lambda: type_name(first))
-        return f"id is a {shown} that holds no name"
-    log = await _plain()
-    await _asked(case, subject, _view(log))
-    second = await touch(case, lambda: subject.id)
-    if not exact_isinstance(second, str) or exact_str(second) != exact_str(first):
-        return "id reads differently after a second read and a compact"
-    return ""
+    view = view_of(await _plain())
+    return await id_is_a_stable_name(
+        case, subject, lambda: subject.compact(view), "compact"
+    )
 
 
 async def _gives_an_awaitable(case: CompactorCase, subject: Compactor) -> str:
-    view = _view(await _plain())
+    view = view_of(await _plain())
     return await members_give_awaitables(
         case, [("compact", lambda: subject.compact(view))]
     )
 
 
 async def _a_compaction_or_none(case: CompactorCase, subject: Compactor) -> str:
-    view = _view(await _plain())
+    view = view_of(await _plain())
     groups = len(view.groups)
     started = await started_call(case, lambda: subject.compact(view))
     if started is None:
@@ -390,17 +355,8 @@ async def _a_compaction_or_none(case: CompactorCase, subject: Compactor) -> str:
     return ""
 
 
-async def _bind_takes_a_bus_and_none(case: CompactorCase, subject: Compactor) -> str:
-    events = AgentEventBus()
-    for given in (events, None):
-        answer = await touch(case, lambda: subject.bind_event_bus(given))
-        if answer is not None:
-            return "bind_event_bus returned a value; it returns None"
-    return ""
-
-
 async def _cooperates(case: CompactorCase, subject: Compactor) -> ConformanceFinding:
-    view = _view(await _plain())
+    view = view_of(await _plain())
     return await members_cooperate(
         case,
         "compact_cooperates_with_the_loop",
@@ -442,7 +398,7 @@ SUITE: Suite[CompactorCase, Compactor] = Suite(
         body_check(
             "bind_event_bus_takes_a_bus_and_none",
             "Compactor.bind_event_bus",
-            _bind_takes_a_bus_and_none,
+            bind_takes_a_bus_and_none,
         ),
         Check(
             name="compact_cooperates_with_the_loop",

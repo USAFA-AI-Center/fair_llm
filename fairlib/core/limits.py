@@ -19,7 +19,8 @@ exact_isinstance classifies them, and optional_int, optional_float, and
 optional_str keep an untrusted scalar only when it already is that type,
 dropping it to None otherwise, all without trusting the object to
 describe itself. exact_int reads an integer setting or argument the same
-way, refusing what it does not keep.
+way, refusing what it does not keep, and checked refuses an argument whose
+real type is not the one its taker takes.
 """
 
 import math
@@ -352,6 +353,22 @@ def type_name(value: object, fallback: str = "object") -> str:
         return exact_str(type(value).__name__)
     except Exception:  # a hostile metaclass must not break the caller's error path
         return fallback
+
+
+def checked(value: object, kind: "type[_T]", owner: str, hint: str = "") -> _T:
+    """Return value when its real type is kind or a subclass, else raise ConfigurationError.
+
+    The refusal names owner, kind and the type got, followed by hint, which
+    says how to make one when the type alone does not.
+    """
+    from fairlib.core.errors import ConfigurationError
+
+    if exact_isinstance(value, kind):
+        return value
+    article = "an" if kind.__name__[0] in "AEIOU" else "a"
+    raise ConfigurationError(
+        f"{owner} takes {article} {kind.__name__}; got {type_name(value)}.{hint}"
+    )
 
 
 def exception_type_name(exc: BaseException) -> str:

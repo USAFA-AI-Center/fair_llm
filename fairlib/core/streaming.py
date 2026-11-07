@@ -35,6 +35,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.limits import (
+    checked,
     exact_isinstance,
     exception_text,
     exception_type_name,
@@ -158,13 +159,9 @@ async def consume_model_stream(
             called.
     """
     checked_chat_model(llm, "consume_model_stream")
-    if stream_filter is not None and not exact_isinstance(
-        stream_filter, AbstractStreamFilter
-    ):
-        raise ConfigurationError(
-            "consume_model_stream takes an AbstractStreamFilter or None as "
-            f"stream_filter, not {type_name(stream_filter)}."
-        )
+    if stream_filter is not None:
+        owner = "consume_model_stream stream_filter"
+        checked(stream_filter, AbstractStreamFilter, owner, " None is accepted.")
     answer_filter = stream_filter if events is not None else None
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)

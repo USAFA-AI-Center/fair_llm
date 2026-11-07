@@ -29,6 +29,7 @@ from fairlib.core.errors import (
 from fairlib.core.events import JobQuarantinedEvent
 from fairlib.core.interfaces.orchestration import AbstractJobStore
 from fairlib.core.limits import (
+    checked,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -159,11 +160,8 @@ class FileJobStore(AbstractJobStore):
             raise ConfigurationError(
                 f"FileJobStore root must be a str or a Path; got {type_name(root)}."
             )
-        if events is not None and not exact_isinstance(events, AgentEventBus):
-            raise ConfigurationError(
-                f"FileJobStore events must be an AgentEventBus or None; got "
-                f"{type_name(events)}."
-            )
+        if events is not None:
+            checked(events, AgentEventBus, "FileJobStore.events", " None is accepted.")
         self._root = Path(root)
         self._jobs = self._root / "jobs"
         self._corrupt = self._root / "corrupt"

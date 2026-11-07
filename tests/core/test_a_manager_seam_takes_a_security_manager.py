@@ -326,7 +326,10 @@ def test_a_loaded_agent_runs_on_this_host_when_the_factory_is_given_none(
 
 
 def test_the_factory_refuses_a_workspace_that_is_not_one() -> None:
-    with pytest.raises(ConfigurationError, match="AgentFactory takes an Abstract"):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"^AgentFactory\.workspace takes an AbstractWorkspace; got .*\. None is",
+    ):
         AgentFactory(_model(), workspace=object())  # type: ignore[arg-type]
 
 

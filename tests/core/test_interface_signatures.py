@@ -30,7 +30,7 @@ def test_acall_base_parameter_is_any() -> None:
 
 def test_the_executor_types_its_event_bus_at_runtime() -> None:
     hints = typing.get_type_hints(ToolExecutor.bind_event_bus)
-    assert hints["bus"] is AgentEventBus
+    assert hints["events"] == typing.Optional[AgentEventBus]
 
 
 def test_abstract_generate_is_a_plain_method() -> None:

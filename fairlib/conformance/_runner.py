@@ -15,7 +15,8 @@ which cannot be caught and cannot be told from the caller's own.
 
 The authorizer, input channel and tool suites hold the executor with the
 same tool that gives its text back, an authorizer that asks and a tool that
-delegates to a worker run, kept here once.
+delegates to a worker run, kept here once, and the suites of components that
+name themselves or take a bus share those rows' bodies here.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from typing import (
     Generic,
     List,
     Optional,
+    Protocol,
     Sequence,
     Tuple,
     TypeVar,
@@ -62,6 +64,7 @@ from fairlib.core.errors import (
     InputRequired,
     ToolInvocationError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.interfaces.tools import AbstractTool
@@ -397,6 +400,47 @@ async def typed_refusal(
     if not exact_isinstance(exc, FairlibError):
         return failed(check, f"{who} raised {shown}, not a FairlibError")
     return passed(check, f"{who} raised {shown}")
+
+
+class _Binds(Protocol):
+    def bind_event_bus(self, events: Optional[AgentEventBus], /) -> None: ...
+
+
+class _Named(Protocol):
+    @property
+    def id(self) -> str: ...
+
+
+async def bind_takes_a_bus_and_none(
+    case: ConformanceCase, subject: _Binds, *buses: AgentEventBus
+) -> str:
+    """bind_event_bus answers None to each of buses, a fresh bus when none is given, then None."""
+    for given in (*(buses or (AgentEventBus(),)), None):
+        answer = await touch(case, lambda: subject.bind_event_bus(given))
+        if answer is not None:
+            return "bind_event_bus returned a value; it returns None"
+    return ""
+
+
+async def id_is_a_stable_name(
+    case: ConformanceCase, subject: _Named, call: Callable[[], object], member: str
+) -> str:
+    """subject.id holds a name that reads the same after a second read and one call of member."""
+    first = await touch(case, lambda: subject.id)
+    if not exact_isinstance(first, str) or not exact_str(first).strip():
+        shown = await touch(case, lambda: type_name(first))
+        return f"id is a {shown} that holds no name"
+    started = await started_call(case, call)
+    if started is not None:
+        try:
+            await bound(case, started)
+        except Exception as exc:
+            if blew_the_bound(exc):
+                raise
+    second = await touch(case, lambda: subject.id)
+    if not exact_isinstance(second, str) or exact_str(second) != exact_str(first):
+        return f"id reads differently after a second read and a {member}"
+    return ""
 
 
 async def _subject_raised(case: ConformanceCase, exc: BaseException) -> str:

@@ -170,7 +170,7 @@ def test_a_catalog_entry_refuses_a_side_effect_that_is_not_a_member() -> None:
     from fairlib.core.errors import ConfigurationError
     from fairlib.core.prompts import ToolCatalogEntry
 
-    with pytest.raises(ConfigurationError, match="SideEffect member"):
+    with pytest.raises(ConfigurationError, match="takes a SideEffect; got str"):
         ToolCatalogEntry(
             "a",
             "[summary]",

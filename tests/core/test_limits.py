@@ -656,3 +656,85 @@ def test_object_text_survives_a_type_whose_name_raises() -> None:
     from fairlib.core.limits import object_text
 
     assert object_text(_Nameless(), repr) == "<unrenderable object>"
+
+
+class _Spoofed:
+    """An object whose __class__ claims a type it is not."""
+
+    @property  # type: ignore[misc]
+    def __class__(self):  # noqa: D401
+        return ChatModel
+
+
+def test_checked_returns_a_value_of_the_type() -> None:
+    from fairlib.core.limits import checked
+
+    model = ChatModel(ScriptedAdapter([]))
+    assert checked(model, ChatModel, "Owner") is model
+
+
+def test_checked_names_the_owner_the_type_and_what_it_got() -> None:
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.limits import checked
+
+    with pytest.raises(ConfigurationError) as refused:
+        checked(_Spoofed(), ChatModel, "Owner.llm", " Wrap an adapter.")
+    assert str(refused.value) == (
+        "Owner.llm takes a ChatModel; got _Spoofed. Wrap an adapter."
+    )
+    with pytest.raises(
+        ConfigurationError, match=r"^Owner takes an AgentEventBus; got int\.$"
+    ):
+        checked(1, AgentEventBus, "Owner")
+
+
+def _refusals() -> Iterator[tuple[object, str]]:
+    import asyncio
+
+    from fairlib.core.events import StreamSource
+    from fairlib.core.prompts import render_side_effect_hint
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.core.streaming import consume_model_stream
+    from fairlib.core.tool_registry import ToolRegistry
+    from fairlib.core.trace import TraceRecorder
+    from fairlib.modules.security.local_workspace import LocalWorkspace
+
+    model = ChatModel(ScriptedAdapter([]))
+    stream = consume_model_stream(
+        model,
+        [],
+        events=None,
+        source=StreamSource.PLANNER,
+        stream_filter=object(),  # type: ignore[arg-type]
+    )
+    yield (
+        lambda: ChatModel(object()),
+        "ChatModel takes an AbstractModelAdapter; got object.",
+    )  # type: ignore[arg-type]
+    yield (
+        lambda: SecurityManager(LocalWorkspace(), input_channel=object()),  # type: ignore[arg-type]
+        "SecurityManager.input_channel takes an InputChannel; got object. None is accepted.",
+    )
+    yield (
+        lambda: asyncio.run(stream),
+        "consume_model_stream stream_filter takes an AbstractStreamFilter; got object. None is accepted.",
+    )
+    yield (
+        lambda: ToolRegistry().add_source(object()),
+        "ToolRegistry.add_source takes a ToolSource; got object.",
+    )  # type: ignore[arg-type]
+    yield (
+        lambda: TraceRecorder(object()),
+        "TraceRecorder takes an AgentEventBus; got object.",
+    )  # type: ignore[arg-type]
+    yield (
+        lambda: render_side_effect_hint("x", False),
+        "render_side_effect_hint takes a SideEffect; got str.",
+    )  # type: ignore[arg-type]
+
+
+def test_an_argument_of_another_type_is_refused_in_the_checked_words() -> None:
+    for build, words in _refusals():
+        with pytest.raises(ConfigurationError) as refused:
+            build()  # type: ignore[operator]
+        assert str(refused.value) == words

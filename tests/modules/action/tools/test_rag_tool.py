@@ -594,6 +594,41 @@ class TestParallelCallsShareTheNumbering:
             "<<4>>",
         ]
 
+    def test_a_build_that_straddles_a_run_start_keeps_its_sources_out_of_the_new_run(
+        self,
+    ):
+        """The old run's build ends after the reset, so the new run reads only its own."""
+
+        async def straddle():
+            entered, released = asyncio.Event(), asyncio.Event()
+
+            async def holds_the_old_run(documents, start_index):
+                if documents[0].page_content.startswith("old"):
+                    entered.set()
+                    await asyncio.wait_for(released.wait(), timeout=5.0)
+                return await _angle_marked(documents, start_index)
+
+            retriever = _FakeRetriever(answer=self._per_query)
+            tool = RAGQueryTool(retriever, grounder=holds_the_old_run)
+            old = asyncio.create_task(
+                tool.acall(RAGQueryInput(query="old"), call_context(tool))
+            )
+            await asyncio.wait_for(entered.wait(), timeout=5.0)
+            await tool.on_run_start(_run_context())
+            released.set()
+            await asyncio.wait_for(old, timeout=5.0)
+            after_the_old_build = tool.grounded_context
+            await tool.acall(RAGQueryInput(query="new"), call_context(tool))
+            return after_the_old_build, tool.grounded_context
+
+        after_the_old_build, context = asyncio.run(straddle())
+        assert after_the_old_build is None
+        assert context is not None
+        assert [(s.marker, s.content) for s in context.sources] == [
+            ("<<1>>", "new-a"),
+            ("<<2>>", "new-b"),
+        ]
+
     def test_contended_calls_work_on_each_of_several_event_loops(self):
         retriever = _FakeRetriever(answer=self._per_query)
         tool = RAGQueryTool(retriever, grounder=self._suspending)

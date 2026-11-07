@@ -106,7 +106,10 @@ def test_non_agent_worker_rejected_at_construction():
 
 
 def test_non_side_effect_rejected_at_construction():
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"^WorkerAgentTool\.side_effect takes a SideEffect; got str\.$",
+    ):
         _tool(side_effect="read_only")
 
 
@@ -188,7 +191,9 @@ class _ClaimsToBeAnAgent:
 @pytest.mark.parametrize("claimant", [_ClaimsToBeAnAgent(), MagicMock(AbstractAgent)])
 def test_an_object_that_only_claims_the_agent_class_is_refused(claimant):
     assert isinstance(claimant, AbstractAgent)
-    with pytest.raises(ConfigurationError, match="AbstractAgent worker") as refused:
+    with pytest.raises(
+        ConfigurationError, match="WorkerAgentTool takes an AbstractAgent"
+    ) as refused:
         _tool(claimant)
     assert type(claimant).__name__ in str(refused.value)
 

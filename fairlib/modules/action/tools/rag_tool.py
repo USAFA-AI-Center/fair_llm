@@ -150,6 +150,7 @@ class RAGQueryTool(AbstractTool):
         self._passage_indexes: dict[_PassageKey, int] = {}
         self._marker_indexes: dict[str, int] = {}
         self._session_lock = threading.Lock()
+        self._generation = 0
 
     @property
     def grounded_context(self) -> Optional[GroundedContext]:
@@ -176,6 +177,7 @@ class RAGQueryTool(AbstractTool):
         be cited.
         """
         with self._session_lock:
+            self._generation += 1
             self._session_sources.clear()
             self._passage_indexes.clear()
             self._marker_indexes.clear()
@@ -238,6 +240,7 @@ class RAGQueryTool(AbstractTool):
                 f"{exception_type_name(exc)}: {exception_text(exc)}"
             ) from None
         with self._session_lock:
+            self._generation += 1
             self._next_index = next_index
             self._passage_indexes = passages
             self._marker_indexes = markers
@@ -332,10 +335,12 @@ class RAGQueryTool(AbstractTool):
         one build per unbroken run of numbers, and the blocks are joined. A
         marker the grounder gives a passage stays that passage's for the run:
         the same marker on another passage is refused before anything of the
-        retrieval is kept.
+        retrieval is kept. A build that a run start or a restore overtakes keeps
+        nothing of its retrieval, since its numbers belong to the run before.
         """
         numbered: dict[int, Document] = {}
         with self._session_lock:
+            generation = self._generation
             for document in documents:
                 key = _passage_key(document)
                 index = None if key is None else self._passage_indexes.get(key)
@@ -353,7 +358,12 @@ class RAGQueryTool(AbstractTool):
             sources.extend(grounded.sources)
             indexes.extend(range(start, start + len(run)))
             blocks.append(grounded.prompt_block)
+        context = GroundedContext(
+            sources=tuple(sources), prompt_block="\n".join(blocks)
+        )
         with self._session_lock:
+            if generation != self._generation:
+                return context
             added: dict[str, tuple[int, GroundedSource]] = {}
             for source, index in zip(sources, indexes):
                 held = self._marker_indexes.get(source.marker)
@@ -366,7 +376,7 @@ class RAGQueryTool(AbstractTool):
             for marker, (index, source) in added.items():
                 self._marker_indexes[marker] = index
                 self._session_sources.append(source)
-        return GroundedContext(sources=tuple(sources), prompt_block="\n".join(blocks))
+        return context
 
     def _marker_taken(self, marker: str) -> ToolInvocationError:
         """The refusal of a marker this run holds for another passage."""

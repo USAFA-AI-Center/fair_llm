@@ -117,7 +117,7 @@ class TestBudgetAdmission:
         budget = budget_type()
         with pytest.raises(
             ConfigurationError,
-            match=f"^budget must be a CostBudget or None; got {budget_type.__name__}$",
+            match=rf"^budget takes a CostBudget; got {budget_type.__name__}\. None is accepted\.$",
         ):
             with cost_budget_scope(budget):
                 pytest.fail("the block runs under no refused budget")
@@ -132,7 +132,7 @@ class TestBudgetAdmission:
         budget = budget_type()
         with pytest.raises(
             ConfigurationError,
-            match=f"^budget must be a CostBudget or None; got {budget_type.__name__}$",
+            match=rf"^budget takes a CostBudget; got {budget_type.__name__}\. None is accepted\.$",
         ):
             ModelInvocation(
                 None,

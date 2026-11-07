@@ -1679,32 +1679,34 @@ class TestRewindGapRule:
         assert _texts(log) == ["b", "two"]
 
     @pytest.mark.asyncio
-    async def test_a_rewind_whose_view_reads_only_kept_records_can_still_be_refused(
+    async def test_a_rewind_past_a_settled_pause_stands_after_a_purge(
         self,
     ) -> None:
-        """The check reads gaps and cannot tell a dropped Pending from a dropped commit."""
+        """A settled turn's Pending and Answered are read, so a purge keeps them."""
         log = SessionLog()
         await _settled_pause(log)
         mark = log.position
         await log.append([_user("b")])
-        view_at_mark = ["a", "s", "result of c1", "one"]
         await log.purge()
-        assert _positions(log) == [0, 1, 4, 5, 6]
-        with pytest.raises(InvalidAgentInputError, match="dropped"):
-            await log.rewind(mark)
-        await log.rewind(1)
-        assert _texts(log) == view_at_mark[:1]
+        assert _positions(log) == [0, 1, 2, 3, 4, 5, 6]
+        await log.rewind(mark)
+        assert _texts(log) == ["a", "s", "result of c1", "one"]
+        await log.rewind(3)
+        assert [request.request_id for request in log.pending] == ["r1"]
 
     @pytest.mark.asyncio
     async def test_a_fork_is_held_to_the_same_rule(self) -> None:
         log = SessionLog()
-        await _settled_pause(log)
+        await log.append([_user("a")])
+        await log.append([_step("one")])
         mark = log.position
+        await log.reset()
+        await log.append([_user("b")])
         await log.purge()
         with pytest.raises(InvalidAgentInputError, match="dropped"):
             await log.fork("other", mark)
-        child = await log.fork("other", 1)
-        assert _texts(child) == ["a"]
+        child = await log.fork("other", 4)
+        assert _texts(child) == ["b"]
 
     @pytest.mark.asyncio
     async def test_a_rewind_to_the_target_of_a_rewound_whose_tail_was_purged_stands(
@@ -1794,12 +1796,12 @@ class TestPurge:
         assert _positions(log) == list(range(8))
 
     @pytest.mark.asyncio
-    async def test_purge_drops_a_settled_turns_pending_and_answered(self) -> None:
+    async def test_purge_keeps_a_settled_turns_pending_and_answered(self) -> None:
         log = SessionLog()
         await _settled_pause(log)
         before = _folds(log)
         await log.purge()
-        assert _positions(log) == [0, 1, 4, 5]
+        assert _positions(log) == [0, 1, 2, 3, 4, 5]
         assert _folds(log) == before
 
     @pytest.mark.asyncio
@@ -1813,7 +1815,7 @@ class TestPurge:
         await log.append([_observation("c1")])
         await log.append([_yes("r1")])
         await log.purge()
-        assert _positions(log) == [0, 1, 3, 4]
+        assert _positions(log) == [0, 1, 2, 3, 4]
         assert log.position == 5
 
     @pytest.mark.asyncio

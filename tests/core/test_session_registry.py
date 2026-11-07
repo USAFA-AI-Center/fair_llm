@@ -224,7 +224,10 @@ class TestListSessions:
     @pytest.mark.asyncio
     async def test_a_status_filter_that_is_not_a_member_is_refused(self) -> None:
         registry = SessionRegistry(MinimalSessionStore())
-        with pytest.raises(ConfigurationError, match="SessionStatus"):
+        with pytest.raises(
+            ConfigurationError,
+            match=r"^SessionRegistry\.list_sessions takes a SessionStatus; got str\. None is",
+        ):
             await registry.list_sessions(status="completed")  # type: ignore[arg-type]
 
 

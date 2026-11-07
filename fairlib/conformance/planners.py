@@ -46,6 +46,7 @@ from fairlib.conformance._runner import (
     Suite,
     Wrong,
     answered,
+    bind_takes_a_bus_and_none,
     blew_the_bound,
     body_check,
     bound,
@@ -1064,18 +1065,18 @@ async def _a_degraded_reply_passes_through(
     return f"aplan gave a {shown} when the model raised a DegradedResponse"
 
 
-async def _bind_replaces_and_returns_none(
+async def _bind_takes_a_bus_and_none(
     case: PlannerCase, subject: AbstractPlanner
 ) -> str:
-    """Bound to one bus and then another, a plan step reaches the first no more."""
+    """Bound to one bus, then another, then None, a plan step reaches neither bus."""
     bench = await _bench(case, subject)
-    before, after = AgentEventBus(), AgentEventBus()
+    buses = (AgentEventBus(), AgentEventBus())
     heard: List[FairlibEvent] = []
-    before.subscribe_all(heard.append)
-    for bus in (before, after):
-        answer = await touch(case, lambda: bench.planner.bind_event_bus(bus))
-        if answer is not None:
-            return "bind_event_bus returned a value; it returns None"
+    for bus in buses:
+        bus.subscribe_all(heard.append)
+    problem = await bind_takes_a_bus_and_none(case, bench.planner, *buses)
+    if problem:
+        return problem
     heard.clear()
     replies: List[Union[Message, Exception]] = [
         await _rendered(case, bench, FinalAnswer(_ANSWER))
@@ -1094,8 +1095,8 @@ async def _bind_replaces_and_returns_none(
                 raise
     if heard:
         return (
-            f"the bus bound before heard {type(heard[0]).__name__} after "
-            "another bus replaced it"
+            f"a bus bound before heard {type(heard[0]).__name__} after "
+            "bind_event_bus(None) detached the planner"
         )
     return ""
 
@@ -1355,9 +1356,9 @@ SUITE: Suite[PlannerCase, AbstractPlanner] = Suite(
             _a_degraded_reply_passes_through,
         ),
         body_check(
-            "bind_event_bus_replaces_and_returns_none",
+            "bind_event_bus_takes_a_bus_and_none",
             "AbstractPlanner.bind_event_bus",
-            _bind_replaces_and_returns_none,
+            _bind_takes_a_bus_and_none,
         ),
         body_check(
             "prompt_configuration_round_trips_or_refuses",

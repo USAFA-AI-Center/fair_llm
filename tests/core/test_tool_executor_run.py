@@ -459,7 +459,7 @@ def test_the_executor_imports_first_in_a_fresh_interpreter_with_nothing_from_mod
         "import sys, typing\n"
         "from fairlib.core.tool_executor import ToolExecutor\n"
         "hints = typing.get_type_hints(ToolExecutor.bind_event_bus)\n"
-        "assert hints['bus'].__name__ == 'AgentEventBus'\n"
+        "assert typing.get_args(hints['events'])[0].__name__ == 'AgentEventBus'\n"
         "typing.get_type_hints(ToolExecutor.__init__)\n"
         "above = [name for name in sys.modules if name.startswith('fairlib.modules')]\n"
         "assert not above, above\n"

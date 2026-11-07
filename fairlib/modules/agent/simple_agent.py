@@ -92,6 +92,7 @@ from fairlib.core.interfaces.validator import Validator
 from fairlib.core.lifecycle_hooks import LifecycleHooks
 from fairlib.core.limits import (
     bounded,
+    checked,
     exact_int,
     exact_isinstance,
     exact_str,
@@ -146,7 +147,6 @@ from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_executor import (
     ToolExecutor,
     authorizer_name,
-    checked_durable_executor,
     checked_tool_executor,
 )
 from fairlib.core.tool_observations import (
@@ -209,11 +209,7 @@ def _checked_context_providers(
         )
     providers: List[Tuple[str, ContextProvider]] = []
     for provider in tuple(value):
-        if not exact_isinstance(provider, ContextProvider):
-            raise ConfigurationError(
-                "SimpleAgent context_providers holds a "
-                f"{type_name(provider)}, not a ContextProvider."
-            )
+        checked(provider, ContextProvider, "SimpleAgent context_providers")
         try:
             provider_id = provider.id
         except FairlibError:
@@ -658,16 +654,16 @@ class SimpleAgent(AbstractAgent):
         self._planner_count, self._max_actions_per_turn = self._checked_planner(planner)
         self._planner = planner
         self._take_log(SessionLog() if session_log is None else session_log)
-        if compactor is not None and not exact_isinstance(compactor, Compactor):
-            raise ConfigurationError(
-                f"SimpleAgent compactor must be a Compactor; got {type_name(compactor)}."
-            )
-        self.compactor: Optional[Compactor] = compactor
-        self._durable_executor = checked_durable_executor(
-            durable_executor, "SimpleAgent"
+        self.compactor: Optional[Compactor] = (
+            None if compactor is None else checked(compactor, Compactor, "SimpleAgent")
         )
-        # How many model requests each step of the current run has made.
-        self._model_attempts: Dict[int, int] = {}
+        self._durable_executor: Optional[AbstractDurableExecutor] = (
+            None
+            if durable_executor is None
+            else checked(durable_executor, AbstractDurableExecutor, "SimpleAgent")
+        )
+        # How many model requests each step has made, by the id of each run in flight.
+        self._model_attempts: Dict[str, Dict[int, int]] = {}
         self._context_providers = _checked_context_providers(context_providers)
         self.max_steps = max_steps
         self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -744,11 +740,7 @@ class SimpleAgent(AbstractAgent):
 
     def _take_log(self, log: SessionLog) -> None:
         """Do what the session_log setter does, for it and for the constructor."""
-        if not exact_isinstance(log, SessionLog):
-            raise ConfigurationError(
-                f"SimpleAgent.session_log takes a SessionLog; got {type_name(log)}."
-            )
-        self._session_log = log
+        self._session_log = checked(log, SessionLog, "SimpleAgent.session_log")
         log.bind_event_bus(self.events)
 
     @property
@@ -879,10 +871,7 @@ class SimpleAgent(AbstractAgent):
             ConfigurationError: When bus is not an AgentEventBus, or when the
                 agent already has a different bus; the agent keeps the bus it had.
         """
-        if not exact_isinstance(bus, AgentEventBus):
-            raise ConfigurationError(
-                f"agent.events must be an AgentEventBus; got {type_name(bus)}."
-            )
+        checked(bus, AgentEventBus, "SimpleAgent.events")
         held = getattr(self, "_events", None)
         if held is bus:
             return
@@ -972,15 +961,12 @@ class SimpleAgent(AbstractAgent):
 
         With validator= set, runs the cycle and hands the final answer
         text to the validator. If approved, returns immediately. If
-        rejected, the rejected answer is dropped (never committed to
-        the session log), and the agent retries up to max_retries times by
-        calling the LLM directly - preserving the full conversation
-        history (user turn, intermediate Thought/Action/Observation,
-        tool results) and passing the rejected response plus the
-        validator's feedback as ephemeral context. The retry does NOT
-        re-enter the planner or re-run tools; the contract is "your
-        work was correct, only the wrap-up needs to change." Validator
-        feedback strings are never committed to the session log.
+        rejected, the agent retries up to max_retries times by calling the
+        LLM directly with the full conversation history and the rejected
+        response plus the validator's feedback as ephemeral context; neither
+        the rejected answer nor the feedback is committed to the session log.
+        The retry does NOT re-enter the planner or re-run tools; the contract
+        is "your work was correct, only the wrap-up needs to change."
 
         Args:
             user_input: What the perception turns into the user turn, of any
@@ -990,9 +976,8 @@ class SimpleAgent(AbstractAgent):
                 importance="pinned" or metadata to the user turn so
                 those signals survive compaction (a shipped compactor keeps
                 a pinned turn verbatim). A ResumeInput answers what a paused
-                run waits on and resumes it, as resume does: it is not
-                perceived or screened, and its answers are appended with
-                Status running.
+                run waits on and resumes it, as resume does, its answers
+                appended with Status running.
             resume: When True, continue the recorded turn while the log's
                 last user turn has no final answer (session_log.turn.answered
                 is False), whether its last step's calls have settled or not
@@ -1000,35 +985,33 @@ class SimpleAgent(AbstractAgent):
                 recorded turn is the request (orchestration crash resume). On
                 a log whose last turn is answered, or with no user turn, the
                 run reads user_input as a plain arun does, so a retried job
-                on a finished log plans again. A continued turn reads no
-                user_input, so nothing is perceived or screened. On a log whose
-                last step has a call waiting for a person's input, it returns
-                that NeedsInput again with no model call and nothing written.
-                A last step with calls unsettled and none waiting runs them
-                first. A run its pause saved goes on from that state: its run
-                id, its counters, max_retries, similarity_threshold and its
-                generation options, each saved tool state given back to its
-                tool and the EXTERNAL count to the executor's manager;
+                on a finished log plans again. A continued turn, like a
+                ResumeInput, reads no user_input, so nothing is perceived or
+                screened. On a log whose last step has a call waiting for a
+                person's input, it returns that NeedsInput again with no model
+                call and nothing written. Otherwise the last step's unsettled
+                calls run first, without a model call or a second
+                AgentStepEvent, and the loop goes on at the next step. A run
+                its pause saved goes on from that state: its run id, its
+                counters, max_retries, similarity_threshold and its generation
+                options, each saved tool state given back to its tool and the
+                EXTERNAL count to the executor's manager;
                 AuthorizerChainChangedEvent fires when the chain's names
                 differ from the saved ones, and ToolRunStateIgnoredEvent for a
-                saved state whose tool is not registered. The step's
-                unsettled calls run, without a model call or a second
-                AgentStepEvent, and the loop goes on at the next step. With no
-                saved state the counters start again, as a new run.
+                saved state whose tool is not registered. With no saved state
+                the counters start again, as a new run.
             validator: Optional async callable receiving the final
                 answer string and returning a Verdict. Pure pass/fail
                 oracle on the response; extra context is the consumer's
                 closure. A validator that raises is treated as a
-                consumer bug and surfaces as ValidatorError. Default
-                None means no validation and no retries.
+                consumer bug and surfaces as ValidatorError.
             action_verifier: Optional post-action check for this call, an
                 async callable from VerificationContext to
-                VerificationResult. When None (the
-                default), falls back to the verifier configured on the
-                constructor - it does NOT disable a ctor-configured
-                verifier. To skip verification for one call when a
-                ctor verifier is set, pass an always-approve callable
-                (e.g. lambda ctx: VerificationResult.approve()).
+                VerificationResult. When None (the default), falls back to
+                the verifier configured on the constructor. To skip
+                verification for one call when a ctor verifier is set, pass
+                an always-approve callable (e.g. lambda ctx:
+                VerificationResult.approve()).
             lifecycle_hooks: Optional LifecycleHooks for this call, in place
                 of the constructor's. When None (the default), falls back to
                 the hooks configured on the constructor.
@@ -1036,9 +1019,8 @@ class SimpleAgent(AbstractAgent):
                 retries to attempt after the first rejection.
                 max_retries=0 means a single attempt with no retry on
                 rejection. Default 2 (total: 1 original + 2 corrective).
-                Ignored (and not validated) when validator is None - the
-                kwarg has no effect on the no-validator path - and on a
-                resumed run, which reads its saved value.
+                Ignored, and not validated, when validator is None and on a
+                resumed run.
             similarity_threshold: Threshold (0.0 to 1.0) above which
                 consecutive responses are considered near-duplicates.
                 Default 0.95 catches near-identical output without
@@ -1046,9 +1028,9 @@ class SimpleAgent(AbstractAgent):
                 difflib.SequenceMatcher.ratio(). When a near-duplicate is
                 detected across validator retries, a ResponseRepeatEvent
                 is emitted on the agent's event bus; None detects none. Ignored
-                when validator is None; with one, a value that is not a
-                finite number is refused with ConfigurationError before
-                anything is written. A resumed run reads its saved value.
+                when validator is None and on a resumed run; with a validator,
+                a value that is not a finite number is refused with
+                ConfigurationError before anything is written.
             generation_options: Provider-neutral generation options for
                 every model call of this run (max_tokens, temperature,
                 top_p, stop, seed, ...), forwarded to the planner's model
@@ -1056,8 +1038,7 @@ class SimpleAgent(AbstractAgent):
                 names onto its own request. max_tokens is the output
                 budget the length-retry policy (limits.agent) may raise when
                 a planner turn is cut off on LENGTH. A name outside that
-                vocabulary is refused before any model call. A resumed run
-                keeps the options it paused with, so passing any is refused.
+                vocabulary is refused before any model call.
             authorizers: Authorizers that join the chain of every tool call
                 of this run, after the security manager's and after those a
                 run delegating to this one passed down, and that reach the
@@ -1077,8 +1058,7 @@ class SimpleAgent(AbstractAgent):
                 the turn the perception made (or user_input, with none) is not
                 a non-empty str or a user Message with no provenance, or when
                 the perception refuses the input, or when validator is set and
-                max_retries is not a non-negative int. max_retries is not
-                validated when validator is None. Also when the security
+                max_retries is not a non-negative int. Also when the security
                 manager's input screen rejects the user turn, before any run
                 starts and before anything is written.
             PauseRefused: when a ResumeInput is refused, with nothing written:
@@ -1088,15 +1068,13 @@ class SimpleAgent(AbstractAgent):
                 validate against its tool's schema.
             PlannerParseError: when the planner fails to produce a
                 parsable response on two consecutive attempts during
-                the first ReAct cycle. Not raised from validator
-                retries - those bypass the planner. A tool-calling step
-                whose model call reports done_reason LENGTH counts as
-                such a failure and is never dispatched; so does a final
-                answer cut off that way while the length-retry policy
-                (limits.agent.length_retry_*) is on. With the policy off a
-                cut final answer is returned and TruncatedFinalAnswerEvent
-                fires. A step whose model call reports no usage cannot be
-                judged.
+                the first ReAct cycle, never from validator retries. A
+                tool-calling step whose model call reports done_reason LENGTH
+                counts as such a failure and is never dispatched; so does a
+                final answer cut off that way while the length-retry policy
+                (limits.agent.length_retry_*) is on. With the policy off a cut
+                final answer is returned and TruncatedFinalAnswerEvent fires.
+                A step whose model call reports no usage cannot be judged.
             AdapterError: when the LLM provider itself fails (timeout,
                 quota, malformed response) on any attempt.
             MaxStepsExceeded: when the first ReAct cycle reaches
@@ -1165,8 +1143,7 @@ class SimpleAgent(AbstractAgent):
                 returns a malformed VerificationResult. Original
                 exception preserved on __cause__ when wrapping. A
                 verifier that raises a FairlibError subtype propagates
-                unwrapped (same carve-out as ValidatorError /
-                _safe_validate). Aborts the run without further steps.
+                unwrapped. Aborts the run without further steps.
             LifecycleHookError: when a lifecycle hook raises a
                 non-FairlibError exception, or answers what its point does not
                 allow. A hook that raises a FairlibError
@@ -1214,7 +1191,10 @@ class SimpleAgent(AbstractAgent):
                 # A step with a call that has not settled waits: answers continue
                 # it, a resume with none reads what waits, and a new goal is
                 # refused, so the last two call no model and write nothing.
+                # One log handed between agents publishes on the bus of the
+                # agent that runs it.
                 log = self.session_log
+                log.bind_event_bus(self.events)
                 fold = log.turn
                 answers: Tuple[Answered, ...] = ()
                 resume_input = (
@@ -1275,7 +1255,6 @@ class SimpleAgent(AbstractAgent):
                         resume=None if unfinished is None else log.resume_map(answers),
                         durable_executor=self._durable_executor,
                     ) as run_id:
-                        self._model_attempts = {}
                         return await self._arun_in_run(
                             run_id,
                             user_msg,
@@ -1431,6 +1410,7 @@ class SimpleAgent(AbstractAgent):
             error_type = exception_type_name(exc)
             raise
         finally:
+            self._model_attempts.pop(run_id, None)
             self.events.emit(
                 AgentRunEndEvent(run_id=run_id, status=status, error_type=error_type)
             )
@@ -2694,7 +2674,8 @@ class SimpleAgent(AbstractAgent):
         self, call: Callable[[], Awaitable[_T]], run_id: str, step: int
     ) -> _T:
         """One model request of step, through the durable executor when there is one."""
-        attempt = self._model_attempts[step] = self._model_attempts.get(step, 0) + 1
+        attempts = self._model_attempts.setdefault(run_id, {})
+        attempt = attempts[step] = attempts.get(step, 0) + 1
         if self._durable_executor is None:
             return await call()
         return await self._durable_executor.model_call(

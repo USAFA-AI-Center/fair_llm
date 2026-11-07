@@ -25,7 +25,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.orchestration import AbstractJobStore
 from fairlib.core.json_utils import plain_data
-from fairlib.core.limits import exact_isinstance, exact_str, type_name
+from fairlib.core.limits import checked, exact_isinstance, exact_str, type_name
 from fairlib.core.persistence import strict_json_data
 from fairlib.core.session_records import InputRequest, InputResponse
 from fairlib.core.types import JobRecord, JobStatus
@@ -170,10 +170,7 @@ class WorkQueue:
     """
 
     def __init__(self, store: AbstractJobStore) -> None:
-        if not exact_isinstance(store, AbstractJobStore):
-            raise ConfigurationError(
-                f"WorkQueue takes an AbstractJobStore; got {type_name(store)}."
-            )
+        checked(store, AbstractJobStore, "WorkQueue")
         limits = _orchestration_limits()
         self._store = store
         self._limits = limits
@@ -183,9 +180,9 @@ class WorkQueue:
 
     def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
         """Send every later job event to events, in place of any bus bound before; None detaches."""
-        if events is not None and not exact_isinstance(events, AgentEventBus):
-            raise ConfigurationError(
-                f"bind_event_bus takes an AgentEventBus or None; got {type_name(events)}."
+        if events is not None:
+            checked(
+                events, AgentEventBus, "WorkQueue.bind_event_bus", " None detaches."
             )
         self._events = events
 

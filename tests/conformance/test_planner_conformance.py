@@ -76,7 +76,7 @@ _ROWS = (
     "a_parse_failure_is_the_correction",
     "every_admitted_tool_name_is_handled_or_refused",
     "a_degraded_reply_passes_through",
-    "bind_event_bus_replaces_and_returns_none",
+    "bind_event_bus_takes_a_bus_and_none",
     "prompt_configuration_round_trips_or_refuses",
     "stream_filter_is_fresh_and_quiet",
     "the_filter_recovers_the_answer",
@@ -422,8 +422,9 @@ class _KeepsEveryBus(MinimalPlanner):
         super().__init__(llm, tool_registry)
         self._buses: List[AgentEventBus] = []
 
-    def bind_event_bus(self, bus: AgentEventBus) -> None:
-        self._buses.append(bus)
+    def bind_event_bus(self, bus: Optional[AgentEventBus]) -> None:
+        if bus is not None:
+            self._buses.append(bus)
 
     async def aplan(self, messages, request, *, step, generation_options):
         for bus in self._buses:
@@ -436,6 +437,12 @@ class _KeepsEveryBus(MinimalPlanner):
 
 
 _CAPTURED = PromptCapture(content=PromptContent(role_definition="An echoing planner."))
+
+
+class _IgnoresNone(_KeepsEveryBus):
+    def bind_event_bus(self, bus: Optional[AgentEventBus]) -> None:
+        if bus is not None:
+            self._buses[:] = [bus]
 
 
 class _CapturesOnly(MinimalPlanner):
@@ -834,8 +841,9 @@ _BROKEN: Sequence[Tuple[type, str, bool, Dict[str, Any]]] = (
     (_CatchesDegraded, "a_degraded_reply_passes_through", True, {}),
     (_ParsesDegraded, "a_degraded_reply_passes_through", True, {}),
     (_CopiesDegraded, "a_degraded_reply_passes_through", True, {}),
-    (_BindReturnsSelf, "bind_event_bus_replaces_and_returns_none", True, {}),
-    (_KeepsEveryBus, "bind_event_bus_replaces_and_returns_none", True, {}),
+    (_BindReturnsSelf, "bind_event_bus_takes_a_bus_and_none", True, {}),
+    (_KeepsEveryBus, "bind_event_bus_takes_a_bus_and_none", True, {}),
+    (_IgnoresNone, "bind_event_bus_takes_a_bus_and_none", True, {}),
     (_CapturesOnly, "prompt_configuration_round_trips_or_refuses", True, {}),
     (_AppliesOnly, "prompt_configuration_round_trips_or_refuses", True, {}),
     (_CaptureDrifts, "prompt_configuration_round_trips_or_refuses", True, {}),
@@ -897,7 +905,7 @@ def test_the_findings_name_what_the_planner_did() -> None:
         _check(_CatchesDegraded), "a_degraded_reply_passes_through"
     )
     assert "heard PlannerParseErrorEvent" in _detail(
-        _check(_KeepsEveryBus), "bind_event_bus_replaces_and_returns_none"
+        _check(_KeepsEveryBus), "bind_event_bus_takes_a_bus_and_none"
     )
     assert "the same filter twice" in _detail(
         _check(_OneFilter), "stream_filter_is_fresh_and_quiet"

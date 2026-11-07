@@ -106,7 +106,10 @@ def test_the_store_passes_the_job_store_suite(tmp_path: Path) -> None:
 def test_the_store_refuses_a_root_or_a_bus_of_the_wrong_kind(tmp_path: Path) -> None:
     with pytest.raises(ConfigurationError, match="root"):
         FileJobStore(7)  # type: ignore[arg-type]
-    with pytest.raises(ConfigurationError, match="AgentEventBus"):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"^FileJobStore\.events takes an AgentEventBus; got object\. None is",
+    ):
         FileJobStore(tmp_path / "q", events=object())  # type: ignore[arg-type]
 
 

@@ -23,6 +23,7 @@ from fairlib.core.json_utils import (
 )
 from fairlib.core.limits import (
     bounded,
+    checked,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -501,10 +502,7 @@ def render_side_effect_hint(side_effect: SideEffect, parallel_read_only: bool) -
     Raises:
         ConfigurationError: When side_effect is not a SideEffect member.
     """
-    if not exact_isinstance(side_effect, SideEffect):
-        raise ConfigurationError(
-            f"A catalog effect line needs a SideEffect member, not {type_name(side_effect)}."
-        )
+    checked(side_effect, SideEffect, "render_side_effect_hint")
     if side_effect.parallel_safe and parallel_read_only:
         schedule = "may run at the same time as adjacent calls."
     else:

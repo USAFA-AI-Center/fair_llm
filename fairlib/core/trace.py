@@ -53,6 +53,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
+    checked,
     exact_isinstance,
     exception_text,
     exception_type_name,
@@ -448,11 +449,7 @@ class TraceRecorder:
         *,
         metadata: Optional[dict[str, Any]] = None,
     ) -> None:
-        if not exact_isinstance(bus, AgentEventBus):
-            raise ConfigurationError(
-                f"A TraceRecorder records an AgentEventBus; got {type_name(bus)}, "
-                "so nothing could be recorded."
-            )
+        checked(bus, AgentEventBus, "TraceRecorder")
         self.bus = bus
         self.metadata = dict(metadata or {})
         self.started_at = _utc_now()

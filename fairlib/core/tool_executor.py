@@ -92,6 +92,7 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
     bounded,
+    checked,
     exact_int,
     exact_isinstance,
     exact_str,
@@ -752,27 +753,11 @@ def checked_tool_executor(value: object, owner: str) -> "ToolExecutor":
         ConfigurationError: When it is not, naming owner and the type got, and saying
             how to build one.
     """
-    if exact_isinstance(value, ToolExecutor):
-        return value
-    raise ConfigurationError(
-        f"{owner} takes a ToolExecutor; got {type_name(value)}. fairlib owns "
-        "dispatch, so an adopter passes tools, as ToolExecutor(registry)."
-    )
-
-
-def checked_durable_executor(
-    value: object, owner: str
-) -> Optional[AbstractDurableExecutor]:
-    """Return value when it is None or an AbstractDurableExecutor.
-
-    Raises:
-        ConfigurationError: When it is neither, naming owner and the type got.
-    """
-    if value is None or exact_isinstance(value, AbstractDurableExecutor):
-        return value
-    raise ConfigurationError(
-        f"{owner} durable_executor must be an AbstractDurableExecutor; "
-        f"got {type_name(value)}."
+    return checked(
+        value,
+        ToolExecutor,
+        owner,
+        " fairlib owns dispatch, so an adopter passes tools, as ToolExecutor(registry).",
     )
 
 
@@ -887,11 +872,8 @@ class ToolExecutor:
                     agent. Defaults to limits.observation.max_result_chars;
                     0 means unlimited.
         """
-        if not exact_isinstance(tool_registry, ToolRegistry):
-            raise ConfigurationError(
-                f"ToolExecutor takes a ToolRegistry; got {type_name(tool_registry)}. "
-                "Register the tools on a ToolRegistry and pass it."
-            )
+        hint = " Register the tools on a ToolRegistry and pass it."
+        checked(tool_registry, ToolRegistry, "ToolExecutor", hint)
         self._tool_registry = tool_registry
         self.security_manager = security_manager
         # Which tool instances have started under which run id. The tool is
@@ -982,14 +964,14 @@ class ToolExecutor:
         """
         return self._events
 
-    def bind_event_bus(self, bus: AgentEventBus) -> None:
-        """Adopt the agent's event bus so dispatch emits on it.
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        """Emit dispatch's events on events, in place of any bus bound before; None detaches.
 
         The agent calls this at construction when the executor was built
         without a bus, so the bus reaches every collaborator the agent owns
         through one wiring path.
         """
-        self._events = bus
+        self._events = events
 
     @asynccontextmanager
     async def run(
@@ -1074,7 +1056,8 @@ class ToolExecutor:
                 tools after it are not started, and the body does not run.
         """
         own = checked_authorizers(authorizers, "ToolExecutor.run")
-        checked_durable_executor(durable_executor, "ToolExecutor.run")
+        if durable_executor is not None:
+            checked(durable_executor, AbstractDurableExecutor, "ToolExecutor.run")
         resumed, request_ids = _checked_resume(resume)
         ambient = _AMBIENT.get()
         passed_down = () if ambient is None else ambient.authorizers

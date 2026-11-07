@@ -450,9 +450,9 @@ class ReActPlanner(AbstractPlanner):
     def llm(self, value: ChatModel) -> None:
         self._llm = checked_chat_model(value, "ReActPlanner.llm")
 
-    def bind_event_bus(self, bus: AgentEventBus) -> None:
-        """Bind the bus that receives the planner's recovery and stream events."""
-        self._event_bus = bus
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        """Send the planner's recovery and stream events to events; None detaches them."""
+        self._event_bus = events
 
     # The format rules and the reply reader of the configured format.
 

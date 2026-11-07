@@ -55,6 +55,7 @@ from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
 from fairlib.core.interfaces.pricing import Pricing
 from fairlib.core.limits import (
+    checked,
     exact_int,
     exact_isinstance,
     exact_str,
@@ -160,11 +161,9 @@ def require_cost_budget(budget: object) -> Optional[CostBudget]:
     Raise ConfigurationError for any other type, without consulting the
     object's __class__ property.
     """
-    if budget is None or exact_isinstance(budget, CostBudget):
-        return budget
-    raise ConfigurationError(
-        f"budget must be a CostBudget or None; got {type_name(budget)}"
-    )
+    if budget is None:
+        return None
+    return checked(budget, CostBudget, "budget", " None is accepted.")
 
 
 # The budget every model call the current run causes is charged to.
@@ -194,11 +193,11 @@ def cost_budget_scope(budget: Optional[CostBudget]) -> Iterator[None]:
     Raises:
         ConfigurationError: When budget is neither None nor a CostBudget.
     """
-    checked = require_cost_budget(budget)
-    if checked is None:
+    admitted = require_cost_budget(budget)
+    if admitted is None:
         yield
         return
-    token = _RUN_BUDGET.set(checked)
+    token = _RUN_BUDGET.set(admitted)
     try:
         yield
     finally:
@@ -436,9 +435,9 @@ class CostBudget:
             raise ConfigurationError(
                 "A finite session_usd_ceiling or day_usd_ceiling requires a pricing."
             )
-        if ledger is not None and not exact_isinstance(ledger, AbstractCostLedger):
-            raise ConfigurationError(
-                f"ledger must be an AbstractCostLedger or None; got {type_name(ledger)}"
+        if ledger is not None:
+            checked(
+                ledger, AbstractCostLedger, "CostBudget.ledger", " None is accepted."
             )
         self._session_ceiling = session_ceiling
         self._day_ceiling = day_ceiling

@@ -153,15 +153,11 @@ class AbstractPlanner(abc.ABC):
         """
         ...
 
-    def bind_event_bus(self, bus: "AgentEventBus") -> None:
-        """Optional hook to observe the planner on a shared event bus.
+    def bind_event_bus(self, events: Optional["AgentEventBus"]) -> None:
+        """Send this planner's own events to events; None detaches them.
 
-        Concrete planners that emit events (parse-error events, for example)
-        override this to capture the bus. The default is a no-op so a planner
-        without event support still satisfies the contract and the agent can
-        bind unconditionally. A planner serves one agent, so binding replaces
-        the bus bound before, with no I/O; only the chat model, which agents
-        share, adds a bus beside those already bound.
+        It replaces any bus bound before and does no I/O. A planner that emits
+        no events of its own keeps this default, which does nothing.
         """
 
     def capture_prompt_configuration(self) -> "PromptCapture":

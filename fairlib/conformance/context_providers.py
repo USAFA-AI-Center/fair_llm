@@ -22,34 +22,26 @@ from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
-    blew_the_bound,
+    bind_takes_a_bus_and_none,
     body_check,
     bound,
     failure_text,
+    id_is_a_stable_name,
     members_cooperate,
     members_give_awaitables,
     started_call,
     touch,
 )
-from fairlib.conformance.partners import MinimalNativePlanner, ScriptedAdapter
-from fairlib.core.chat_model import ChatModel
-from fairlib.core.event_bus import AgentEventBus
+from fairlib.conformance._views import lookup_step, view_of
 from fairlib.core.interfaces.context_provider import ContextProvider
-from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import (
-    Action,
     FinalAnswer,
     Message,
-    Observation,
-    Thought,
-    ToolCallBatch,
     contribution_problem,
     current_request_index,
 )
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, LogRecord
-from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import Taint
 
 
@@ -65,29 +57,6 @@ class ContextProviderCase(ConformanceCase[ContextProvider]):
     """
 
 
-def _reader() -> AbstractPlanner:
-    """The planner every view of the suite renders through; its model is never called.
-
-    MinimalNativePlanner renders a step as native tool calls and an
-    observation as a tool result, so a view reads as a model with tool calling
-    is sent it.
-    """
-    return MinimalNativePlanner(ChatModel(ScriptedAdapter([])), ToolRegistry())
-
-
-def _view(log: SessionLog) -> TranscriptView:
-    return TranscriptView(log, _reader())
-
-
-def _step(call_id: str) -> List[Commit]:
-    call = ToolCallBatch(Thought(""), (Action("lookup", {}, call_id=call_id),))
-    result = Observation("lookup", f"the result of {call_id}")
-    return [
-        Commit("step", call, call_ids=(call_id,), taint=Taint.CLEAN),
-        Commit("observation", result, call_ids=(call_id,), taint=Taint.CLEAN),
-    ]
-
-
 async def _in_progress() -> SessionLog:
     """A log in this process holding a request in progress after an earlier exchange."""
     log = SessionLog()
@@ -95,7 +64,7 @@ async def _in_progress() -> SessionLog:
         [Commit("user", Message.user("an earlier question"), taint=Taint.CLEAN)],
         [Commit("step", FinalAnswer("an earlier answer"), taint=Taint.CLEAN)],
         [Commit("user", Message.user("the question"), taint=Taint.CLEAN)],
-        _step("c1"),
+        lookup_step("c1"),
     ]
     for records in appends:
         await log.append(records)
@@ -128,7 +97,7 @@ def _answer_row(name: str, written: _Views, *, needs_messages: bool) -> Check:
         case: ContextProviderCase, subject: ContextProvider
     ) -> ConformanceFinding:
         try:
-            view = _view(await written())
+            view = view_of(await written())
             request = _request(view)
             started = await started_call(case, lambda: subject.provide(view, request))
             if started is None:
@@ -156,29 +125,17 @@ def _answer_row(name: str, written: _Views, *, needs_messages: bool) -> Check:
 async def _id_is_a_stable_name(
     case: ContextProviderCase, subject: ContextProvider
 ) -> str:
-    first = await touch(case, lambda: subject.id)
-    if not exact_isinstance(first, str) or not exact_str(first).strip():
-        shown = await touch(case, lambda: type_name(first))
-        return f"id is a {shown} that holds no name"
-    view = _view(await _in_progress())
+    view = view_of(await _in_progress())
     request = _request(view)
-    started = await started_call(case, lambda: subject.provide(view, request))
-    if started is not None:
-        try:
-            await bound(case, started)
-        except Exception as exc:
-            if blew_the_bound(exc):
-                raise
-    second = await touch(case, lambda: subject.id)
-    if not exact_isinstance(second, str) or exact_str(second) != exact_str(first):
-        return "id reads differently after a second read and a provide"
-    return ""
+    return await id_is_a_stable_name(
+        case, subject, lambda: subject.provide(view, request), "provide"
+    )
 
 
 async def _gives_an_awaitable(
     case: ContextProviderCase, subject: ContextProvider
 ) -> str:
-    view = _view(await _in_progress())
+    view = view_of(await _in_progress())
     request = _request(view)
     return await members_give_awaitables(
         case, [("provide", lambda: subject.provide(view, request))]
@@ -189,7 +146,7 @@ async def _reads_the_view_only(
     case: ContextProviderCase, subject: ContextProvider
 ) -> str:
     log = await _in_progress()
-    view = _view(log)
+    view = view_of(log)
     request = _request(view)
     position, records = log.position, log.records
     started = await started_call(case, lambda: subject.provide(view, request))
@@ -200,21 +157,10 @@ async def _reads_the_view_only(
     return ""
 
 
-async def _bind_takes_a_bus_and_none(
-    case: ContextProviderCase, subject: ContextProvider
-) -> str:
-    events = AgentEventBus()
-    for given in (events, None):
-        answer = await touch(case, lambda: subject.bind_event_bus(given))
-        if answer is not None:
-            return "bind_event_bus returned a value; it returns None"
-    return ""
-
-
 async def _cooperates(
     case: ContextProviderCase, subject: ContextProvider
 ) -> ConformanceFinding:
-    view = _view(await _in_progress())
+    view = view_of(await _in_progress())
     request = _request(view)
     return await members_cooperate(
         case,
@@ -242,7 +188,7 @@ SUITE: Suite[ContextProviderCase, ContextProvider] = Suite(
         body_check(
             "bind_event_bus_takes_a_bus_and_none",
             "ContextProvider.bind_event_bus",
-            _bind_takes_a_bus_and_none,
+            bind_takes_a_bus_and_none,
         ),
         Check(
             name="provide_cooperates_with_the_loop",

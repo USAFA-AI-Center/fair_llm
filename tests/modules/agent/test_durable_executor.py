@@ -124,6 +124,40 @@ async def _open_a_run(value: Any) -> None:
         pass
 
 
+class _YieldingKeys(MinimalDurableExecutor):
+    """Records each model call's run id, step and attempt, and yields before it."""
+
+    def __init__(self) -> None:
+        self.keys: List[Any] = []
+
+    async def model_call(self, call, *, run_id, step, attempt) -> Any:
+        self.keys.append((run_id, step, attempt))
+        await asyncio.sleep(0)
+        return await call()
+
+
+def test_two_runs_of_one_agent_in_flight_count_their_attempts_apart() -> None:
+    keys = _YieldingKeys()
+    agent = _agent(4 * ["ANSWER\ndraft"], MinimalTool(), keys)
+
+    async def rejects_the_draft(answer: str) -> Verdict:
+        return Verdict.reject("Say more.") if answer == "draft" else Verdict.approve()
+
+    async def both() -> Any:
+        return await asyncio.gather(
+            *(
+                agent.arun(goal, validator=rejects_the_draft, max_retries=1)
+                for goal in ("one", "two")
+            )
+        )
+
+    asyncio.run(asyncio.wait_for(both(), PATIENCE))
+    runs = {run_id for run_id, _, _ in keys.keys}
+    assert len(runs) == 2
+    for run in runs:
+        assert [key[1:] for key in keys.keys if key[0] == run] == [(0, 1), (0, 2)]
+
+
 @pytest.mark.parametrize("value", [object(), MinimalDurableExecutor, "executor"])
 @pytest.mark.parametrize(
     "owner",

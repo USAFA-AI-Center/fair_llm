@@ -42,6 +42,7 @@ from fairlib.core.interfaces.input_channel import InputChannel
 from fairlib.core.interfaces.input_screen import InputScreen
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
+    checked,
     exact_int,
     exact_isinstance,
     exception_text,
@@ -221,13 +222,13 @@ def checked_security_manager(value: object, owner: str) -> "SecurityManager":
         ConfigurationError: When it is not, naming owner and the type got, and saying
             how to build one.
     """
-    if exact_isinstance(value, SecurityManager):
-        return value
-    raise ConfigurationError(
-        f"{owner} takes a SecurityManager; got {type_name(value)}. Build one over "
-        "a workspace, as SecurityManager(LocalWorkspace()), and pass it a policy "
-        "of your own: authorizers=, input_screen=, capability_bag=, "
-        "allowed_egress= and the compute bounds."
+    return checked(
+        value,
+        SecurityManager,
+        owner,
+        " Build one over a workspace, as SecurityManager(LocalWorkspace()), and"
+        " pass it a policy of your own: authorizers=, input_screen=,"
+        " capability_bag=, allowed_egress= and the compute bounds.",
     )
 
 
@@ -341,12 +342,12 @@ class SecurityManager:
                 pauses a top-level call and denies a delegated one. Anything
                 else is refused with ConfigurationError.
         """
-        if not exact_isinstance(workspace, AbstractWorkspace):
-            raise ConfigurationError(
-                f"{type_name(self)} takes an AbstractWorkspace; got "
-                f"{type_name(workspace)}. Pass one, as "
-                "SecurityManager(LocalWorkspace())."
-            )
+        checked(
+            workspace,
+            AbstractWorkspace,
+            type_name(self),
+            " Pass one, as SecurityManager(LocalWorkspace()).",
+        )
         if compute_bounds is not None and type(compute_bounds) is not ComputeBounds:
             raise ConfigurationError(
                 "compute_bounds must be a ComputeBounds or None, not a "
@@ -371,13 +372,9 @@ class SecurityManager:
             )
         self._input_screen = input_screen
         self._authorizers = checked_authorizers(authorizers, type_name(self))
-        if input_channel is not None and not exact_isinstance(
-            input_channel, InputChannel
-        ):
-            raise ConfigurationError(
-                f"{type_name(self)} takes an InputChannel or None as input_channel, "
-                f"not a {type_name(input_channel)}."
-            )
+        if input_channel is not None:
+            owner = f"{type_name(self)}.input_channel"
+            checked(input_channel, InputChannel, owner, " None is accepted.")
         self._input_channel = input_channel
         self._compute_bounds = compute_bounds
         self._bounded_tools = dict(bounded_tools) if bounded_tools is not None else None

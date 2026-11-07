@@ -3,9 +3,8 @@
 
 from typing import List, Mapping, Optional, Tuple
 
-from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.session_store import AbstractSessionStore
-from fairlib.core.limits import exact_isinstance, type_name
+from fairlib.core.limits import checked
 from fairlib.core.sandbox import JsonValue
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import Status
@@ -30,11 +29,7 @@ class SessionRegistry:
     """
 
     def __init__(self, store: AbstractSessionStore) -> None:
-        if not exact_isinstance(store, AbstractSessionStore):
-            raise ConfigurationError(
-                f"SessionRegistry takes an AbstractSessionStore; got {type_name(store)}."
-            )
-        self._store = store
+        self._store = checked(store, AbstractSessionStore, "SessionRegistry")
 
     async def status(self, session_id: str) -> SessionStatus:
         """The status the session's log reads: its last Status in scope, IDLE with none.
@@ -102,11 +97,9 @@ class SessionRegistry:
             ConfigurationError: When status is neither None nor a SessionStatus
                 member.
         """
-        if status is not None and not exact_isinstance(status, SessionStatus):
-            raise ConfigurationError(
-                "SessionRegistry.list_sessions takes a SessionStatus member or "
-                f"None; got {type_name(status)}."
-            )
+        if status is not None:
+            owner = "SessionRegistry.list_sessions"
+            checked(status, SessionStatus, owner, " None is accepted.")
         held = await self._store.list_sessions()
         if status is None:
             return tuple(held)

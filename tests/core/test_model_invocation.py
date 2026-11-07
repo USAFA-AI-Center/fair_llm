@@ -585,7 +585,7 @@ class TestFanOut:
         from fairlib.core.errors import ConfigurationError
 
         model = ChatModel(FakeAdapter("ok"))
-        with pytest.raises(ConfigurationError, match="is an AgentEventBus"):
+        with pytest.raises(ConfigurationError, match="takes an AgentEventBus"):
             model.bind_event_bus(bus)
         assert not model._observed()
 

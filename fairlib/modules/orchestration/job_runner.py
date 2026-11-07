@@ -25,6 +25,7 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.limits import (
+    checked,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -64,8 +65,7 @@ class JobRunner:
     keyed by job_id. The runner saves nothing itself: a log opened on a store
     writes the store on every append, so a retried job opens the records its
     earlier attempt wrote. For a SimpleAgent, setting session_log makes the
-    log its session and binds the agent's bus, so nothing more happens at
-    run entry. The runner renews the lease at half of
+    log its session and binds the agent's bus. The runner renews the lease at half of
     settings.limits.orchestration.claim_lease_seconds, read when it is built.
 
     Raises:
@@ -80,18 +80,11 @@ class JobRunner:
         worker_id: str,
         sessions: AbstractSessionStore,
     ) -> None:
-        if not exact_isinstance(queue, WorkQueue):
-            raise ConfigurationError(
-                f"JobRunner takes queue as a WorkQueue; got {type_name(queue)}."
-            )
+        checked(queue, WorkQueue, "JobRunner")
         worker = exact_str(worker_id)
         if not worker:
             raise ConfigurationError("worker_id must be a non-empty string.")
-        if not exact_isinstance(sessions, AbstractSessionStore):
-            raise ConfigurationError(
-                "JobRunner takes sessions as an AbstractSessionStore; "
-                f"got {type_name(sessions)}."
-            )
+        checked(sessions, AbstractSessionStore, "JobRunner")
         self._queue = queue
         self._worker_id = worker
         self._sessions = sessions
@@ -105,11 +98,9 @@ class JobRunner:
         """Claim and run one job; return its record, or None when none was run.
 
         The agent runs on the job's log, opened over the store under job_id and
-        set on agent.session_log, with resume=True: a crash retry continues
-        the records the dead worker left while the log's last user turn has no
-        final answer, appending no user turn; on a log whose last turn is
-        answered, or with no user turn, the agent reads the goal as a plain
-        arun does, so a retried job on a finished log plans again.
+        set on agent.session_log, with resume=True, so a crash retry continues
+        the turn the dead worker left unanswered and a retry on a finished log
+        plans the goal again.
 
         The claim after WorkQueue.resume runs arun(ResumeInput(responses))
         with the record's answers in place of the goal. A run that returns
@@ -154,14 +145,13 @@ class JobRunner:
 
         goal = job.payload.get(goal_key)
         if goal is None:
-            finished = await self._queue.complete(
+            return await self._queue.complete(
                 job.job_id,
                 succeeded=False,
                 error=f"payload missing {goal_key!r}",
                 worker_id=self._worker_id,
                 lease_token=token,
             )
-            return finished
         goal_text = exact_str(goal)
 
         lease_lost = asyncio.Event()
@@ -280,16 +270,10 @@ class JobRunner:
     async def _run_agent(
         self, job: JobRecord, goal_text: str, agent: AbstractAgent
     ) -> Union[str, NeedsInput]:
-        # The queue decides the backoff and writes it on the record: a retry's
-        # restart backoff, 0.0 on the claim that follows a resume.
+        """Wait the record's backoff, then run the agent on the job's log as run_one says."""
         backoff = job.restart_backoff_seconds or 0.0
         if backoff > 0:
             await asyncio.sleep(backoff)
-
-        # The job's session is its log over the store: a retried job opens
-        # the records its earlier attempt wrote, and the agent continues a last
-        # user turn with no final answer or plans the goal again, and the
-        # claim after a resume continues the paused run with its answers.
         agent.session_log = await SessionLog.open(self._sessions, job.job_id)
         if job.resumed:
             return await agent.arun(ResumeInput(job.responses))

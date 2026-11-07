@@ -42,6 +42,7 @@ from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.limits import (
+    checked,
     exact_isinstance,
     exception_text,
     exception_type_name,
@@ -419,12 +420,12 @@ def checked_planner(value: object, owner: str) -> AbstractPlanner:
     Raises:
         ConfigurationError: When it is not, naming owner and the type got.
     """
-    if exact_isinstance(value, AbstractPlanner):
-        return value
-    raise ConfigurationError(
-        f"{owner} takes an AbstractPlanner; got {type_name(value)}. A planner "
-        "subclasses AbstractPlanner and implements aplan, render_step and "
-        "render_observation."
+    return checked(
+        value,
+        AbstractPlanner,
+        owner,
+        " A planner subclasses AbstractPlanner and implements aplan, render_step"
+        " and render_observation.",
     )
 
 
@@ -994,10 +995,7 @@ class SessionLog:
                 session_id is not a non-empty str, or the store refuses a
                 record it holds.
         """
-        if not exact_isinstance(store, AbstractSessionStore):
-            raise ConfigurationError(
-                f"SessionLog.open takes an AbstractSessionStore; got {type_name(store)}."
-            )
+        checked(store, AbstractSessionStore, "SessionLog.open")
         if not exact_isinstance(session_id, str) or not session_id:
             raise ConfigurationError(
                 f"SessionLog.open takes a non-empty str session id; got "
@@ -1206,9 +1204,9 @@ class SessionLog:
         """
         return _last_request(self._records, self._boundaries)
 
-    def bind_event_bus(self, bus: AgentEventBus) -> None:
-        """Publish every later record on bus, in place of any bus bound before."""
-        self._bus = bus
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        """Publish every later record on events, in place of any bus bound before; None detaches."""
+        self._bus = events
 
     async def compact(
         self, compactor: Compactor, view: "TranscriptView"
@@ -1237,10 +1235,7 @@ class SessionLog:
                 log, or the store refuses the Range. Whatever else the store
                 raises but PositionConflict is raised too, after the event.
         """
-        if not exact_isinstance(compactor, Compactor):
-            raise ConfigurationError(
-                f"compact takes a Compactor; got {type_name(compactor)}."
-            )
+        checked(compactor, Compactor, "SessionLog.compact")
         if not exact_isinstance(view, TranscriptView) or view._session_log is not self:
             raise ConfigurationError(
                 "compact takes a TranscriptView of this log as its view."
@@ -1485,12 +1480,12 @@ class SessionLog:
         return copy
 
     async def purge(self) -> None:
-        """Drop every record the view no longer reads, and the Pending and Answered of a settled turn.
+        """Drop every record the view no longer reads.
 
         Kept: the records the view reads (the commits no Range in effect
-        covers, the Ranges in effect and every Status in scope), the Pending
-        and Answered of the unfinished turn, the last Rewound or Reset, and the
-        last record, which the position stands on. A secret still in the view
+        covers, the Ranges in effect, and every Status, Pending and Answered in
+        scope) and the last Rewound or Reset; the last record, which the
+        position stands on, is always among them. A secret still in the view
         needs a compaction or a reset first. A log opened on a store drops
         through the store first, and a cancel during the drop waits for it to
         end and drops here what the store dropped. Nothing is appended and
@@ -1517,22 +1512,11 @@ class SessionLog:
         records = self._records
         if not records:
             return []
-        read = {id(record) for record in _records_the_view_reads(records)}
-        kept = {id(records[-1])}
+        kept = {id(record) for record in _records_the_view_reads(records)}
         moves = [record for record in records if isinstance(record, (Rewound, Reset))]
         if moves:
             kept.add(id(moves[-1]))
-        fold = _turn_fold(records)
-        if fold.unfinished and fold.step is not None:
-            scope = _in_scope(records)
-            after = scope[next(i for i, r in enumerate(scope) if r is fold.step) + 1 :]
-            kept.update(id(r) for r in after if isinstance(r, (Pending, Answered)))
-        return [
-            record.position
-            for record in records
-            if id(record) not in kept
-            and (id(record) not in read or isinstance(record, (Pending, Answered)))
-        ]
+        return [record.position for record in records if id(record) not in kept]
 
     def _refuse_a_gap_below(self, position: int, what: str) -> None:
         """Refuse a rewind or fork to position when a dropped record would be read there.
@@ -1540,10 +1524,8 @@ class SessionLog:
         A placeholder stands at each dropped position below position, so the
         scope walk says whether the record that stood there is in scope at
         position; one in scope that no Range in effect there covers refuses.
-        The check cannot tell what the record was, so a settled turn's
-        dropped Pending refuses as a commit would. It reads the dropped
-        positions the log holds, so a log nothing was dropped from walks no
-        record.
+        It reads the dropped positions the log holds, so a log nothing was
+        dropped from walks no record.
         """
         gaps = [gap for gap in self._dropped if gap < position]
         if not gaps:
@@ -1692,11 +1674,7 @@ class TranscriptView:
     """
 
     def __init__(self, session_log: SessionLog, planner: AbstractPlanner) -> None:
-        if not exact_isinstance(session_log, SessionLog):
-            raise ConfigurationError(
-                f"TranscriptView takes a SessionLog; got {type_name(session_log)}."
-            )
-        self._session_log = session_log
+        self._session_log = checked(session_log, SessionLog, "TranscriptView")
         self._planner = checked_planner(planner, "TranscriptView")
         self._held: Optional[Tuple[_Scope, _Folded]] = None
 

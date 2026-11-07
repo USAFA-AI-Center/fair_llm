@@ -28,6 +28,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
 from fairlib.core.limits import (
+    checked,
     exact_isinstance,
     exception_text,
     exception_type_name,
@@ -259,10 +260,7 @@ class ToolRegistry:
                 a non-empty str or is taken, or a run holds this registry, for
                 that run would read the source unopened.
         """
-        if not exact_isinstance(source, ToolSource):
-            raise ConfigurationError(
-                f"add_source takes a ToolSource, not a {type_name(source)}."
-            )
+        checked(source, ToolSource, "ToolRegistry.add_source")
         try:
             source_id = source.id
         except Exception as exc:

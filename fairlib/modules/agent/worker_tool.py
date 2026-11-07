@@ -57,6 +57,7 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
     bounded,
+    checked,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -327,16 +328,8 @@ class WorkerAgentTool(AbstractTool):
                 parent with the worker's registered tool names. A worker fed
                 by a tool source has no default and must name its grants here.
         """
-        if not exact_isinstance(worker, AbstractAgent):
-            raise ConfigurationError(
-                "WorkerAgentTool requires an AbstractAgent worker; got "
-                f"{type_name(worker)}."
-            )
-        if not isinstance(side_effect, SideEffect):
-            raise ConfigurationError(
-                f"WorkerAgentTool side_effect must be a SideEffect member; "
-                f"got {side_effect!r}."
-            )
+        checked(worker, AbstractAgent, "WorkerAgentTool")
+        checked(side_effect, SideEffect, "WorkerAgentTool.side_effect")
         self._validate_input_schema(input_schema)
         self.worker = worker
         # Refused here, at wiring, as well as at each read: the members are
@@ -653,13 +646,12 @@ class WorkerAgentTool(AbstractTool):
         log = self.worker.session_log
         if log is None:
             return None
-        if not exact_isinstance(log, SessionLog):
-            raise ConfigurationError(
-                f"{type_name(self.worker)}.session_log takes a SessionLog; got "
-                f"{type_name(log)}. A worker holds its session's log there, or "
-                "None to run with no session."
-            )
-        return log
+        return checked(
+            log,
+            SessionLog,
+            f"{type_name(self.worker)}.session_log",
+            " A worker holds its session's log there, or None to run with no session.",
+        )
 
     @contextmanager
     def _fresh_worker_log(self) -> Iterator[None]:

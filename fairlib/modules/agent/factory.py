@@ -49,7 +49,7 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
     bounded,
-    exact_isinstance,
+    checked,
     exception_text,
     limit,
     type_name,
@@ -299,10 +299,9 @@ class AgentFactory:
                 workspace is neither an AbstractWorkspace nor None.
         """
         self.llm = None if llm is None else checked_chat_model(llm, "AgentFactory")
-        if workspace is not None and not exact_isinstance(workspace, AbstractWorkspace):
-            raise ConfigurationError(
-                f"AgentFactory takes an AbstractWorkspace; got {type_name(workspace)}."
-            )
+        if workspace is not None:
+            owner = "AgentFactory.workspace"
+            checked(workspace, AbstractWorkspace, owner, " None is accepted.")
         self._workspace = workspace
         self._settings_budget: Optional[CostBudget] = None
         self.tool_classes: Mapping[str, type] = (
