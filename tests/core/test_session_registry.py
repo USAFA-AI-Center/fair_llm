@@ -152,6 +152,14 @@ class TestMetadata:
         assert records[-1].status is SessionStatus.COMPLETED
 
     @pytest.mark.asyncio
+    async def test_annotating_a_paused_session_leaves_it_paused(self) -> None:
+        store = MinimalSessionStore()
+        registry = await _filled(store)
+        await registry.annotate("d", {"course": "math142"})
+        assert await registry.status("d") is SessionStatus.PAUSED
+        assert await registry.metadata("d") == {"course": "math142"}
+
+    @pytest.mark.asyncio
     async def test_annotating_a_session_not_held_writes_it_idle(self) -> None:
         store = MinimalSessionStore()
         registry = SessionRegistry(store)
@@ -182,7 +190,7 @@ class TestRecoverInterrupted:
         store = MinimalSessionStore()
         registry = await _filled(store)
         await registry.recover_interrupted()
-        assert await registry.status("d") is SessionStatus.RUNNING
+        assert await registry.status("d") is SessionStatus.PAUSED
         assert await registry.status("c") is SessionStatus.COMPLETED
 
     @pytest.mark.asyncio
@@ -210,7 +218,8 @@ class TestListSessions:
             "a",
             "b",
         )
-        assert await registry.list_sessions(status=SessionStatus.RUNNING) == ("d",)
+        assert await registry.list_sessions(status=SessionStatus.RUNNING) == ()
+        assert await registry.list_sessions(status=SessionStatus.PAUSED) == ("d",)
 
     @pytest.mark.asyncio
     async def test_a_status_filter_that_is_not_a_member_is_refused(self) -> None:

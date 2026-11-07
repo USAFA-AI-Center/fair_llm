@@ -12,7 +12,10 @@ Overview:
     worker runs under a manager derived from the team's, which shares the
     channel, so the worker's Ask reaches the same person. A delegation cannot
     pause, so an Ask nobody answers is a deny: the worker's model reads the
-    refusal and the manager still finishes its run.
+    refusal and the manager still finishes its run. Last, the person is away
+    while an agent at the top level saves a note: that run pauses, its step
+    saved in a session log on disk, and a second agent built over the same
+    store resumes it once the person answers yes.
 
 Teaches:
     - Authorizer and Ask: a policy that wants a person's approval for a call
@@ -22,11 +25,14 @@ Teaches:
         manager derived for a worker shares it
     - AuthorizationEvent.decided_by: "person" when a person's answer decided
     - In a worker, an Ask nobody can answer is a deny, not a pause
+    - At the top level it is a pause: arun returns NeedsInput, and an agent
+        over the same FileSessionStore resumes with arun(ResumeInput(...))
 
 You will see:
     For each run, what the person was asked and whether they answered, each
     verdict and who decided it, the observation each model read for the note
-    tool, the run's answer, and the notes saved so far.
+    tool, the run's answer, and the notes saved so far; for the paused run,
+    what waits and the session's status before the resume.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -41,7 +47,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Dict, Union
+import tempfile
+from typing import Dict, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -56,13 +63,17 @@ from fairlib import (
     CapabilityBag,
     ChatModel,
     Decision,
+    FileSessionStore,
     HuggingFaceAdapter,
     InputChannel,
     InputRequest,
     InputResponse,
     LocalWorkspace,
+    NeedsInput,
     ReActPlanner,
+    ResumeInput,
     SecurityManager,
+    SessionLog,
     SideEffect,
     SimpleAgent,
     TextResult,
@@ -145,6 +156,25 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
         print(f"  [{event.tool_name}] observation: {event.observation}")
 
 
+def build_note_taker(
+    llm: ChatModel,
+    bus: AgentEventBus,
+    security: SecurityManager,
+    session_log: Optional[SessionLog] = None,
+) -> SimpleAgent:
+    """A top-level agent that saves notes under the team's security manager."""
+    registry = ToolRegistry()
+    registry.register_tool(SaveNoteTool())
+    return SimpleAgent(
+        llm,
+        ReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry, security_manager=security),
+        events=bus,
+        max_steps=4,
+        session_log=session_log,
+    )
+
+
 def build_scribe(llm: ChatModel, bus: AgentEventBus) -> SimpleAgent:
     """A worker that writes notes; it holds no manager of its own."""
     registry = ToolRegistry()
@@ -184,15 +214,7 @@ async def main() -> None:
     )
 
     print("\n1. An agent saves a note, and the person approves it")
-    registry = ToolRegistry()
-    registry.register_tool(SaveNoteTool())
-    agent = SimpleAgent(
-        llm,
-        ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry, security_manager=security),
-        events=bus,
-        max_steps=4,
-    )
+    agent = build_note_taker(llm, bus, security)
     answer = await agent.arun(
         "Save a note titled 'groceries' that says: eggs, milk, bread."
     )
@@ -218,6 +240,35 @@ async def main() -> None:
         "Have the scribe save a note titled 'standup' that says: moved to 10am."
     )
     print(f"Answer: {answer}")
+    print(f"Notes: {NOTES}")
+
+    print("\n3. The person is away at the top level: the run pauses, and resumes later")
+    with tempfile.TemporaryDirectory() as root:
+        store = FileSessionStore(root)
+        agent = build_note_taker(
+            llm, bus, security, await SessionLog.open(store, "notes")
+        )
+        outcome = await agent.arun(
+            "Save a note titled 'trip' that says: pack the tent."
+        )
+        print(f"arun returned {type(outcome).__name__}")
+        print(f"Session status: {agent.session_log.status.value}")
+        if isinstance(outcome, NeedsInput):
+            # The person is still away, so the write waits in the log.
+            for request in outcome.requests:
+                print(f"Waiting: {request.prompt} {request.tool_input}")
+
+            # Later, perhaps in another process: an agent built the same way
+            # over the same store reads what waits and resumes with a yes.
+            later = build_note_taker(
+                llm, bus, security, await SessionLog.open(store, "notes")
+            )
+            yes = [
+                InputResponse(request.request_id, allowed=True)
+                for request in later.session_log.pending
+            ]
+            outcome = await later.arun(ResumeInput(yes))
+    print(f"Answer: {outcome}")
     print(f"Notes: {NOTES}")
 
 

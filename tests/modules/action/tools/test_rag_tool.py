@@ -635,3 +635,30 @@ class TestARetrieverAnswersDocuments:
         with pytest.raises(ToolInvocationError):
             _use(tool, "q")
         assert tool.grounded_context is None
+
+
+class TestTheRunStateCarriesTheNumbering:
+    """A later instance that takes back a run's state numbers as the first one goes on to."""
+
+    def test_a_restored_tool_reads_the_markers_and_sources_the_first_reads(self):
+        import json
+
+        hits = {
+            "q1": [Document("alpha", {"source": "a.md"}), Document("beta")],
+            "q2": [Document("gamma"), Document("beta")],
+        }
+        first = RAGQueryTool(_FakeRetriever(answer=hits.__getitem__))
+        _use(first, "q1")
+        state = json.loads(json.dumps(asyncio.run(first.run_state())))
+        later = RAGQueryTool(_FakeRetriever(answer=hits.__getitem__))
+        asyncio.run(later.on_run_start(_run_context()))
+        asyncio.run(later.restore_run_state(state))
+        assert _use(later, "q2") == _use(first, "q2")
+        assert later.grounded_context == first.grounded_context
+        assert asyncio.run(later.run_state()) == asyncio.run(first.run_state())
+
+    @pytest.mark.parametrize("state", [None, {"next": "one"}, [1]])
+    def test_a_state_it_did_not_write_is_refused_naming_the_tool(self, state):
+        tool = RAGQueryTool(_FakeRetriever())
+        with pytest.raises(ConfigurationError, match="search_knowledge_base"):
+            asyncio.run(tool.restore_run_state(state))

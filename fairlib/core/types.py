@@ -961,10 +961,15 @@ class JobRecord:
 
 
 class SessionStatus(Enum):
-    """Lifecycle status for a persisted session."""
+    """Lifecycle status for a persisted session.
+
+    PAUSED is read from the log's records, a step with a request no answer
+    has met, so no Status record holds it.
+    """
 
     IDLE = "idle"
     RUNNING = "running"
+    PAUSED = "paused"
     COMPLETED = "completed"
     FAILED = "failed"
     INTERRUPTED = "interrupted"

@@ -90,7 +90,7 @@ _RUN_STATE_FIELDS: Dict[str, Any] = {
     "callables": ("validator",),
     "authorizers": ("approve",),
     "tool_state": {"deploy": {"cursor": 1}},
-    "in_step": ({"digest": "d3", "succeeded": True},),
+    "in_step": ({"call_id": "c3", "digest": "d3", "succeeded": True},),
 }
 
 _STAMP = {
@@ -649,9 +649,11 @@ class TestRunState:
             ("in_step", ({"a": 1},)),
             ("in_step", ("d1",)),
             ("in_step", {"digest": "d1"}),
-            ("in_step", ({"digest": 1},)),
-            ("in_step", ({"digest": ""},)),
-            ("in_step", ({"digest": "d1", "succeeded": 1},)),
+            ("in_step", ({"digest": "d1"},)),
+            ("in_step", ({"call_id": 1, "digest": "d1"},)),
+            ("in_step", ({"call_id": "c1", "digest": 1},)),
+            ("in_step", ({"call_id": "c1", "digest": ""},)),
+            ("in_step", ({"call_id": "c1", "digest": "d1", "succeeded": 1},)),
             ("generation_options", {1: "a"}),
         ],
     )
@@ -694,8 +696,8 @@ class TestRunState:
         assert held == 1.0
         assert type(held) is float
 
-    def test_an_entry_of_in_step_is_a_digest_and_its_flags(self) -> None:
-        entry = {"digest": "d1", "succeeded": True, "external": False}
+    def test_an_entry_of_in_step_is_a_call_id_a_digest_and_its_flags(self) -> None:
+        entry = {"call_id": "c1", "digest": "d1", "succeeded": True, "external": False}
         built = RunState(run_id="r", in_step=[entry])
         assert built.in_step == (entry,)
 

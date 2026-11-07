@@ -270,11 +270,12 @@ def _checked_threshold(value: object) -> Optional[float]:
 
 def _check_in_step_entry(entry: Mapping[str, object]) -> None:
     what = "An entry of RunState.in_step"
-    if "digest" not in entry:
-        raise ConfigurationError(f"{what} has no digest.")
-    _check_id(entry["digest"], f"The digest of {what}")
+    for name in ("call_id", "digest"):
+        if name not in entry:
+            raise ConfigurationError(f"{what} has no {name}.")
+        _check_id(entry[name], f"The {name} of {what}")
     for name, flag in entry.items():
-        if name != "digest" and type(flag) is not bool:
+        if name not in ("call_id", "digest") and type(flag) is not bool:
             raise ConfigurationError(
                 f"{what} holds a flag that is {type_name(flag)}, not a bool."
             )
@@ -288,17 +289,18 @@ class RunState:
     numbers, never a raw input or observation. Each field's type is checked here,
     so a corrupt record is refused where it is read. generation_options holds the
     caller's values, its mappings and lists read-only at every depth, and Pending
-    checks they are JSON when it is built. guard holds guard_digest values, and in_step holds one
-    entry per settled call of the unfinished step, a digest and its flags.
-    similarity_threshold reads as a float.
+    checks they are JSON when it is built. guard holds guard_digest values, and
+    in_step holds one entry per settled call of the unfinished step, its call id,
+    a digest and its flags. similarity_threshold reads as a float.
 
     Raises:
         ConfigurationError: When run_id is not a non-empty str, a count is not a
             non-negative int, similarity_threshold is neither a finite number nor
             None, guard, callables or authorizers is not a list of str, retries
             is not an object of counts, tool_state is not an object, an in_step
-            entry is not a digest with bool flags, generation_options is not a
-            mapping with str keys or holds itself, or a field is not JSON.
+            entry is not a call id and a digest with bool flags,
+            generation_options is not a mapping with str keys or holds itself,
+            or a field is not JSON.
     """
 
     run_id: str
@@ -1077,8 +1079,8 @@ class Status(_RecordStamp, FairlibEvent):
     """Where a session stood, with its metadata. The view skips it.
 
     Raises:
-        ConfigurationError: When status is not a SessionStatus member or metadata
-            is not a JSON object.
+        ConfigurationError: When status is not a SessionStatus member, is
+            PAUSED, which only the fold reads, or metadata is not a JSON object.
     """
 
     status: SessionStatus
@@ -1089,6 +1091,10 @@ class Status(_RecordStamp, FairlibEvent):
         if not exact_isinstance(self.status, SessionStatus):
             raise ConfigurationError(
                 f"Status.status must be a SessionStatus; got {type_name(self.status)}."
+            )
+        if self.status is SessionStatus.PAUSED:
+            raise ConfigurationError(
+                "A Status never holds paused: the records a log holds say a run paused."
             )
         if not exact_isinstance(self.metadata, Mapping):
             raise ConfigurationError(

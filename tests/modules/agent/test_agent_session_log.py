@@ -763,7 +763,7 @@ class TestTheAgentWritesStatus:
 
     @pytest.mark.asyncio
     async def test_resume_continues_an_unfinished_turn_with_no_user_turn(self):
-        """A step whose call has not settled is continued: running alone, then the run."""
+        """A step whose call may have started runs it again: running alone, its observation, then the run."""
         agent = _agent([FinalAnswer("done")])
         await agent.session_log.append(
             [Status(SessionStatus.RUNNING), Commit("user", Message.user("first"))]
@@ -785,6 +785,7 @@ class TestTheAgentWritesStatus:
             ["running", "user"],
             ["step"],
             ["running"],
+            ["observation"],
             ["step", "completed"],
         ]
         assert agent.planner.read[0][0] == "first"

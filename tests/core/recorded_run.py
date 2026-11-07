@@ -9,16 +9,21 @@ rejects, and rewrites twice more on the validator's feedback before a rewrite
 it approves. Each rejection's feedback names the answer it rejects, so each
 rewrite request is built from its own draft and feedback. A build given
 NumberedContext adds a context provider whose answer differs on every request.
+The policy and the Yes to every waiting request serve the tests of a paused run.
 """
 
 import json
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, List, Optional, Sequence
 
+from fairlib.core.authorization import Allow, AuthorizationRequest, Decision
 from fairlib.core.events import Verdict
+from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.context_provider import ContextProvider
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_log import TranscriptView
+from fairlib.core.session_records import InputResponse, NeedsInput, ResumeInput
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolCallContext
@@ -88,6 +93,7 @@ def build(
     echo_description: str = ECHO,
     role: str = ROLE,
     context_providers: Sequence[ContextProvider] = (),
+    security_manager: Optional[SecurityManager] = None,
 ) -> SimpleAgent:
     """The build the run used: an agent over one echo tool and a small window."""
 
@@ -111,9 +117,38 @@ def build(
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
+        tool_executor=ToolExecutor(registry, security_manager),
         compactor=WindowCompactor(4),
         role_description=role,
         stream=False,
         context_providers=context_providers,
+    )
+
+
+class _Policy(Authorizer):
+    """Records each request in a shared log under its name and answers with a function of it."""
+
+    def __init__(
+        self,
+        name: str,
+        log: List[str],
+        answer: Callable[[AuthorizationRequest], Decision] = lambda request: Allow(),
+    ) -> None:
+        self.name = name
+        self._log = log
+        self._answer = answer
+        self.requests: List[AuthorizationRequest] = []
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        self.requests.append(request)
+        self._log.append(f"{self.name}:{request.tool_name}")
+        return self._answer(request)
+
+
+def _yes_to(waiting: NeedsInput, **arguments: Any) -> ResumeInput:
+    return ResumeInput(
+        tuple(
+            InputResponse(r.request_id, True, dict(arguments) or None)
+            for r in waiting.requests
+        )
     )

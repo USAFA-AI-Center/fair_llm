@@ -220,7 +220,10 @@ def _make_components():
 
     @contextlib.asynccontextmanager
     async def _run(
-        *, authorizers: object = None, run_id: Optional[str] = None
+        *,
+        authorizers: object = None,
+        run_id: Optional[str] = None,
+        resume: object = None,
     ) -> AsyncIterator[str]:
         yield MOCK_RUN_ID if run_id is None else run_id
 

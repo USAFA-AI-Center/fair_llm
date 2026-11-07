@@ -32,7 +32,7 @@ from fairlib.core.types import (
 
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
-    from fairlib.core.session_records import LogRecord
+    from fairlib.core.session_records import LogRecord, ResumeInput
 
 __all__ = [
     "SubscriptionHandle",
@@ -74,6 +74,8 @@ __all__ = [
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
     "AuthorizationEvent",
+    "AuthorizerChainChangedEvent",
+    "ToolRunStateIgnoredEvent",
     "ObservationWithheldEvent",
     "BudgetExceededEvent",
     "BoundedRunEvent",
@@ -328,11 +330,14 @@ class AgentRunStartEvent(FairlibEvent):
         view: The records of the session the view reads at the start, in log
             order: the commits no Range in effect covers, the Ranges in
             effect, and the Status, Pending and Answered records.
+        resume: The answers a resumed run took, None for a run that starts
+            a turn.
     """
 
     run_id: str
     input: Message
     view: Tuple["LogRecord", ...]
+    resume: Optional["ResumeInput"] = None
 
 
 @dataclass(frozen=True)
@@ -343,10 +348,11 @@ class AgentRunEndEvent(FairlibEvent):
 
     Attributes:
         run_id: The id the start event carried.
-        status: COMPLETED for a run that answered, FAILED for one that raised
-            a FairlibError, INTERRUPTED for one cancelled or ended by any
-            other raise.
-        error_type: The type name of what ended the run; None when it answered.
+        status: COMPLETED for a run that answered, PAUSED for one that returned
+            NeedsInput, FAILED for one that raised a FairlibError, INTERRUPTED
+            for one cancelled or ended by any other raise.
+        error_type: The type name of what ended the run; None when it answered
+            or paused.
     """
 
     run_id: str
@@ -813,6 +819,33 @@ class AuthorizationEvent(FairlibEvent):
     tool_input: object
     reason: str
     taint: Taint
+
+
+@dataclass(frozen=True)
+class AuthorizerChainChangedEvent(FairlibEvent):
+    """Fired when a resumed run's authorizer names differ from those its pause saved.
+
+    Only names are compared. A call decided before the pause keeps its
+    recorded decision, so a policy added since does not judge it.
+
+    Attributes:
+        saved: The names of the chain in force when the run paused.
+        current: The names of the chain the resumed run holds.
+    """
+
+    saved: Tuple[str, ...]
+    current: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ToolRunStateIgnoredEvent(FairlibEvent):
+    """Fired when a resumed run holds saved state for a tool no longer registered.
+
+    Attributes:
+        tool_name: The name the state was saved under.
+    """
+
+    tool_name: str
 
 
 @dataclass(frozen=True)

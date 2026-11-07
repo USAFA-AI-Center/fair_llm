@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, Callable, List, Optional
+from typing import Any, List, Optional
 
 import pytest
 
@@ -47,7 +47,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.security_context import is_security_refusal
 from fairlib.core.security_manager import SecurityManager
-from fairlib.core.session_records import InputRequest
+from fairlib.core.session_records import InputRequest, NeedsInput
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -62,6 +62,7 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.core.recorded_run import _Policy
 from tests.modules.planning.scripted_model import reply_model
 from tests.scripted_channel import ScriptedChannel, no, yes
 
@@ -85,26 +86,6 @@ class _Probe(AbstractTool):
     ) -> ToolOutput:
         self.inputs.append(tool_input.input)
         return TextResult(result=tool_input.input)
-
-
-class _Policy(Authorizer):
-    """Records each request in a shared log under its name and answers with a function of it."""
-
-    def __init__(
-        self,
-        name: str,
-        log: List[str],
-        answer: Callable[[AuthorizationRequest], Decision] = lambda request: Allow(),
-    ) -> None:
-        self.name = name
-        self._log = log
-        self._answer = answer
-        self.requests: List[AuthorizationRequest] = []
-
-    async def authorize(self, request: AuthorizationRequest) -> Decision:
-        self.requests.append(request)
-        self._log.append(f"{self.name}:{request.tool_name}")
-        return self._answer(request)
 
 
 class _Raises(Authorizer):
@@ -644,8 +625,8 @@ def test_a_worker_asks_through_the_channel_its_derived_manager_shares(
         assert "A person did not approve it." in post.observation
 
 
-def test_a_top_level_agent_reads_a_paused_call_as_a_failed_call() -> None:
-    """The agent reads an Ask nobody can answer as a failed call, and the run goes on."""
+def test_a_top_level_ask_with_no_channel_pauses_the_run() -> None:
+    """arun returns what waits, the planner is not called again, and the model reads nothing of the call."""
     log: List[str] = []
     probe = _Probe()
     agent = _agent(
@@ -654,13 +635,19 @@ def test_a_top_level_agent_reads_a_paused_call_as_a_failed_call() -> None:
         manager=_manager(_Policy("asks", log, _ask_probe)),
     )
     heard = _heard(agent)
-    assert _run(agent) == "done"
-    assert probe.inputs == []
+    outcome = _run(agent)
+    assert isinstance(outcome, NeedsInput)
+    (request,) = outcome.requests
+    assert (request.prompt, request.tool_name, request.origin) == (
+        "May the probe run?",
+        "probe",
+        "authorizer",
+    )
+    assert (probe.inputs, agent.planner.calls) == ([], 1)
     (post,) = _of(heard, ToolCallPostEvent, "probe")
     assert (post.succeeded, post.paused) == (False, True)
     assert post.error is not None
     assert post.error.kind is ToolInvocationError.Kind.PAUSED
     (verdict,) = _of(heard, AuthorizationEvent, "probe")
     assert verdict.kind == "ask"
-    assert post.observation in _manager_read(agent)
-    assert "is waiting for a person's input" in post.observation
+    assert post.observation not in _manager_read(agent)

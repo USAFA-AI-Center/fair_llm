@@ -4,7 +4,7 @@
 
 import asyncio
 import math
-from typing import List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.event_bus import AgentEventBus
@@ -74,8 +74,13 @@ async def retry_retryable_tool_failures(
     step: int,
     original_batch_size: int,
     taint: Taint,
-) -> List[ToolCallResult]:
+    spent: Optional[Mapping[str, int]] = None,
+) -> Tuple[List[ToolCallResult], Dict[str, int]]:
     """Re-dispatch retryable failures up to max_tool_retries times.
+
+    Returns the results, one per action, and the retries each retried call
+    spent, by call id. spent holds the retries calls spent before, as a
+    resumed step's RunState holds them, and counts toward the limit.
 
     Each retry emits ToolCallRetryEvent per call, under run_id, the id of the
     executor run the step dispatches in, and the call's id, sleeps for the longest
@@ -85,6 +90,8 @@ async def retry_retryable_tool_failures(
     refusal, no further attempt is dispatched.
     """
     updated = list(results)
+    spent = spent or {}
+    retries: Dict[str, int] = {}
     for retry_attempt in range(1, max_tool_retries + 1):
         # A refused call ends the retrying for the whole turn: the agent
         # raises the refusal, so no further attempt is dispatched.
@@ -97,6 +104,8 @@ async def retry_retryable_tool_failures(
                 or result.error is None
                 or not result.error.retryable
                 or result.side_effect not in RETRYABLE_SIDE_EFFECTS
+                or spent.get(_retried_call_id(action, result), 0) + retry_attempt
+                > max_tool_retries
             ):
                 continue
             if any(
@@ -122,15 +131,17 @@ async def retry_retryable_tool_failures(
         for (pos, action), call_index, per_call_retry_after in zip(
             pending, retry_call_indices, per_call_retry_afters
         ):
+            call_id = _retried_call_id(action, updated[pos])
+            retries[call_id] = spent.get(call_id, 0) + retry_attempt
             events.emit(
                 ToolCallRetryEvent(
                     run_id=run_id,
-                    call_id=_retried_call_id(action, updated[pos]),
+                    call_id=call_id,
                     step=step,
                     tool_name=action.tool_name,
                     tool_input=defensive_copy(action.tool_input),
                     call_index=call_index,
-                    retry_attempt=retry_attempt,
+                    retry_attempt=retries[call_id],
                     max_tool_retries=max_tool_retries,
                     retry_after=per_call_retry_after,
                 )
@@ -162,4 +173,4 @@ async def retry_retryable_tool_failures(
             )
         for (pos, _), new_result in zip(pending, retry_results):
             updated[pos] = new_result
-    return updated
+    return updated, retries

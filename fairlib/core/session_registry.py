@@ -53,11 +53,11 @@ class SessionRegistry:
     async def annotate(
         self, session_id: str, metadata: Mapping[str, JsonValue]
     ) -> None:
-        """Append a Status carrying metadata and the status the session reads now.
+        """Append a Status carrying metadata and the status the last Status holds.
 
-        The session's status stands; what changes is the metadata its last
-        Status holds, which the store's search reads. A session the store does
-        not hold is written with IDLE and the metadata.
+        The session's status stands, a paused one's included; what changes is
+        the metadata its last Status holds, which the store's search reads. A
+        session with no Status is written with IDLE and the metadata.
 
         Raises:
             ConfigurationError: When metadata is not a JSON object, or the store
@@ -65,16 +65,18 @@ class SessionRegistry:
             PositionConflict: When another log wrote the session meanwhile.
         """
         log = await SessionLog.open(self._store, session_id)
-        await log.append([Status(log.status, metadata)])
+        last = log.last_status
+        held = last.status if last is not None else SessionStatus.IDLE
+        await log.append([Status(held, metadata)])
 
     async def recover_interrupted(self) -> Tuple[str, ...]:
-        """Mark each session left running with no pause as interrupted, and return its id.
+        """Mark each session left running as interrupted, and return its id.
 
-        A session whose status reads RUNNING and whose log waits on nothing was
-        left by a run that ended without writing its end: a host that died. Each
-        gets a Status of INTERRUPTED appended, so its status reads interrupted
-        and a second call returns none of them. A paused session, one whose
-        log holds pending requests, is left as it stands. The ids come back
+        A session whose status reads RUNNING was left by a run that ended
+        without writing its end: a host that died. Each gets a Status of
+        INTERRUPTED appended, so its status reads interrupted and a second call
+        returns none of them. A paused session reads PAUSED and is left as it
+        stands. The ids come back
         sorted. A host calls this before any agent opens the store; a writer
         still alive elsewhere is refused typed at its next append.
 
@@ -86,7 +88,7 @@ class SessionRegistry:
         marked: List[str] = []
         for session_id in await self._store.list_sessions():
             log = await SessionLog.open(self._store, session_id)
-            if log.status is SessionStatus.RUNNING and not log.pending:
+            if log.status is SessionStatus.RUNNING:
                 await log.append([Status(SessionStatus.INTERRUPTED)])
                 marked.append(session_id)
         return tuple(marked)

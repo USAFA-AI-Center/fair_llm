@@ -623,11 +623,19 @@ def test_a_records_payload_is_its_stored_shape_and_reads_back(record, tmp_path):
 def test_a_run_start_carries_its_input_and_view_as_stored_shapes():
     from fairlib.core.events import AgentRunStartEvent
     from fairlib.core.message import Message
-    from fairlib.core.session_records import record_from_dict
+    from fairlib.core.session_records import (
+        InputResponse,
+        ResumeInput,
+        record_from_dict,
+    )
 
     records = _session_records()
+    answer = InputResponse("r1", allowed=True)
     start = AgentRunStartEvent(
-        run_id="run-1", input=Message.user("hi"), view=tuple(records)
+        run_id="run-1",
+        input=Message.user("hi"),
+        view=tuple(records),
+        resume=ResumeInput((answer,)),
     )
     bus = AgentEventBus()
     with TraceRecorder(bus) as recorder:
@@ -636,6 +644,7 @@ def test_a_run_start_carries_its_input_and_view_as_stored_shapes():
     assert traced.payload["run_id"] == "run-1"
     assert Message.from_dict(traced.payload["input"]) == start.input
     assert [record_from_dict(entry) for entry in traced.payload["view"]] == records
+    assert traced.payload["resume"] == {"responses": [answer.to_dict()]}
 
 
 def test_current_run_id_reads_the_innermost_run_of_any_executor():

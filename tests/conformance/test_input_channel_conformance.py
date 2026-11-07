@@ -31,7 +31,12 @@ from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.input_channel import InputChannel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.security_manager import SecurityManager
-from fairlib.core.session_records import InputRequest, InputResponse, Unavailable
+from fairlib.core.session_records import (
+    InputRequest,
+    InputResponse,
+    NeedsInput,
+    Unavailable,
+)
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -487,11 +492,12 @@ def test_a_simple_agent_runs_a_call_its_channel_approves() -> None:
     assert (post.succeeded, post.paused) == (True, False)
 
 
-def test_a_simple_agent_reads_a_call_nobody_answers_as_a_failed_call() -> None:
-    """The agent reads a paused call as a failed call; its model sees the observation and answers."""
+def test_a_simple_agent_pauses_on_a_call_nobody_answers() -> None:
+    """The agent returns what waits, and its model is not called again."""
     answer, tool, posts = _agent_run(MinimalInputChannel())
-    assert answer == "done"
+    assert isinstance(answer, NeedsInput)
     assert tool.ran == []
     (post,) = posts
     assert (post.succeeded, post.paused) == (False, True)
-    assert "is waiting for a person's input" in post.observation
+    (request,) = answer.requests
+    assert (request.tool_name, request.origin) == ("echo", "authorizer")

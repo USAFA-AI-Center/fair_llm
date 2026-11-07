@@ -23,6 +23,7 @@ from fairlib.core.errors import (
     ConfigurationError,
     EventBusError,
     InvalidAgentInputError,
+    PauseRefused,
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
@@ -777,15 +778,17 @@ class TestSimpleAgentOnTheContract:
         assert isinstance(agent.session_log, SessionLog)
         assert agent.agent_id is None
 
-    def test_its_own_return_stays_the_answer(self) -> None:
-        assert inspect.signature(SimpleAgent.arun).return_annotation is str
+    def test_its_return_is_the_answer_or_what_waits(self) -> None:
+        returned = inspect.signature(SimpleAgent.arun).return_annotation
+        assert set(typing.get_args(returned)) == {str, NeedsInput}
 
     @pytest.mark.asyncio
-    async def test_it_does_not_pause_so_it_refuses_a_resume_input(self) -> None:
+    async def test_it_takes_a_resume_input_only_for_what_waits(self) -> None:
         agent = _simple_agent()
         answers = ResumeInput((InputResponse("a-request", allowed=True),))
-        with pytest.raises(InvalidAgentInputError, match="ResumeInput"):
+        with pytest.raises(PauseRefused, match="nothing unfinished"):
             await agent.arun(answers)
+        assert agent.session_log.records == ()
 
     @pytest.mark.asyncio
     async def test_it_enters_the_generation_options_scope_itself(self) -> None:

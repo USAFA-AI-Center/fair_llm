@@ -31,7 +31,12 @@ from fairlib import (
     ValidatorRejectedError,
     Verdict,
 )
-from fairlib.core.errors import AdapterError, MaxStepsExceeded, PlannerParseError
+from fairlib.core.errors import (
+    AdapterError,
+    ConfigurationError,
+    MaxStepsExceeded,
+    PlannerParseError,
+)
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.session_log import TranscriptView
 
@@ -731,6 +736,22 @@ async def test_a_max_retries_that_is_not_a_non_negative_int_is_refused_by_its_ty
     with pytest.raises(InvalidAgentInputError, match="non-negative int") as refused:
         await agent.arun("hello", validator=_validator, max_retries=max_retries)
     assert shown in str(refused.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("threshold", ["0.5", True], ids=["str", "bool"])
+async def test_a_similarity_threshold_that_is_not_a_number_is_refused_with_a_validator(
+    mock_components, build_agent, threshold
+):
+    """Refused before anything is written; with no validator it is not read."""
+    agent = build_agent(mock_components)
+    _planner_returns_final_answer(mock_components, "x")
+    validator = AsyncMock(return_value=Verdict.approve())
+
+    with pytest.raises(ConfigurationError, match="similarity_threshold"):
+        await agent.arun("hello", validator=validator, similarity_threshold=threshold)
+    assert list(agent.transcript.messages) == []
+    assert await agent.arun("hello", similarity_threshold=threshold) == "x"
 
 
 # -- Error propagation ----------------------------

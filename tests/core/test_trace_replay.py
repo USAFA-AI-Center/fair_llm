@@ -21,9 +21,11 @@ an adopter reads it, through a SessionLog opened on a store holding them.
 import asyncio
 from typing import Any, Callable, Optional
 
+from fairlib.core.authorization import Allow, Ask
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelRequestEvent
 from fairlib.core.message import Message, coalesce_user_turns, with_context
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_log import TranscriptView
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
@@ -33,11 +35,14 @@ from fairlib.core.session_records import (
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
 from fairlib.modules.agent.simple_agent import SimpleAgent, _validator_rewrite_request
 from fairlib.modules.memory.compactors import SummarizingCompactor
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.core.log_view import log_of, view_of
 from tests.core.recorded_run import (
     MAX_RETRIES,
     SCRIPT,
     NumberedContext,
+    _Policy,
+    _yes_to,
     build,
     final,
     plan,
@@ -377,3 +382,41 @@ def test_a_trace_without_its_contribution_events_does_not_replay(tmp_path):
     )
     assert _first_mismatch(rows) == ("planner", 0)
     assert [sent == rebuilt for _, _, sent, rebuilt in rows] == [False] * 6
+
+
+async def _record_a_resumed_run(path: Any) -> None:
+    """Pause on an echo nobody approves, then save the trace of the run a Yes resumes."""
+    manager = SecurityManager(
+        LocalWorkspace(),
+        authorizers=[
+            _Policy(
+                "asks",
+                [],
+                lambda r: Ask("echo?") if r.tool_input == {"input": "one"} else Allow(),
+            )
+        ],
+    )
+    llm = reply_model(
+        plan("echo", {"input": "one"}), plan("echo", {"input": "two"}), final("done")
+    )
+    agent = build(llm, security_manager=manager)
+    waiting = await asyncio.wait_for(agent.arun("a question"), 5)
+    recorder = TraceRecorder(agent.events)
+    try:
+        await asyncio.wait_for(recorder.arun(agent, _yes_to(waiting)), 5)
+    finally:
+        assert recorder.trace is not None
+        await recorder.trace.save(path)
+
+
+def test_a_resumed_run_replays_from_a_start_that_holds_its_unfinished_turn(tmp_path):
+    """The paused step is in the start's view, though no view message reads it."""
+    path = tmp_path / "run.json"
+    asyncio.run(_record_a_resumed_run(path))
+    trace = asyncio.run(AgentRunTrace.load(path))
+    assert trace.status == "ok"
+    rows = asyncio.run(_replayed(trace, build))
+    assert [(kind, step, sent == rebuilt) for kind, step, sent, rebuilt in rows] == [
+        ("planner", 1, True),
+        ("planner", 2, True),
+    ]

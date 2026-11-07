@@ -7,21 +7,28 @@ model asked for counts, a refused one included, read as the model asked for it. 
 the run continues, each tripped turn ends with one correction turn holding
 one fixed sentence per repeated call, after the turn's observations. The
 tests drive a real SimpleAgent, a real ToolExecutor and real memory with a
-planner that plays fixed steps.
+planner that plays fixed steps. The guard, with the loop's other counters,
+lives on a frozen RunState the loop reads and replaces.
 """
 
+import ast
+import inspect
+import json
+import textwrap
+from dataclasses import fields
 from pathlib import Path
 from typing import List
 
 import pytest
+from pydantic import BaseModel
 
 from fairlib.conformance.partners import ScriptedAdapter
-from fairlib.core.authorization import Allow, AuthorizationRequest, Decision, Deny
+from fairlib.core.authorization import Allow, Ask, AuthorizationRequest, Decision, Deny
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import PlannerParseError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import LoopGuardTrippedEvent
+from fairlib.core.events import LoopGuardTrippedEvent, Verdict
 from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -46,6 +53,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_log import SessionLog
+from fairlib.core.session_records import NeedsInput, Pending, RunState
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import repeated_call_note
 from fairlib.core.tool_registry import ToolRegistry
@@ -61,6 +69,7 @@ from fairlib.core.types import (
 )
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+from fairlib.modules.agent import simple_agent
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import fake_capabilities
@@ -82,7 +91,10 @@ class _StepsPlanner(AbstractPlanner):
         self._steps = list(steps) + [FinalAnswer(text="done")]
 
     async def aplan(self, history, request, *, step, generation_options):
-        return self._steps.pop(0)
+        planned = self._steps.pop(0)
+        if isinstance(planned, Exception):
+            raise planned
+        return planned
 
     def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
@@ -591,3 +603,137 @@ async def test_a_same_call_an_authorizer_rewrites_alike_still_repeats():
     heard = _trips(agent)
     assert await agent.arun("go", authorizers=[_Rewrites()]) == "done"
     assert [(e.step, e.count) for e in heard] == [(1, 2)]
+
+
+def test_the_loop_keeps_every_counter_on_its_run_state():
+    """A name that outlives a step and changes is the RunState or the request."""
+    loop_fn = ast.parse(textwrap.dedent(inspect.getsource(SimpleAgent._arun_loop)))
+    func = loop_fn.body[0]
+    steps = next(node for node in func.body if isinstance(node, ast.For))
+
+    def bound(nodes) -> set:
+        return {
+            name.id
+            for node in nodes
+            for name in ast.walk(node)
+            if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)
+        }
+
+    before = bound(func.body[: func.body.index(steps)])
+    params = {arg.arg for arg in func.args.args + func.args.kwonlyargs}
+    assert before <= {"request", "hooks"}
+    assert (before | params) & bound([steps]) == {"request", "state"}
+    assert not [node for node in ast.walk(func) if isinstance(node, ast.AugAssign)]
+
+
+class _Number(BaseModel):
+    x: float
+
+
+class _NumberTool(_LookupTool):
+    name = "number"
+    input_schema = _Number
+
+    async def acall(self, tool_input, context) -> ToolOutput:
+        return TextResult(result="seen")
+
+
+class _FlakyOnceTool(_LookupTool):
+    name = "flaky"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def acall(self, tool_input, context) -> ToolOutput:
+        self.calls += 1
+        if self.calls == 1:
+            raise ToolInvocationError(
+                "timed out", tool_name=self.name, kind=ToolInvocationError.Kind.TIMEOUT
+            )
+        return TextResult(result="ok")
+
+
+class _KeptTool(_LookupTool):
+    """An EXTERNAL call whose state between calls is how many times it ran."""
+
+    name = "kept"
+    side_effect = SideEffect.EXTERNAL
+    runs = 0
+
+    async def acall(self, tool_input, context) -> ToolOutput:
+        self.runs += 1
+        return TextResult(result="kept")
+
+    async def run_state(self):
+        return {"runs": self.runs}
+
+
+class _AsksForLookup(Authorizer):
+    name = "asks"
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        return Ask("May it look up?") if request.tool_name == "lookup" else Allow()
+
+
+@pytest.mark.asyncio
+async def test_every_field_the_loop_fills_survives_a_round_trip(monkeypatch):
+    """1 and 1.0 give one guard digest; each state the loop builds reads back whole, the paused one too."""
+    built: List[RunState] = []
+
+    class _Recorded(RunState):
+        def __post_init__(self) -> None:
+            super().__post_init__()
+            built.append(self)
+
+    monkeypatch.setattr(simple_agent, "RunState", _Recorded)
+    steps = [
+        PlannerParseError("unreadable", raw_output="?"),
+        _turn(_call("flaky", "x"), _call("number", {"x": 1})),
+        _turn(_call("number", {"x": 1.0})),
+        _turn(_call("kept", "k")),
+        _turn(_call("lookup", "a")),
+    ]
+    registry = _registry(_FlakyOnceTool(), _NumberTool(), _KeptTool(), _LookupTool())
+    agent = _agent(steps, registry=registry, max_tool_retries=1)
+    agent.tool_executor.security_manager = SecurityManager(
+        LocalWorkspace(), authorizers=[_AsksForLookup()]
+    )
+    heard = _trips(agent)
+
+    async def _approves(text: str) -> Verdict:
+        return Verdict.approve()
+
+    answer = await agent.arun(
+        "go",
+        validator=_approves,
+        max_retries=3,
+        similarity_threshold=0.5,
+        generation_options={"max_tokens": 64},
+    )
+    assert isinstance(answer, NeedsInput)
+    assert [(e.step, e.count) for e in heard] == [(2, 2)]
+    for state in list(built):
+        assert type(state).from_dict(json.loads(json.dumps(state.to_dict()))) == state
+    empty = RunState(run_id="r")
+    filled = {
+        item.name
+        for item in fields(RunState)
+        for state in built
+        if getattr(state, item.name) != getattr(empty, item.name)
+    }
+    assert filled == {item.name for item in fields(RunState)}
+    last = built[-1]
+    pending = agent.session_log.records[-1]
+    assert type(pending) is Pending and pending.run_state == last
+    assert (last.tool_attempts, last.tool_successes, last.step) == (4, 4, 4)
+    assert len(last.guard) == 4 and last.guard[1] == last.guard[2] != last.guard[0]
+    assert (last.in_step, dict(last.retries)) == ((), {})
+    assert (last.external_count, dict(last.tool_state)) == (1, {"kept": {"runs": 1}})
+    assert (last.callables, last.authorizers) == (("validator",), ("asks",))
+    assert [list(s.retries.values()) for s in built if s.retries][:1] == [[1]]
+    in_step = next(s.in_step for s in built if s.in_step)
+    assert [e["digest"] for e in in_step] == list(last.guard[:2])
+    assert [(e["succeeded"], e["verification_failed"]) for e in in_step] == [
+        (True, False),
+        (True, False),
+    ]

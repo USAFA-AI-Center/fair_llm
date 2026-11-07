@@ -452,6 +452,22 @@ class SecurityManager:
             return
         self._external_run.reset()
 
+    def restore_external_tool_count(self, count: int) -> None:
+        """Set the per-run EXTERNAL call count a resumed run saved at its pause.
+
+        Only the manager that owns the run restores it, as only it resets it in
+        begin_run: one derived with with_capability_bag does nothing.
+
+        Raises:
+            ConfigurationError: When count is not an exact non-negative int.
+        """
+        checked = exact_int(count, "The restored EXTERNAL tool call count")
+        if not self._owns_external_run:
+            return
+        with self._external_run.lock:
+            self._external_run.count = checked
+            self._external_run.crossed = False
+
     def get_external_tool_ceiling(self) -> int:
         """Return the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
         return self._external_run.ceiling

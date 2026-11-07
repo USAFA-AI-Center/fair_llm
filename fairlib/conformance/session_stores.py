@@ -178,7 +178,7 @@ def _run_state() -> RunState:
         callables=("validator",),
         authorizers=("approve",),
         tool_state={"deploy": {"cursor": 1}},
-        in_step=({"digest": "d3", "succeeded": True},),
+        in_step=({"call_id": "c3", "digest": "d3", "succeeded": True},),
     )
 
 

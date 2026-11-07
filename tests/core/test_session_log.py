@@ -21,6 +21,7 @@ from fairlib.core.session_log import CallState, SessionLog, TranscriptView, Turn
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Answered,
+    CallResume,
     Commit,
     InputRequest,
     InputResponse,
@@ -1918,3 +1919,180 @@ class TestPublishedRecordsAreFrozen:
         assert not hasattr(record.content.metadata["tags"], "append")
         assert TranscriptView(log, TEXT).messages[0].metadata["by"]["name"] == "me"
         assert tuple(TranscriptView(log, TEXT).messages[0].metadata["tags"]) == ("x",)
+
+
+def _tool_asks(request_id: str) -> InputRequest:
+    return InputRequest("Which region?", tool_name="f", request_id=request_id)
+
+
+async def _paused(*rounds: Sequence[Any], call_ids: Sequence[str]) -> SessionLog:
+    """A log whose run started, took one step calling call_ids, and appended each round."""
+    log = SessionLog()
+    await log.append([Status(SessionStatus.RUNNING), _user("a"), _step("s", *call_ids)])
+    for records in rounds:
+        await log.append(list(records))
+    return log
+
+
+class TestThePauseInTheFold:
+    @pytest.mark.asyncio
+    async def test_a_turn_waiting_on_a_request_reads_paused_until_it_is_answered(
+        self,
+    ) -> None:
+        log = await _paused(
+            [_pending(PendingCall("c1", requests=(_ask("r1"),)))], call_ids=["c1"]
+        )
+        assert log.status is SessionStatus.PAUSED
+        await log.append([Status(SessionStatus.RUNNING), _yes("r1")])
+        assert log.status is SessionStatus.RUNNING
+
+    @pytest.mark.asyncio
+    async def test_the_fold_holds_the_latest_pendings_run_state(self) -> None:
+        assert SessionLog().turn.run_state is None
+        first = Pending(RunState("run-1", step=0), (PendingCall("c1"),))
+        later = Pending(RunState("run-1", step=3), (PendingCall("c1"),))
+        log = await _paused([first], [later], call_ids=["c1"])
+        assert log.turn.run_state == later.run_state
+        await log.rewind(3)
+        assert log.turn.run_state is None
+
+
+async def _asked() -> SessionLog:
+    """c1 waits on two Asks and c2 on one, already answered yes."""
+    return await _paused(
+        [
+            _pending(
+                PendingCall("c1", requests=(_ask("ra"), _ask("rb"))),
+                PendingCall("c2", requests=(_ask("r2"),)),
+            )
+        ],
+        [_yes("r2")],
+        call_ids=["c1", "c2"],
+    )
+
+
+class TestAnswered:
+    @pytest.mark.asyncio
+    async def test_new_answers_come_back_as_records_and_a_repeat_is_dropped(
+        self,
+    ) -> None:
+        log = await _asked()
+        before = log.records
+        yes = InputResponse("ra", allowed=True)
+        new = log.answered([InputResponse("r2", allowed=True), yes, yes])
+        assert [(type(a), a.response, a.position) for a in new] == [(Answered, yes, -1)]
+        assert log.records == before
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("responses", "words"),
+        [
+            ([InputResponse("r9", allowed=True)], "r9"),
+            ([InputResponse("r2", allowed=False)], "r2"),
+            (
+                [InputResponse("ra", allowed=True), InputResponse("ra", allowed=False)],
+                "ra",
+            ),
+            (
+                [
+                    InputResponse("ra", allowed=True, arguments={"x": 1}),
+                    InputResponse("rb", allowed=True, arguments={"x": 2}),
+                ],
+                "arguments",
+            ),
+        ],
+        ids=["unknown", "conflicts_with_the_log", "conflicts_within", "two_rewrites"],
+    )
+    async def test_a_refused_answer_refuses_them_all(
+        self, responses: List[InputResponse], words: str
+    ) -> None:
+        log = await _asked()
+        with pytest.raises(getattr(fairlib, "PauseRefused"), match=words):
+            log.answered(responses)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "responses", [InputResponse("ra", allowed=True), ["yes"]], ids=["bare", "text"]
+    )
+    async def test_anything_but_a_list_of_responses_is_refused(
+        self, responses: Any
+    ) -> None:
+        log = await _asked()
+        with pytest.raises(ConfigurationError, match="InputResponse"):
+            log.answered(responses)
+
+    @pytest.mark.asyncio
+    async def test_a_log_with_nothing_unfinished_refuses_every_answer(self) -> None:
+        log = await _paused([_observation("c1")], call_ids=["c1"])
+        with pytest.raises(getattr(fairlib, "PauseRefused"), match="unfinished"):
+            log.answered([InputResponse("r1", allowed=True)])
+
+
+class TestResumeMap:
+    @pytest.mark.asyncio
+    async def test_each_call_with_an_entry_gets_what_its_records_say(self) -> None:
+        """An Ask's answers are the latest round's and a tool's are cumulative."""
+        first = _pending(
+            PendingCall("c1", decision={"d": 1}, requests=(_ask("ra"),)),
+            PendingCall("c2", requests=(_tool_asks("t1"),), state={"n": 1}),
+            PendingCall("c3"),
+        )
+        eu = InputResponse("t1", allowed=True, answer="eu")
+        second = _pending(
+            PendingCall("c1", decision={"d": 2}, requests=(_ask("rb"),)),
+            PendingCall("c2", requests=(_tool_asks("t2"),), state={"n": 2}),
+        )
+        log = await _paused(
+            [_observation("c4"), first],
+            [_yes("ra"), Answered(eu)],
+            [second],
+            call_ids=["c1", "c2", "c3", "c4", "c5"],
+        )
+        yes, us = (
+            InputResponse("rb", allowed=True),
+            InputResponse("t2", True, answer="us"),
+        )
+        assert log.resume_map([Answered(yes), Answered(us)]) == {
+            "c1": CallResume(decision={"d": 2}, policy=(yes,)),
+            "c2": CallResume(responses=(eu, us), state={"n": 2}, tool_paused=True),
+            "c3": CallResume(),
+        }
+        assert log.resume_map()["c1"] == CallResume(decision={"d": 2})
+
+
+class TestAbandon:
+    @pytest.mark.asyncio
+    async def test_each_unsettled_call_may_have_started_and_the_run_failed(
+        self,
+    ) -> None:
+        log = await _paused(
+            [_observation("c1"), _pending(PendingCall("c2", requests=(_ask("r1"),)))],
+            call_ids=["c1", "c2", "c3"],
+        )
+        start = log.position
+        await log.abandon("no one came")
+        added = log.records[start:]
+        assert [type(record) for record in added] == [Commit, Commit, Status]
+        assert [record.boundary for record in added] == [False, False, True]
+        for record, call_id in zip(added, ["c2", "c3"]):
+            assert record.call_ids == (call_id,)
+            assert record.taint is Taint.CLEAN
+            assert record.content.tool_name == "f"
+            assert "may have started: no one came" in record.content.tool_output
+        assert added[-1].status is SessionStatus.FAILED
+        assert log.status is SessionStatus.FAILED
+        assert log.turn.unfinished is False
+
+    @pytest.mark.asyncio
+    async def test_a_finished_log_is_left_as_it_stands(self) -> None:
+        log = await _paused([_observation("c1")], call_ids=["c1"])
+        before = log.records
+        await log.abandon("not wanted")
+        await SessionLog().abandon("not wanted")
+        assert log.records == before
+
+    @pytest.mark.asyncio
+    async def test_a_reason_that_is_not_text_is_refused(self) -> None:
+        log = await _paused([], call_ids=["c1"])
+        with pytest.raises(ConfigurationError, match="reason"):
+            await log.abandon(None)  # type: ignore[arg-type]

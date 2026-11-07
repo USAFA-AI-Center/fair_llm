@@ -24,6 +24,7 @@ from fairlib.core.events import (
     AgentRunStartEvent,
     AgentStepEvent,
     AuthorizationEvent,
+    AuthorizerChainChangedEvent,
     BoundedRunEvent,
     ChatTemplateFallbackEvent,
     CompactionFailedEvent,
@@ -47,6 +48,7 @@ from fairlib.core.events import (
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolCallRetryEvent,
+    ToolRunStateIgnoredEvent,
     TruncatedFinalAnswerEvent,
 )
 from fairlib.core.json_utils import plain_data
@@ -141,6 +143,11 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # What each context provider added to a model request, which the session
     # log never holds, so each request is reproducible from its trace.
     ContextContributedEvent,
+    # A resumed run whose authorizer names changed since its pause, and saved
+    # tool state no registered tool took back, so a resumed request that
+    # differs from the same run with no pause says why in its trace.
+    AuthorizerChainChangedEvent,
+    ToolRunStateIgnoredEvent,
 )
 
 

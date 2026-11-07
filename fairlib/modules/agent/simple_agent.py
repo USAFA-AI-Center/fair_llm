@@ -22,6 +22,7 @@ import inspect
 from contextlib import contextmanager
 from typing import (
     Any,
+    Awaitable,
     Dict,
     Iterator,
     List,
@@ -30,6 +31,8 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    TypeVar,
+    Union,
     cast,
 )
 
@@ -55,6 +58,7 @@ from fairlib.core.events import (
     AgentRunEndEvent,
     AgentRunStartEvent,
     AgentStepEvent,
+    AuthorizerChainChangedEvent,
     ContextContributedEvent,
     DegradedResponseEvent,
     DraftRejectedEvent,
@@ -65,6 +69,7 @@ from fairlib.core.events import (
     StreamSource,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    ToolRunStateIgnoredEvent,
     TruncatedFinalAnswerEvent,
     UnverifiedCompletionEvent,
     Verdict,
@@ -111,23 +116,36 @@ from fairlib.core.message import (
     with_context,
 )
 from fairlib.core.model_invocation import reply_usage
+from fairlib.core.persistence import plain_containers
+from fairlib.core.security_context import current_security_manager
 from fairlib.core.session_log import (
     SessionLog,
     TranscriptView,
+    TurnFold,
     checked_observation,
     checked_planner,
     rendered_observation,
     rendered_step,
 )
 from fairlib.core.session_records import (
+    Answered,
     Commit,
     LogRecord,
+    NeedsInput,
+    Pending,
+    PendingCall,
     ResumeInput,
     Rewound,
+    RunState,
     Status,
+    guard_digest,
 )
 from fairlib.core.streaming import consume_model_stream
-from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
+from fairlib.core.tool_executor import (
+    ToolExecutor,
+    authorizer_name,
+    checked_tool_executor,
+)
 from fairlib.core.tool_observations import (
     repeated_call_note,
     synthetic_tool_observation,
@@ -147,6 +165,8 @@ from fairlib.modules.agent.turn_normalize import normalize_step, step_to_store
 from fairlib.modules.agent.verification import verify_observation
 
 logger = get_logger(__name__)
+
+_T = TypeVar("_T")
 
 # The rewrite's system message when neither role_description nor the
 # planner's role_definition names a role.
@@ -384,6 +404,36 @@ def _check_model_needs(planner: AbstractPlanner) -> None:
             "requires of its model as model_needs; one that reads and writes "
             "text declares ModelNeeds()."
         )
+
+
+def _check_resumed(
+    saved: RunState, callables: Tuple[str, ...], options: Mapping[str, Any]
+) -> None:
+    """Refuse a resume that passes generation options or leaves out a callable its run was given.
+
+    Raises:
+        InvalidAgentInputError: Naming what to leave out or pass again.
+    """
+    if options:
+        raise InvalidAgentInputError(
+            "A resumed run keeps the generation options it paused with; pass none."
+        )
+    missing = [name for name in saved.callables if name not in callables]
+    if missing:
+        raise InvalidAgentInputError(
+            f"The paused run was given {', '.join(missing)}; pass them again to "
+            "resume it."
+        )
+
+
+async def _of_tool(name: str, member: Awaitable[_T]) -> _T:
+    """Await a tool's member, wrapping a raise that is not a FairlibError as the tool's failure."""
+    try:
+        return await member
+    except Exception as exc:
+        if exact_isinstance(exc, FairlibError):
+            raise
+        raise ToolInvocationError.wrap(name, exc) from exc
 
 
 def require_shared_llm(planner: AbstractPlanner, llm: ChatModel) -> None:
@@ -889,8 +939,8 @@ class SimpleAgent(AbstractAgent):
         similarity_threshold: float = 0.95,
         generation_options: Optional[Mapping[str, Any]] = None,
         authorizers: Sequence[Authorizer] = (),
-    ) -> str:
-        """Run the agent and return the final answer.
+    ) -> Union[str, NeedsInput]:
+        """Run the agent and return the final answer, or NeedsInput when a call waits.
 
         The run starts with one append to session_log: Status running and the
         user turn, which every step's planner call then reads from the history.
@@ -925,8 +975,10 @@ class SimpleAgent(AbstractAgent):
                 Message with role="user". The Message form lets callers attach
                 importance="pinned" or metadata to the user turn so
                 those signals survive compaction (a shipped compactor keeps
-                a pinned turn verbatim).
-                This agent does not pause, so it refuses a ResumeInput.
+                a pinned turn verbatim). A ResumeInput answers what a paused
+                run waits on and resumes it, as resume does: it is not
+                perceived or screened, and its answers are appended with
+                Status running.
             resume: When True, continue the recorded turn while the log's
                 last user turn has no final answer (session_log.turn.answered
                 is False), whether its last step's calls have settled or not
@@ -935,7 +987,20 @@ class SimpleAgent(AbstractAgent):
                 a log whose last turn is answered, or with no user turn, the
                 run reads user_input as a plain arun does, so a retried job
                 on a finished log plans again. A continued turn reads no
-                user_input, so nothing is perceived or screened.
+                user_input, so nothing is perceived or screened. On a log whose
+                last step has a call waiting for a person's input, it returns
+                that NeedsInput again with no model call and nothing written.
+                A last step with calls unsettled and none waiting runs them
+                first. A run its pause saved goes on from that state: its run
+                id, its counters, max_retries, similarity_threshold and its
+                generation options, each saved tool state given back to its
+                tool and the EXTERNAL count to the executor's manager;
+                AuthorizerChainChangedEvent fires when the chain's names
+                differ from the saved ones, and ToolRunStateIgnoredEvent for a
+                saved state whose tool is not registered. The step's
+                unsettled calls run, without a model call or a second
+                AgentStepEvent, and the loop goes on at the next step. With no
+                saved state the counters start again, as a new run.
             validator: Optional async callable receiving the final
                 answer string and returning a Verdict. Pure pass/fail
                 oracle on the response; extra context is the consumer's
@@ -958,15 +1023,18 @@ class SimpleAgent(AbstractAgent):
                 max_retries=0 means a single attempt with no retry on
                 rejection. Default 2 (total: 1 original + 2 corrective).
                 Ignored (and not validated) when validator is None - the
-                kwarg has no effect on the no-validator path.
+                kwarg has no effect on the no-validator path - and on a
+                resumed run, which reads its saved value.
             similarity_threshold: Threshold (0.0 to 1.0) above which
                 consecutive responses are considered near-duplicates.
                 Default 0.95 catches near-identical output without
                 false-positives on genuine variation. Uses
                 difflib.SequenceMatcher.ratio(). When a near-duplicate is
                 detected across validator retries, a ResponseRepeatEvent
-                is emitted on the agent's event bus. Ignored when validator
-                is None.
+                is emitted on the agent's event bus; None detects none. Ignored
+                when validator is None; with one, a value that is not a
+                finite number is refused with ConfigurationError before
+                anything is written. A resumed run reads its saved value.
             generation_options: Provider-neutral generation options for
                 every model call of this run (max_tokens, temperature,
                 top_p, stop, seed, ...), forwarded to the planner's model
@@ -974,7 +1042,8 @@ class SimpleAgent(AbstractAgent):
                 names onto its own request. max_tokens is the output
                 budget the length-retry policy (limits.agent) may raise when
                 a planner turn is cut off on LENGTH. A name outside that
-                vocabulary is refused before any model call.
+                vocabulary is refused before any model call. A resumed run
+                keeps the options it paused with, so passing any is refused.
             authorizers: Authorizers that join the chain of every tool call
                 of this run, after the security manager's and after those a
                 run delegating to this one passed down, and that reach the
@@ -985,7 +1054,12 @@ class SimpleAgent(AbstractAgent):
                 before any model call.
 
         Raises:
-            InvalidAgentInputError: when user_input is a ResumeInput, when
+            InvalidAgentInputError: when resume is False on a log whose last
+                step has calls that have not settled (it names
+                session_log.abandon, rewind and reset, and writes nothing),
+                when a resumed run is passed generation_options or is not
+                passed a validator, action_verifier or lifecycle_hooks its run
+                was given (nothing is written), when
                 the turn the perception made (or user_input, with none) is not
                 a non-empty str or a user Message with no provenance, or when
                 the perception refuses the input, or when validator is set and
@@ -993,6 +1067,11 @@ class SimpleAgent(AbstractAgent):
                 validated when validator is None. Also when the security
                 manager's input screen rejects the user turn, before any run
                 starts and before anything is written.
+            PauseRefused: when a ResumeInput is refused, with nothing written:
+                the log has nothing unfinished, an answer names no request of
+                the turn or conflicts with one given, two answers on one call
+                carry different arguments, or a person's rewrite does not
+                validate against its tool's schema.
             PlannerParseError: when the planner fails to produce a
                 parsable response on two consecutive attempts during
                 the first ReAct cycle. Not raised from validator
@@ -1013,8 +1092,9 @@ class SimpleAgent(AbstractAgent):
                 LoopGuardTrippedEvent.
             ToolInvocationError: when a tool's on_run_start raises something
                 other than a FairlibError when the tool first becomes visible
-                in the run, at its start or before a later step's planner call
-                (a FairlibError it raises propagates as it is).
+                in the run, at its start or before a later step's planner call,
+                or its restore_run_state does on a resume, before anything is
+                written (a FairlibError it raises propagates as it is).
             CapabilityAttenuationError: when the executor's security
                 manager carries no bag, or a bag wider than the enclosing
                 security_manager_scope's (raised before any model call), or
@@ -1033,7 +1113,13 @@ class SimpleAgent(AbstractAgent):
                 any dispatch or tool read of the run, raised as a refusal
                 of a call is; when the executor's own manager holds
                 begin_run as something not callable, or reading it raises,
-                raised before any model call.
+                raised before any model call; when a pause cannot be saved,
+                a generation option or a tool's run_state not being JSON:
+                the step and its settled calls' observations are appended
+                with no Pending, then Status failed, and a call that had not
+                settled reads as may have started. A tool's run_state that
+                raises anything but a FairlibError ends it the same way with
+                ToolInvocationError.
             FairlibError: the perception's own, as it raised it, and a
                 perception that raises anything else or answers anything but
                 a Message ends the call with ConfigurationError; either way
@@ -1049,6 +1135,10 @@ class SimpleAgent(AbstractAgent):
                 other than a Decision, or asked for a person's approval ends it
                 with ConfigurationError. Either is raised before any
                 observation of it reaches the model or the session log.
+                On a resumed step the observations of the calls that settled
+                are appended first, then Status failed, and the step stays
+                unfinished until session_log.abandon, rewind or reset; a
+                security refusal of a call is raised the same way.
             ValidatorRejectedError: when every attempt under validator=
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.
@@ -1074,7 +1164,16 @@ class SimpleAgent(AbstractAgent):
                 may re-issue an already-executed mutating call.
 
         Returns:
-            The agent's final answer as a string. Never returns a
+            The agent's final answer as a string, or NeedsInput when a call
+            waits for a person's input: an authorizer's Ask nobody could
+            answer, or a tool's own InputRequired. The step is then appended
+            in one store call with its settled calls' observations (the input
+            screen, the post-tool hook and the verifier read those only), an
+            Answered for each answer a channel gave, and a Pending holding
+            the run's state; no end status is written, and session_log.status
+            reads PAUSED. A resume pass that pauses again appends its new
+            observations and a fresh Pending in one store call, and returns
+            what still waits. A delegated run never pauses. Never returns a
             placeholder or apology copy on failure; failures raise.
         """
         # Every model call the run causes reads its options and its budget from
@@ -1098,10 +1197,41 @@ class SimpleAgent(AbstractAgent):
                 # A planner stating fewer calls than a stored step, or one that
                 # cannot render the view, is refused before anything is written.
                 _check_stored_steps(self.planner, self._planner_count, self.session_log)
-                if type(user_input) is ResumeInput:
+                # A step with a call that has not settled waits: answers continue
+                # it, a resume with none reads what waits, and a new goal is
+                # refused, so the last two call no model and write nothing.
+                log = self.session_log
+                fold = log.turn
+                answers: Tuple[Answered, ...] = ()
+                resume_input = (
+                    cast(ResumeInput, user_input)
+                    if type(user_input) is ResumeInput
+                    else None
+                )
+                if resume_input is not None:
+                    answers = log.answered(resume_input.responses)
+                    resume = True
+                elif resume and fold.pending:
+                    return NeedsInput(fold.pending)
+                elif not resume and fold.unfinished:
                     raise InvalidAgentInputError(
-                        "SimpleAgent does not pause, so it refuses a ResumeInput."
+                        "The session log's last step has calls that have not "
+                        "settled. Resume it, or end it with session_log.abandon, "
+                        "rewind or reset."
                     )
+                callables = tuple(
+                    name
+                    for name, held in (
+                        ("validator", validator),
+                        ("action_verifier", action_verifier),
+                        ("lifecycle_hooks", lifecycle_hooks),
+                    )
+                    if held is not None
+                )
+                unfinished = fold if resume and fold.unfinished else None
+                saved = None if unfinished is None else unfinished.run_state
+                if saved is not None:
+                    _check_resumed(saved, callables, generation_options)
                 # A resume that continues an unanswered turn reads no input:
                 # the recorded turn is the request, so nothing is perceived or
                 # screened. Otherwise the perception makes the turn, and a
@@ -1117,19 +1247,35 @@ class SimpleAgent(AbstractAgent):
                     )
                     await self._screen_user_turn(request_text)
                 # The executor owns the run's duties: its id, the security
-                # binding, begin_run, the tool sources and every tool's on_run_start.
-                async with self.tool_executor.run(authorizers=authorizers) as run_id:
-                    return await self._arun_in_run(
-                        run_id,
-                        user_msg,
-                        resume=resume,
-                        validator=validator,
-                        action_verifier=action_verifier,
-                        lifecycle_hooks=lifecycle_hooks,
-                        max_retries=max_retries,
-                        similarity_threshold=similarity_threshold,
-                        generation_options=generation_options,
-                    )
+                # binding, begin_run, the tool sources and every tool's
+                # on_run_start. A resumed run keeps its id and runs under the
+                # options it paused with.
+                with generation_options_scope(
+                    None
+                    if saved is None
+                    else plain_containers(saved.generation_options, what="RunState")
+                ):
+                    async with self.tool_executor.run(
+                        run_id=None if saved is None else saved.run_id,
+                        authorizers=authorizers,
+                        resume=None if unfinished is None else log.resume_map(answers),
+                    ) as run_id:
+                        return await self._arun_in_run(
+                            run_id,
+                            user_msg,
+                            resume=resume,
+                            validator=validator,
+                            action_verifier=action_verifier,
+                            lifecycle_hooks=lifecycle_hooks,
+                            max_retries=max_retries,
+                            similarity_threshold=similarity_threshold,
+                            generation_options=generation_options,
+                            authorizers=authorizers,
+                            callables=callables,
+                            unfinished=unfinished,
+                            answers=answers,
+                            resume_input=resume_input,
+                        )
             finally:
                 for _, provider in self._context_providers:
                     provider.bind_event_bus(None)
@@ -1178,13 +1324,40 @@ class SimpleAgent(AbstractAgent):
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
         generation_options: Optional[Mapping[str, Any]] = None,
-    ) -> str:
-        if validator is not None and (type(max_retries) is not int or max_retries < 0):
-            raise InvalidAgentInputError(
-                "max_retries must be a non-negative int, got a value of type "
-                f"{type_name(max_retries)}."
+        authorizers: Sequence[Authorizer] = (),
+        callables: Tuple[str, ...] = (),
+        unfinished: Optional[TurnFold] = None,
+        answers: Tuple[Answered, ...] = (),
+        resume_input: Optional[ResumeInput] = None,
+    ) -> Union[str, NeedsInput]:
+        # The run's counters, frozen: the loop reads and replaces them. A pause
+        # saves the names of the per-run callables passed and of the chain every
+        # call of the run meets, the manager's and then the run's own, each read
+        # as the executor reads it.
+        manager = current_security_manager()
+        chain = (*(() if manager is None else manager.authorizers), *authorizers)
+        names = tuple(authorizer_name(authorizer) for authorizer in chain)
+        saved = None if unfinished is None else unfinished.run_state
+        if saved is None:
+            # The validator's keywords are read only with a validator.
+            checked = validator is not None
+            if checked and (type(max_retries) is not int or max_retries < 0):
+                raise InvalidAgentInputError(
+                    "max_retries must be a non-negative int, got a value of type "
+                    f"{type_name(max_retries)}."
+                )
+            state = RunState(
+                run_id,
+                generation_options=generation_options or {},
+                max_retries=max_retries if checked else 0,
+                similarity_threshold=similarity_threshold if checked else None,
+                callables=callables,
+                authorizers=names,
             )
-
+        else:
+            # A resumed run goes on from what its pause saved.
+            await self._restore(saved, names)
+            state = dataclasses.replace(saved, callables=callables, authorizers=names)
         active_verifier = (
             action_verifier if action_verifier is not None else self._action_verifier
         )
@@ -1198,9 +1371,10 @@ class SimpleAgent(AbstractAgent):
         # so its first step does not send the request again.
         request = None if self._continues_recorded_turn(resume) else user_msg
         # The run starts with one append: what the last request left behind
-        # settled, Status running and the user turn, which every path then reads
-        # from the history. A typed end appends Status failed on its own.
-        await self._commit(self._entry_records(user_msg, resume=resume))
+        # settled, Status running and the user turn, or a resume's answers,
+        # which every path then reads from the history. A typed end appends
+        # Status failed on its own.
+        await self._commit([*self._entry_records(user_msg, resume=resume), *answers])
         # The start names the records the view reads once the entry is in, so
         # those and every record published after it fold to each step's view.
         self.events.emit(
@@ -1208,6 +1382,7 @@ class SimpleAgent(AbstractAgent):
                 run_id=run_id,
                 input=user_msg,
                 view=self.transcript.records,
+                resume=resume_input,
             )
         )
         status = SessionStatus.INTERRUPTED
@@ -1217,19 +1392,19 @@ class SimpleAgent(AbstractAgent):
         try:
             try:
                 answer = await self._run_turns(
-                    run_id,
                     request,
+                    state=state,
                     validator=validator,
                     action_verifier=active_verifier,
                     lifecycle_hooks=active_hooks,
-                    max_retries=max_retries,
-                    similarity_threshold=similarity_threshold,
-                    generation_options=generation_options,
+                    unfinished=unfinished,
                 )
             except FairlibError:
                 await self.session_log.append([Status(SessionStatus.FAILED)])
                 raise
-            status = SessionStatus.COMPLETED
+            # A pause writes no end status: the fold says paused.
+            paused = isinstance(answer, NeedsInput)
+            status = SessionStatus.PAUSED if paused else SessionStatus.COMPLETED
             return answer
         except FairlibError as exc:
             status = SessionStatus.FAILED
@@ -1285,39 +1460,51 @@ class SimpleAgent(AbstractAgent):
 
     async def _run_turns(
         self,
-        run_id: str,
         request: Optional[Message],
         *,
+        state: RunState,
         validator: Optional[Validator],
         action_verifier: Optional[ActionVerifier],
         lifecycle_hooks: Optional[LifecycleHooks],
-        max_retries: int,
-        similarity_threshold: float,
-        generation_options: Optional[Mapping[str, Any]],
-    ) -> str:
-        """Run the ReAct cycle, then the validator's retries when one is set."""
+        unfinished: Optional[TurnFold] = None,
+    ) -> Union[str, NeedsInput]:
+        """Run the ReAct cycle, then the validator's retries when one is set.
+
+        A resumed run first finishes the unfinished step. A cycle that pauses
+        returns its NeedsInput, and nothing is validated.
+
+        The retries read max_retries, similarity_threshold and the options from
+        state, the run's state as the loop starts.
+        """
+        if unfinished is not None:
+            finished = await self._resume_pass(
+                state, unfinished, action_verifier, lifecycle_hooks
+            )
+            if isinstance(finished, NeedsInput):
+                return finished
+            state = finished
         # Fast path: no validator.
         if validator is None:
             ended = await self._arun_loop(
-                run_id=run_id,
+                state=state,
                 initial_request=request,
                 commit_final_answer=True,
-                generation_options=generation_options,
                 action_verifier=action_verifier,
                 lifecycle_hooks=lifecycle_hooks,
             )
-            return ended.text
+            return ended if isinstance(ended, NeedsInput) else ended.text
 
         # Validator path: the first cycle commits its tool observations as it
         # goes and hands back the final answer, so a rejection drops it cleanly.
         ended = await self._arun_loop(
-            run_id=run_id,
+            state=state,
             initial_request=request,
             commit_final_answer=False,
-            generation_options=generation_options,
             action_verifier=action_verifier,
             lifecycle_hooks=lifecycle_hooks,
         )
+        if isinstance(ended, NeedsInput):
+            return ended
 
         response = ended.text
         verdict = await self._safe_validate(validator, response, attempt=1)
@@ -1332,7 +1519,8 @@ class SimpleAgent(AbstractAgent):
 
         last_response = response
         last_feedback = verdict.feedback
-        total_attempts = max_retries + 1
+        run_id = state.run_id
+        total_attempts = state.max_retries + 1
         self._publish_rejection(run_id, ended.step, 1, response, last_feedback)
 
         # Retries are direct model rewrites over the same history; the
@@ -1344,14 +1532,14 @@ class SimpleAgent(AbstractAgent):
                 feedback=last_feedback,
                 step=ended.step,
                 attempt=attempt,
-                generation_options=generation_options,
+                generation_options=state.generation_options,
             )
 
             self._maybe_emit_response_repeat(
                 previous=last_response,
                 current=retry_response,
                 attempt=attempt,
-                threshold=similarity_threshold,
+                threshold=state.similarity_threshold,
             )
 
             verdict = await self._safe_validate(
@@ -1391,13 +1579,12 @@ class SimpleAgent(AbstractAgent):
     async def _arun_loop(
         self,
         *,
-        run_id: str,
+        state: RunState,
         initial_request: Optional[Message],
         commit_final_answer: bool,
-        generation_options: Optional[Mapping[str, Any]] = None,
         action_verifier: Optional[ActionVerifier] = None,
         lifecycle_hooks: Optional[LifecycleHooks] = None,
-    ) -> _TurnEnd:
+    ) -> Union[_TurnEnd, NeedsInput]:
         """Core ReAct loop. Used by both arun() entry paths internally.
 
         The user turn is already in the log, so each step commits only its own
@@ -1405,6 +1592,11 @@ class SimpleAgent(AbstractAgent):
         answers, or None when the first step continues a recorded turn; every
         later step, and the step after a correction, is a continuation the
         planner gets with no request.
+
+        state holds the run's counters, its options and its guard; the loop
+        reads it and replaces it, and keeps no counter of its own. A step's
+        settled calls go to state.in_step, with the retries they spent, and
+        the guard and the tallies read them when the step is whole.
 
         commit_final_answer controls whether the planner's FinalAnswer
         is committed to the session log before return. The no-validator path
@@ -1417,28 +1609,15 @@ class SimpleAgent(AbstractAgent):
         Returns:
             The _TurnEnd of the answer, which is already in the session log
             when commit_final_answer was True; otherwise the caller commits it
-            on approval.
+            on approval. NeedsInput when a call of a step waits, the step then
+            in the log with its Pending.
         """
         request = initial_request
 
         hooks = lifecycle_hooks or LifecycleHooks()
 
-        _consecutive_parse_failures = 0
-        # The run's generation options; the length-retry policy may raise
-        # max_tokens here when a planner turn is cut off on LENGTH.
-        run_options: Dict[str, Any] = dict(generation_options or {})
-
-        # Loop-guard state: a trip signals, and stops the run only under
-        # agent.loop_guard.stop_on_trip; max_steps is the hard ceiling.
-        # Every call the model asked for in the run as (tool_name, the model's
-        # tool_input, the observation before the hook and verifier), compared
-        # by equality.
-        _asked_calls: List[Tuple[str, object, str]] = []
-        # Tallies for the unverified-completion check.
-        _tool_attempts = 0
-        _tool_successes = 0
-
-        for step in range(self.max_steps):
+        for step in range(state.step, self.max_steps):
+            state = dataclasses.replace(state, step=step)
             logger.info(f"--- Step {step + 1}/{self.max_steps} ---")
 
             # One view serves the step: the compactor reads it, and the history
@@ -1470,10 +1649,8 @@ class SimpleAgent(AbstractAgent):
             if blocked_answer is not None:
                 return await self._finalize_answer(
                     final_answer=blocked_answer,
-                    step=step,
+                    state=state,
                     taint=view_taint,
-                    tool_attempts=_tool_attempts,
-                    tool_successes=_tool_successes,
                     commit_final_answer=commit_final_answer,
                     veto=True,
                 )
@@ -1481,7 +1658,7 @@ class SimpleAgent(AbstractAgent):
             # The providers add to the request this step sends, and what they
             # add is text nothing vouches for.
             contributions = await self._contributions(
-                view, history, run_id=run_id, step=step, attempt=1
+                view, history, run_id=state.run_id, step=step, attempt=1
             )
             planner_messages = history
             if contributions:
@@ -1500,7 +1677,9 @@ class SimpleAgent(AbstractAgent):
                     planner_messages,
                     request,
                     step=step,
-                    generation_options=run_options,
+                    generation_options=plain_containers(
+                        state.generation_options, what="The run's options"
+                    ),
                 )
                 self._refuse_length_cut_batch(plan_result)
                 self._refuse_length_cut_final_answer(plan_result)
@@ -1513,35 +1692,38 @@ class SimpleAgent(AbstractAgent):
                         plan_result, max_actions_per_turn=self.max_actions_per_turn
                     )
                 )
-                _consecutive_parse_failures = 0
+                state = dataclasses.replace(state, parse_failures=0)
             except DegradedResponse as exc:
                 self._emit_degraded_response(exc)
                 raise
             except PlannerParseError as exc:
-                _consecutive_parse_failures += 1
+                failures = state.parse_failures + 1
                 # will_retry also needs a step left to retry into; a parse
                 # error on the final step ends in MaxStepsExceeded.
-                retry_budget_remaining = (
-                    _consecutive_parse_failures < self._max_parse_attempts
-                )
+                retry_budget_remaining = failures < self._max_parse_attempts
                 will_retry = retry_budget_remaining and step < self.max_steps - 1
                 # A turn cut off on LENGTH is a budget failure, not a format
                 # failure: the event says so, the correction says so, and
                 # the opt-in policy raises the budget for the retry.
                 truncated = self._turn_was_truncated(exc)
+                # The length-retry policy may raise max_tokens in the options.
+                options = dict(state.generation_options)
                 retry_max_tokens = self._report_parse_error(
                     exc,
-                    attempt=_consecutive_parse_failures,
+                    attempt=failures,
                     will_retry=will_retry,
                     step=step,
-                    run_options=run_options,
+                    run_options=options,
+                )
+                state = dataclasses.replace(
+                    state, parse_failures=failures, generation_options=options
                 )
                 if retry_budget_remaining:
                     if truncated:
                         logger.warning(
                             "Planner turn was cut off by the output budget "
                             "(attempt %d). Retrying%s.",
-                            _consecutive_parse_failures,
+                            failures,
                             (
                                 f" with max_tokens={retry_max_tokens}"
                                 if retry_max_tokens is not None
@@ -1555,7 +1737,7 @@ class SimpleAgent(AbstractAgent):
                         logger.warning(
                             "Planner returned empty/unparseable response "
                             "(attempt %d). Retrying.",
-                            _consecutive_parse_failures,
+                            failures,
                         )
                         # The parse error's message is the planner's own
                         # correction, in its own reply format, so the frame
@@ -1579,7 +1761,7 @@ class SimpleAgent(AbstractAgent):
                 logger.error(
                     "Planner failed %d consecutive times. Propagating "
                     "PlannerParseError to caller.",
-                    _consecutive_parse_failures,
+                    failures,
                 )
                 raise
 
@@ -1587,10 +1769,8 @@ class SimpleAgent(AbstractAgent):
                 self._report_length_cut_final_answer(turn_outcome, step)
                 return await self._finalize_answer(
                     final_answer=turn_outcome,
-                    step=step,
+                    state=state,
                     taint=view_taint,
-                    tool_attempts=_tool_attempts,
-                    tool_successes=_tool_successes,
                     commit_final_answer=commit_final_answer,
                     veto=False,
                 )
@@ -1609,244 +1789,19 @@ class SimpleAgent(AbstractAgent):
                 ", ".join(a.tool_name for a in actions),
             )
 
-            # The stored step holds the minted call ids and a stand-in for each
-            # refused input. The planner renders it, and each observation
-            # against it, on every read; each is rendered once here and the
-            # turn discarded, so a turn the planner cannot render never
-            # reaches the log.
-            stored_step = step_to_store(batch, refusals)
-            step_turn = rendered_step(self.planner, stored_step)
-            # The step's records, appended together when the step commits.
-            turn_records: List[Commit] = [
-                Commit("step", stored_step, call_ids=call_ids, taint=view_taint)
-            ]
-
-            # A refused input becomes a failed outcome that never dispatches.
-            refused_by_index: dict[int, str] = {
-                idx: refusal.failure_text() for idx, refusal in refusals.items()
-            }
-            # A refused input publishes the tool events any input refused before
-            # dispatch does, holding the stand-in, never the value. It reaches
-            # no authorizer, so it has no AuthorizationEvent.
-            for idx, refusal in sorted(refusals.items()):
-                self._publish_refused_input(
-                    run_id,
-                    call_ids[idx],
-                    stored_step.actions[idx],
-                    refusal,
-                    refused_by_index[idx],
-                    idx,
-                    step,
-                )
-
-            dispatch_indices = [
-                idx for idx in range(len(actions)) if idx not in refused_by_index
-            ]
-            dispatch_actions = [actions[idx] for idx in dispatch_indices]
-
-            # The one dispatch path. The executor schedules the batch by side
-            # effect, returns one result per action in order, and emits the
-            # per-call events; a refused input never reaches it, so call_indices
-            # keeps the survivors' original turn positions on those events.
-            results: List[ToolCallResult] = []
-            if dispatch_actions:
-                results = await self.tool_executor.aexecute_batch(
-                    dispatch_actions,
-                    step=step,
-                    call_indices=(dispatch_indices if refused_by_index else None),
-                    original_batch_size=(len(actions) if refused_by_index else None),
-                    taint=view_taint,
-                )
-            self._raise_security_refusal(results)
-            if self.max_tool_retries > 0 and dispatch_actions:
-                results = await retry_retryable_tool_failures(
-                    run_id=run_id,
-                    tool_executor=self.tool_executor,
-                    events=self.events,
-                    max_tool_retries=self.max_tool_retries,
-                    dispatch_actions=dispatch_actions,
-                    dispatch_indices=dispatch_indices,
-                    results=results,
-                    step=step,
-                    original_batch_size=len(actions),
-                    taint=view_taint,
-                )
-                self._raise_security_refusal(results)
-            # One ToolCallScreeningOutcome per call in turn order: a refused
-            # input is a failure that never dispatched, and a missing
-            # observation is a synthesized failure.
-            dispatch_result_by_index = dict(zip(dispatch_indices, results))
-            outcomes: List[ToolCallScreeningOutcome] = []
-            for idx, act in enumerate(actions):
-                if idx in refused_by_index:
-                    outcomes.append(
-                        ToolCallScreeningOutcome(
-                            tool_name=act.tool_name,
-                            observation=refused_by_index[idx],
-                            succeeded=False,
-                            tool_input=act.tool_input,
-                            call_id=call_ids[idx],
-                            dispatched=False,
-                            batch_index=idx,
-                            taint=Taint.CLEAN,
-                        )
-                    )
-                    continue
-                result = dispatch_result_by_index[idx]
-                if result.observation is None:
-                    error = result.error or ToolInvocationError(
-                        synthetic_tool_observation(
-                            result.tool_name,
-                            "batch result missing observation",
-                        ),
-                        tool_name=result.tool_name,
-                    )
-                    result = dataclasses.replace(
-                        result,
-                        observation=error.failure_text(),
-                        succeeded=False,
-                        error=error,
-                        output=None,
-                    )
-                elif not isinstance(result.observation, str):
-                    result = dataclasses.replace(
-                        result, observation=str(result.observation)
-                    )
-                # The post-tool hook and the verifier read the input that ran,
-                # which is the Action's own input unless an authorizer rewrote it.
-                outcomes.append(
-                    ToolCallScreeningOutcome(
-                        tool_name=result.tool_name,
-                        observation=result.observation,
-                        succeeded=result.succeeded,
-                        tool_input=result.tool_input,
-                        call_id=call_ids[idx],
-                        dispatched=result.dispatched,
-                        batch_index=idx,
-                        output=result.output,
-                        taint=result.taint,
-                    )
-                )
-            # A screen passed to the run's security manager judges each
-            # dispatched result's text, the text the model would read, before
-            # the post-tool hook and the verifier: a hit withholds it, so the
-            # hook, the verifier, the session log and the model read that the call
-            # ran and its result is withheld. A call that never reached its tool holds fairlib's
-            # or a policy's text and is not screened.
-            outcomes = [await self._screened(outcome, step) for outcome in outcomes]
-
-            # One observation per outcome, in call order, formatted by the
-            # planner. A verification rejection counts as a failure for the
-            # tallies.
-            verification_failed_flags: List[bool] = []
-            adjusted_outcomes: List[ToolCallScreeningOutcome] = []
-            for index, outcome in enumerate(outcomes):
-                outcome = await apply_post_tool_hook(
-                    hooks.post_tool,
-                    emit=self.events.emit,
-                    step=step,
-                    outcome=outcome,
-                )
-                adjusted_outcomes.append(outcome)
-                if action_verifier is None:
-                    observation, verification_failed = outcome.observation, False
-                else:
-                    observation, verification_failed = await verify_observation(
-                        events=self.events,
-                        action_verifier=action_verifier,
-                        step=step,
-                        outcome=outcome,
-                    )
-                verification_failed_flags.append(verification_failed)
-                # Every observation, a failed call's included, is a handled
-                # outcome the model reads and ToolCallPostEvent (or
-                # ActionVerificationEvent) carries, so it logs at INFO. A tool
-                # defect, an untyped exception, is logged loudly where the
-                # executor wraps it.
-                logger.info("Observation: %s", observation)
-                # The planner renders the result for the wire, so it reads the
-                # provider's id where the planner set one, else fairlib's. The
-                # stored text is the text as it stands now.
-                self._checked_observation(
-                    step_turn,
-                    rendered_observation(
-                        self.planner,
-                        outcome.tool_name,
-                        observation,
-                        actions[index].provider_call_id or call_ids[index],
-                    ),
-                )
-                turn_records.append(
-                    Commit(
-                        "observation",
-                        Observation(outcome.tool_name, observation),
-                        call_ids=(call_ids[index],),
-                        taint=outcome.taint,
-                    )
-                )
-
-            _tool_attempts += len(adjusted_outcomes)
-            _tool_successes += sum(
-                1
-                for o, vf in zip(adjusted_outcomes, verification_failed_flags)
-                if o.succeeded and not vf
+            acted = await self._act(
+                state,
+                batch,
+                step_to_store(batch, refusals),
+                call_ids,
+                refusals,
+                taint=view_taint,
+                hooks=hooks,
+                action_verifier=action_verifier,
             )
-
-            # Repeated-call guard: a call whose tool, input and result equal an
-            # earlier call of the run trips once it has been made threshold
-            # times, and again at every later repeat, one event each. Every
-            # call the model asked for counts, a refused one the same as one
-            # that ran, and each is read as the model asked for it: never
-            # an authorizer's rewrite, and a refused input as the
-            # stand-in the stored step holds. The result is the observation
-            # before the post-tool hook and the verifier, as ToolCallPostEvent
-            # carries it. While the run goes on, the turn ends with one
-            # correction turn holding a sentence per repeated call, after its
-            # observations.
-            stop_run = False
-            repeated_tool_names: List[str] = []
-            if self.repeated_call_threshold > 0:
-                for outcome, asked in zip(outcomes, stored_step.actions):
-                    call = (asked.tool_name, asked.tool_input, outcome.observation)
-                    count = _asked_calls.count(call) + 1
-                    _asked_calls.append(call)
-                    if count < self.repeated_call_threshold:
-                        continue
-                    self.events.emit(
-                        LoopGuardTrippedEvent(
-                            count=count,
-                            threshold=self.repeated_call_threshold,
-                            step=step,
-                        )
-                    )
-                    if self._stop_on_loop_guard_trip:
-                        stop_run = True
-                        break
-                    repeated_tool_names.append(outcome.tool_name)
-            if repeated_tool_names:
-                turn_records.append(
-                    Commit(
-                        "correction",
-                        Message.user(
-                            repeated_call_note(repeated_tool_names),
-                            provenance=Provenance.CORRECTION,
-                        ),
-                        taint=Taint.CLEAN,
-                    )
-                )
-
-            # Commit the whole turn.
-            await self._commit(turn_records)
-            if stop_run:
-                # The repeated call ran and its turn is committed, with no
-                # note. The trip's LoopGuardTrippedEvent has already fired.
-                exc = LoopGuardStoppedError(
-                    threshold=self.repeated_call_threshold,
-                    step=step,
-                    partial_history=list(self.transcript.messages),
-                )
-                logger.warning(str(exc))
-                raise exc
+            if isinstance(acted, NeedsInput):
+                return acted
+            state = acted
 
             # None is the planner's continuation signal for follow-up steps.
             request = None
@@ -1858,14 +1813,455 @@ class SimpleAgent(AbstractAgent):
         logger.warning(str(exc))
         raise exc
 
+    async def _resume_pass(
+        self,
+        state: RunState,
+        unfinished: TurnFold,
+        action_verifier: Optional[ActionVerifier],
+        lifecycle_hooks: Optional[LifecycleHooks],
+    ) -> Union[RunState, NeedsInput]:
+        """Run the unsettled calls of the unfinished step, and return the state of the step after it.
+
+        The step finishes whatever max_steps now says, with no model call and
+        no second AgentStepEvent, and its calls settled at the pause keep their
+        in_step entries, matched by call id. A call settled by a refused pass
+        has none, since a refusal writes no Pending.
+        """
+        begun = cast(Commit, unfinished.step)
+        stored = cast(ToolCallBatch, begun.content)
+        # The log holds read-only inputs; a call dispatches plain JSON data.
+        batch = dataclasses.replace(
+            stored,
+            actions=tuple(
+                dataclasses.replace(
+                    a,
+                    tool_input=plain_containers(a.tool_input, what="Action.tool_input"),
+                )
+                for a in stored.actions
+            ),
+        )
+        states = [call.state for call in unfinished.calls]
+        settled = [index for index, held in enumerate(states) if held == "settled"]
+        await self.tool_executor.refresh_tools(state.step)
+        acted = await self._act(
+            state,
+            batch,
+            stored,
+            begun.call_ids,
+            {},
+            taint=begun.taint,
+            hooks=lifecycle_hooks or LifecycleHooks(),
+            action_verifier=action_verifier,
+            only=[index for index in range(len(states)) if index not in settled],
+            earlier={
+                index: entry
+                for entry in state.in_step
+                for index, call_id in enumerate(begun.call_ids)
+                if call_id == entry["call_id"]
+            },
+        )
+        if isinstance(acted, NeedsInput):
+            return acted
+        return dataclasses.replace(acted, step=state.step + 1)
+
+    async def _restore(self, saved: RunState, names: Tuple[str, ...]) -> None:
+        """Give the resumed run what its pause saved, and say what changed since.
+
+        The EXTERNAL count goes back to the executor's own manager, each saved
+        tool state to its tool, and a name the registry no longer holds emits
+        ToolRunStateIgnoredEvent. Chain names other than the saved ones emit
+        AuthorizerChainChangedEvent.
+        """
+        manager = self.tool_executor.security_manager
+        if manager is not None:
+            manager.restore_external_tool_count(saved.external_count)
+        tools = self.tool_executor.tool_registry.get_all_tools()
+        for name, held in saved.tool_state.items():
+            if name not in tools:
+                self.events.emit(ToolRunStateIgnoredEvent(tool_name=name))
+                continue
+            state = plain_containers(held, what=f"The saved state of tool '{name}'")
+            await _of_tool(name, tools[name].restore_run_state(state))
+        if saved.authorizers != names:
+            self.events.emit(
+                AuthorizerChainChangedEvent(saved=saved.authorizers, current=names)
+            )
+
+    async def _act(
+        self,
+        state: RunState,
+        batch: ToolCallBatch,
+        stored_step: ToolCallBatch,
+        call_ids: Tuple[str, ...],
+        refusals: Mapping[int, ToolInputValidationError],
+        *,
+        taint: Taint,
+        hooks: LifecycleHooks,
+        action_verifier: Optional[ActionVerifier],
+        only: Optional[Sequence[int]] = None,
+        earlier: Optional[Mapping[int, Mapping[str, Any]]] = None,
+    ) -> Union[RunState, NeedsInput]:
+        """Dispatch a step's calls, write what settled, and return the state after it.
+
+        batch is the step as planned, stored_step as the log holds it, and
+        refusals its inputs refused at normalization. only names the calls a
+        resume pass runs, by turn position, its step already in the log, and
+        earlier the in_step entries of the calls settled before its pause.
+        Returns NeedsInput when a call waits, the step then in the log with
+        its Pending.
+        """
+        # The stored step holds the minted call ids and a stand-in for each
+        # refused input. The planner renders it, and each observation
+        # against it, on every read; each is rendered once here and the
+        # turn discarded, so a turn the planner cannot render never
+        # reaches the log.
+        step = state.step
+        actions = batch.actions
+        step_turn = rendered_step(self.planner, stored_step)
+        # The step's records, appended together when the step commits; a
+        # resume pass's step is in the log already.
+        resuming = only is not None
+        turn_records: List[Commit] = (
+            []
+            if resuming
+            else [Commit("step", stored_step, call_ids=call_ids, taint=taint)]
+        )
+
+        # A refused input becomes a failed outcome that never dispatches.
+        refused_by_index: dict[int, str] = {
+            idx: refusal.failure_text() for idx, refusal in refusals.items()
+        }
+        # A refused input publishes the tool events any input refused before
+        # dispatch does, holding the stand-in, never the value. It reaches
+        # no authorizer, so it has no AuthorizationEvent.
+        for idx, refusal in sorted(refusals.items()):
+            self._publish_refused_input(
+                state.run_id,
+                call_ids[idx],
+                stored_step.actions[idx],
+                refusal,
+                refused_by_index[idx],
+                idx,
+                step,
+            )
+
+        dispatch_indices = (
+            list(only)
+            if only is not None
+            else [idx for idx in range(len(actions)) if idx not in refused_by_index]
+        )
+        dispatch_actions = [actions[idx] for idx in dispatch_indices]
+        part = len(dispatch_indices) < len(actions)
+
+        # The one dispatch path. The executor schedules the batch by side
+        # effect, returns one result per action in order, and emits the
+        # per-call events; a refused input never reaches it, so call_indices
+        # keeps the survivors' original turn positions on those events.
+        results: List[ToolCallResult] = []
+        if dispatch_actions:
+            results = await self.tool_executor.aexecute_batch(
+                dispatch_actions,
+                step=step,
+                call_indices=(dispatch_indices if part else None),
+                original_batch_size=(len(actions) if part else None),
+                taint=taint,
+            )
+        refusal = self._security_refusal(results)
+        if refusal is None and self.max_tool_retries > 0 and dispatch_actions:
+            results, retries = await retry_retryable_tool_failures(
+                run_id=state.run_id,
+                tool_executor=self.tool_executor,
+                events=self.events,
+                max_tool_retries=self.max_tool_retries,
+                dispatch_actions=dispatch_actions,
+                dispatch_indices=dispatch_indices,
+                results=results,
+                step=step,
+                original_batch_size=len(actions),
+                taint=taint,
+                spent=state.retries,
+            )
+            state = dataclasses.replace(state, retries={**state.retries, **retries})
+            refusal = self._security_refusal(results)
+        # A refusal ends the run before any observation of it is read; a
+        # resume pass first keeps what else settled.
+        if refusal is not None and not resuming:
+            raise refusal
+        # One ToolCallScreeningOutcome per settled call in turn order: a
+        # refused input is a failure that never dispatched, and a missing
+        # observation is a synthesized failure. A call waiting for a
+        # person's input, one the batch did not start after it, or a refused
+        # one, has not settled, so no screen, hook or verifier reads it.
+        dispatch_result_by_index = dict(zip(dispatch_indices, results))
+        unsettled = {
+            idx: result
+            for idx, result in dispatch_result_by_index.items()
+            if result.pause is not None
+            or result.not_dispatched
+            or result.security_refusal is not None
+        }
+        settled = [
+            idx
+            for idx in sorted({*refused_by_index, *dispatch_indices})
+            if idx not in unsettled
+        ]
+        outcomes: List[ToolCallScreeningOutcome] = []
+        for idx in settled:
+            act = actions[idx]
+            if idx in refused_by_index:
+                outcomes.append(
+                    ToolCallScreeningOutcome(
+                        tool_name=act.tool_name,
+                        observation=refused_by_index[idx],
+                        succeeded=False,
+                        tool_input=act.tool_input,
+                        call_id=call_ids[idx],
+                        dispatched=False,
+                        batch_index=idx,
+                        taint=Taint.CLEAN,
+                    )
+                )
+                continue
+            result = dispatch_result_by_index[idx]
+            if result.observation is None:
+                error = result.error or ToolInvocationError(
+                    synthetic_tool_observation(
+                        result.tool_name,
+                        "batch result missing observation",
+                    ),
+                    tool_name=result.tool_name,
+                )
+                result = dataclasses.replace(
+                    result,
+                    observation=error.failure_text(),
+                    succeeded=False,
+                    error=error,
+                    output=None,
+                )
+            elif not isinstance(result.observation, str):
+                result = dataclasses.replace(
+                    result, observation=str(result.observation)
+                )
+            # The post-tool hook and the verifier read the input that ran,
+            # which is the Action's own input unless an authorizer rewrote it.
+            outcomes.append(
+                ToolCallScreeningOutcome(
+                    tool_name=result.tool_name,
+                    observation=result.observation,
+                    succeeded=result.succeeded,
+                    tool_input=result.tool_input,
+                    call_id=call_ids[idx],
+                    dispatched=result.dispatched,
+                    batch_index=idx,
+                    output=result.output,
+                    taint=result.taint,
+                )
+            )
+        # A screen passed to the run's security manager judges each
+        # dispatched result's text, the text the model would read, before
+        # the post-tool hook and the verifier: a hit withholds it, so the
+        # hook, the verifier, the session log and the model read that the call
+        # ran and its result is withheld. A call that never reached its tool holds fairlib's
+        # or a policy's text and is not screened.
+        outcomes = [await self._screened(outcome, step) for outcome in outcomes]
+
+        # One observation per outcome, in call order, formatted by the
+        # planner, and one in_step entry: the call's guard digest, read as
+        # the model asked for it with the observation before the hook and
+        # the verifier, and whether it succeeded, a verification rejection
+        # counting as a failure for the tallies. Entries of calls settled
+        # before a pause are earlier's.
+        entries: Dict[int, Mapping[str, Any]] = dict(earlier or {})
+        for index, outcome in zip(settled, outcomes):
+            asked = stored_step.actions[index]
+            digest = guard_digest(
+                asked.tool_name, asked.tool_input, outcome.observation
+            )
+            outcome = await apply_post_tool_hook(
+                hooks.post_tool,
+                emit=self.events.emit,
+                step=step,
+                outcome=outcome,
+            )
+            if action_verifier is None:
+                observation, verification_failed = outcome.observation, False
+            else:
+                observation, verification_failed = await verify_observation(
+                    events=self.events,
+                    action_verifier=action_verifier,
+                    step=step,
+                    outcome=outcome,
+                )
+            entries[index] = {
+                "call_id": call_ids[index],
+                "digest": digest,
+                "succeeded": outcome.succeeded,
+                "verification_failed": verification_failed,
+            }
+            # Every observation, a failed call's included, is a handled
+            # outcome the model reads and ToolCallPostEvent (or
+            # ActionVerificationEvent) carries, so it logs at INFO. A tool
+            # defect, an untyped exception, is logged loudly where the
+            # executor wraps it.
+            logger.info("Observation: %s", observation)
+            # The planner renders the result for the wire, so it reads the
+            # provider's id where the planner set one, else fairlib's. The
+            # stored text is the text as it stands now.
+            self._checked_observation(
+                step_turn,
+                rendered_observation(
+                    self.planner,
+                    outcome.tool_name,
+                    observation,
+                    actions[index].provider_call_id or call_ids[index],
+                ),
+            )
+            turn_records.append(
+                Commit(
+                    "observation",
+                    Observation(outcome.tool_name, observation),
+                    call_ids=(call_ids[index],),
+                    taint=outcome.taint,
+                )
+            )
+
+        state = dataclasses.replace(
+            state, in_step=[entries[index] for index in sorted(entries)]
+        )
+        if refusal is not None:
+            await self._commit(turn_records)
+            raise refusal
+        if unsettled:
+            return await self._paused(
+                state,
+                turn_records,
+                {call_ids[idx]: result for idx, result in unsettled.items()},
+            )
+        # The step is whole: the tallies and the guard read its entries.
+        state = dataclasses.replace(
+            state,
+            tool_attempts=state.tool_attempts + len(state.in_step),
+            tool_successes=state.tool_successes
+            + sum(
+                1
+                for e in state.in_step
+                if e["succeeded"] and not e["verification_failed"]
+            ),
+            guard=state.guard + tuple(str(e["digest"]) for e in state.in_step),
+            in_step=(),
+            retries={},
+        )
+
+        # Repeated-call guard: a call whose tool, input and result equal an
+        # earlier call of the run, by guard digest, trips once it has been
+        # made threshold times, and again at every later repeat, one event
+        # each. Every call the model asked for counts, a refused one the
+        # same as one that ran, and each is read as the model asked for
+        # it: never an authorizer's rewrite, and a refused input as the
+        # stand-in the stored step holds. While the run goes on, the turn
+        # ends with one correction turn holding a sentence per repeated
+        # call, after its observations.
+        stop_run = False
+        repeated_tool_names: List[str] = []
+        if self.repeated_call_threshold > 0:
+            names = [stored_step.actions[index].tool_name for index in sorted(entries)]
+            start = len(state.guard) - len(names)
+            for index, name in enumerate(names, start):
+                count = state.guard[: index + 1].count(state.guard[index])
+                if count < self.repeated_call_threshold:
+                    continue
+                self.events.emit(
+                    LoopGuardTrippedEvent(
+                        count=count,
+                        threshold=self.repeated_call_threshold,
+                        step=step,
+                    )
+                )
+                if self._stop_on_loop_guard_trip:
+                    stop_run = True
+                    break
+                repeated_tool_names.append(name)
+        if repeated_tool_names:
+            turn_records.append(
+                Commit(
+                    "correction",
+                    Message.user(
+                        repeated_call_note(repeated_tool_names),
+                        provenance=Provenance.CORRECTION,
+                    ),
+                    taint=Taint.CLEAN,
+                )
+            )
+
+        # Commit the whole turn.
+        await self._commit(turn_records)
+        if stop_run:
+            # The repeated call ran and its turn is committed, with no
+            # note. The trip's LoopGuardTrippedEvent has already fired.
+            exc = LoopGuardStoppedError(
+                threshold=self.repeated_call_threshold,
+                step=step,
+                partial_history=list(self.transcript.messages),
+            )
+            logger.warning(str(exc))
+            raise exc
+        return state
+
+    async def _paused(
+        self,
+        state: RunState,
+        records: List[Commit],
+        unsettled: Mapping[str, ToolCallResult],
+    ) -> NeedsInput:
+        """Write a paused step in one append, and return what it waits on.
+
+        The append holds the step and its settled calls' observations, an
+        Answered for each answer a channel gave on a call still paused, and the
+        Pending: the run's state, with the EXTERNAL count of the executor's own
+        manager and each tool's run_state, and per unsettled call its decision,
+        requests and state, or nothing for a call the batch did not start.
+        What stops the Pending being built, a value of the run's state that is
+        not JSON or a run_state that raises, appends the step and its
+        observations alone, so settled work is kept, and the run ends typed.
+        """
+        answered: List[LogRecord] = []
+        calls: List[PendingCall] = []
+        for call_id, result in unsettled.items():
+            pause = result.pause
+            if pause is None:
+                calls.append(PendingCall(call_id))
+                continue
+            calls.append(
+                PendingCall(call_id, pause.decision, pause.requests, pause.state)
+            )
+            answered.extend(Answered(response) for _, response in pause.answered)
+        manager = self.tool_executor.security_manager
+        try:
+            tool_state: Dict[str, Any] = {}
+            for name, tool in self.tool_executor.tool_registry.get_all_tools().items():
+                held = await _of_tool(name, tool.run_state())
+                if held is not None:
+                    tool_state[name] = held
+            saved = dataclasses.replace(
+                state,
+                external_count=0
+                if manager is None
+                else manager.get_external_tool_count(),
+                tool_state=tool_state,
+            )
+            pending = Pending(saved, tuple(calls))
+        except FairlibError:
+            await self._commit(records)
+            raise
+        await self._commit([*records, *answered, pending])
+        return NeedsInput(self.session_log.pending)
+
     async def _finalize_answer(
         self,
         *,
         final_answer: FinalAnswer,
-        step: int,
+        state: RunState,
         taint: Taint,
-        tool_attempts: int,
-        tool_successes: int,
         commit_final_answer: bool,
         veto: bool = False,
     ) -> _TurnEnd:
@@ -1876,7 +2272,8 @@ class SimpleAgent(AbstractAgent):
         the run attempted tools and none succeeded, render the answer once
         through the planner's own format, so one the planner cannot render is
         refused before it is stored, and return the text, the answer, the step
-        and taint, the taint of the view it was planned from (_TurnEnd).
+        and taint, the taint of the view it was planned from (_TurnEnd). The
+        step and the tallies are state's.
         commit_final_answer decides whether the final
         answer is committed here, with Status completed, or left for the
         validator path to commit on approval; it is returned either way. veto
@@ -1891,11 +2288,12 @@ class SimpleAgent(AbstractAgent):
         )
         # An answer after tool attempts with no success asserts a result no
         # tool produced; the event lets consumers flag it.
-        if tool_attempts > 0 and tool_successes == 0:
+        step = state.step
+        if state.tool_attempts > 0 and state.tool_successes == 0:
             self.events.emit(
                 UnverifiedCompletionEvent(
-                    tool_attempts=tool_attempts,
-                    tool_failures=tool_attempts,
+                    tool_attempts=state.tool_attempts,
+                    tool_failures=state.tool_attempts,
                     step=step,
                     output=final_answer_text,
                 )
@@ -2167,7 +2565,7 @@ class SimpleAgent(AbstractAgent):
                 cut off after max_parse_attempts calls, carrying its usage and
                 text.
         """
-        options = dict(generation_options or {})
+        options = plain_containers(generation_options or {}, what="The run's options")
         calls = 0
         taint = Taint.CLEAN
         while True:
@@ -2531,21 +2929,21 @@ class SimpleAgent(AbstractAgent):
         )
 
     @staticmethod
-    def _raise_security_refusal(results: Sequence[ToolCallResult]) -> None:
-        """Raise the first security refusal a settled batch carries.
+    def _security_refusal(results: Sequence[ToolCallResult]) -> Optional[FairlibError]:
+        """The first security refusal a settled batch carries, None with none.
 
         A call refused for security (ToolCallResult.security_refusal: a
         CapabilityAttenuationError, the ConfigurationError of a refused bag
         answer or of a tool whose declarations can never work on the
         workspace, or an authorizer's run-ending refusal, a worker's
-        included) settles in the batch like any failure; the run ends here
-        with the refusal, typed, before any observation, hook, verifier or
+        included) settles in the batch like any failure; the run ends with
+        the refusal, typed, before any observation of it, hook, verifier or
         log append sees it, so the model never reads it.
         """
-        for result in results:
-            refusal = result.security_refusal
-            if refusal is not None:
-                raise refusal
+        return next(
+            (r.security_refusal for r in results if r.security_refusal is not None),
+            None,
+        )
 
     # Event emission helpers
 
@@ -2574,16 +2972,17 @@ class SimpleAgent(AbstractAgent):
         previous: str,
         current: str,
         attempt: int,
-        threshold: float,
+        threshold: Optional[float],
     ) -> None:
         """Emit a ResponseRepeatEvent on the agent's bus when consecutive
-        validator-retry responses cross the similarity threshold.
+        validator-retry responses cross the similarity threshold, None
+        crossing nothing.
 
         Detection-only: the event fires; the framework does not abort. The
         bus handles subscriber-exception isolation on its own.
         """
         similarity = difflib.SequenceMatcher(None, previous, current).ratio()
-        if similarity < threshold:
+        if threshold is None or similarity < threshold:
             return
 
         event = ResponseRepeatEvent(

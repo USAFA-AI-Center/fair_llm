@@ -148,3 +148,20 @@ def test_capability_clone_shares_counter_and_begin_run_is_owner_only():
     parent.begin_run()
     assert parent.get_external_tool_count() == 0
     assert child.get_external_tool_count() == 0
+
+
+def test_a_restored_count_is_the_owners_and_counts_toward_the_ceiling():
+    """A resume restores the count it saved; a derived manager restores nothing."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import ConfigurationError
+
+    parent = SecurityManager(LocalWorkspace(), external_call_ceiling=2)
+    child = parent.with_capability_bag(CapabilityBag())
+    child.restore_external_tool_count(1)
+    assert parent.get_external_tool_count() == 0
+    parent.restore_external_tool_count(2)
+    assert child.get_external_tool_count() == 2
+    with pytest.raises(BudgetExceededError):
+        parent.check_external_tool_budget()
+    with pytest.raises(ConfigurationError, match="count"):
+        parent.restore_external_tool_count(-1)

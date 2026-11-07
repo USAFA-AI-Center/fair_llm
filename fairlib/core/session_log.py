@@ -29,6 +29,7 @@ from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
     InvalidAgentInputError,
+    PauseRefused,
     PositionConflict,
 )
 from fairlib.core.event_bus import AgentEventBus
@@ -61,9 +62,11 @@ from fairlib.core.persistence import plain_containers
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Answered,
+    CallResume,
     Commit,
     Compaction,
     InputRequest,
+    InputResponse,
     LogRecord,
     Pending,
     PendingCall,
@@ -71,6 +74,7 @@ from fairlib.core.session_records import (
     RangeCause,
     Reset,
     Rewound,
+    RunState,
     Status,
 )
 from fairlib.core.types import SessionStatus, Taint
@@ -753,10 +757,15 @@ class CallState:
 
 @dataclass(frozen=True)
 class TurnFold:
-    """The last step in scope and the state of each of its calls."""
+    """The last step in scope, the state of each of its calls, and the run its pause saved.
+
+    run_state is the RunState of the latest Pending after the step, None with
+    none.
+    """
 
     step: Optional[Commit] = None
     calls: Tuple[CallState, ...] = ()
+    run_state: Optional[RunState] = None
 
     @property
     def unfinished(self) -> bool:
@@ -800,6 +809,32 @@ def _call_state(
     return CallState(call_id, "not_dispatched")
 
 
+def _last_step(
+    scope: Sequence[LogRecord],
+) -> Tuple[Optional[Commit], Sequence[LogRecord]]:
+    """The last step of the scope's turn and the records after it, or None and nothing."""
+    last: Optional[int] = None
+    for index, record in enumerate(scope):
+        if isinstance(record, Commit) and record.kind in ("step", "user"):
+            last = index
+    if last is None:
+        return None, ()
+    step = scope[last]
+    if not isinstance(step, Commit) or step.kind != "step":
+        return None, ()
+    return step, scope[last + 1 :]
+
+
+def _entries(after: Sequence[LogRecord]) -> Dict[str, List[PendingCall]]:
+    """Each call id's Pending entries, oldest first."""
+    entries: Dict[str, List[PendingCall]] = {}
+    for record in after:
+        if isinstance(record, Pending):
+            for call in record.calls:
+                entries.setdefault(call.call_id, []).append(call)
+    return entries
+
+
 def _turn_fold(records: Sequence[LogRecord]) -> TurnFold:
     """Say what each call of the last step is, from the records in scope.
 
@@ -808,29 +843,22 @@ def _turn_fold(records: Sequence[LogRecord]) -> TurnFold:
     and a Rewound to a position with it in scope brings it back.
     """
     scope = _in_scope(records)
-    last: Optional[int] = None
-    for index, record in enumerate(scope):
-        if isinstance(record, Commit) and record.kind in ("step", "user"):
-            last = index
-    if last is None:
-        return TurnFold()
-    step = scope[last]
-    if not isinstance(step, Commit) or step.kind != "step":
+    step, after = _last_step(scope)
+    if step is None:
         return TurnFold()
     answered = {record.request_id for record in scope if isinstance(record, Answered)}
-    observed: Set[str] = set()
-    entries: Dict[str, List[PendingCall]] = {}
-    for record in scope[last + 1 :]:
-        if isinstance(record, Commit) and record.kind == "observation":
-            observed.add(record.call_ids[0])
-        elif isinstance(record, Pending):
-            for call in record.calls:
-                entries.setdefault(call.call_id, []).append(call)
+    observed = {
+        record.call_ids[0]
+        for record in after
+        if isinstance(record, Commit) and record.kind == "observation"
+    }
+    entries = _entries(after)
     calls = tuple(
         _call_state(call_id, observed, entries.get(call_id, ()), answered)
         for call_id in step.call_ids
     )
-    return TurnFold(step, calls)
+    saved = [record.run_state for record in after if isinstance(record, Pending)]
+    return TurnFold(step, calls, saved[-1] if saved else None)
 
 
 def _last_request(
@@ -869,6 +897,26 @@ def _last_request(
         return target, False
     observed = {commit.call_ids[0] for commit in later if commit.kind == "observation"}
     return target, all(call_id in observed for call_id in steps[-1].call_ids)
+
+
+def _first_answers(records: Sequence[LogRecord]) -> Dict[str, InputResponse]:
+    """The first answer to each request id among records."""
+    given: Dict[str, InputResponse] = {}
+    for record in records:
+        if isinstance(record, Answered):
+            given.setdefault(record.request_id, record.response)
+    return given
+
+
+def _answered_of(
+    requests: Sequence[InputRequest], given: Dict[str, InputResponse], origin: str
+) -> Tuple[InputResponse, ...]:
+    """The answers given to those of requests that origin asked, in their order."""
+    return tuple(
+        given[r.request_id]
+        for r in requests
+        if r.origin == origin and r.request_id in given
+    )
 
 
 async def _store_then(write: Awaitable[None], then: Callable[[], None]) -> None:
@@ -1001,13 +1049,144 @@ class SessionLog:
 
     @property
     def status(self) -> SessionStatus:
-        """Where the session stands: last_status's status, IDLE with none.
+        """Where the session stands: PAUSED while pending holds a request, else last_status's status, IDLE with none.
 
-        A pause is not a status: a paused run reads RUNNING here, and what it
-        waits on is read from pending.
+        No Status record holds PAUSED: the fold says a run paused, so a paused
+        session reads apart from a crashed one, whose last Status says running.
         """
+        if self.pending:
+            return SessionStatus.PAUSED
         last = self.last_status
         return last.status if last is not None else SessionStatus.IDLE
+
+    def answered(self, responses: Sequence[InputResponse]) -> Tuple[Answered, ...]:
+        """Return an Answered for each response the unfinished turn has no answer to yet.
+
+        Nothing is written. The same answer again is dropped. A custom agent
+        that pauses appends what this returns, and passes it to resume_map.
+
+        Raises:
+            PauseRefused: When the log has nothing unfinished, a response names
+                no request of the turn, or conflicts with an answer given or
+                given beside it, or two answers to one call's latest requests
+                carry different arguments.
+            ConfigurationError: When responses is not a list or tuple of
+                InputResponse.
+        """
+        scope = _in_scope(self._records)
+        _, after = _last_step(scope)
+        if not self.turn.unfinished:
+            raise PauseRefused(
+                "The log has nothing unfinished to answer; session_log.pending "
+                "says what waits."
+            )
+        if not exact_isinstance(responses, (list, tuple)):
+            raise ConfigurationError(
+                f"answered takes a list or tuple of InputResponse; got "
+                f"{type_name(responses)}."
+            )
+        entries = _entries(after)
+        known = {
+            r.request_id for held in entries.values() for e in held for r in e.requests
+        }
+        given = _first_answers(scope)
+        new: List[Answered] = []
+        for response in responses:
+            if not exact_isinstance(response, InputResponse):
+                raise ConfigurationError(
+                    f"answered takes InputResponse values; got {type_name(response)}."
+                )
+            if response.request_id not in known:
+                raise PauseRefused(
+                    f"No request of the turn has the id {response.request_id!r}."
+                )
+            earlier = given.get(response.request_id)
+            if earlier is None:
+                given[response.request_id] = response
+                new.append(Answered(response))
+            elif earlier != response:
+                raise PauseRefused(
+                    f"The request {response.request_id!r} has another answer."
+                )
+        for call_id, held in entries.items():
+            rewrites = [
+                given[r.request_id].arguments
+                for r in held[-1].requests
+                if r.origin == "authorizer"
+                and r.request_id in given
+                and given[r.request_id].arguments is not None
+            ]
+            if any(rewrite != rewrites[0] for rewrite in rewrites):
+                raise PauseRefused(
+                    f"Two answers on the call {call_id!r} carry different arguments."
+                )
+        return tuple(new)
+
+    def resume_map(self, answers: Sequence[Answered] = ()) -> Dict[str, CallResume]:
+        """Return the CallResume of each unsettled call a Pending names, for ToolExecutor.run(resume=).
+
+        answers are read beside the Answered records in scope, the first answer
+        to a request standing. An Ask's answers are its latest round's, and a
+        tool's own are every answer to its requests so far, with the state of
+        its latest entry. A call no Pending names may have started, and has none.
+        """
+        scope = _in_scope(self._records)
+        given = _first_answers([*scope, *answers])
+        entries = _entries(_last_step(scope)[1])
+        plan: Dict[str, CallResume] = {}
+        for call in self.turn.calls:
+            held = entries.get(call.call_id)
+            if call.state == "settled" or not held:
+                continue
+            latest = held[-1]
+            asked = [r for e in held for r in e.requests if r.origin == "tool"]
+            plan[call.call_id] = CallResume(
+                decision=latest.decision,
+                policy=_answered_of(latest.requests, given, "authorizer"),
+                responses=_answered_of(asked, given, "tool"),
+                state=latest.state if asked else None,
+                tool_paused=bool(asked),
+            )
+        return plan
+
+    async def abandon(self, reason: str) -> None:
+        """End an unfinished turn: an observation for each unsettled call, then Status(failed).
+
+        The observation says the call may have started, with reason, and all of
+        it goes in one append. A log with nothing unfinished is left as it
+        stands. There is no status check: a session has one writer, and a live
+        writer elsewhere ends typed at its next append.
+
+        Raises:
+            ConfigurationError: When reason is not a str, or the store refuses
+                the records.
+            PositionConflict: When another log wrote the session.
+        """
+        if not exact_isinstance(reason, str):
+            raise ConfigurationError(
+                f"abandon takes a str reason; got {type_name(reason)}."
+            )
+        fold = self.turn
+        if not fold.unfinished or fold.step is None:
+            return
+        batch = cast(ToolCallBatch, fold.step.content)
+        names = {action.call_id: action.tool_name for action in batch.actions}
+        text = f"The call was abandoned and may have started: {reason}"
+        await self.append(
+            [
+                *(
+                    Commit(
+                        "observation",
+                        Observation(names[call.call_id], text),
+                        call_ids=(call.call_id,),
+                        taint=Taint.CLEAN,
+                    )
+                    for call in fold.calls
+                    if call.state != "settled"
+                ),
+                Status(SessionStatus.FAILED),
+            ]
+        )
 
     @property
     def last_request(self) -> Optional[Tuple[Optional[int], bool]]:

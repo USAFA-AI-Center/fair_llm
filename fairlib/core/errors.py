@@ -25,6 +25,7 @@ Hierarchy:
         MaxStepsExceeded
         LoopGuardStoppedError
         InvalidAgentInputError
+            PauseRefused
         ValidatorRejectedError
         ValidatorError
         ActionVerificationError
@@ -104,6 +105,7 @@ __all__ = [
     "MaxStepsExceeded",
     "LoopGuardStoppedError",
     "InvalidAgentInputError",
+    "PauseRefused",
     "ValidatorRejectedError",
     "ValidatorError",
     "ActionVerificationError",
@@ -1336,6 +1338,16 @@ class ToolInputValidationError(ToolInvocationError):
 
 class InvalidAgentInputError(FairlibError):
     """Raised when an agent entry point or a session log receives malformed input, such as a Message whose role is not user."""
+
+
+class PauseRefused(InvalidAgentInputError):
+    """Raised when answers to a paused run are refused, with nothing written.
+
+    An answer to no request, one that conflicts with an answer given, two
+    rewrites of one call that differ, a rewrite that does not validate against
+    its tool's schema, or answers to a log with nothing unfinished. The caller
+    reads session_log.pending and answers again.
+    """
 
 
 class MaxStepsExceeded(FairlibError):

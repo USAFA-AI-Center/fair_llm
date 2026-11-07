@@ -216,7 +216,11 @@ class AbstractTool(ABC):
         return None
 
     async def run_state(self) -> JsonValue:
-        """Return this tool's per-run state as JSON; the default returns None."""
+        """Return this tool's per-run state as JSON; the default returns None.
+
+        It is awaited when a top-level run pauses, and restore_run_state with
+        what it returned when the run resumes.
+        """
         return None
 
     async def restore_run_state(self, state: JsonValue) -> None:

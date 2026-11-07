@@ -364,15 +364,21 @@ await agent.arun(goal, authorizers=[TurnPolicy(evidence)])  # this run and its w
   deny the model reads ("A person did not approve it."), and all Yes runs
   the call, its `AuthorizationEvent` naming `decided_by="person"`. A Yes
   whose `arguments` differ from the call's is a rewrite, validated and
-  decided by the chain again; one that does not validate reads as no
-  answer. With no channel, or an `Unavailable` answer, a top-level call
+  decided by the chain again; one given through a channel that does not
+  validate reads as no answer. With no channel, or an `Unavailable` answer, a top-level call
   pauses: its `ToolCallResult.pause` holds the requests, its error is
   `ToolInvocationError(PAUSED)`, the tool has not run, and the calls of the
   batch's later groups are not dispatched (`not_dispatched`). `SimpleAgent`
-  reads a paused call as a failed call, so the model reads "The call to
-  tool 'x' is waiting for a person's input: ..." and the run goes on; a
-  custom loop resumes it with `ToolExecutor.run(resume=)`. A delegation
-  cannot pause, so an `Ask` nobody answers there is a deny the model reads
+  appends the step, its settled calls' observations and a `Pending` in one
+  store call and `arun` returns `NeedsInput`, so the model reads nothing of
+  the paused call and `session_log.status` reads paused.
+  `arun(ResumeInput(responses))`, from this agent or one built over the
+  same store in a later process, appends the answers with `Status(running)`
+  and runs the call under the decision they complete; a person's rewrite
+  that does not validate refuses the whole input with `PauseRefused`,
+  nothing appended, and `session_log.abandon(reason)` ends the turn
+  instead. A custom loop resumes it with `ToolExecutor.run(resume=)`.
+  A delegation cannot pause, so an `Ask` nobody answers there is a deny the model reads
   ("It needs a person's approval, and nobody could be asked."). The channel
   fails closed: one that raises, returns something other than an
   `InputResponse` or `Unavailable`, or answers another request ends the run

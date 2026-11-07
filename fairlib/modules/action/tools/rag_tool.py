@@ -14,7 +14,7 @@ it at the first source.
 """
 
 import threading
-from typing import Optional, Union
+from typing import Any, Mapping, Optional, Union, cast
 
 from pydantic import BaseModel, Field
 
@@ -30,6 +30,7 @@ from fairlib.core.grounding import GroundedContext, GroundedSource
 from fairlib.core.interfaces.grounding import GroundedContextBuilder
 from fairlib.core.limits import (
     bounded,
+    exact_int,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -38,6 +39,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
+from fairlib.core.sandbox import JsonValue
 from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import (
     Document,
@@ -178,6 +180,68 @@ class RAGQueryTool(AbstractTool):
             self._passage_indexes.clear()
             self._marker_indexes.clear()
             self._next_index = 1
+
+    async def run_state(self) -> JsonValue:
+        """The run's numbering and sources as JSON, so a resumed run numbers as this one goes on to.
+
+        A source whose metadata is not JSON makes the state not JSON, so a
+        pause that reads it cannot be saved.
+        """
+        with self._session_lock:
+            state = {
+                "next": self._next_index,
+                "passages": [
+                    [text, [list(item) for item in items], index]
+                    for (text, items), index in self._passage_indexes.items()
+                ],
+                "markers": dict(self._marker_indexes),
+                "sources": [
+                    {
+                        "marker": source.marker,
+                        "content": source.content,
+                        "metadata": dict(source.metadata),
+                        "locator": source.locator,
+                        "extra_locators": list(source.extra_locators),
+                    }
+                    for source in self._session_sources
+                ],
+            }
+        return cast(JsonValue, state)
+
+    async def restore_run_state(self, state: JsonValue) -> None:
+        """Take back the numbering and sources run_state returned.
+
+        Raises:
+            ConfigurationError: When state is not what run_state writes, naming
+                this tool.
+        """
+        try:
+            held = cast(Mapping[str, Any], state)
+            next_index = exact_int(held["next"], "next", minimum=1)
+            passages = {
+                (text, tuple(tuple(item) for item in items)): exact_int(index, "index")
+                for text, items, index in held["passages"]
+            }
+            markers = {
+                exact_str(marker): exact_int(index, "index")
+                for marker, index in held["markers"].items()
+            }
+            sources = [
+                GroundedSource(
+                    **{**entry, "extra_locators": tuple(entry["extra_locators"])}
+                )
+                for entry in held["sources"]
+            ]
+        except Exception as exc:  # a stored state is data, refused by name
+            raise ConfigurationError(
+                f"Tool '{self.name}' takes back only a state its run_state wrote: "
+                f"{exception_type_name(exc)}: {exception_text(exc)}"
+            ) from None
+        with self._session_lock:
+            self._next_index = next_index
+            self._passage_indexes = passages
+            self._marker_indexes = markers
+            self._session_sources = sources
 
     def _clean_body(self, text: str) -> str:
         """Clean a retrieved passage body before the grounder frames it.

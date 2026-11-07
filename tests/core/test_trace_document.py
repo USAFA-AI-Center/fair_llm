@@ -21,6 +21,7 @@ from fairlib.core.events import (
     AgentRunStartEvent,
     AgentStepEvent,
     AuthorizationEvent,
+    AuthorizerChainChangedEvent,
     BoundedRunEvent,
     ChatTemplateFallbackEvent,
     ChatTemplateFallbackReason,
@@ -47,6 +48,7 @@ from fairlib.core.events import (
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolCallRetryEvent,
+    ToolRunStateIgnoredEvent,
     TruncatedFinalAnswerEvent,
 )
 from fairlib.core.message import DoneReason, FinalAnswer, Message, Provenance, Usage
@@ -227,6 +229,8 @@ def _samples() -> dict[type, Any]:
             messages=(Message.user("rules", provenance=Provenance.CONTEXT),),
             reason=None,
         ),
+        AuthorizerChainChangedEvent(saved=("ask-before-writes",), current=()),
+        ToolRunStateIgnoredEvent(tool_name="cursor"),
     ]
     return {type(event): event for event in events}
 

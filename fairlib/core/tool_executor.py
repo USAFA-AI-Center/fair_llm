@@ -66,6 +66,7 @@ from fairlib.core.errors import (
     FairlibError,
     InputRequired,
     NetworkEgressDeniedError,
+    PauseRefused,
     SandboxUnavailableError,
     ToolInputValidationError,
     ToolInvocationError,
@@ -402,7 +403,7 @@ def _chain_of(
     return (*(() if manager is None else manager.authorizers), *scope.authorizers)
 
 
-def _name_of(authorizer: Authorizer) -> str:
+def authorizer_name(authorizer: Authorizer) -> str:
     """The authorizer's declared name, or its type's name when reading it fails."""
     try:
         name = authorizer.name
@@ -993,7 +994,12 @@ class ToolExecutor:
         tool's own pause gets the responses and the state in its
         ToolCallContext and is neither checked against the external call
         budget nor charged, while every other check of the manager runs. A
-        call of another tool or input under the id is decided again.
+        call of another tool or input under the id is decided again. A
+        person's rewrite in a policy answer, arguments that differ as JSON in
+        wire form from those the person saw, must validate against its tool's
+        schema: one that does not is refused once the tool sources are read and
+        each tool's on_run_start has run, before the body runs, so nothing of
+        it is dispatched.
 
         A run opened inside a dispatch (a worker's) is delegated, so none of
         its calls pause: an Ask nobody can answer is a Deny, and a tool's
@@ -1034,6 +1040,8 @@ class ToolExecutor:
                 tools after it are not started, and the body does not run.
             SandboxWorkerError: When the backend raises outside its contract as
                 that check reads its isolation. The same two hold.
+            PauseRefused: When a person's rewrite in resume does not validate
+                against its tool's schema. The body does not run.
             ToolInvocationError: When a tool's on_run_start raises something
                 other than a FairlibError, which propagates as it is. The
                 tools after it are not started, and the body does not run.
@@ -1060,6 +1068,7 @@ class ToolExecutor:
             )
             async with self._tool_registry.hold_sources(context):
                 await self._read_tools(context)
+                self._refuse_unvalidated_rewrites(resumed)
                 run_token = _ACTIVE_RUNS.set((*_ACTIVE_RUNS.get(), (self, scope)))
                 try:
                     yield run_id
@@ -1067,6 +1076,40 @@ class ToolExecutor:
                     _ACTIVE_RUNS.reset(run_token)
         finally:
             reset_security_manager(security_token)
+
+    def _refuse_unvalidated_rewrites(
+        self, resumed: Mapping[str, Tuple[CallResume, Optional[_Recorded]]]
+    ) -> None:
+        """Refuse a policy answer whose rewrite does not validate against its tool's schema.
+
+        A rewrite is an answer's arguments that differ, as JSON in wire form,
+        from those its Ask showed the person. A call whose tool is gone is
+        left to its dispatch, which says so. Each tool's on_run_start has
+        already run when this refuses.
+        """
+        tools = self.tool_registry.get_all_tools()
+        for call_id, (entry, recorded) in resumed.items():
+            if recorded is None or recorded.tool not in tools:
+                continue
+            seen = json.dumps(recorded.arguments, sort_keys=True)
+            for answer in entry.policy:
+                plain = plain_containers(
+                    answer.arguments, what="InputResponse.arguments"
+                )
+                if (
+                    not answer.allowed
+                    or plain is None
+                    or json.dumps(plain, sort_keys=True) == seen
+                ):
+                    continue
+                try:
+                    input_wire_dump(self._normalize_input(tools[recorded.tool], plain))
+                except (ToolInvocationError, ConfigurationError) as exc:
+                    raise PauseRefused(
+                        f"The answer to call '{call_id}' rewrites the input of tool "
+                        f"'{recorded.tool}' to one that does not validate: "
+                        f"{exception_text(exc)}"
+                    ) from exc
 
     async def refresh_tools(self, step: int) -> None:
         """Read the registry's tool sources for step, inside a run of this executor.
@@ -2493,7 +2536,7 @@ class ToolExecutor:
         rewrite: Optional[Dict[str, Any]] = None
         rewritten_model: Optional[BaseModel] = None
         for authorizer in chain:
-            name = _name_of(authorizer)
+            name = authorizer_name(authorizer)
             try:
                 egress = request.network_egress
                 handed = dataclasses.replace(

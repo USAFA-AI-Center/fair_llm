@@ -402,3 +402,51 @@ class TestToolRunState:
         parameters = inspect.signature(AbstractTool.restore_run_state).parameters
         assert list(parameters) == ["self", "state"]
         assert list(inspect.signature(AbstractTool.run_state).parameters) == ["self"]
+
+
+class TestPauseRefused:
+    def test_it_is_an_invalid_input_and_a_root_name(self) -> None:
+        refused = getattr(errors, "PauseRefused")
+        assert issubclass(refused, errors.InvalidAgentInputError)
+        assert getattr(fairlib, "PauseRefused") is refused
+        assert "PauseRefused" in errors.__all__
+
+
+class TestThePausedStatus:
+    """Paused is read from the fold, so no Status record holds it."""
+
+    def test_it_is_a_session_status(self) -> None:
+        assert types.SessionStatus("paused").name == "PAUSED"
+
+    def test_a_status_record_holding_it_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="paused"):
+            session_records.Status(types.SessionStatus("paused"))
+
+    def test_a_stored_status_holding_it_is_refused(self) -> None:
+        document = session_records.Status(types.SessionStatus.RUNNING).to_dict()
+        document["status"] = "paused"
+        with pytest.raises(ConfigurationError, match="paused"):
+            session_records.record_from_dict(document)
+
+
+class TestTheResumeEvents:
+    @pytest.mark.parametrize(
+        ("name", "fields"),
+        [
+            ("AuthorizerChainChangedEvent", {"saved": ("a",), "current": ("b",)}),
+            ("ToolRunStateIgnoredEvent", {"tool_name": "cursor"}),
+        ],
+    )
+    def test_each_is_a_root_event_holding_its_fields(
+        self, name: str, fields: dict
+    ) -> None:
+        event = getattr(events, name)(**fields)
+        assert type(event).__bases__ == (events.FairlibEvent,)
+        assert {key: getattr(event, key) for key in fields} == fields
+        assert getattr(fairlib, name) is type(event)
+
+    def test_a_run_start_is_a_first_run_unless_it_says_otherwise(self) -> None:
+        from fairlib.core.message import Message
+
+        start = events.AgentRunStartEvent("run-1", Message.user("go"), ())
+        assert getattr(start, "resume") is None

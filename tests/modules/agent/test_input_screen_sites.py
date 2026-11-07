@@ -12,6 +12,7 @@ import pytest
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.authorization import (
     Allow,
+    Ask,
     AuthorizationRequest,
     Decision,
     Deny,
@@ -818,17 +819,24 @@ def test_a_resume_on_a_finished_log_perceives_the_goal_as_a_plain_run_does() -> 
     assert _user_turns(agent) == ["first", "mail [email]"]
 
 
-def test_a_resume_input_is_refused_before_the_perception_reads_it() -> None:
+def test_a_resume_input_continues_the_paused_turn_and_nothing_is_perceived() -> None:
     seen: List[object] = []
 
     async def perceive(raw: object) -> Message:
         seen.append(raw)
         return Message.user("perceived")
 
-    agent = _agent(steps=[], perception=perceive)
-    with pytest.raises(InvalidAgentInputError, match="ResumeInput"):
-        _run(agent, ResumeInput((InputResponse("a-request", allowed=True),)))
-    assert seen == []
+    manager = _manager(None, authorizers=[_Policy(lambda request: Ask("ok?"))])
+    agent = _agent(
+        _Probe(),
+        steps=[_turn("probe", {"input": "a"})],
+        manager=manager,
+        perception=perceive,
+    )
+    waiting = _run(agent, "go")
+    answers = [InputResponse(r.request_id, allowed=True) for r in waiting.requests]
+    assert _run(agent, ResumeInput(tuple(answers))) == "done"
+    assert seen == ["go"]
 
 
 def test_a_traced_run_keeps_the_perceived_turn_and_names_an_input_it_never_took() -> (
