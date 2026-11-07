@@ -24,6 +24,7 @@ from fairlib.core.message import MediaBlock, Message, TextBlock, ToolCallBlock
 from fairlib.core.session_log import TranscriptView
 from fairlib.core.session_records import Commit
 from fairlib.core.types import Taint
+from tests.core.log_view import TEXT
 
 _ROWS = (
     "id_is_a_stable_name",
@@ -114,7 +115,7 @@ def test_the_partner_answers_its_text_under_its_id_and_keeps_the_default_bind() 
     async def asked() -> Sequence[Message]:
         from fairlib.core.session_log import SessionLog
 
-        return await partner.provide(TranscriptView(SessionLog()), None)
+        return await partner.provide(TranscriptView(SessionLog(), TEXT), None)
 
     assert list(asyncio.run(asked())) == [Message.user("Project rules.")]
 

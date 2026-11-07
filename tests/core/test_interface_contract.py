@@ -69,10 +69,10 @@ SYNC_BY_CONTRACT: dict[str, str] = {
     "planner.py::AbstractPlanner.bind_event_bus": (
         "No I/O by its docstring: it replaces the bus the planner emits on."
     ),
-    "planner.py::AbstractPlanner.format_observation_for_memory": (
+    "planner.py::AbstractPlanner.render_observation": (
         "Pure by contract: a function of the result and the planner's configuration."
     ),
-    "planner.py::AbstractPlanner.format_turn_for_memory": (
+    "planner.py::AbstractPlanner.render_step": (
         "Pure by contract: a function of the step and the planner's configuration."
     ),
     "planner.py::AbstractPlanner.stream_filter": (

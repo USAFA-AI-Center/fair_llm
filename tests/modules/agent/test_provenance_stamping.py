@@ -52,12 +52,12 @@ class _Planner(AbstractPlanner):
             raise step
         return step
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text)
         return Message.assistant(step.thought.text)
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))
@@ -116,7 +116,7 @@ async def test_the_default_observation_is_stamped_when_it_is_committed():
 @pytest.mark.asyncio
 async def test_a_custom_planner_writes_no_provenance():
     class _OwnShape(_Planner):
-        def format_observation_for_memory(self, tool_name, observation, call_id=None):
+        def render_observation(self, tool_name, observation, call_id=None):
             return Message.user(observation_text(tool_name, observation))
 
     agent = _agent(
@@ -131,7 +131,7 @@ async def test_a_custom_planner_writes_no_provenance():
 @pytest.mark.asyncio
 async def test_a_keyed_tool_observation_is_stamped_too():
     class _Native(_Planner):
-        def format_turn_for_memory(self, step) -> Message:
+        def render_step(self, step) -> Message:
             if isinstance(step, FinalAnswer):
                 return Message.assistant(step.text)
             return Message(
@@ -144,7 +144,7 @@ async def test_a_keyed_tool_observation_is_stamped_too():
                 ),
             )
 
-        def format_observation_for_memory(self, tool_name, observation, call_id=None):
+        def render_observation(self, tool_name, observation, call_id=None):
             return Message.tool_result(call_id, observation)
 
     agent = _agent(

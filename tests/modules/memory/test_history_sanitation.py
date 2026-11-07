@@ -17,6 +17,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.session_log import SessionLog, TranscriptView
 from tests.core.compacting_log import commit_of
+from tests.core.log_view import TEXT
 
 
 def read_back(messages: Sequence[Message]) -> List[Message]:
@@ -26,7 +27,7 @@ def read_back(messages: Sequence[Message]) -> List[Message]:
         log = SessionLog()
         if messages:
             await log.append([commit_of(message) for message in messages])
-        return list(TranscriptView(log).messages)
+        return list(TranscriptView(log, TEXT).messages)
 
     return asyncio.run(read())
 
@@ -86,16 +87,6 @@ class TestObservationOrphanDropping:
         expected = [_msg("user", "hi"), _msg("assistant", "ok")]
         assert read_back(messages) == expected
 
-    def test_drops_observation_after_system_message(self):
-        # Two system messages in a row, second is an orphan observation.
-        messages = [
-            _msg("system", "system note"),
-            _obs("Observation: orphan"),
-            _msg("user", "hi"),
-        ]
-        expected = [_msg("system", "system note"), _msg("user", "hi")]
-        assert read_back(messages) == expected
-
     def test_keeps_multiple_paired_assistant_observation_sequences(self):
         messages = [
             _msg("user", "Q"),
@@ -123,24 +114,23 @@ class TestObservationOrphanDropping:
         assert read_back(messages) == messages
 
 
-class TestNonObservationSystemMessagesPreserved:
+class TestNonObservationTurnsPreserved:
     """Only messages with Provenance.OBSERVATION are subject to the
-    pairing check. Other messages (role descriptions, summary anchors,
-    text that merely starts with the observation label) flow through
-    unchanged.
+    pairing check. Other turns (summary anchors, reprompts, text that
+    merely starts with the observation label) flow through unchanged.
     """
 
-    def test_keeps_system_summary_messages(self):
+    def test_keeps_a_summary_anchor_turn(self):
         messages = [
-            _msg("system", "Summary of earlier turns: ..."),
+            _msg("user", "Summary of earlier turns: ..."),
             _msg("user", "continue"),
         ]
         assert read_back(messages) == messages
 
-    def test_keeps_system_reprompt_messages(self):
+    def test_keeps_a_reprompt_turn(self):
         messages = [
             _msg("assistant", "garbage"),
-            _msg("system", "Your previous response was empty..."),
+            _msg("user", "Your previous response was empty..."),
             _msg("assistant", '{"action":1}'),
             _obs("Observation: r"),
         ]
@@ -150,7 +140,7 @@ class TestNonObservationSystemMessagesPreserved:
         # A message whose content mentions 'Observation:' is not an
         # observation: only the provenance makes one.
         messages = [
-            _msg("system", "Reminder: Use Observation: for tool output."),
+            _msg("user", "Reminder: Use Observation: for tool output."),
             _msg("user", "ok"),
         ]
         assert read_back(messages) == messages
@@ -161,7 +151,7 @@ class TestNonObservationSystemMessagesPreserved:
         # pairing check and is never dropped as an orphan.
         messages = [
             _msg("user", "hi"),
-            _msg("system", "Observation:nospace token, not a tool result"),
+            _msg("user", "Observation:nospace token, not a tool result"),
         ]
         assert read_back(messages) == messages
 
@@ -211,11 +201,11 @@ class TestBatchObservationRuns:
             "an observation run with no preceding assistant turn is orphaned"
         )
 
-    def test_non_observation_system_message_breaks_the_run(self):
+    def test_a_user_turn_breaks_the_run(self):
         history = [
             Message.assistant("turn"),
             _obs("Observation: kept-1"),
-            Message.system("You are a helpful assistant."),
+            Message.user("Another question."),
             _obs("Observation: dropped-orphan"),
         ]
         cleaned = read_back(history)
@@ -224,9 +214,9 @@ class TestBatchObservationRuns:
         assert "Observation: dropped-orphan" not in contents
 
 
-def test_a_labelled_system_message_without_the_provenance_is_never_dropped():
+def test_a_labelled_user_turn_without_the_provenance_is_never_dropped():
     messages = [
-        _msg("system", "Observation: text with the label but no provenance"),
+        _msg("user", "Observation: text with the label but no provenance"),
         _msg("user", "hi"),
     ]
     assert read_back(messages) == messages

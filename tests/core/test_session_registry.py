@@ -11,7 +11,7 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import FinalAnswer, Message, Provenance, observation_text
+from fairlib.core.message import FinalAnswer, Message, observation_text
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import (
     Commit,
@@ -24,6 +24,7 @@ from fairlib.core.session_records import (
 from fairlib.core.session_registry import SessionRegistry
 from fairlib.core.types import ModelNeeds, SessionStatus
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from tests.core.log_view import observation_of, step_of
 
 
 def _user(text: str) -> Commit:
@@ -31,15 +32,11 @@ def _user(text: str) -> Commit:
 
 
 def _step(text: str, *call_ids: str) -> Commit:
-    return Commit("step", Message.assistant(text), call_ids=call_ids)
+    return step_of(text, *call_ids)
 
 
 def _observation(call_id: str) -> Commit:
-    return Commit(
-        "observation",
-        Message.user(f"result of {call_id}", provenance=Provenance.OBSERVATION),
-        call_ids=(call_id,),
-    )
+    return observation_of(call_id)
 
 
 def _paused(call_id: str) -> Pending:
@@ -251,10 +248,10 @@ class _Answers(AbstractPlanner):
     ) -> FinalAnswer:
         return FinalAnswer("done")
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         return Message.assistant(step.text)
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))

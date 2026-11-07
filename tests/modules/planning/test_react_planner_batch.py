@@ -93,9 +93,9 @@ def test_missing_thought_raises():
         FinalAnswer(text="the answer"),
     ],
 )
-def test_format_turn_for_memory_round_trips(step):
+def test_render_step_round_trips(step):
     planner = _parser()
-    message = planner.format_turn_for_memory(step)
+    message = planner.render_step(step)
     assert message.role == "assistant"
     assert planner._parse_response(message.text) == step
 
@@ -158,7 +158,7 @@ def test_non_string_tool_name_raises_planner_parse_error():
 def test_an_unresolved_tool_name_is_named_bounded_in_memory():
     from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 
-    msg = _parser().format_observation_for_memory("n" * 5000, "refused")
+    msg = _parser().render_observation("n" * 5000, "refused", "c1")
     assert msg.text.startswith('<observation tool="')
     name = msg.text.split('tool="', 1)[1].split('">', 1)[0]
     assert len(name) <= MAX_QUOTED_KEY_CHARS
@@ -168,5 +168,5 @@ def test_an_unresolved_tool_name_is_named_bounded_in_memory():
 
 def test_a_registered_tool_name_is_named_unchanged_in_memory():
     name = "t" * 64
-    msg = _parser().format_observation_for_memory(name, "42")
+    msg = _parser().render_observation(name, "42", "c1")
     assert msg.text == f'<observation tool="{name}">\n42\n</observation>'

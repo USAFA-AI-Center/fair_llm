@@ -24,7 +24,7 @@ Teaches:
         text-path call asks for, fixed for the planner's lifetime
     - SimpleAgent.planner = ...: installs another planner under the
         construction checks; it must share the agent's llm and the executor's
-        registry
+        registry, and the history it reads renders in its format
     - agent.session_log.reset(): run before each run, so neither run reads
         the other's turns
     - ReActPlanner.aplan(messages, request, step=, generation_options=):
@@ -115,13 +115,16 @@ async def main() -> None:
 
     print(f"\nQuestion: {QUESTION}")
     for planner in (key_value, json_action):
-        # The setter refuses a planner over another llm or registry before
-        # anything changes; this one shares both, so it is installed.
+        # The setter refuses, before anything changes, a planner over another
+        # llm or registry, or one stating fewer calls per turn than a step the
+        # log holds; this one shares both and states the same count, so it is
+        # installed.
         agent.planner = planner
         print(f"\n=== {planner.reply_format.name} ===")
 
-        # A reset starts each run from an empty session log, so the second
-        # planner never reads turns stored in the first planner's format.
+        # A reset empties the view, so each run reads only its own question.
+        # Without it the second planner would read the first run's steps too,
+        # rendered again in its own format.
         await agent.session_log.reset()
         requests.clear()
         answer = await agent.arun(QUESTION)

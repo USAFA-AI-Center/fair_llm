@@ -379,12 +379,12 @@ class _Calls(AbstractPlanner):
             (Action("echo", {"input": f"{self._left}"}),),
         )
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text)
         return Message.assistant(step.thought.text)
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))

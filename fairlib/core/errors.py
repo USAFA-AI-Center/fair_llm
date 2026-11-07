@@ -487,7 +487,7 @@ class ToolInvocationError(FairlibError):
     input screen on tool input or an authorizer refused it, or the
     isolation it needs cannot be given here. Every other failure is a call
     that ran and failed. The kind says which (refused), and the observation
-    the model reads is framed to match (render_observation).
+    the model reads is framed to match (failure_text).
 
     Attributes:
         tool_name: The tool that raised.
@@ -692,7 +692,7 @@ class ToolInvocationError(FairlibError):
             retry_after=self.retry_after,
         )
 
-    def render_observation(self) -> str:
+    def failure_text(self) -> str:
         """Render this failure as the observation string the model sees.
 
         Single owner of the tool-failure observation format: the executor's
@@ -1185,14 +1185,14 @@ class ResourceExhaustedError(ToolInvocationError):
             stderr=self.stderr,
         )
 
-    def render_observation(self) -> str:
+    def failure_text(self) -> str:
         """The base failure text, the partial output, and the bound that stopped the run.
 
         The model reads what the run wrote before it stopped, which bound it
         was, and that resending the same call reaches it again, so its next
         step can be a different one.
         """
-        text = super().render_observation()
+        text = super().failure_text()
         for name, output in (("stdout", self.stdout), ("stderr", self.stderr)):
             if output:
                 shown = collapse_untrusted_text(output, None)
@@ -1261,7 +1261,7 @@ class ToolInputValidationError(ToolInvocationError):
             retry_after=self.retry_after,
         )
 
-    def render_observation(self) -> str:
+    def failure_text(self) -> str:
         """The base failure text plus the tool's expected input shape.
 
         A validation rejection means the model's tool_input did not fit the
@@ -1272,7 +1272,7 @@ class ToolInputValidationError(ToolInvocationError):
         The hint keeps its newlines (it is a field listing). Its length is
         bounded by limits.observation.max_schema_hint_chars when set.
         """
-        text = super().render_observation()
+        text = super().failure_text()
         if self.schema_hint:
             hint = bounded(
                 self.schema_hint,

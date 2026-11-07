@@ -12,8 +12,10 @@ by exact type, so each record subclasses FairlibEvent directly.
 
 to_dict writes the shape a store holds, and record_from_dict reads it back. A
 RunState is JSON by construction but for its generation_options, which a Pending
-checks when it is built. The Message a Commit or a Range holds is not: its
-metadata may hold anything, and it is checked when a store writes it.
+checks when it is built. A Commit holds what its kind is, never a rendering of
+it: a step is the ToolCallBatch or FinalAnswer the planner returned and an
+observation the Observation of one call, which the reader's planner renders, and
+a user turn or a correction its literal Message.
 """
 
 import hashlib
@@ -24,6 +26,7 @@ from types import MappingProxyType
 from typing import (
     Any,
     Dict,
+    List,
     Literal,
     Mapping,
     Optional,
@@ -38,8 +41,20 @@ from typing import (
 
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.events import FairlibEvent
-from fairlib.core.limits import exact_int, exact_isinstance, optional_float, type_name
-from fairlib.core.message import Message
+from fairlib.core.limits import (
+    bounded,
+    exact_int,
+    exact_isinstance,
+    exception_text,
+    optional_float,
+    type_name,
+)
+from fairlib.core.message import (
+    FinalAnswer,
+    Message,
+    Observation,
+    ToolCallBatch,
+)
 from fairlib.core.persistence import (
     plain_containers,
     read_only_containers,
@@ -53,6 +68,10 @@ from fairlib.core.types import SessionStatus, Taint
 SESSION_LOG_FORMAT_VERSION = 1
 
 CommitKind = Literal["user", "step", "observation", "correction"]
+
+# What a Commit holds: a literal Message for a user turn or a correction, a
+# planner's step for a step, and one call's result for an observation.
+CommitContent = Union[Message, ToolCallBatch, FinalAnswer, Observation]
 RangeCause = Literal["trim", "compaction", "snip"]
 RequestOrigin = Literal["tool", "authorizer"]
 
@@ -577,27 +596,134 @@ def _stamp_from(data: object, what: str) -> Dict[str, Any]:
     }
 
 
+def _stored_step(
+    step: object, call_ids: Tuple[str, ...]
+) -> Union[ToolCallBatch, FinalAnswer]:
+    """Return a step as a Commit holds it: its document checked, raw_text gone.
+
+    Each tool_input is held as read-only JSON through every level, and the
+    step's call ids are the call_ids the Commit names, in order.
+    """
+    if not exact_isinstance(step, (ToolCallBatch, FinalAnswer)):
+        raise ConfigurationError(
+            f"A step Commit holds a ToolCallBatch or a FinalAnswer; got {type_name(step)}."
+        )
+    step = cast(Union[ToolCallBatch, FinalAnswer], step)
+    try:
+        step.to_dict()
+    except ConfigurationError as exc:
+        raise ConfigurationError(
+            f"A step Commit cannot hold its step: {exception_text(exc)}"
+        ) from exc
+    if exact_isinstance(step, FinalAnswer):
+        if call_ids:
+            raise ConfigurationError(
+                "A step Commit holding a FinalAnswer names no call ids."
+            )
+        return replace(step, raw_text=None)
+    batch = cast(ToolCallBatch, step)
+    actions = []
+    minted: List[str] = []
+    for number, action in enumerate(batch.actions):
+        if action.call_id is None:
+            raise ConfigurationError(
+                f"A step Commit's action {number} has no call_id; the agent mints one."
+            )
+        minted.append(action.call_id)
+        what = f"Commit.content.actions[{number}].tool_input"
+        actions.append(
+            replace(action, tool_input=_frozen_json(action.tool_input, what))
+        )
+    if tuple(minted) != call_ids:
+        raise ConfigurationError(
+            f"A step Commit names call ids {bounded(', '.join(call_ids), 200)}, but its "
+            f"actions hold {bounded(', '.join(minted), 200)}."
+        )
+    return replace(batch, actions=tuple(actions), raw_text=None)
+
+
+def _stored_content(
+    kind: str, content: object, call_ids: Tuple[str, ...]
+) -> CommitContent:
+    """Return content as a Commit of kind holds it, refusing a type the kind does not hold."""
+    if kind == "step":
+        return _stored_step(content, call_ids)
+    if kind == "observation":
+        if not exact_isinstance(content, Observation):
+            raise ConfigurationError(
+                f"An observation Commit holds an Observation; got {type_name(content)}."
+            )
+        try:
+            cast(Observation, content).to_dict()
+        except ConfigurationError as exc:
+            raise ConfigurationError(
+                f"An observation Commit cannot hold its result: {exception_text(exc)}"
+            ) from exc
+        return cast(Observation, content)
+    if not exact_isinstance(content, Message):
+        raise ConfigurationError(
+            f"A {kind} Commit holds a Message; got {type_name(content)}."
+        )
+    return _with_frozen_metadata(cast(Message, content), "Commit.content")
+
+
+def _content_document(content: CommitContent) -> Dict[str, Any]:
+    if exact_isinstance(content, Message):
+        return _message_document(cast(Message, content), "Commit.content")
+    return plain_containers(content.to_dict(), what="Commit.content")
+
+
+def _content_from(kind: object, document: object, what: str) -> CommitContent:
+    """Read a Commit's content back as the type its kind holds."""
+    if kind == "observation":
+        return Observation.from_dict(document)
+    if kind == "step":
+        name = document.get("type") if exact_isinstance(document, Mapping) else None
+        if type(name) is str and name == "ToolCallBatch":
+            return ToolCallBatch.from_dict(document)
+        if type(name) is str and name == "FinalAnswer":
+            return FinalAnswer.from_dict(document)
+        raise ConfigurationError(
+            f"{what}: a step's content names neither ToolCallBatch nor FinalAnswer."
+        )
+    if kind in ("user", "correction"):
+        return Message.from_dict(cast(Dict[str, Any], document))
+    raise ConfigurationError(f"Commit.kind must be one of {sorted(_COMMIT_KINDS)}.")
+
+
+def _named_record(data: Mapping[str, Any], name: str) -> str:
+    """Name a stored record by its position and session when they read as such."""
+    position = data.get("position")
+    session = data.get("session_id")
+    if type(position) is int and type(session) is str:
+        return f"The stored {name} at position {position} of session {bounded(session, 80)!r}"
+    return f"A stored {name}"
+
+
 @dataclass(frozen=True)
 class Commit(_RecordStamp, FairlibEvent):
     """One turn of the conversation, which adds to the view once its step settles.
 
-    kind is "user", "step", "observation" or "correction", and message the turn
-    as rendered for the model. A step's call_ids name its calls, one each, and a
-    final answer is a step with none. An observation's call_ids name the one
-    call it answers. A user turn and a correction name none. taint says how far
-    the turn's text can be trusted; a writer that says nothing reads UNKNOWN.
-    The message's metadata is held as read-only JSON through every level, so a
-    holder of the record, a subscriber it was published to included, cannot
-    change what the log stores.
+    kind is "user", "step", "observation" or "correction", and content what
+    the turn is, never how a planner renders it. A user turn and a correction
+    hold their literal Message, its metadata read-only JSON through every
+    level. A step holds the ToolCallBatch or FinalAnswer the planner returned,
+    without raw_text, each tool_input read-only JSON, and call_ids names its
+    actions' call ids in order (a final answer names none). An observation
+    holds the Observation of the one call its call_ids names. taint says how
+    far the turn's text can be trusted; a writer that says nothing reads
+    UNKNOWN. No holder of the record, a subscriber it was published to
+    included, can change what the log stores.
 
     Raises:
-        ConfigurationError: When kind is outside that vocabulary, message is not
-            a Message, its metadata holds anything JSON does not, call_ids
-            breaks the rule for its kind, or taint is not a Taint.
+        ConfigurationError: When kind is outside that vocabulary, content is
+            not the type its kind holds or holds anything its document cannot
+            write, call_ids breaks the rule for its kind, or taint is not a
+            Taint.
     """
 
     kind: CommitKind
-    message: Message
+    content: CommitContent
     call_ids: Tuple[str, ...] = ()
     taint: Taint = Taint.UNKNOWN
 
@@ -607,13 +733,6 @@ class Commit(_RecordStamp, FairlibEvent):
             raise ConfigurationError(
                 f"Commit.kind must be one of {sorted(_COMMIT_KINDS)}."
             )
-        if not exact_isinstance(self.message, Message):
-            raise ConfigurationError(
-                f"Commit.message must be a Message; got {type_name(self.message)}."
-            )
-        object.__setattr__(
-            self, "message", _with_frozen_metadata(self.message, "Commit.message")
-        )
         call_ids = _tuple_of(self.call_ids, str, "Commit.call_ids")
         for call_id in call_ids:
             _check_id(call_id, "A Commit's call id")
@@ -627,13 +746,16 @@ class Commit(_RecordStamp, FairlibEvent):
             raise ConfigurationError(f"A {self.kind} Commit names no call ids.")
         _check_taint(self.taint, "Commit.taint")
         object.__setattr__(self, "call_ids", call_ids)
+        object.__setattr__(
+            self, "content", _stored_content(self.kind, self.content, call_ids)
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         """Write the shape a store holds; record_from_dict reads it back."""
         return {
             **super().to_dict(),
             "kind": self.kind,
-            "message": _message_document(self.message, "Commit.message"),
+            "content": _content_document(self.content),
             "call_ids": list(self.call_ids),
             "taint": self.taint.value,
         }
@@ -642,13 +764,24 @@ class Commit(_RecordStamp, FairlibEvent):
     def from_dict(cls, data: Mapping[str, Any]) -> "Commit":
         """Read what to_dict wrote.
 
+        A document holding message and no content is the shape of an earlier
+        build, which this build does not read.
+
         Raises:
-            ConfigurationError: When a field is missing or refused.
+            ConfigurationError: When a field is missing or refused, or the
+                document is of that earlier shape.
         """
         what = cls.__name__
+        kind = _required(data, "kind", what)
+        if "content" not in data and "message" in data:
+            raise ConfigurationError(
+                f"{_named_record(data, what)} holds message and no content, the "
+                "shape of an earlier build, which this build does not read; "
+                "start the session again."
+            )
         return cls(
-            kind=_required(data, "kind", what),
-            message=Message.from_dict(_required(data, "message", what)),
+            kind=kind,
+            content=_content_from(kind, _required(data, "content", what), what),
             call_ids=_required(data, "call_ids", what),
             taint=_stored_taint(data, what),
             **_stamp_from(data, what),

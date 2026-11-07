@@ -50,7 +50,7 @@ class SqliteSessionStore(AbstractSessionStore):
     """Every session's records as rows of one SQLite database file.
 
     A row holds one record's to_dict() document as JSON text, keyed by session
-    id and position, beside the text search reads (a Commit's message text, a
+    id and position, beside the text search_text reads (a Commit's words, a
     Status's metadata as JSON, lower-cased). The database runs in WAL mode with
     synchronous full, so a committed append survives a crash and a reader never
     waits for a writer. Each call opens one connection on a worker thread and

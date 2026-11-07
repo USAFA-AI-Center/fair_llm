@@ -125,7 +125,9 @@ async def _replayed(
             elif name == "ContextContributedEvent":
                 contributed += [Message.from_dict(m) for m in payload["messages"]]
             elif name == "ModelRequestEvent":
-                view = with_context(list(await view_of(records)), contributed)
+                view = with_context(
+                    list(await view_of(records, agent.planner)), contributed
+                )
                 contributed = []
                 if rejected is None:
                     kind = "planner"
@@ -197,7 +199,7 @@ def test_a_saved_trace_replays_to_the_requests_its_run_sent(tmp_path):
         for e in trace.events
         if e.event_type in _RECORD_NAMES and e.sequence > start.sequence
     ]
-    assert asyncio.run(view_of(records)) == agent.transcript.messages
+    assert asyncio.run(view_of(records, agent.planner)) == agent.transcript.messages
 
 
 def test_a_changed_build_shows_as_the_first_digest_that_differs(tmp_path):
@@ -285,12 +287,16 @@ async def _record_a_summarized_run(path: Any) -> None:
 
 
 async def _summarizer_digest(records: list, compactor: SummarizingCompactor) -> str:
-    """The digest of the request compactor sends over the view records fold to."""
+    """The digest of the request compactor sends over the view records fold to.
+
+    The view renders through the planner of an agent built as the recorded one was.
+    """
     digests: list[str] = []
     bus = AgentEventBus()
     bus.subscribe(ModelRequestEvent, lambda event: digests.append(event.request_digest))
     compactor.bind_event_bus(bus)
-    await compactor.compact(TranscriptView(await log_of(records)))
+    planner = build(reply_model("x")).planner
+    await compactor.compact(TranscriptView(await log_of(records), planner))
     (digest,) = digests
     return digest
 

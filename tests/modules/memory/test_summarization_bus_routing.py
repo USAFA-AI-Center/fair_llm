@@ -13,12 +13,10 @@ import pytest
 
 from fairlib import AgentEventBus, MemorySummarizedEvent
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.message import (
-    Message,
-    Provenance,
-)
+from fairlib.core.message import Message
 from fairlib.core.session_records import Commit
 from tests.core.compacting_log import summarizing_log
+from tests.core.log_view import observation_of, step_of
 from tests.fake_adapter import FakeAdapter
 
 
@@ -70,14 +68,6 @@ class TestBusRouting:
 # sanitize_history wiring
 
 
-def _observation(text: str, call_id: str) -> Commit:
-    return Commit(
-        "observation",
-        Message.user(text, provenance=Provenance.OBSERVATION),
-        call_ids=(call_id,),
-    )
-
-
 class TestSanitizationOnRead:
     @pytest.mark.asyncio
     async def test_a_read_drops_orphan_observation(self):
@@ -89,10 +79,10 @@ class TestSanitizationOnRead:
         # An observation whose call no step in the view names is an orphan.
         await memory.session_log.append(
             [
-                _observation("Observation: orphaned", "gone"),
+                observation_of("gone", "Observation: orphaned"),
                 Commit("user", Message.user("hi")),
-                Commit("step", Message.assistant("planner action"), call_ids=("c1",)),
-                _observation("Observation: paired", "c1"),
+                step_of("planner action", "c1"),
+                observation_of("c1", "Observation: paired"),
             ]
         )
 
@@ -113,7 +103,7 @@ class TestSanitizationOnRead:
         )
         await memory.session_log.append(
             [
-                _observation("Observation: orphaned", "gone"),
+                observation_of("gone", "Observation: orphaned"),
                 Commit("user", Message.user("hi")),
             ]
         )
@@ -133,7 +123,7 @@ class TestSanitizationOnRead:
         )
         await memory.session_log.append(
             [
-                _observation("Observation: orphaned", "gone"),
+                observation_of("gone", "Observation: orphaned"),
                 Commit("user", Message.user("hi")),
             ]
         )

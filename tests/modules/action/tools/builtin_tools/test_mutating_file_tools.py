@@ -1269,7 +1269,7 @@ async def test_an_anchor_refusal_reaches_the_model_ending_in_its_line(tree):
     assert str(caught.value).endswith(
         "exactly as written. Line 3 reads:\n" + _one_line(3, "        y()")
     )
-    observation = caught.value.render_observation()
+    observation = caught.value.failure_text()
     assert observation.endswith(
         "Line 3 reads:\n--- line 3 ---\n        y()\n--- end ---\nThe call did not "
         "work, and there is no result from it."

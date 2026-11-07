@@ -204,7 +204,7 @@ def test_a_removed_planner_keyword_is_a_type_error(keyword):
     ids=["tool_step", "final_answer"],
 )
 def test_a_constrained_turn_is_stored_as_json_and_reparses(config, step):
-    stored = _planner(config, "constrained").format_turn_for_memory(step)
+    stored = _planner(config, "constrained").render_step(step)
     assert stored.text.startswith("{")
     planner = _planner(config, "constrained", stored.text)
     assert (
@@ -253,7 +253,7 @@ def test_a_tool_batch_that_is_not_json_data_is_refused_naming_the_tool(
     step, part = _NOT_JSON[case]
     planner = _planner(config, path)
     with pytest.raises(ConfigurationError) as info:
-        planner.format_turn_for_memory(step)
+        planner.render_step(step)
     assert type(info.value) is ConfigurationError
     text = str(info.value)
     assert "'tool_00'" in text
@@ -273,7 +273,7 @@ def test_a_tool_batch_over_the_planners_count_is_refused_naming_both(config, pat
         ),
     )
     with pytest.raises(ConfigurationError) as info:
-        planner.format_turn_for_memory(step)
+        planner.render_step(step)
     assert type(info.value) is ConfigurationError
     assert str(info.value) == (
         f"ReActPlanner: the turn holds {count + 1} tool calls and this "
@@ -292,7 +292,7 @@ def test_a_tool_batch_at_the_planners_count_is_stored_whole(config):
             for index in range(count)
         ),
     )
-    stored = _planner(config, "text").format_turn_for_memory(step).text
+    stored = _planner(config, "text").render_step(step).text
     planner = _planner(config, "text", stored)
     assert (
         asyncio.run(
@@ -313,7 +313,7 @@ def test_a_tool_batch_at_the_planners_count_is_stored_whole(config):
 def test_a_final_answer_whose_text_is_not_a_str_is_refused(config, path):
     planner = _planner(config, path)
     with pytest.raises(ConfigurationError) as info:
-        planner.format_turn_for_memory(FinalAnswer(text=123))  # type: ignore[arg-type]
+        planner.render_step(FinalAnswer(text=123))  # type: ignore[arg-type]
     assert type(info.value) is ConfigurationError
     assert "final_answer" in str(info.value)
 
@@ -322,7 +322,7 @@ def test_a_final_answer_whose_text_is_not_a_str_is_refused(config, path):
 @pytest.mark.parametrize("path", ["text", "constrained"])
 def test_a_final_answer_holding_a_lone_surrogate_is_stored_escaped(config, path):
     planner = _planner(config, path)
-    stored = planner.format_turn_for_memory(FinalAnswer(text="x\ud800y"))
+    stored = planner.render_step(FinalAnswer(text="x\ud800y"))
     assert '{"text": "x\\ud800y"}' in stored.text
     stored.text.encode("ascii")
 

@@ -27,7 +27,7 @@ def commits(session_id: str, start: int, batch: int) -> Tuple[Commit, ...]:
     return tuple(
         Commit(
             kind="user",
-            message=Message.user(
+            content=Message.user(
                 f"batch {batch} record {i}", metadata={"batch": batch, "index": i}
             ),
             session_id=session_id,

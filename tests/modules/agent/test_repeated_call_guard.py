@@ -85,13 +85,13 @@ class _StepsPlanner(AbstractPlanner):
     async def aplan(self, history, request, *, step, generation_options):
         return self._steps.pop(0)
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
             return Message.assistant(f"final:{step.text}")
         names = ",".join(f"{a.tool_name}({a.tool_input})" for a in step.actions)
         return Message.assistant(f"calls:{names}")
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))
@@ -100,9 +100,9 @@ class _StepsPlanner(AbstractPlanner):
 class _NativeStepsPlanner(_StepsPlanner):
     """Stores each turn with tool_calls and each result as a keyed role "tool" turn."""
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
-            return super().format_turn_for_memory(step)
+            return super().render_step(step)
         return Message(
             role="assistant",
             content=(
@@ -118,7 +118,7 @@ class _NativeStepsPlanner(_StepsPlanner):
             ),
         )
 
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         return Message.tool_result(call_id, observation)
 
 
@@ -415,7 +415,6 @@ async def test_the_note_survives_a_log_reopened_on_a_store(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_the_summary_transcript_labels_the_note_a_correction():
-    from fairlib.core.session_log import TranscriptView
     from fairlib.modules.memory.compactors import SummarizingCompactor
     from tests.fake_adapter import FakeAdapter
 
@@ -426,7 +425,7 @@ async def test_the_summary_transcript_labels_the_note_a_correction():
     compactor = SummarizingCompactor(
         ChatModel(summarizer), max_history_length=1, messages_to_keep_at_end=0
     )
-    assert await compactor.compact(TranscriptView(agent.session_log)) is not None
+    assert await compactor.compact(agent.transcript) is not None
     transcripts = [request.messages[-1].text for request in summarizer.requests]
     assert any(f"correction: {note.text}" in text for text in transcripts)
 

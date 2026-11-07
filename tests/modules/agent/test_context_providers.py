@@ -20,6 +20,7 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ContextContributedEvent, Verdict
 from fairlib.core.interfaces.authorizer import Authorizer
+from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.context_provider import ContextProvider
 from fairlib.core.interfaces.lifecycle_hooks import (
     CallableLifecycleHooks,
@@ -135,12 +136,12 @@ class _StepsPlanner(AbstractPlanner):
             raise planned
         return planned
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
             return Message.assistant(f"final:{step.text}")
         return Message.assistant("calls")
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))
@@ -209,10 +210,11 @@ def _reads(agent: SimpleAgent) -> List[Tuple[List[Message], Optional[Message]]]:
 
 def _context_in_log(agent: SimpleAgent) -> List[Message]:
     return [
-        record.message
+        record.content
         for record in agent.session_log.records
         if isinstance(record, Commit)
-        and record.message.provenance is Provenance.CONTEXT
+        and isinstance(record.content, Message)
+        and record.content.provenance is Provenance.CONTEXT
     ]
 
 
@@ -574,7 +576,8 @@ def test_an_approved_rewrite_is_committed_with_the_rewrite_contribution_taint():
         for record in agent.session_log.records
         if isinstance(record, Commit) and record.kind == "step"
     ]
-    assert step.message.text == "final:rewritten"
+    assert step.content.text == "rewritten"
+    assert agent.transcript.messages[-1].text == "final:rewritten"
     assert step.taint is Taint.UNTRUSTED
 
 
@@ -594,3 +597,42 @@ def test_build_worker_manager_passes_its_context_providers_to_the_manager():
     )
     assert asyncio.run(asyncio.wait_for(manager.arun("q"), PATIENCE)) == "ok"
     assert len(provider.calls) == 1
+
+
+class _ViewKeeper(_Provider):
+    """Keeps every view it is asked with."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.views: List[TranscriptView] = []
+
+    async def provide(
+        self, view: TranscriptView, request: Optional[Message]
+    ) -> Sequence[Message]:
+        self.views.append(view)
+        return await super().provide(view, request)
+
+
+class _KeepingCompactor(Compactor):
+    """Keeps every view it is asked to compact and changes nothing."""
+
+    def __init__(self) -> None:
+        self.views: List[TranscriptView] = []
+
+    @property
+    def id(self) -> str:
+        return "keeper"
+
+    async def compact(self, view: TranscriptView) -> None:
+        self.views.append(view)
+        return None
+
+
+def test_each_step_reads_one_view_the_compactor_and_the_providers_share() -> None:
+    provider = _ViewKeeper()
+    compactor = _KeepingCompactor()
+    agent = _agent(provider, steps=[_call()], compactor=compactor)
+    assert _run(agent) == "done"
+    assert len(compactor.views) == len(provider.views) == 2
+    assert all(held is read for held, read in zip(compactor.views, provider.views))
+    assert compactor.views[0] is not compactor.views[1]

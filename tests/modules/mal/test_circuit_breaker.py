@@ -15,7 +15,7 @@ from fairlib.core._resilience import Resilience
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
-from fairlib.core.types import ModelNeeds
+from tests.core.settable_planner import SettablePlanner
 
 
 def _ignore(event):
@@ -511,7 +511,6 @@ async def test_shared_adapter_same_bus_dedupes_events(breaker_settings):
 def test_simple_agent_wires_event_bus_to_llm():
     from unittest.mock import MagicMock
 
-    from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -520,13 +519,7 @@ def test_simple_agent_wires_event_bus_to_llm():
     llm.bind_event_bus = MagicMock(wraps=llm.bind_event_bus)
     agent = SimpleAgent(
         llm=llm,
-        planner=MagicMock(
-            spec=AbstractPlanner,
-            tool_registry=None,
-            llm=None,
-            max_actions_per_turn=None,
-            model_needs=ModelNeeds(),
-        ),
+        planner=SettablePlanner(),
         tool_executor=ToolExecutor(ToolRegistry()),
     )
     # The model is bound for each run, not at construction.

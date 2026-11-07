@@ -1739,11 +1739,11 @@ class ToolExecutor:
             )
             wrapped.__cause__ = exc
             return self._settled(
-                action, side_effect, state, wrapped.render_observation(), error=wrapped
+                action, side_effect, state, wrapped.failure_text(), error=wrapped
             )
         except ToolInvocationError as exc:
             return self._settled(
-                action, side_effect, state, exc.render_observation(), error=exc
+                action, side_effect, state, exc.failure_text(), error=exc
             )
         except Exception as exc:
             if not exact_isinstance(exc, FairlibError):
@@ -1764,7 +1764,7 @@ class ToolExecutor:
                 wrapped = ToolInvocationError.wrap(action.tool_name, exc)
             wrapped.__cause__ = exc
             return self._settled(
-                action, side_effect, state, wrapped.render_observation(), error=wrapped
+                action, side_effect, state, wrapped.failure_text(), error=wrapped
             )
         finally:
             # A call that never reached the chain, or was cancelled on its way,

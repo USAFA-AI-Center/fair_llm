@@ -26,7 +26,6 @@ import pytest
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
-from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import (
     Message,
     Provenance,
@@ -36,8 +35,9 @@ from fairlib.core.session_log import SessionLog
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ModelNeeds, SideEffect, TextResult, ToolCallResult
+from fairlib.core.types import SideEffect, TextResult, ToolCallResult
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from tests.core.settable_planner import SettablePlanner
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 # The id the mock executor's run yields when the caller passes none.
@@ -126,7 +126,7 @@ def _bridge_aexecute_to_batch(executor_mock):
                 results.append(
                     ToolCallResult(
                         tool_name=call.tool_name,
-                        observation=err.render_observation(),
+                        observation=err.failure_text(),
                         succeeded=False,
                         side_effect=SideEffect.READ_ONLY,
                         error=err,
@@ -152,7 +152,7 @@ def _bridge_aexecute_to_batch(executor_mock):
                 results.append(
                     ToolCallResult(
                         tool_name=call.tool_name,
-                        observation=err.render_observation(),
+                        observation=err.failure_text(),
                         succeeded=False,
                         side_effect=SideEffect.READ_ONLY,
                         error=err,
@@ -185,33 +185,25 @@ def _bridge_aexecute_to_batch(executor_mock):
 def _make_components():
     adapter = FakeAdapter(capabilities=fake_capabilities(streaming=False))
     components = {
-        "planner": MagicMock(
-            spec=AbstractPlanner,
-            tool_registry=None,
-            llm=None,
-            max_actions_per_turn=None,
-            model_needs=ModelNeeds(),
-        ),
+        "planner": SettablePlanner(),
         "tool_executor": ToolExecutor(ToolRegistry()),
         "session_log": SessionLog(),
         "llm_adapter": adapter,
         "llm": ChatModel(adapter),
     }
-    # The spec'd planner mock would return child MagicMocks for the
-    # optional llm / tool_registry / max_actions_per_turn defaults; pin
-    # them to None, and declare a text planner's model_needs, so
-    # construction guards stay quiet unless a test overrides them. The
-    # concrete memory formatters below replace child mocks with the real
-    # shape. The framework observation block names each result's tool, so
-    # multitool asserts whole blocks and the others assert observation
-    # substrings.
-    components["planner"].format_observation_for_memory = MagicMock(
+    # The planner's llm, tool_registry and max_actions_per_turn read None
+    # and its model_needs is a text planner's, so construction guards stay
+    # quiet unless a test overrides them. Its renderers below give the real
+    # shape, and run on every read of the view. The framework observation
+    # block names each result's tool, so multitool asserts whole blocks and
+    # the others assert observation substrings.
+    components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation_text(tool_name, observation),
             provenance=Provenance.OBSERVATION,
         )
     )
-    components["planner"].format_turn_for_memory = MagicMock(
+    components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     # A real ToolExecutor, since an agent takes nothing else, whose dispatch
@@ -249,7 +241,7 @@ def _make_components():
 def mock_components():
     """The parts a test agent is built from.
 
-    A spec'd planner mock, a ToolExecutor with stubbed dispatch, a model over a
+    A SettablePlanner, a ToolExecutor with stubbed dispatch, a model over a
     FakeAdapter, and an in-memory session log.
     """
     return _make_components()

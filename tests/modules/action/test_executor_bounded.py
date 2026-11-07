@@ -338,7 +338,7 @@ class TestThroughTheRealChild:
         with pytest.raises(ResourceExhaustedError) as info:
             _run(executor, "sandbox_selftest_tool", "sleep:30")
         assert info.value.bound is Bound.WALL
-        assert "sandbox_selftest_tool" in info.value.render_observation()
+        assert "sandbox_selftest_tool" in info.value.failure_text()
 
     def test_a_tripped_bound_reaches_the_batch_result_and_the_post_event(
         self, work_root
@@ -384,7 +384,7 @@ class TestThroughTheRealChild:
         assert info.value.bound is Bound.CPU
         assert info.value.stderr is not None
         assert info.value.stderr.startswith("tick 1\n")
-        assert "tick 1" in info.value.render_observation()
+        assert "tick 1" in info.value.failure_text()
 
     def test_a_file_written_past_its_bound_reaches_the_agent_as_resource_exhausted(
         self, work_root
@@ -516,7 +516,7 @@ class TestTheRunIsAttributed:
         executor = _executor(SelftestTool(), manager)
         with pytest.raises(ResourceExhaustedError) as info:
             _run(executor, "sandbox_selftest_tool", "sleep:30")
-        observation = info.value.render_observation()
+        observation = info.value.failure_text()
         assert "tool 'sandbox_selftest_tool'" in observation
         assert "bounded_tool:run_tool" not in observation
         assert [e.tool_name for e in seen] == ["sandbox_selftest_tool"]

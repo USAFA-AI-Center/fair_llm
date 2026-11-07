@@ -57,8 +57,10 @@ from fairlib import (
     ChatModel,
     Commit,
     ConfigurationError,
+    FinalAnswer,
     HuggingFaceAdapter,
     LogRecord,
+    Observation,
     PositionConflict,
     ReActPlanner,
     Rewound,
@@ -68,6 +70,7 @@ from fairlib import (
     SessionStoreCase,
     SimpleAgent,
     Status,
+    ToolCallBatch,
     ToolExecutor,
     ToolRegistry,
     check_conformance,
@@ -243,7 +246,19 @@ def show_file(path: Path) -> None:
     for line in lines:
         record = record_from_dict(json.loads(line))
         if isinstance(record, Commit):
-            text = " ".join(record.message.text.split())
+            # A user turn holds its Message, a step its ToolCallBatch or
+            # FinalAnswer and an observation its Observation; the planner
+            # renders the steps and observations each time the view is read.
+            content = record.content
+            if isinstance(content, ToolCallBatch):
+                text = "calls " + ", ".join(a.tool_name for a in content.actions)
+            elif isinstance(content, FinalAnswer):
+                text = "answers " + content.text
+            elif isinstance(content, Observation):
+                text = content.tool_output
+            else:
+                text = content.text
+            text = " ".join(text.split())
             detail = f"{record.kind}: {text[:80]}"
         elif isinstance(record, Status):
             detail = record.status.value

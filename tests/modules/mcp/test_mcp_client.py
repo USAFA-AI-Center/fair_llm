@@ -1514,7 +1514,7 @@ class TestMCPToolSource:
             with pytest.raises(ToolInvocationError) as exc_info:
                 await adapter.acall(adapter.input_schema(), call_context(adapter))
 
-            rendered = exc_info.value.render_observation()
+            rendered = exc_info.value.failure_text()
             assert "\n" not in rendered
             assert "\u200b" not in rendered
 
@@ -1828,7 +1828,7 @@ async def test_server_error_text_is_cleaned_like_a_result(strip_invisible_only):
     failing = _adapter_over_session(reply(True))
     with pytest.raises(ToolInvocationError) as caught:
         await failing.acall(failing.input_schema(), call_context(failing))
-    observation = caught.value.render_observation()
+    observation = caught.value.failure_text()
     assert observation.endswith(
         f": {cleaned}\nThe call did not work, and there is no result from it."
     )

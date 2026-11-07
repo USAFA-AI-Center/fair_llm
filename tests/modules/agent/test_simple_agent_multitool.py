@@ -52,6 +52,7 @@ from fairlib.core.types import (
     ToolCallResult,
     ToolOutput,
 )
+from tests.core.settable_planner import SettablePlanner
 
 
 def _real_read_tool(tool_name):
@@ -87,8 +88,9 @@ def _result(name, ok=True):
     )
 
 
-def _added_contents(session_log):
-    return [message.text for message in TranscriptView(session_log).messages]
+def _added_contents(components):
+    view = TranscriptView(components["session_log"], components["planner"])
+    return [message.text for message in view.messages]
 
 
 def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_agent):
@@ -120,9 +122,7 @@ def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_age
     mock_components["tool_executor"].aexecute.assert_not_awaited()
     # One observation block per result, naming its tool, in original order.
     observations = [
-        c
-        for c in _added_contents(mock_components["session_log"])
-        if c.startswith(OBSERVATION_OPEN)
+        c for c in _added_contents(mock_components) if c.startswith(OBSERVATION_OPEN)
     ]
     assert observations == [
         observation_text("read_a", "obs-read_a"),
@@ -274,7 +274,7 @@ def test_constructor_accepts_same_object_tool_registries(mock_components, build_
 
 
 def test_constructor_accepts_none_planner_tool_registry(mock_components, build_agent):
-    class _NoRegistryPlanner:
+    class _NoRegistryPlanner(SettablePlanner):
         tool_registry = None
         llm = None
         max_actions_per_turn = None
@@ -304,7 +304,7 @@ def test_constructor_accepts_same_object_llms(mock_components, build_agent):
 
 
 def test_constructor_accepts_none_planner_llm(mock_components, build_agent):
-    class _NoLlmPlanner:
+    class _NoLlmPlanner(SettablePlanner):
         llm = None
         tool_registry = None
         max_actions_per_turn = None
@@ -382,7 +382,7 @@ def test_batch_observation_carries_schema_hint_on_validation_error(
     mock_components, build_agent
 ):
     """The executor boundary renders the failure observation (hint included)
-    via ToolInvocationError.render_observation; the agent stores the result's
+    via ToolInvocationError.failure_text; the agent stores the result's
     observation verbatim, so memory matches what any event carried."""
     from fairlib.core.errors import ToolInputValidationError
 
@@ -394,7 +394,7 @@ def test_batch_observation_carries_schema_hint_on_validation_error(
     )
     failed = ToolCallResult(
         tool_name="strict_tool",
-        observation=err.render_observation(),
+        observation=err.failure_text(),
         succeeded=False,
         side_effect=SideEffect.READ_ONLY,
         error=err,
@@ -415,7 +415,7 @@ def test_batch_observation_carries_schema_hint_on_validation_error(
 
     asyncio.run(agent.arun("go"))
 
-    contents = _added_contents(mock_components["session_log"])
+    contents = _added_contents(mock_components)
     assert any(
         "Expected input for 'strict_tool'" in c and "field_a" in c for c in contents
     ), f"schema hint missing from batch observation; got {contents}"
@@ -447,9 +447,7 @@ def test_single_and_batch_observation_share_format_via_planner(
     asyncio.run(agent.arun("go"))
 
     observations = [
-        c
-        for c in _added_contents(mock_components["session_log"])
-        if c.startswith(OBSERVATION_OPEN)
+        c for c in _added_contents(mock_components) if c.startswith(OBSERVATION_OPEN)
     ]
     # Both the single-call turn and the batch turn route through the same
     # planner-owned formatter, so one shape appears in history.
@@ -489,7 +487,7 @@ def test_oversized_batch_takes_corrective_reprompt_path(mock_components, build_a
     assert result == "done"
     mock_components["tool_executor"].aexecute_batch.assert_not_awaited()
     assert len(parse_events) == 1
-    contents = _added_contents(mock_components["session_log"])
+    contents = _added_contents(mock_components)
     corrective = [c for c in contents if "could not be used" in c]
     assert corrective, "the corrective system message must be committed"
     # Self-correction requires the model to be TOLD the ceiling - the
@@ -591,24 +589,26 @@ def test_batch_call_ids_reach_the_observation_formatter(mock_components, build_a
 
     assert asyncio.run(agent.arun("go")) == "done"
 
-    calls = mock_components["planner"].format_observation_for_memory.call_args_list
-    observation_calls = [
-        c for c in calls if c.args and c.args[0] in ("read_a", "read_b")
-    ]
-    assert observation_calls[0].kwargs.get("call_id") == "call_A"
+    # Every render of an observation, at commit and on each read of the
+    # view, keys it by the provider's id, or the minted one when it has none.
+    calls = mock_components["planner"].render_observation.call_args_list
     step_ids = next(
         r.call_ids
         for r in agent.session_log.records
         if getattr(r, "kind", None) == "step" and r.call_ids
     )
-    assert observation_calls[1].kwargs.get("call_id") == step_ids[1]
+    keys = {
+        name: {c.args[2] for c in calls if c.args[0] == name}
+        for name in ("read_a", "read_b")
+    }
+    assert keys == {"read_a": {"call_A"}, "read_b": {step_ids[1]}}
 
 
 def test_single_action_call_id_reaches_the_observation_formatter(
     mock_components, build_agent
 ):
     """A batch-of-one turn threads the Action's provider id to
-    format_observation_for_memory like any batch member."""
+    render_observation like any batch member."""
     agent = build_agent(mock_components)
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
@@ -625,9 +625,8 @@ def test_single_action_call_id_reaches_the_observation_formatter(
 
     assert asyncio.run(agent.arun("go")) == "done"
 
-    calls = mock_components["planner"].format_observation_for_memory.call_args_list
-    solo = [c for c in calls if c.args and c.args[0] == "solo"]
-    assert solo and solo[0].kwargs.get("call_id") == "call_solo"
+    calls = mock_components["planner"].render_observation.call_args_list
+    assert {c.args[2] for c in calls if c.args[0] == "solo"} == {"call_solo"}
 
 
 def test_success_observation_log_line_is_sanitized(
@@ -697,9 +696,7 @@ def test_corrective_reprompt_wording_is_bounded_by_setting(
     mock_components["tool_executor"].aexecute_batch = AsyncMock()
     assert asyncio.run(agent.arun("go")) == "done"
     corrective = [
-        c
-        for c in _added_contents(mock_components["session_log"])
-        if "could not be used" in c
+        c for c in _added_contents(mock_components) if "could not be used" in c
     ]
     assert corrective
     wording = corrective[0].split("could not be used:\n", 1)[1]
@@ -728,7 +725,7 @@ def test_a_failed_tool_call_logs_its_observation_at_info(
         return_value=[
             ToolCallResult(
                 tool_name="work",
-                observation=failure.render_observation(),
+                observation=failure.failure_text(),
                 succeeded=False,
                 side_effect=SideEffect.READ_ONLY,
                 error=failure,

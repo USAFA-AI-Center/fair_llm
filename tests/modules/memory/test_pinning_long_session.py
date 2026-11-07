@@ -40,12 +40,12 @@ _SUMMARY = (
 def _build_60_turn_session():
     """Construct a 60-message tutor history.
 
-    Layout matches what a real tutor session would produce: a system prompt
-    at index 0, scenario setup, an answer submission at index 8, then ongoing
-    tutor dialog. Total length 60.
+    Layout matches what a real tutor session's log holds: an opening student
+    turn at index 0, scenario setup, an answer submission at index 8, then
+    ongoing tutor dialog. Total length 60.
     """
     msgs = [
-        Message.system("You are a math tutor."),
+        Message.user("Hello, I need help with algebra."),
         Message.user("I have a problem about quadratic functions."),
         Message.assistant("Tell me about the problem."),
         Message.user("Find the minimum of x^2 - 4x + 7."),
@@ -184,7 +184,7 @@ def _build_agent_session_with_user_role_observations():
         Provenance,
     )
 
-    msgs = [Message.system("You are a math tutor.")]
+    msgs = []
     step = 0
     while len(msgs) < 66:
         if step == 2 and not any(m.importance == "pinned" for m in msgs):
@@ -242,11 +242,9 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     assert "correction: Your previous response" in transcript
     assert "system: Observation" not in transcript
     assert _PINNED_CONTENT not in transcript
-    # The returned history keeps the role contract: system messages form a
-    # leading run only, and every kept observation is still a stamped user turn.
-    roles = [m.role for m in out]
-    first_other = next(i for i, role in enumerate(roles) if role != "system")
-    assert "system" not in roles[first_other:]
+    # The returned history keeps the role contract: it holds no system turn,
+    # and every kept observation is still a stamped user turn.
+    assert "system" not in [m.role for m in out]
     kept_observations = [m for m in out if m.provenance is Provenance.OBSERVATION]
     assert kept_observations
     assert all(m.role == "user" for m in kept_observations)

@@ -42,6 +42,7 @@ from fairlib.modules.agent.factory import (
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
+from tests.core.settable_planner import SettablePlanner
 
 
 def _read_config(path: str) -> dict:
@@ -249,10 +250,7 @@ def test_export_without_capture_raises_configuration_error():
     llm = ChatModel(ScriptedAdapter([]))
     from fairlib.core.prompts import PromptBuilder
 
-    planner = MagicMock()
-    planner.llm = None
-    planner.max_actions_per_turn = None
-    planner.model_needs = ModelNeeds()
+    planner = SettablePlanner()
     planner.prompt_builder = PromptBuilder()
     planner.tool_registry = ToolRegistry()
     planner.capture_prompt_configuration.side_effect = ConfigurationError(
@@ -968,10 +966,10 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("You are a test agent.")
     planner.aplan = AsyncMock(return_value=FinalAnswer(text="done"))
-    planner.format_turn_for_memory = MagicMock(
+    planner.render_step = MagicMock(
         side_effect=lambda item: Message.assistant(getattr(item, "text", repr(item)))
     )
-    planner.format_observation_for_memory = MagicMock(
+    planner.render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation_text(tool_name, observation),
             provenance=Provenance.OBSERVATION,
@@ -1167,10 +1165,10 @@ def test_capture_prompt_configuration_default_raises():
         async def aplan(self, messages, request, *, step, generation_options):
             return FinalAnswer(content="x")
 
-        def format_turn_for_memory(self, step):
+        def render_step(self, step):
             return Message.assistant("x")
 
-        def format_observation_for_memory(
+        def render_observation(
             self, tool_name: str, observation: str, call_id: str | None = None
         ) -> Message:
             return Message.user(observation_text(tool_name, observation))
@@ -1512,10 +1510,10 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
         async def aplan(self, messages, request, *, step, generation_options):
             return FinalAnswer(content="x")
 
-        def format_turn_for_memory(self, step):
+        def render_step(self, step):
             return Message.assistant("x")
 
-        def format_observation_for_memory(
+        def render_observation(
             self, tool_name: str, observation: str, call_id: str | None = None
         ) -> Message:
             return Message.user(observation_text(tool_name, observation))
@@ -1550,10 +1548,10 @@ class _RegistryPlanner(AbstractPlanner):
     async def aplan(self, messages, request, *, step, generation_options):
         return FinalAnswer(text="done")
 
-    def format_turn_for_memory(self, step):
+    def render_step(self, step):
         return Message.assistant(step.text)
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))
@@ -1594,10 +1592,10 @@ class _LlmPlanner(AbstractPlanner):
     async def aplan(self, messages, request, *, step, generation_options):
         return FinalAnswer(text="done")
 
-    def format_turn_for_memory(self, step):
+    def render_step(self, step):
         return Message.assistant(step.text)
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))

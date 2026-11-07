@@ -24,7 +24,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.message import Message
+from fairlib.core.message import FinalAnswer, Message
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import Commit, InputRequest, InputResponse
 from fairlib.core.types import JobRecord, JobStatus
@@ -76,7 +76,7 @@ class _Answers(AbstractAgent):
         log = self.session_log
         if not (resume and log.last_request is not None and not log.turn.answered):
             await self.session_log.append([Commit("user", Message.user(goal))])
-        await self.session_log.append([Commit("step", Message.assistant("done"))])
+        await self.session_log.append([Commit("step", FinalAnswer("done"))])
         return "done"
 
 

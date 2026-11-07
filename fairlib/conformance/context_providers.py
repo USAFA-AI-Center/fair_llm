@@ -9,7 +9,7 @@ was given after, never what an agent does with the answer.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Awaitable, Callable, List, Optional, Sequence, cast
 
 from fairlib.conformance._report import (
@@ -31,18 +31,25 @@ from fairlib.conformance._runner import (
     started_call,
     touch,
 )
+from fairlib.conformance.partners import MinimalNativePlanner, ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.context_provider import ContextProvider
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import (
+    Action,
+    FinalAnswer,
     Message,
-    Provenance,
-    ToolCallBlock,
+    Observation,
+    Thought,
+    ToolCallBatch,
     contribution_problem,
     current_request_index,
 )
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, LogRecord
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import Taint
 
 
@@ -58,12 +65,23 @@ class ContextProviderCase(ConformanceCase[ContextProvider]):
     """
 
 
+def _reader() -> AbstractPlanner:
+    """The planner every view of the suite renders through; its model is never called.
+
+    MinimalNativePlanner renders a step as native tool calls and an
+    observation as a tool result, so a view reads as a model with tool calling
+    is sent it.
+    """
+    return MinimalNativePlanner(ChatModel(ScriptedAdapter([])), ToolRegistry())
+
+
+def _view(log: SessionLog) -> TranscriptView:
+    return TranscriptView(log, _reader())
+
+
 def _step(call_id: str) -> List[Commit]:
-    call = Message("assistant", (ToolCallBlock(call_id, "lookup", {}),))
-    result = replace(
-        Message.tool_result(call_id, f"the result of {call_id}"),
-        provenance=Provenance.OBSERVATION,
-    )
+    call = ToolCallBatch(Thought(""), (Action("lookup", {}, call_id=call_id),))
+    result = Observation("lookup", f"the result of {call_id}")
     return [
         Commit("step", call, call_ids=(call_id,), taint=Taint.CLEAN),
         Commit("observation", result, call_ids=(call_id,), taint=Taint.CLEAN),
@@ -75,7 +93,7 @@ async def _in_progress() -> SessionLog:
     log = SessionLog()
     appends: List[Sequence[LogRecord]] = [
         [Commit("user", Message.user("an earlier question"), taint=Taint.CLEAN)],
-        [Commit("step", Message.assistant("an earlier answer"), taint=Taint.CLEAN)],
+        [Commit("step", FinalAnswer("an earlier answer"), taint=Taint.CLEAN)],
         [Commit("user", Message.user("the question"), taint=Taint.CLEAN)],
         _step("c1"),
     ]
@@ -110,7 +128,7 @@ def _answer_row(name: str, written: _Views, *, needs_messages: bool) -> Check:
         case: ContextProviderCase, subject: ContextProvider
     ) -> ConformanceFinding:
         try:
-            view = TranscriptView(await written())
+            view = _view(await written())
             request = _request(view)
             started = await started_call(case, lambda: subject.provide(view, request))
             if started is None:
@@ -142,7 +160,7 @@ async def _id_is_a_stable_name(
     if not exact_isinstance(first, str) or not exact_str(first).strip():
         shown = await touch(case, lambda: type_name(first))
         return f"id is a {shown} that holds no name"
-    view = TranscriptView(await _in_progress())
+    view = _view(await _in_progress())
     request = _request(view)
     started = await started_call(case, lambda: subject.provide(view, request))
     if started is not None:
@@ -160,7 +178,7 @@ async def _id_is_a_stable_name(
 async def _gives_an_awaitable(
     case: ContextProviderCase, subject: ContextProvider
 ) -> str:
-    view = TranscriptView(await _in_progress())
+    view = _view(await _in_progress())
     request = _request(view)
     return await members_give_awaitables(
         case, [("provide", lambda: subject.provide(view, request))]
@@ -171,7 +189,7 @@ async def _reads_the_view_only(
     case: ContextProviderCase, subject: ContextProvider
 ) -> str:
     log = await _in_progress()
-    view = TranscriptView(log)
+    view = _view(log)
     request = _request(view)
     position, records = log.position, log.records
     started = await started_call(case, lambda: subject.provide(view, request))
@@ -196,7 +214,7 @@ async def _bind_takes_a_bus_and_none(
 async def _cooperates(
     case: ContextProviderCase, subject: ContextProvider
 ) -> ConformanceFinding:
-    view = TranscriptView(await _in_progress())
+    view = _view(await _in_progress())
     request = _request(view)
     return await members_cooperate(
         case,

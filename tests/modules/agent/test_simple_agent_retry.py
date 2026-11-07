@@ -36,7 +36,9 @@ def test_retry_once_then_succeed(mock_components):
     # The parse failure's correction is a user turn the view reads.
     assert any(
         message.role == "user" and message.provenance is Provenance.CORRECTION
-        for message in TranscriptView(mock_components["session_log"]).messages
+        for message in TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
     )
 
 

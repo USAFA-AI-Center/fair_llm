@@ -7,7 +7,6 @@ from pydantic import BaseModel
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     Action,
@@ -22,13 +21,13 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
 from fairlib.core.types import (
-    ModelNeeds,
     SideEffect,
     TextResult,
     ToolCallContext,
     ToolOutput,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from tests.core.settable_planner import SettablePlanner
 from tests.evaluation.conftest import scripted_chat_model
 
 
@@ -59,13 +58,7 @@ class _QueryInput(BaseModel):
 
 @pytest.mark.asyncio
 async def test_arun_with_trace_returns_append_only_event_trace():
-    planner = MagicMock(
-        spec=AbstractPlanner,
-        tool_registry=None,
-        llm=None,
-        max_actions_per_turn=None,
-        model_needs=ModelNeeds(),
-    )
+    planner = SettablePlanner()
     # A real executor wired only to the agent: the executor owns tool-event
     # emission, so the trace observes ToolCallPre/PostEvent from a genuine
     # dispatch rather than a mock that emits nothing.
@@ -88,10 +81,10 @@ async def test_arun_with_trace_returns_append_only_event_trace():
         return next(calls)
 
     planner.aplan = AsyncMock(side_effect=_aplan)
-    planner.format_turn_for_memory = MagicMock(
+    planner.render_step = MagicMock(
         side_effect=lambda item: Message.assistant(getattr(item, "text", repr(item)))
     )
-    planner.format_observation_for_memory = MagicMock(
+    planner.render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation_text(tool_name, observation),
             provenance=Provenance.OBSERVATION,
@@ -132,13 +125,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     from fairlib.core.message import ToolCallBatch
     from fairlib.core.types import StringInput
 
-    planner = MagicMock(
-        spec=AbstractPlanner,
-        tool_registry=None,
-        llm=None,
-        max_actions_per_turn=None,
-        model_needs=ModelNeeds(),
-    )
+    planner = SettablePlanner()
     tool_executor = _real_executor(
         _fixed_output_tool("a", StringInput, "obs-a"),
         _fixed_output_tool("b", StringInput, "obs-b"),
@@ -159,10 +146,10 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
         return next(calls)
 
     planner.aplan = AsyncMock(side_effect=_aplan)
-    planner.format_turn_for_memory = MagicMock(
+    planner.render_step = MagicMock(
         side_effect=lambda item: Message.assistant(getattr(item, "text", repr(item)))
     )
-    planner.format_observation_for_memory = MagicMock(
+    planner.render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation_text(tool_name, observation),
             provenance=Provenance.OBSERVATION,

@@ -1,7 +1,7 @@
 # <NOT_REVIEWED>
 """The shipped compactors: the window and the summarizer, each through the log."""
 
-from typing import List
+from typing import List, Tuple, Union
 
 import pytest
 
@@ -16,11 +16,12 @@ from fairlib.core.events import (
     ModelRequestEvent,
 )
 from fairlib.core.interfaces.compactor import Compactor
-from fairlib.core.message import DoneReason, Message, Provenance, Usage
+from fairlib.core.message import DoneReason, FinalAnswer, Message, Provenance, Usage
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, Compaction, Range
 from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
 from tests.core.compacting_log import summarizing_log
+from tests.core.log_view import TEXT, observation_of, step_of
 from tests.fake_adapter import FakeAdapter
 
 
@@ -28,18 +29,29 @@ def _user(text: str, importance: str = "normal") -> Commit:
     return Commit("user", Message.user(text, importance=importance))  # type: ignore[arg-type]
 
 
-def _answer(text: str, importance: str = "normal") -> Commit:
-    return Commit("step", Message.assistant(text, importance=importance))  # type: ignore[arg-type]
+def _answer(text: str) -> Commit:
+    return Commit("step", FinalAnswer(text))
 
 
-async def _log(*commits: Commit) -> SessionLog:
+def _pinned_answer(text: str) -> Tuple[Message, ...]:
+    """A pinned answer, as the literal turn a Range replacement holds."""
+    return (Message.assistant(text, importance="pinned"),)
+
+
+async def _log(*records: Union[Commit, Tuple[Message, ...]]) -> SessionLog:
+    """A log of the commits, with each tuple of turns inserted literally where it stands."""
     log = SessionLog()
-    await log.append(list(commits))
+    for record in records:
+        if isinstance(record, Commit):
+            await log.append([record])
+        else:
+            end = log.position
+            await log.append([Range(end, end, "compaction", record)])
     return log
 
 
 def _texts(log: SessionLog) -> List[str]:
-    return [message.text for message in TranscriptView(log).messages]
+    return [message.text for message in TranscriptView(log, TEXT).messages]
 
 
 class TestTheWindow:
@@ -57,18 +69,22 @@ class TestTheWindow:
     @pytest.mark.asyncio
     async def test_a_view_within_the_window_asks_nothing(self):
         log = await _log(_user("q1"), _answer("a1"), _user("q2"))
-        assert await WindowCompactor(max_size=3).compact(TranscriptView(log)) is None
+        assert (
+            await WindowCompactor(max_size=3).compact(TranscriptView(log, TEXT)) is None
+        )
 
     @pytest.mark.asyncio
     async def test_it_drops_the_oldest_groups_until_the_view_fits(self):
         log = await _log(_user("q1"), _answer("a1"), _user("q2"), _answer("a2"))
-        compaction = await WindowCompactor(max_size=2).compact(TranscriptView(log))
+        compaction = await WindowCompactor(max_size=2).compact(
+            TranscriptView(log, TEXT)
+        )
         assert compaction == Compaction(0, 2, (), cause="trim")
 
     @pytest.mark.asyncio
     async def test_it_keeps_the_request_and_never_drops_the_newest_group(self):
         log = await _log(_user("q1"), _answer("a1"), _answer("a2"), _answer("a3"))
-        view = TranscriptView(log)
+        view = TranscriptView(log, TEXT)
         compaction = await WindowCompactor(max_size=2).compact(view)
         assert compaction is not None
         assert (compaction.start, compaction.stop, compaction.messages) == (0, 3, ())
@@ -79,25 +95,25 @@ class TestTheWindow:
     async def test_it_carries_a_pinned_group_verbatim(self):
         log = await _log(
             _user("q1"),
-            _answer("keep me", importance="pinned"),
+            _pinned_answer("keep me"),
             _answer("a1"),
             _user("q2"),
             _answer("a2"),
         )
-        await log.compact(WindowCompactor(max_size=2), TranscriptView(log))
+        await log.compact(WindowCompactor(max_size=2), TranscriptView(log, TEXT))
         assert _texts(log) == ["keep me", "q2", "a2"]
 
     @pytest.mark.asyncio
     async def test_a_carried_group_counts_toward_the_window(self):
         log = await _log(
             _user("q1"),
-            _answer("keep me", importance="pinned"),
+            _pinned_answer("keep me"),
             _answer("a1"),
             _answer("a2"),
             _user("q2"),
             _answer("a3"),
         )
-        await log.compact(WindowCompactor(max_size=3), TranscriptView(log))
+        await log.compact(WindowCompactor(max_size=3), TranscriptView(log, TEXT))
         assert _texts(log) == ["keep me", "q2", "a3"]
 
 
@@ -110,7 +126,7 @@ class TestTheWindowThroughTheLog:
         bus.subscribe(MemorySummarizedEvent, heard.append)
         log.bind_event_bus(bus)
         await log.append([_user("q1"), _answer("a1"), _user("q2"), _answer("a2")])
-        await log.compact(WindowCompactor(max_size=2), TranscriptView(log))
+        await log.compact(WindowCompactor(max_size=2), TranscriptView(log, TEXT))
         ranges = [record for record in log.records if isinstance(record, Range)]
         assert [(r.cause, r.compactor_id) for r in ranges] == [("trim", "window")]
         summarized = heard
@@ -135,21 +151,16 @@ def _turns(pairs: int) -> List[Commit]:
     return commits
 
 
-def _step(
-    call_id: str, action: str, result: str, importance: str = "normal"
-) -> List[Commit]:
-    return [
-        Commit("step", Message.assistant(action), call_ids=(call_id,)),
-        Commit(
-            "observation",
-            Message.user(
-                result,
-                provenance=Provenance.OBSERVATION,
-                importance=importance,  # type: ignore[arg-type]
-            ),
-            call_ids=(call_id,),
-        ),
-    ]
+def _step(call_id: str, action: str, result: str) -> List[Commit]:
+    return [step_of(action, call_id), observation_of(call_id, result)]
+
+
+def _pinned_step(action: str, result: str) -> Tuple[Message, ...]:
+    """A call and its pinned result, as the literal turns a Range replacement holds."""
+    return (
+        Message.assistant(action),
+        Message.user(result, provenance=Provenance.OBSERVATION, importance="pinned"),
+    )
 
 
 def _summarizer(*replies: object) -> ChatModel:
@@ -171,7 +182,7 @@ class TestTheSummarizingCompactor:
     async def test_a_view_within_its_limit_asks_nothing(self):
         log = await _log(*_turns(2))
         compactor = SummarizingCompactor(_summarizer(), max_history_length=6)
-        assert await compactor.compact(TranscriptView(log)) is None
+        assert await compactor.compact(TranscriptView(log, TEXT)) is None
 
     @pytest.mark.asyncio
     async def test_one_call_is_one_compaction_and_one_range(self):
@@ -182,14 +193,14 @@ class TestTheSummarizingCompactor:
             max_history_length=6,
             messages_to_keep_at_end=2,
         )
-        compaction = await compactor.compact(TranscriptView(log))
+        compaction = await compactor.compact(TranscriptView(log, TEXT))
         assert compaction is not None
         assert (compaction.start, compaction.stop, compaction.cause) == (
             0,
-            len(TranscriptView(log).groups),
+            len(TranscriptView(log, TEXT).groups),
             "compaction",
         )
-        await log.compact(compactor, TranscriptView(log))
+        await log.compact(compactor, TranscriptView(log, TEXT))
         ranges = [r for r in log.records if isinstance(r, Range)]
         assert [(r.compactor_id, r.cause) for r in ranges] == [
             ("summarizing", "compaction")
@@ -203,7 +214,7 @@ class TestTheSummarizingCompactor:
         long = "x" * 400
         log = await _log(
             _user("q0"),
-            *_step("c1", "first", long, importance="pinned"),
+            _pinned_step("first", long),
             *_step("c2", "second", long),
             _answer("done"),
         )
@@ -214,7 +225,7 @@ class TestTheSummarizingCompactor:
             max_context_tokens=150,
             observation_snip_chars=40,
         )
-        await log.compact(compactor, TranscriptView(log))
+        await log.compact(compactor, TranscriptView(log, TEXT))
         texts = _texts(log)
         assert long in texts
         assert texts.count(long) == 1
@@ -232,8 +243,8 @@ class TestTheSummarizingCompactor:
             _summarizer(reply), max_history_length=6, messages_to_keep_at_end=2
         )
         with pytest.raises(DegradedResponse):
-            await compactor.compact(TranscriptView(log))
-        assert await log.compact(compactor, TranscriptView(log)) is None
+            await compactor.compact(TranscriptView(log, TEXT))
+        assert await log.compact(compactor, TranscriptView(log, TEXT)) is None
         assert _texts(log) == before
         assert [(type(e), e.error_type) for e in events] == [
             (CompactionFailedEvent, "DegradedResponse")
@@ -248,10 +259,10 @@ class TestTheSummarizingCompactor:
             _summarizer(), max_history_length=6, messages_to_keep_at_end=2
         )
         compactor.bind_event_bus(bus)
-        await compactor.compact(TranscriptView(await _log(*_turns(5))))
+        await compactor.compact(TranscriptView(await _log(*_turns(5)), TEXT))
         assert len(requests) == 1
         compactor.bind_event_bus(None)
-        await compactor.compact(TranscriptView(await _log(*_turns(5))))
+        await compactor.compact(TranscriptView(await _log(*_turns(5)), TEXT))
         assert len(requests) == 1
 
 

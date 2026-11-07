@@ -41,13 +41,13 @@ def _observation(text: str) -> Message:
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
     )
-    turn = planner.format_observation_for_memory("shell", text)
+    turn = planner.render_observation("shell", text, "c1")
     return dataclasses.replace(turn, provenance=Provenance.OBSERVATION)
 
 
 SUCCESS = _observation("All checks passed.")
 FAILURE = _observation(
-    ToolInvocationError("exit status 1", tool_name="shell").render_observation()
+    ToolInvocationError("exit status 1", tool_name="shell").failure_text()
 )
 
 HISTORIES = {

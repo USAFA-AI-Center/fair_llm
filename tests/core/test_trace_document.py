@@ -49,7 +49,7 @@ from fairlib.core.events import (
     ToolCallRetryEvent,
     TruncatedFinalAnswerEvent,
 )
-from fairlib.core.message import DoneReason, Message, Provenance, Usage
+from fairlib.core.message import DoneReason, FinalAnswer, Message, Provenance, Usage
 from fairlib.core.sandbox import Bound, ComputeBounds, IsolationLevel
 from fairlib.core.session_records import (
     Answered,
@@ -75,7 +75,7 @@ def _samples() -> dict[type, Any]:
     )
     events = [
         AgentRunStartEvent(run_id="run-1", input=Message.user("go"), view=view),
-        Commit("step", Message.assistant("done"), taint=Taint.UNTRUSTED, position=2),
+        Commit("step", FinalAnswer("done"), taint=Taint.UNTRUSTED, position=2),
         Range(0, 1, "trim", position=3),
         Rewound(1, position=4),
         Reset(position=5),

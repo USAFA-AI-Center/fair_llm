@@ -955,7 +955,7 @@ class ReActPlanner(AbstractPlanner):
                 exc.usage = usage
             raise
         # The step carries the usage of the call that produced it, so the
-        # turn stored in memory (format_turn_for_memory) keeps the record and
+        # stored step keeps the record when render_step renders it, and
         # the agent judges a step the output budget cut off; and the reply
         # text, so a refusal of the step quotes what the model wrote.
         if usage is None:
@@ -1417,9 +1417,7 @@ class ReActPlanner(AbstractPlanner):
 
     # The stored turn.
 
-    def format_turn_for_memory(
-        self, step: Union[ToolCallBatch, FinalAnswer]
-    ) -> Message:
+    def render_step(self, step: Union[ToolCallBatch, FinalAnswer]) -> Message:
         """Serialize a plan step in the shape the reader of its path accepts.
 
         Stored history then reinforces the format the model is expected to
@@ -1521,8 +1519,8 @@ class ReActPlanner(AbstractPlanner):
             )
         return self._dump_turn(thought, stored, step.usage)
 
-    def format_observation_for_memory(
-        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    def render_observation(
+        self, tool_name: str, observation: str, call_id: str
     ) -> Message:
         """One tool result as a role "user" turn holding fairlib's observation block.
 

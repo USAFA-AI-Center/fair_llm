@@ -50,6 +50,7 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    cast,
 )
 
 from fairlib.conformance._report import (
@@ -72,7 +73,7 @@ from fairlib.conformance._runner import (
 from fairlib.core.errors import FairlibError, PositionConflict
 from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.limits import exact_isinstance, type_name
-from fairlib.core.message import Message, Provenance
+from fairlib.core.message import Action, Message, Provenance, Thought, ToolCallBatch
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Answered,
@@ -152,7 +153,7 @@ def _commits(
     return tuple(
         Commit(
             kind="user",
-            message=Message.user(f"{text} {start + i}"),
+            content=Message.user(f"{text} {start + i}"),
             session_id=session_id,
             position=start + i,
             boundary=i == count - 1,
@@ -203,7 +204,13 @@ def _sample(cls: type, session_id: str, position: int) -> LogRecord:
     if cls is Commit:
         return Commit(
             kind="step",
-            message=Message.assistant("calling"),
+            content=ToolCallBatch(
+                Thought("calling"),
+                (
+                    Action("echo", {"n": 1}, call_id="c1"),
+                    Action("echo", "x", call_id="c2"),
+                ),
+            ),
             call_ids=("c1", "c2"),
             taint=Taint.UNTRUSTED,
             **stamp,
@@ -381,7 +388,7 @@ async def _key_order(
         ),
         Commit(
             kind="user",
-            message=Message.user("hello", metadata={"second": 2, "first": 1}),
+            content=Message.user("hello", metadata={"second": 2, "first": 1}),
             session_id=session_id,
             position=1,
             boundary=True,
@@ -927,7 +934,7 @@ def _batch(session_id: str, start: int, batch: int) -> Tuple[Commit, ...]:
     return tuple(
         Commit(
             kind="user",
-            message=Message.user(
+            content=Message.user(
                 f"batch {batch} record {i}", metadata={"batch": batch, "index": i}
             ),
             session_id=session_id,
@@ -1019,7 +1026,9 @@ def _whole_batches(records: object) -> str:
         )
     for i, record in enumerate(records):
         batch, index = divmod(i, _CRASH_BATCH)
-        if not exact_isinstance(record, Commit) or dict(record.message.metadata) != {
+        if not exact_isinstance(record, Commit) or dict(
+            cast(Message, record.content).metadata
+        ) != {
             "batch": batch,
             "index": index,
         }:

@@ -7,10 +7,12 @@ Overview:
     the tool input as a JSON object, or ANSWER and the answer. It builds its
     tool catalog with PromptBuilder from the registry, so no tool text is
     written by hand, and joins adjacent user turns with coalesce_user_turns
-    before each call. Each tool result reaches the session log as fairlib's
-    observation block, which the planner builds with observation_text. The
-    run's generation options arrive in aplan as the generation_options
-    keyword, and the planner forwards them to the model.
+    before each call. The session log keeps each step and tool result as a
+    value, and the planner renders them each time the history is read: a
+    step in its own reply format, a tool result as fairlib's observation
+    block, built with observation_text. The run's generation options arrive
+    in aplan as the generation_options keyword, and the planner forwards
+    them to the model.
     Each step carries the reply's usage, which the agent reads to tell a
     reply the output budget cut off from a complete one. One reply holds one
     call, and a tool name holding a space, which the CALL line cannot
@@ -23,8 +25,8 @@ Overview:
 
 Teaches:
     - AbstractPlanner: declare model_needs, implement aplan,
-        format_turn_for_memory and format_observation_for_memory, and
-        override the llm and tool_registry properties
+        render_step and render_observation (called on every read of the
+        history), and override the llm and tool_registry properties
     - model_needs = ModelNeeds(): what the planner needs of its model; a
         planner that reads and writes text needs nothing more
     - aplan(messages, request, *, step, generation_options): messages are
@@ -46,7 +48,7 @@ Teaches:
     - ToolCallBatch, Action, Thought and FinalAnswer: the steps a planner
         returns, each carrying the reply's usage and raw_text
     - observation_text: the observation block a tool result reaches the
-        model in, which format_observation_for_memory returns as a user turn
+        model in, which render_observation returns as a user turn
     - PlannerParseError: a reply the planner cannot read; its message is the
         correction the model reads, after the agent's one-line frame
     - PlannerCase(make=LinePlanner) and check_conformance: the planner
@@ -217,10 +219,8 @@ class LinePlanner(AbstractPlanner):
             print(f"  [planner] the model replied: {reply.text}")
         return self.parse(reply)
 
-    def format_turn_for_memory(
-        self, step: Union[ToolCallBatch, FinalAnswer]
-    ) -> Message:
-        """Store a step in the reply format, so the history shows the model its own format."""
+    def render_step(self, step: Union[ToolCallBatch, FinalAnswer]) -> Message:
+        """Render a step in the reply format, so the history shows the model its own format."""
         if isinstance(step, FinalAnswer):
             content = f"ANSWER {step.text}"
         else:
@@ -230,10 +230,10 @@ class LinePlanner(AbstractPlanner):
             )
         return Message.assistant(content, usage=step.usage)
 
-    def format_observation_for_memory(
-        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    def render_observation(
+        self, tool_name: str, observation: str, call_id: str
     ) -> Message:
-        """Store a tool result as a user turn holding fairlib's observation block."""
+        """Render a tool result as a user turn holding fairlib's observation block."""
         return Message.user(observation_text(tool_name, observation))
 
 

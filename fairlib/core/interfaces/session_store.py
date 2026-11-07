@@ -95,9 +95,9 @@ class AbstractSessionStore(abc.ABC):
     ) -> Tuple[str, ...]:
         """Return the ids, sorted, of the sessions whose records contain query.
 
-        A session matches when it holds a Commit whose message text contains
-        query, or a Status whose metadata, written as JSON, contains it,
-        compared without regard to case, as search_text reads each record. At
+        A session matches when a record's text, as search_text reads it,
+        contains query (a Commit's words, a Status's metadata written as
+        JSON), compared without regard to case. At
         most limit ids are returned when limit is not None. An empty query
         matches nothing; a query that is not a str, or a limit that is neither
         None nor a non-negative int, is refused with ConfigurationError, as

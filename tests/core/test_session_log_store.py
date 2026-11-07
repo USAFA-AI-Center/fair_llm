@@ -23,7 +23,7 @@ from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.session_store import AbstractSessionStore
-from fairlib.core.message import Message, Provenance
+from fairlib.core.message import Message
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import (
     Commit,
@@ -37,6 +37,7 @@ from fairlib.core.session_records import (
 )
 from fairlib.core.sqlite_session_store import SqliteSessionStore
 from fairlib.core.types import SessionStatus
+from tests.core.log_view import TEXT, observation_of, step_of
 
 Make = Callable[[Path], AbstractSessionStore]
 
@@ -54,15 +55,11 @@ def _user(text: str) -> Commit:
 
 
 def _step(text: str, *call_ids: str) -> Commit:
-    return Commit("step", Message.assistant(text), call_ids=call_ids)
+    return step_of(text, *call_ids)
 
 
 def _observation(call_id: str) -> Commit:
-    return Commit(
-        "observation",
-        Message.user(f"result of {call_id}", provenance=Provenance.OBSERVATION),
-        call_ids=(call_id,),
-    )
+    return observation_of(call_id)
 
 
 def _paused(call_id: str) -> Pending:
@@ -75,7 +72,7 @@ def _paused(call_id: str) -> Pending:
 
 
 def _texts(log: SessionLog) -> List[str]:
-    return [message.text for message in TranscriptView(log).messages]
+    return [message.text for message in TranscriptView(log, TEXT).messages]
 
 
 def _positions(records: Any) -> List[int]:
@@ -117,7 +114,9 @@ class TestOpen:
         again = await SessionLog.open(store, "job-7")
         assert again.records == log.records
         assert again.position == log.position == 10
-        assert TranscriptView(again).messages == TranscriptView(log).messages
+        assert (
+            TranscriptView(again, TEXT).messages == TranscriptView(log, TEXT).messages
+        )
         assert again.last_request == log.last_request
         # The boundaries and the call ids are rebuilt from the records read.
         await again.rewind(mark)
@@ -270,7 +269,7 @@ class TestPurge:
         records, position, view = (
             log.records,
             log.position,
-            TranscriptView(log).messages,
+            TranscriptView(log, TEXT).messages,
         )
 
         with pytest.raises(ConfigurationError):
@@ -278,7 +277,7 @@ class TestPurge:
 
         assert log.records == records
         assert log.position == position
-        assert TranscriptView(log).messages == view
+        assert TranscriptView(log, TEXT).messages == view
         assert _positions(await store.read("job-7")) == _positions(records)
         await log.append([_user("c")])
         assert _positions(await store.read("job-7")) == [*_positions(records), position]
@@ -292,14 +291,14 @@ class TestPurge:
         log = await SessionLog.open(store, "job-7")
         mark = await _two_turns(log)
         await log.append([Range(0, mark, "trim")])
-        view = TranscriptView(log).messages
+        view = TranscriptView(log, TEXT).messages
 
         await log.purge()
 
         # The Status records in scope stay, as the fold of last_request reads them.
         assert _positions(log.records) == [0, 5, 6, 7, 8, 9, 10]
         assert _positions(await store.read("job-7")) == [0, 5, 6, 7, 8, 9, 10]
-        assert TranscriptView(log).messages == view
+        assert TranscriptView(log, TEXT).messages == view
         again = await SessionLog.open(store, "job-7")
         assert again.records == log.records
         assert again.position == log.position == 11
@@ -434,7 +433,9 @@ class TestACancelDuringAStoreWrite:
         await _two_turns(log)
         store.hold = True
 
-        await _cancel_while_held(store, log.compact(_DropFirst(), TranscriptView(log)))
+        await _cancel_while_held(
+            store, log.compact(_DropFirst(), TranscriptView(log, TEXT))
+        )
 
         assert isinstance(log.records[-1], Range)
         assert log.records == await store.read("job-7")
@@ -457,7 +458,9 @@ class TestACancelDuringAStoreWrite:
         store.hold = True
         store.refuse = True
 
-        await _cancel_while_held(store, log.compact(_DropFirst(), TranscriptView(log)))
+        await _cancel_while_held(
+            store, log.compact(_DropFirst(), TranscriptView(log, TEXT))
+        )
 
         assert log.records == before
         assert await store.read("job-7") == before
@@ -469,14 +472,14 @@ class TestACancelDuringAStoreWrite:
         log = await SessionLog.open(store, "job-7")
         mark = await _two_turns(log)
         await log.append([Range(0, mark, "trim")])
-        view = TranscriptView(log).messages
+        view = TranscriptView(log, TEXT).messages
         store.hold = True
 
         await _cancel_while_held(store, log.purge())
 
         assert _positions(log.records) == [0, 5, 6, 7, 8, 9, 10]
         assert log.records == await store.read("job-7")
-        assert TranscriptView(log).messages == view
+        assert TranscriptView(log, TEXT).messages == view
 
     @pytest.mark.asyncio
     async def test_a_drop_the_store_refuses_leaves_the_log_as_it_stood(

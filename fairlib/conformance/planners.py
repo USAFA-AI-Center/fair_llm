@@ -7,12 +7,14 @@ that read a declaration. A check that plans builds its own bench: a fresh
 planner from make, over a scripted model declaring only what the subject's
 model_needs asks for, which keeps every request it is sent. Each reply the
 bench scripts is the text the planner itself renders for a step with
-format_turn_for_memory, which the contract says aplan reads back, so no row
-knows the planner's format. The compacted-view row writes the planner's own
-turns to a SessionLog and compacts them through SessionLog.compact. That a
-planner does no I/O cannot be seen from outside it, so the purity row claims
-only what it compares: renderings again, after a plan step and by a second
-planner, the step it was given, and the bus.
+render_step, which the contract says aplan reads back, so no row
+knows the planner's format. The round-trip rows, the stored-step rows and
+the compacted-view row write steps and observations to a SessionLog, as the
+agent commits them, and read the turns a TranscriptView over the planner
+renders; the compacted-view row compacts them through SessionLog.compact
+first. That a planner does no I/O cannot be seen from outside it, so the
+purity row claims only what it compares: renderings again, after a plan
+step and by a second planner, the step it was given, and the bus.
 """
 
 from __future__ import annotations
@@ -83,7 +85,9 @@ from fairlib.core.message import (
     DoneReason,
     FinalAnswer,
     Message,
+    Observation,
     Provenance,
+    ThinkingBlock,
     Thought,
     ToolCallBatch,
     ToolCallBlock,
@@ -94,7 +98,7 @@ from fairlib.core.message import (
 from fairlib.core.model_events import ModelEvent, ModelRequest
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.session_log import SessionLog, TranscriptView
-from fairlib.core.session_records import Commit, Compaction
+from fairlib.core.session_records import Commit, Compaction, record_from_dict
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelCapabilities, ModelNeeds, Taint
 
@@ -113,6 +117,14 @@ _WORDS = ("heliotrope", "amaranth")
 
 # The result a scripted observation reports.
 _RESULT = "heliotrope"
+
+# The reply text a step the stored-step row gives was parsed from, which a
+# stored step does not keep.
+_REPLY = "The model's reply, as it was sent."
+
+# The most calls the count row puts in one batch, so a planner stating a very
+# large count is checked in bounded time.
+_MOST_CALLS = 64
 
 # The text a compacted view's summary turns state.
 _SUMMARY = "Summary of earlier steps: the word was echoed twice."
@@ -250,26 +262,26 @@ async def _rendered(
     case: PlannerCase, bench: _Bench, step: Union[ToolCallBatch, FinalAnswer]
 ) -> Message:
     """The planner's turn for step, as the agent commits it."""
-    turn = await touch(case, lambda: bench.planner.format_turn_for_memory(step))
+    turn = await touch(case, lambda: bench.planner.render_step(step))
     if not exact_isinstance(turn, Message):
         shown = await touch(case, lambda: type_name(turn))
-        raise Wrong(f"format_turn_for_memory returned a {shown}, not a Message")
+        raise Wrong(f"render_step returned a {shown}, not a Message")
     return cast(Message, turn)
 
 
 async def _observation(
-    case: PlannerCase, bench: _Bench, observation: str, call_id: Optional[str]
+    case: PlannerCase, bench: _Bench, observation: str, call_id: str
 ) -> Message:
     """The planner's observation of a MinimalTool call, as it renders it."""
     message = await touch(
         case,
-        lambda: bench.planner.format_observation_for_memory(
+        lambda: bench.planner.render_observation(
             MinimalTool.name, observation, call_id
         ),
     )
     if not exact_isinstance(message, Message):
         shown = await touch(case, lambda: type_name(message))
-        raise Wrong(f"format_observation_for_memory returned a {shown}, not a Message")
+        raise Wrong(f"render_observation returned a {shown}, not a Message")
     return cast(Message, message)
 
 
@@ -279,6 +291,53 @@ async def _observed(
     """The planner's observation of a MinimalTool call, stamped as the agent stamps it."""
     message = await _observation(case, bench, observation, call_id)
     return replace(message, provenance=Provenance.OBSERVATION)
+
+
+def _committed(step: Union[ToolCallBatch, FinalAnswer]) -> List[Commit]:
+    """step as the agent commits it: a batch with an observation of each call, an answer alone."""
+    if exact_isinstance(step, FinalAnswer):
+        return [Commit("step", step, taint=Taint.CLEAN)]
+    batch = cast(ToolCallBatch, step)
+    ids = tuple(cast(str, action.call_id) for action in batch.actions)
+    return [
+        Commit("step", batch, call_ids=ids, taint=Taint.CLEAN),
+        *(
+            Commit(
+                "observation",
+                Observation(action.tool_name, _RESULT),
+                call_ids=(call_id,),
+                taint=Taint.CLEAN,
+            )
+            for action, call_id in zip(batch.actions, ids)
+        ),
+    ]
+
+
+async def _stored(
+    case: PlannerCase, bench: _Bench, step: Union[ToolCallBatch, FinalAnswer]
+) -> List[Message]:
+    """The turns the planner renders after the request for step stored in a log.
+
+    Each record is read back from the document it writes, as a store holds
+    it, so the step keeps no raw_text and its tool inputs are JSON data.
+    """
+    log = SessionLog()
+    request = Commit("user", Message.user(_REQUEST), taint=Taint.CLEAN)
+    await bound(case, log.append([request]))
+    records = [record_from_dict(commit.to_dict()) for commit in _committed(step)]
+    await bound(case, log.append(records))
+    view = await touch(case, lambda: list(TranscriptView(log, bench.planner).messages))
+    return view[1:]
+
+
+async def _stored_turn(
+    case: PlannerCase, bench: _Bench, step: Union[ToolCallBatch, FinalAnswer]
+) -> Message:
+    """The planner's turn for step stored in a log, as the view renders it."""
+    turns = await _stored(case, bench, step)
+    if not turns:
+        raise Wrong("the view of the stored step holds no turn for it")
+    return turns[0]
 
 
 async def _aplan(
@@ -414,7 +473,7 @@ async def _a_final_answer_round_trips(
     case: PlannerCase, subject: AbstractPlanner
 ) -> str:
     bench = await _bench(case, subject)
-    bench.model.script(await _rendered(case, bench, FinalAnswer(_ANSWER)))
+    bench.model.script(await _stored_turn(case, bench, FinalAnswer(_ANSWER)))
     request = Message.user(_REQUEST)
     step = await _step(case, bench, [request], request)
     if not exact_isinstance(step, FinalAnswer):
@@ -445,9 +504,9 @@ def _calls(batch: ToolCallBatch) -> List[Tuple[str, object]]:
 async def _a_batch_round_trips(case: PlannerCase, subject: AbstractPlanner) -> str:
     bench = await _bench(case, subject)
     batch = await _batch(case, subject)
-    turn = await _rendered(case, bench, batch)
+    turn = await _stored_turn(case, bench, batch)
     if turn.role != "assistant":
-        return f"format_turn_for_memory gave a {turn.role} turn for a batch"
+        return f"render_step gave a {turn.role} turn for a batch"
     bench.model.script(turn)
     request = Message.user(_REQUEST)
     step = await _step(case, bench, [request], request)
@@ -467,9 +526,9 @@ async def _a_framework_final_answer_renders(
 ) -> str:
     """A final answer the planner never parsed: no raw text, no usage, any text."""
     bench = await _bench(case, subject)
-    turn = await _rendered(case, bench, FinalAnswer(_FRAMEWORK_ANSWER))
+    turn = await _stored_turn(case, bench, FinalAnswer(_FRAMEWORK_ANSWER))
     if turn.role != "assistant":
-        return f"format_turn_for_memory gave a {turn.role} turn for a final answer"
+        return f"render_step gave a {turn.role} turn for a final answer"
     bench.model.script(turn)
     request = Message.user(_REQUEST)
     step = await _step(case, bench, [request], request)
@@ -489,41 +548,34 @@ async def _the_observation_is_well_formed(
     needs = await _needs(case, subject)
     request = Message.user(_REQUEST)
     turn = await _rendered(case, bench, _echo())
-    for call_id in ("c1", None):
-        message = await _observation(case, bench, _RESULT, call_id)
-        named = f"the observation of call {call_id!r}"
-        if message.role == "tool":
-            if call_id is None:
-                return (
-                    f"{named} is a tool-result turn, which a call with no id "
-                    "cannot answer"
-                )
-            if not needs.tool_results:
-                return (
-                    f"{named} is a tool-result turn, but model_needs does not ask "
-                    "for tool_results"
-                )
-            if not any(
-                exact_isinstance(block, ToolCallBlock)
-                and cast(ToolCallBlock, block).id == call_id
-                for block in turn.content
-            ):
-                return (
-                    f"{named} is a tool-result turn, but the call's turn holds no "
-                    "ToolCallBlock with its id"
-                )
-        elif message.role != "user":
+    message = await _observation(case, bench, _RESULT, "c1")
+    named = "the observation of call 'c1'"
+    if message.role == "tool":
+        if not needs.tool_results:
             return (
-                f"{named} has the role {message.role!r}; an observation is a user "
-                "turn or a tool result"
+                f"{named} is a tool-result turn, but model_needs does not ask "
+                "for tool_results"
             )
-        if _RESULT not in message.text:
-            return f"{named} does not hold the tool's result {quoted(_RESULT)}"
-        if call_id is not None:
-            observed = replace(message, provenance=Provenance.OBSERVATION)
-            violation = tool_turn_violation([request, turn, observed])
-            if violation is not None:
-                return f"{named} breaks a tool turn rule: {violation}"
+        if not any(
+            exact_isinstance(block, ToolCallBlock)
+            and cast(ToolCallBlock, block).id == "c1"
+            for block in turn.content
+        ):
+            return (
+                f"{named} is a tool-result turn, but the call's turn holds no "
+                "ToolCallBlock with its id"
+            )
+    elif message.role != "user":
+        return (
+            f"{named} has the role {message.role!r}; an observation is a user "
+            "turn or a tool result"
+        )
+    if _RESULT not in message.text:
+        return f"{named} does not hold the tool's result {quoted(_RESULT)}"
+    observed = replace(message, provenance=Provenance.OBSERVATION)
+    violation = tool_turn_violation([request, turn, observed])
+    if violation is not None:
+        return f"{named} breaks a tool turn rule: {violation}"
     return ""
 
 
@@ -544,20 +596,16 @@ async def _renders(
             rendered.append(
                 await touch(
                     case,
-                    lambda: planner.format_observation_for_memory(
+                    lambda: planner.render_observation(
                         MinimalTool.name, _RESULT, call_id
                     ),
                 )
             )
             continue
         given = copy.deepcopy(cast(Union[ToolCallBatch, FinalAnswer], step))
-        rendered.append(
-            await touch(case, lambda: planner.format_turn_for_memory(given))
-        )
+        rendered.append(await touch(case, lambda: planner.render_step(given)))
         if given != step:
-            raise Wrong(
-                f"format_turn_for_memory changed the {type(step).__name__} it was given"
-            )
+            raise Wrong(f"render_step changed the {type(step).__name__} it was given")
     return rendered
 
 
@@ -591,6 +639,90 @@ async def _renderers_are_pure(case: PlannerCase, subject: AbstractPlanner) -> st
         for what, was, now in zip(_RENDERED, first, renders):
             if not await touch(case, lambda: was == now):
                 return f"{what} {how} is not equal to its first rendering"
+    return ""
+
+
+async def _a_stored_step_renders_as_given(
+    case: PlannerCase, subject: AbstractPlanner
+) -> str:
+    """A final answer and a batch as aplan gives them render equal once stored and read back.
+
+    Each carries usage, thinking and the reply text it was parsed from, and
+    each call a provider's id, which the observation of the call is keyed by.
+    """
+    bench = await _bench(case, subject)
+    thinking = (ThinkingBlock("The request names the word.", token="t1"),)
+    batch = await _batch(case, subject)
+    actions = tuple(
+        replace(action, provider_call_id=f"p{index}")
+        for index, action in enumerate(batch.actions, 1)
+    )
+    steps: List[Tuple[str, Union[ToolCallBatch, FinalAnswer]]] = [
+        (
+            "the final answer",
+            FinalAnswer(_ANSWER, usage=_usage(5), raw_text=_REPLY, thinking=thinking),
+        ),
+        (
+            "the batch",
+            replace(
+                batch,
+                actions=actions,
+                usage=_usage(7),
+                raw_text=_REPLY,
+                thinking=thinking,
+            ),
+        ),
+    ]
+    for what, step in steps:
+        given = [(what, await _rendered(case, bench, step))]
+        for action in actions if exact_isinstance(step, ToolCallBatch) else ():
+            wire_id = cast(str, action.provider_call_id)
+            observed = await _observed(case, bench, _RESULT, wire_id)
+            given.append((f"the observation of call {wire_id!r}", observed))
+        stored = await _stored(case, bench, step)
+        if len(stored) != len(given):
+            return (
+                f"the view of {what} stored in a log holds {len(stored)} turns, "
+                f"not the {len(given)} it renders as given"
+            )
+        for (part, was), now in zip(given, stored):
+            if await touch(case, lambda: was == now):
+                continue
+            if was.text == now.text:
+                return (
+                    f"{part} read back from its record renders a turn not equal "
+                    "to the one rendered from it as given, though its text is"
+                )
+            return (
+                f"{part} read back from its record renders as {quoted(now.text)}, "
+                f"not as the turn rendered from it as given, {quoted(was.text)}"
+            )
+    return ""
+
+
+async def _renders_every_count(case: PlannerCase, subject: AbstractPlanner) -> str:
+    """A batch of max_actions_per_turn calls, three for None, renders once stored.
+
+    The batch holds at most _MOST_CALLS calls, and one when the count is
+    neither None nor an int of at least 1, which the count row judges.
+    """
+    bench = await _bench(case, subject)
+    count = await touch(case, lambda: subject.max_actions_per_turn)
+    size = 3 if count is None else 1
+    if type(count) is int and count >= 1:
+        size = min(count, _MOST_CALLS)
+    actions = tuple(
+        Action(MinimalTool.name, {"input": _WORDS[index % 2]}, call_id=f"c{index}")
+        for index in range(1, size + 1)
+    )
+    turns = await _stored(case, bench, ToolCallBatch(Thought("Echo."), actions))
+    if len(turns) != size + 1:
+        return (
+            f"the view of a stored batch of {size} calls holds {len(turns)} "
+            f"turns, not the batch and {size} observations"
+        )
+    if turns[0].role != "assistant":
+        return f"render_step gave a {turns[0].role} turn for a batch of {size} calls"
     return ""
 
 
@@ -755,31 +887,19 @@ _COMPACTIONS = (
 async def _compacted(
     case: PlannerCase, bench: _Bench, answer: Compaction
 ) -> SessionLog:
-    """The request and three settled steps the planner rendered, compacted by answer."""
+    """The request and three settled steps, which the planner renders, compacted by answer."""
     log = SessionLog()
     await bound(
         case, log.append([Commit("user", Message.user(_REQUEST), taint=Taint.CLEAN)])
     )
     for index in (1, 2, 3):
-        call_id = f"c{index}"
-        turn = await _rendered(case, bench, _echo(call_id))
-        observed = await _observed(case, bench, _RESULT, call_id)
-        await bound(
-            case,
-            log.append(
-                [
-                    Commit("step", turn, call_ids=(call_id,), taint=Taint.CLEAN),
-                    Commit(
-                        "observation", observed, call_ids=(call_id,), taint=Taint.CLEAN
-                    ),
-                ]
-            ),
-        )
+        await bound(case, log.append(_committed(_echo(f"c{index}"))))
     refused: List[CompactionFailedEvent] = []
     events = AgentEventBus()
     events.subscribe(CompactionFailedEvent, refused.append)
     log.bind_event_bus(events)
-    recorded = await bound(case, log.compact(_Summarizes(answer), TranscriptView(log)))
+    view = await touch(case, lambda: TranscriptView(log, bench.planner))
+    recorded = await bound(case, log.compact(_Summarizes(answer), view))
     if refused:
         raise Wrong(
             f"the log refused to compact the planner's turns: {refused[0].reason}"
@@ -794,7 +914,10 @@ async def _a_compacted_view_is_read(case: PlannerCase, subject: AbstractPlanner)
     bench = await _bench(case, subject)
     answer = await _rendered(case, bench, FinalAnswer(_ANSWER))
     for shape, compaction in _COMPACTIONS:
-        view = list(TranscriptView(await _compacted(case, bench, compaction)).messages)
+        log = await _compacted(case, bench, compaction)
+        view = await touch(
+            case, lambda: list(TranscriptView(log, bench.planner).messages)
+        )
         request = Message.user("And the word after it?")
         for messages, asked in ((view, None), ([*view, request], request)):
             bench.model.requests.clear()
@@ -896,7 +1019,7 @@ async def _a_name_is_handled_or_refused(
         return ""
     if turn is None:
         return (
-            f"format_turn_for_memory could not write a call of {name!r}, and "
+            f"render_step could not write a call of {name!r}, and "
             "aplan did not refuse the tool"
         )
     names = (
@@ -1153,28 +1276,38 @@ SUITE: Suite[PlannerCase, AbstractPlanner] = Suite(
         ),
         body_check(
             "a_final_answer_round_trips",
-            "AbstractPlanner.format_turn_for_memory",
+            "AbstractPlanner.render_step",
             _a_final_answer_round_trips,
         ),
         body_check(
             "a_batch_round_trips",
-            "AbstractPlanner.format_turn_for_memory",
+            "AbstractPlanner.render_step",
             _a_batch_round_trips,
         ),
         body_check(
             "a_framework_final_answer_renders",
-            "AbstractPlanner.format_turn_for_memory",
+            "AbstractPlanner.render_step",
             _a_framework_final_answer_renders,
         ),
         body_check(
             "the_observation_is_well_formed",
-            "AbstractPlanner.format_observation_for_memory",
+            "AbstractPlanner.render_observation",
             _the_observation_is_well_formed,
         ),
         body_check(
             "renderers_are_pure",
-            "AbstractPlanner.format_turn_for_memory",
+            "AbstractPlanner.render_step",
             _renderers_are_pure,
+        ),
+        body_check(
+            "a_stored_step_renders_as_given",
+            "AbstractPlanner.render_step",
+            _a_stored_step_renders_as_given,
+        ),
+        body_check(
+            "renders_every_count_it_states",
+            "AbstractPlanner.render_step",
+            _renders_every_count,
         ),
         body_check(
             "a_step_carries_usage_and_raw_text",

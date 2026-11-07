@@ -39,10 +39,13 @@ from fairlib.core.message import (
     FinalAnswer,
     MediaBlock,
     Message,
+    Observation,
     Provenance,
     TextBlock,
     Thought,
     ToolCallBatch,
+    ToolCallBlock,
+    ToolResultBlock,
     observation_text,
 )
 from fairlib.core.session_log import SessionLog, TranscriptView
@@ -73,6 +76,7 @@ from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
 from fairlib.modules.memory.compactors import WindowCompactor
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.core.log_view import BLOCKS
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 from tests.tool_context import call_context
 
@@ -108,12 +112,12 @@ class _ScriptPlanner(AbstractPlanner):
             raise plan
         return plan
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text)
         return Message.assistant(step.thought.text)
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))
@@ -149,7 +153,7 @@ class TestTheAgentHoldsALog:
         heard: List[Commit] = []
         agent.events.subscribe(Commit, heard.append)
         await agent.session_log.append([Commit("user", Message.user("hi"))])
-        assert [record.message.text for record in heard] == ["hi"]
+        assert [record.content.text for record in heard] == ["hi"]
 
     @pytest.mark.asyncio
     async def test_a_log_a_runner_sets_is_bound_and_read(self):
@@ -174,7 +178,7 @@ class TestTheAgentHoldsALog:
         await log.append(
             [
                 Commit("user", Message.user("old")),
-                Commit("step", Message.assistant("older")),
+                Commit("step", FinalAnswer("older")),
             ]
         )
         agent.session_log = log
@@ -198,7 +202,7 @@ class TestTheAgentHoldsALog:
         (read,) = worker.planner.read
         assert read == ["task"]
         assert worker.session_log is log
-        assert [m.text for m in TranscriptView(log).messages] == ["old"]
+        assert [m.text for m in TranscriptView(log, worker.planner).messages] == ["old"]
         assert len(log.records) == 1
 
     @pytest.mark.parametrize("value", [None, "log"])
@@ -215,7 +219,9 @@ class TestTheAgentHoldsALog:
         agent = _agent([_call("look"), FinalAnswer("done")])
         await agent.arun("go")
         assert isinstance(agent.transcript, TranscriptView)
-        assert agent.transcript.messages == TranscriptView(agent.session_log).messages
+        assert agent.transcript.messages == (
+            TranscriptView(agent.session_log, agent.planner).messages
+        )
 
 
 class TestTheLoopCommitsRecords:
@@ -303,15 +309,15 @@ class _IdTool(_EchoTool):
 
 
 class _KeyedPlanner(_ScriptPlanner):
-    """Keeps the id each observation is formatted with."""
+    """Renders each call as a keyed call block and each observation as the tool turn answering it."""
 
-    def __init__(self, plans: Sequence[_Plan]) -> None:
-        super().__init__(plans)
-        self.formatted: List[Optional[str]] = []
+    def render_step(self, step) -> Message:
+        if isinstance(step, FinalAnswer):
+            return Message.assistant(step.text)
+        return BLOCKS.render_step(step)
 
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
-        self.formatted.append(call_id)
-        return Message.user(observation_text(tool_name, observation))
+    def render_observation(self, tool_name, observation, call_id=None):
+        return Message.tool_result(call_id, observation_text(tool_name, observation))
 
 
 class _JsonWritableMapping(dict):
@@ -322,10 +328,21 @@ def _keyed_agent(planner: _KeyedPlanner, seen: List[Optional[str]], **options):
     registry = ToolRegistry()
     registry.register_tool(_IdTool(seen))
     return SimpleAgent(
-        ChatModel(ScriptedAdapter([])),
+        ChatModel(
+            ScriptedAdapter([], capabilities=fake_capabilities(tool_results=True))
+        ),
         planner,
         tool_executor=ToolExecutor(registry),
         **options,
+    )
+
+
+def _wire_ids(agent: SimpleAgent) -> tuple:
+    """The ids the view's call blocks and its tool results carry, in view order."""
+    blocks = [block for m in agent.transcript.messages for block in m.content]
+    return (
+        [b.id for b in blocks if isinstance(b, ToolCallBlock)],
+        [b.tool_call_id for b in blocks if isinstance(b, ToolResultBlock)],
     )
 
 
@@ -401,35 +418,24 @@ class TestCallIdsAreFairlibs:
         step = next(
             c for c in _commits(agent.session_log) if c.kind == "step" and c.call_ids
         )
-        assert planner.formatted == ["call_P", step.call_ids[1]]
+        # The view reads the turn's observations in call order, the first
+        # under the provider's id and the second under the minted one.
+        ids = ["call_P", step.call_ids[1]]
+        assert _wire_ids(agent) == (ids, ids)
 
     @pytest.mark.parametrize("provider_call_id", ["call_P", None, ""])
     @pytest.mark.asyncio
     async def test_the_stored_step_carries_the_ids_its_observations_answer(
         self, provider_call_id
     ):
-        class _TurnKeys(_KeyedPlanner):
-            """Keys each stored call as a native planner does."""
-
-            def __init__(self, plans: Sequence[_Plan]) -> None:
-                super().__init__(plans)
-                self.keys: List[Optional[str]] = []
-
-            def format_turn_for_memory(self, step) -> Message:
-                if isinstance(step, ToolCallBatch):
-                    self.keys.extend(
-                        a.provider_call_id or a.call_id for a in step.actions
-                    )
-                return super().format_turn_for_memory(step)
-
-        planner = _TurnKeys([_call("a", provider_call_id), FinalAnswer("done")])
+        planner = _KeyedPlanner([_call("a", provider_call_id), FinalAnswer("done")])
         agent = _keyed_agent(planner, [])
         assert await agent.arun("go") == "done"
         step = next(
             c for c in _commits(agent.session_log) if c.kind == "step" and c.call_ids
         )
-        assert planner.keys == planner.formatted
-        assert planner.keys == [provider_call_id or step.call_ids[0]]
+        ids = [provider_call_id or step.call_ids[0]]
+        assert _wire_ids(agent) == (ids, ids)
 
     @pytest.mark.asyncio
     async def test_a_planner_input_that_is_not_json_settles_as_a_failed_call(self):
@@ -452,8 +458,8 @@ class TestCallIdsAreFairlibs:
             (step.call_ids[0],),
             (step.call_ids[1],),
         ]
-        assert "not JSON" in observations[0].message.text
-        assert "echo b" in observations[1].message.text
+        assert "not JSON" in observations[0].content.tool_output
+        assert "echo b" in observations[1].content.tool_output
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -472,7 +478,7 @@ class TestCallIdsAreFairlibs:
         step = next(c for c in commits if c.kind == "step" and c.call_ids)
         assert seen == [step.call_ids[1]]
         observation = next(c for c in commits if c.kind == "observation")
-        assert "Its input is not JSON data." in observation.message.text
+        assert "Its input is not JSON data." in observation.content.tool_output
 
     @pytest.mark.asyncio
     async def test_a_hook_override_that_is_not_json_settles_as_a_failed_call(self):
@@ -491,8 +497,8 @@ class TestCallIdsAreFairlibs:
         step = next(c for c in commits if c.kind == "step" and c.call_ids)
         assert seen == [step.call_ids[1]]
         observations = [c for c in commits if c.kind == "observation"]
-        assert "not JSON" in observations[0].message.text
-        assert "did not run" in observations[0].message.text
+        assert "not JSON" in observations[0].content.tool_output
+        assert "did not run" in observations[0].content.tool_output
 
 
 class TestFactsAreTakenAtCommit:
@@ -512,18 +518,16 @@ class TestFactsAreTakenAtCommit:
             c for c in _commits(agent.session_log) if c.kind == "observation"
         )
         assert [e.observation for e in posted] == ["echo a"]
-        assert "rewritten" in observation.message.text
-        assert "echo a" not in observation.message.text
+        assert "rewritten" in observation.content.tool_output
+        assert "echo a" not in observation.content.tool_output
 
     @pytest.mark.asyncio
     async def test_a_failure_while_a_turn_is_built_appends_none_of_it(self):
         class _BreaksOnSecond(_KeyedPlanner):
-            def format_observation_for_memory(
-                self, tool_name, observation, call_id=None
-            ):
-                if self.formatted:
+            def render_observation(self, tool_name, observation, call_id=None):
+                if observation == "echo b":
                     raise ConfigurationError("the formatter broke")
-                return super().format_observation_for_memory(
+                return super().render_observation(
                     tool_name, observation, call_id=call_id
                 )
 
@@ -546,6 +550,64 @@ class TestFactsAreTakenAtCommit:
         second = [r for r in records if isinstance(r, Commit)][3:6]
         assert [c.kind for c in second] == ["step", "observation", "correction"]
         assert [c.boundary for c in second] == [False, False, True]
+
+
+class _RaisesAtCommit(_ScriptPlanner):
+    """Plays its plans and raises error from the renderer member names."""
+
+    def __init__(self, plans: Sequence[_Plan], member: str, error: Exception) -> None:
+        super().__init__(plans)
+        self._member = member
+        self._error = error
+
+    def render_step(self, step) -> Message:
+        if self._member == "render_step":
+            raise self._error
+        return super().render_step(step)
+
+    def render_observation(self, tool_name, observation, call_id=None) -> Message:
+        if self._member == "render_observation":
+            raise self._error
+        return super().render_observation(tool_name, observation, call_id)
+
+
+def _raising_agent(plans: Sequence[_Plan], member: str, error: Exception):
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    return SimpleAgent(
+        ChatModel(ScriptedAdapter([])),
+        _RaisesAtCommit(plans, member, error),
+        tool_executor=ToolExecutor(registry),
+    )
+
+
+class TestACommitRendersAsAReadDoes:
+    @pytest.mark.parametrize(
+        ("member", "plans"),
+        [
+            ("render_step", [_call("a"), FinalAnswer("done")]),
+            ("render_step", [FinalAnswer("done")]),
+            ("render_observation", [_call("a"), FinalAnswer("done")]),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_raw_raise_is_refused_typed_naming_the_planner(self, member, plans):
+        agent = _raising_agent(plans, member, RuntimeError("broke"))
+        with pytest.raises(ConfigurationError) as caught:
+            await agent.arun("go")
+        assert f"_RaisesAtCommit.{member} raised RuntimeError: broke" in str(
+            caught.value
+        )
+        assert [c.kind for c in _commits(agent.session_log)] == ["user"]
+
+    @pytest.mark.parametrize("member", ["render_step", "render_observation"])
+    @pytest.mark.asyncio
+    async def test_a_fairlib_error_passes_through_as_raised(self, member):
+        refusal = ConfigurationError("too many calls")
+        agent = _raising_agent([_call("a"), FinalAnswer("done")], member, refusal)
+        with pytest.raises(ConfigurationError) as caught:
+            await agent.arun("go")
+        assert caught.value is refusal
 
 
 def _degraded() -> DegradedResponse:
@@ -589,7 +651,7 @@ def _react_agent(replies: List[str], **capabilities) -> tuple:
 def _final_text(text: str) -> str:
     registry = ToolRegistry()
     planner = ReActPlanner(ChatModel(FakeAdapter()), registry, stream=False)
-    return planner.format_turn_for_memory(FinalAnswer(text)).text
+    return planner.render_step(FinalAnswer(text)).text
 
 
 class TestTheUserTurnCommitsUpFront:
@@ -629,7 +691,7 @@ class TestTheUserTurnCommitsUpFront:
         request = Message.user("go", metadata={"tags": tags})
         agent = _agent([FinalAnswer("done")])
         await agent.arun(request)
-        stored = _commits(agent.session_log)[0].message
+        stored = _commits(agent.session_log)[0].content
         tags.append("added later")
         assert stored.text == "go"
         assert tuple(stored.metadata["tags"]) == ("first",)
@@ -714,7 +776,7 @@ class TestAPlannerSendsItsMessages:
         assert await agent.arun("compute", validator=validator) == "done"
         assert _user_texts(adapter) == ["compute", "compute [audited]"]
         assert agent.planner.requests == ["compute [audited]"]
-        assert [c.message.text for c in _commits(agent.session_log)][0] == "compute"
+        assert [c.content.text for c in _commits(agent.session_log)][0] == "compute"
 
     @pytest.mark.asyncio
     async def test_a_step_zero_rewrite_reaches_the_shipped_planner_once_each(self):
@@ -764,7 +826,15 @@ class TestTheAgentWritesStatus:
             [Status(SessionStatus.RUNNING), Commit("user", Message.user("first"))]
         )
         await agent.session_log.append(
-            [Commit("step", Message.assistant("looking"), call_ids=("c1",))]
+            [
+                Commit(
+                    "step",
+                    ToolCallBatch(
+                        Thought("looking"), (Action("echo", {}, call_id="c1"),)
+                    ),
+                    call_ids=("c1",),
+                )
+            ]
         )
         assert agent.session_log.turn.unfinished
         assert await agent.arun("go", resume=True) == "done"
@@ -784,10 +854,16 @@ class TestTheAgentWritesStatus:
         await agent.session_log.append(
             [Status(SessionStatus.RUNNING), Commit("user", Message.user("first"))]
         )
-        seen = Message.user("seen c1", provenance=Provenance.OBSERVATION)
+        seen = Observation("echo", "seen c1")
         await agent.session_log.append(
             [
-                Commit("step", Message.assistant("looking"), call_ids=("c1",)),
+                Commit(
+                    "step",
+                    ToolCallBatch(
+                        Thought("looking"), (Action("echo", {}, call_id="c1"),)
+                    ),
+                    call_ids=("c1",),
+                ),
                 Commit("observation", seen, call_ids=("c1",)),
             ]
         )
@@ -799,7 +875,11 @@ class TestTheAgentWritesStatus:
             ["running"],
             ["step", "completed"],
         ]
-        assert agent.planner.read[0] == ["first", "looking", "seen c1"]
+        assert agent.planner.read[0] == [
+            "first",
+            "looking",
+            observation_text("echo", "seen c1"),
+        ]
 
     @pytest.mark.asyncio
     async def test_resume_continues_a_turn_a_failed_run_left_with_no_step(self):
@@ -881,7 +961,7 @@ class TestARequestLeftWithoutAnAnswer:
             "user",
         ]
         note = _commits(agent.session_log)[-3]
-        assert note.message.provenance is Provenance.CORRECTION
+        assert note.content.provenance is Provenance.CORRECTION
 
     @pytest.mark.asyncio
     async def test_a_degraded_end_after_a_settled_step_is_corrected_too(self):
@@ -986,7 +1066,7 @@ class TestTheAgentTakesALogAtConstruction:
         heard: List[Commit] = []
         agent.events.subscribe(Commit, heard.append)
         await log.append([Commit("user", Message.user("hi"))])
-        assert [record.message.text for record in heard] == ["hi"]
+        assert [record.content.text for record in heard] == ["hi"]
 
     @pytest.mark.parametrize("value", [object(), "log"])
     def test_anything_but_a_session_log_is_refused(self, value):
@@ -1014,7 +1094,9 @@ class TestTheAgentTakesALogAtConstruction:
         ]
         again = await SessionLog.open(store, "job-7")
         assert again.records == log.records
-        assert TranscriptView(again).messages == agent.transcript.messages
+        assert (
+            TranscriptView(again, agent.planner).messages == agent.transcript.messages
+        )
         assert again.last_request == log.last_request == (None, False)
 
     @pytest.mark.asyncio
@@ -1033,7 +1115,9 @@ class TestTheAgentTakesALogAtConstruction:
         assert [m.text for m in second.transcript.messages] == ["a", "one", "b", "two"]
         assert [
             m.text
-            for m in TranscriptView(await SessionLog.open(store, "job-7")).messages
+            for m in TranscriptView(
+                await SessionLog.open(store, "job-7"), second.planner
+            ).messages
         ] == [
             "a",
             "one",
@@ -1128,7 +1212,7 @@ class TestTheAgentCompactsOncePerStep:
         heard: List[MemorySummarizedEvent] = []
         agent.events.subscribe(MemorySummarizedEvent, heard.append)
         await agent.session_log.append([Commit("user", Message.user("old"))])
-        await agent.session_log.append([Commit("step", Message.assistant("older"))])
+        await agent.session_log.append([Commit("step", FinalAnswer("older"))])
         assert await agent.arun("go") == "done"
         ranges = [r for r in agent.session_log.records if isinstance(r, Range)]
         assert ranges and {r.compactor_id for r in ranges} == {"recording"}

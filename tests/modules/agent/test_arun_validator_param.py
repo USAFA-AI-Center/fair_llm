@@ -15,7 +15,7 @@ Session log contract under the validator path:
   - Rejected final answers are NEVER committed.
   - Validator feedback strings are NEVER committed (ephemeral only).
   - The approved final answer is committed via
-    planner.format_turn_for_memory(FinalAnswer(text=...)).
+    planner.render_step(FinalAnswer(text=...)).
 """
 
 import dataclasses
@@ -36,6 +36,15 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCall
 from fairlib.core.session_log import TranscriptView
 
 
+def _stored_steps(agent) -> list:
+    """The steps agent's log holds, in order."""
+    return [
+        record.content
+        for record in agent.session_log.records
+        if getattr(record, "kind", None) == "step"
+    ]
+
+
 def _planner_returns_final_answer(comps, *response_texts):
     """Configure the planner to return FinalAnswers from a sequence.
 
@@ -49,8 +58,10 @@ def _planner_returns_final_answer(comps, *response_texts):
         return FinalAnswer(text=next(iterator))
 
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
-    comps["planner"].format_turn_for_memory = MagicMock(
-        side_effect=lambda step: Message.assistant(step.text)
+    comps["planner"].render_step = MagicMock(
+        side_effect=lambda step: Message.assistant(
+            step.text if isinstance(step, FinalAnswer) else step.thought.text
+        )
     )
 
 
@@ -74,7 +85,11 @@ async def test_validator_none_default_runs_v0_3_2_arun(mock_components, build_ag
     result = await agent.arun("hello")
     assert result == "the answer"
 
-    history = list(TranscriptView(mock_components["session_log"]).messages)
+    history = list(
+        TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
+    )
     user_msgs = [m for m in history if m.role == "user"]
     assistant_msgs = [m for m in history if m.role == "assistant"]
     assert len(user_msgs) == 1
@@ -111,7 +126,11 @@ async def test_approve_on_first_try_returns_response_no_retries(
     assert result == "first response"
     validator.assert_awaited_once_with("first response")
 
-    history = list(TranscriptView(mock_components["session_log"]).messages)
+    history = list(
+        TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
+    )
     user_msgs = [m for m in history if m.role == "user"]
     assistant_msgs = [m for m in history if m.role == "assistant"]
 
@@ -150,7 +169,11 @@ async def test_reject_then_approve_on_retry(mock_components, build_agent):
 
     assert result == "approved retry response"
 
-    history = list(TranscriptView(mock_components["session_log"]).messages)
+    history = list(
+        TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
+    )
     user_msgs = [m for m in history if m.role == "user"]
     assistant_msgs = [m for m in history if m.role == "assistant"]
 
@@ -208,7 +231,11 @@ async def test_all_rejects_exhausts_retries_and_raises(mock_components, build_ag
 
     # Memory contract: user msg pre-committed; NO assistant messages (all
     # rejected); NO feedback messages.
-    history = list(TranscriptView(mock_components["session_log"]).messages)
+    history = list(
+        TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
+    )
     assert len([m for m in history if m.role == "user"]) == 1
     assert len([m for m in history if m.role == "assistant"]) == 0
     assert not any(
@@ -415,25 +442,18 @@ async def test_multi_retry_only_shows_most_recent_rejected_response(
 
 
 @pytest.mark.asyncio
-async def test_approved_retry_committed_via_planner_format_turn_for_memory(
+async def test_approved_retry_committed_via_planner_render_step(
     mock_components, build_agent
 ):
-    """The approved retry response is serialized through the planner's
-    format_turn_for_memory(FinalAnswer(text=...)) so the next turn's
-    planner sees a consistent history shape."""
+    """The log stores the approved retry as a FinalAnswer, and the view renders
+    it through the planner's render_step, so the next turn's planner sees a
+    consistent history shape."""
     agent = build_agent(mock_components)
     _planner_returns_final_answer(mock_components, "rejected")
     _llm_returns_in_sequence(mock_components, "approved")
-
-    # Capture every format_turn_for_memory call so we can verify the
-    # approved retry was serialized as a FinalAnswer.
-    format_calls = []
-
-    def _format(step):
-        format_calls.append(step)
-        return Message.assistant(step.text)
-
-    mock_components["planner"].format_turn_for_memory = MagicMock(side_effect=_format)
+    mock_components["planner"].render_step = MagicMock(
+        side_effect=lambda step: Message.assistant(f"rendered {step.text}")
+    )
 
     verdicts = iter([Verdict.reject("no"), Verdict.approve()])
 
@@ -442,16 +462,8 @@ async def test_approved_retry_committed_via_planner_format_turn_for_memory(
 
     await agent.arun("hello", validator=_validator, max_retries=2)
 
-    # At least one FinalAnswer carrying the approved text was formatted
-    # for the log's commit.
-    final_answer_steps = [
-        step
-        for step in format_calls
-        if isinstance(step, FinalAnswer) and step.text == "approved"
-    ]
-    assert final_answer_steps, (
-        "approved retry response was not serialized as a FinalAnswer for its commit"
-    )
+    assert [step.text for step in _stored_steps(agent)] == ["approved"]
+    assert agent.transcript.messages[-1].text == "rendered approved"
 
 
 # -- response_repeat event firing -----------------------------------
@@ -738,7 +750,7 @@ async def test_max_steps_exceeded_propagates(mock_components, build_agent):
         )
 
     mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-    mock_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("step")
     )
     mock_components["tool_executor"].execute = MagicMock(return_value="ok")
@@ -841,7 +853,11 @@ async def test_accepts_message_input_with_pinned_importance(
     result = await agent.arun(pinned_user, validator=validator, max_retries=2)
     assert result == "ok"
 
-    history = list(TranscriptView(mock_components["session_log"]).messages)
+    history = list(
+        TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
+    )
     user_msgs = [m for m in history if m.role == "user"]
     assert len(user_msgs) == 1
     assert user_msgs[0] == pinned_user
@@ -988,7 +1004,13 @@ async def test_the_rewrite_after_a_batch_strictly_alternates(
 ):
     """Observations and the request are joined into one user turn for the rewrite;
     the log keeps them as separate stamped messages."""
-    from fairlib.core.message import Provenance
+    from fairlib.core.message import (
+        Action,
+        Observation,
+        Thought,
+        ToolCallBatch,
+        observation_text,
+    )
     from fairlib.core.session_records import Commit
 
     log = mock_components["session_log"]
@@ -997,19 +1019,17 @@ async def test_the_rewrite_after_a_batch_strictly_alternates(
             Commit("user", Message.user("earlier request")),
             Commit(
                 "step",
-                Message.assistant("batch of two calls"),
+                ToolCallBatch(
+                    Thought("batch of two calls"),
+                    (
+                        Action("t", {}, call_id="call_1"),
+                        Action("t", {}, call_id="call_2"),
+                    ),
+                ),
                 call_ids=("call_1", "call_2"),
             ),
-            Commit(
-                "observation",
-                Message.user("Observation: 1", provenance=Provenance.OBSERVATION),
-                call_ids=("call_1",),
-            ),
-            Commit(
-                "observation",
-                Message.user("Observation: 2", provenance=Provenance.OBSERVATION),
-                call_ids=("call_2",),
-            ),
+            Commit("observation", Observation("t", "1"), call_ids=("call_1",)),
+            Commit("observation", Observation("t", "2"), call_ids=("call_2",)),
         ]
     )
     messages = await _rewrite_messages(mock_components, build_agent)
@@ -1022,14 +1042,14 @@ async def test_the_rewrite_after_a_batch_strictly_alternates(
         "The previous request ended without an answer. "
         "The next message is a new request."
     )
-    assert messages[3].text == (
-        f"Observation: 1\n\nObservation: 2\n\n{note}\n\nwhat is 13 * 17?"
-    )
-    stored = [m.text for m in TranscriptView(log).messages if m.role == "user"]
+    first, second = observation_text("t", "1"), observation_text("t", "2")
+    assert messages[3].text == (f"{first}\n\n{second}\n\n{note}\n\nwhat is 13 * 17?")
+    planner = mock_components["planner"]
+    stored = [m.text for m in TranscriptView(log, planner).messages if m.role == "user"]
     assert stored[:5] == [
         "earlier request",
-        "Observation: 1",
-        "Observation: 2",
+        first,
+        second,
         note,
         "what is 13 * 17?",
     ]
@@ -1049,13 +1069,6 @@ async def test_an_approved_rewrite_is_stored_with_its_usage(
     mock_components["llm_adapter"].replies = Message.assistant(
         "approved", usage=rewrite_usage
     )
-    format_calls = []
-
-    def _format(step):
-        format_calls.append(step)
-        return Message.assistant(step.text)
-
-    mock_components["planner"].format_turn_for_memory = MagicMock(side_effect=_format)
     verdicts = iter([Verdict.reject("no"), Verdict.approve()])
 
     async def _validator(response):
@@ -1064,10 +1077,5 @@ async def test_an_approved_rewrite_is_stored_with_its_usage(
     answer = await agent.arun("hello", validator=_validator, max_retries=2)
 
     assert answer == "approved"
-    stored = [
-        step
-        for step in format_calls
-        if isinstance(step, FinalAnswer) and step.text == "approved"
-    ]
-    assert len(stored) == 1
-    assert stored[0].usage is rewrite_usage
+    assert _stored_steps(agent) == [FinalAnswer("approved", usage=rewrite_usage)]
+    assert agent.transcript.messages[-1].text == "approved"

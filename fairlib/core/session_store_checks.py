@@ -12,13 +12,15 @@ refuses with nothing written and in one wording.
 from __future__ import annotations
 
 import json
-from typing import Collection, Optional, Sequence, Tuple
+from typing import Collection, Optional, Sequence, Tuple, cast
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import exact_int, exact_isinstance, type_name
+from fairlib.core.message import FinalAnswer, Message, Observation, ToolCallBatch
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Commit,
+    CommitContent,
     LogRecord,
     Status,
 )
@@ -175,14 +177,31 @@ def checked_search(query: object, limit: object) -> Tuple[str, Optional[int]]:
     return query.lower(), most
 
 
+def _commit_text(content: CommitContent) -> str:
+    """The words of a Commit's content, before they are lower-cased."""
+    if exact_isinstance(content, Observation):
+        return content.tool_output
+    if exact_isinstance(content, FinalAnswer):
+        return content.text
+    if exact_isinstance(content, ToolCallBatch):
+        parts = [content.thought.text]
+        for action in content.actions:
+            parts.append(action.tool_name)
+            parts.append(json.dumps(action.to_dict()["tool_input"], ensure_ascii=False))
+        return "\n".join(parts)
+    return cast(Message, content).text
+
+
 def search_text(record: LogRecord) -> str:
     """The text a search compares for one record, lower-cased.
 
-    A Commit's message text, a Status's metadata written as JSON, and nothing
-    for any other record.
+    A user turn's or a correction's message text, a final answer's text, a
+    tool step's thought with each call's tool name and its input written as
+    JSON, an observation's text, a Status's metadata written as JSON, and
+    nothing for any other record.
     """
     if exact_isinstance(record, Commit):
-        return record.message.text.lower()
+        return _commit_text(record.content).lower()
     if exact_isinstance(record, Status):
         return json.dumps(record.to_dict()["metadata"]).lower()
     return ""

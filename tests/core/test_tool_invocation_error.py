@@ -278,7 +278,7 @@ def test_resource_exhausted_observation_names_the_bound() -> None:
         err = ResourceExhaustedError(
             "the run was stopped", bound=bound, tool_name="advanced_calculus_tool"
         )
-        text = err.render_observation()
+        text = err.failure_text()
         assert text.startswith(
             "Error in tool 'advanced_calculus_tool': the run was stopped"
         )

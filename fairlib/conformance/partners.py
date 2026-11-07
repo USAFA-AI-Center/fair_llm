@@ -88,6 +88,8 @@ from fairlib.core.message import (
     DoneReason,
     FinalAnswer,
     Message,
+    TextBlock,
+    ThinkingBlock,
     Thought,
     ToolCallBatch,
     ToolCallBlock,
@@ -768,9 +770,7 @@ class MinimalPlanner(AbstractPlanner):
     def stream_filter(self) -> AbstractStreamFilter:
         return MinimalStreamFilter()
 
-    def format_turn_for_memory(
-        self, step: Union[ToolCallBatch, FinalAnswer]
-    ) -> Message:
+    def render_step(self, step: Union[ToolCallBatch, FinalAnswer]) -> Message:
         if isinstance(step, FinalAnswer):
             return Message.assistant(f"ANSWER\n{step.text}", usage=step.usage)
         if len(step.actions) != 1:
@@ -782,8 +782,8 @@ class MinimalPlanner(AbstractPlanner):
         call = json.dumps({"tool": action.tool_name, "input": action.tool_input})
         return Message.assistant(f"CALL\n{call}", usage=step.usage)
 
-    def format_observation_for_memory(
-        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    def render_observation(
+        self, tool_name: str, observation: str, call_id: str
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))
 
@@ -793,7 +793,9 @@ class MinimalNativePlanner(AbstractPlanner):
 
     A reply holding ToolCallBlocks is a batch of those calls under the
     provider's ids, and any other reply is the final answer, so it reads every
-    reply. Its turn is those blocks and each observation a tool-result turn.
+    reply; either keeps the reply's ThinkingBlocks, tokens included. Its turn
+    is that thinking first, then the calls or the answer text, and each
+    observation a tool-result turn.
     Its replies hold no answer region to stream, so it keeps the None stream
     filter and every other default of the contract.
     """
@@ -828,24 +830,33 @@ class MinimalNativePlanner(AbstractPlanner):
             coalesce_user_turns(messages), tools=tools, **generation_options
         )
         usage = reply_usage(reply)
+        thinking = tuple(
+            block for block in reply.content if exact_isinstance(block, ThinkingBlock)
+        )
         calls = [
             block for block in reply.content if exact_isinstance(block, ToolCallBlock)
         ]
         if not calls:
-            return FinalAnswer(reply.text, usage=usage, raw_text=reply.text)
+            return FinalAnswer(
+                reply.text, usage=usage, raw_text=reply.text, thinking=thinking
+            )
         actions = tuple(
             Action(call.name, plain_data(call.arguments), provider_call_id=call.id)
             for call in calls
         )
         return ToolCallBatch(
-            Thought(reply.text), actions, usage=usage, raw_text=reply.text
+            Thought(reply.text),
+            actions,
+            usage=usage,
+            raw_text=reply.text,
+            thinking=thinking,
         )
 
-    def format_turn_for_memory(
-        self, step: Union[ToolCallBatch, FinalAnswer]
-    ) -> Message:
+    def render_step(self, step: Union[ToolCallBatch, FinalAnswer]) -> Message:
         if isinstance(step, FinalAnswer):
-            return Message.assistant(step.text, usage=step.usage)
+            return Message(
+                "assistant", (*step.thinking, TextBlock(step.text)), usage=step.usage
+            )
         blocks = tuple(
             ToolCallBlock(
                 action.provider_call_id or cast(str, action.call_id),
@@ -854,13 +865,11 @@ class MinimalNativePlanner(AbstractPlanner):
             )
             for action in step.actions
         )
-        return Message("assistant", blocks, usage=step.usage)
+        return Message("assistant", (*step.thinking, *blocks), usage=step.usage)
 
-    def format_observation_for_memory(
-        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    def render_observation(
+        self, tool_name: str, observation: str, call_id: str
     ) -> Message:
-        if not call_id:
-            return Message.user(observation_text(tool_name, observation))
         return Message.tool_result(call_id, observation)
 
 

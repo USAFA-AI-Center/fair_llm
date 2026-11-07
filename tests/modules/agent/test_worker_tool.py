@@ -1701,7 +1701,7 @@ def test_each_delegation_runs_the_worker_on_a_fresh_log_and_restores_its_own():
     first, second = worker.read
     assert type(first) is SessionLog and type(second) is SessionLog
     assert first is not own and second is not own and first is not second
-    assert [record.message.text for record in second.records[-1:]] == ["b"]
+    assert [record.content.text for record in second.records[-1:]] == ["b"]
     assert len(second.records) == 1
     assert worker.session_log is own
     assert own.records == ()
@@ -1899,4 +1899,4 @@ def test_a_simple_agent_worker_publishes_a_delegation_and_keeps_its_own_log():
     assert result.render() == "worked"
     assert worker.session_log is own
     assert own.records == ()
-    assert [record.message.text for record in heard] == ["do it", "ANSWER\nworked"]
+    assert [record.content.text for record in heard] == ["do it", "worked"]

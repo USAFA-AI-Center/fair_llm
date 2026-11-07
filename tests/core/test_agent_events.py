@@ -11,10 +11,9 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import AgentStepEvent
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.trace import TraceRecorder
-from fairlib.core.types import ModelNeeds
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from tests.core.settable_planner import SettablePlanner
 
 
 class _NoBusAgent(AbstractAgent):
@@ -36,13 +35,7 @@ class _BusAgent(AbstractAgent):
 
 
 def _planner():
-    return MagicMock(
-        spec=AbstractPlanner,
-        tool_registry=None,
-        llm=None,
-        max_actions_per_turn=None,
-        model_needs=ModelNeeds(),
-    )
+    return SettablePlanner()
 
 
 def test_an_agent_that_sets_no_bus_reads_none():

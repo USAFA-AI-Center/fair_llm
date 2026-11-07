@@ -322,7 +322,7 @@ def test_a_non_json_input_reads_as_a_refusal() -> None:
         actions=(Action(tool_name="open_ticket", tool_input={"when": {1, 2}}),),
     )
     _, _, refusals = normalize_step(batch, max_actions_per_turn=None)
-    assert refusals[0].render_observation() == refused(
+    assert refusals[0].failure_text() == refused(
         "open_ticket",
         "Its input is not JSON data. Send the input as a JSON value.",
     )
@@ -500,7 +500,7 @@ def test_a_failed_child_run_says_what_failed_and_not_that_the_tool_raised() -> N
         "Running tool 'calc' in a separate process failed: the reply was malformed"
     )
     assert error.refused is False
-    assert error.render_observation().startswith("Error in tool 'calc': ")
+    assert error.failure_text().startswith("Error in tool 'calc': ")
 
 
 # The rule
@@ -519,7 +519,7 @@ def test_a_failed_child_run_says_what_failed_and_not_that_the_tool_raised() -> N
 def test_a_refusal_kind_renders_as_a_refusal(kind: ToolInvocationError.Kind) -> None:
     error = ToolInvocationError("No.", tool_name="t", kind=kind)
     assert error.refused is True
-    assert error.render_observation() == f"The call to tool 't' was refused: No. {END}"
+    assert error.failure_text() == f"The call to tool 't' was refused: No. {END}"
 
 
 @pytest.mark.parametrize(
@@ -535,7 +535,7 @@ def test_a_refusal_kind_renders_as_a_refusal(kind: ToolInvocationError.Kind) -> 
 def test_a_failure_kind_renders_as_a_failure(kind: ToolInvocationError.Kind) -> None:
     error = ToolInvocationError("No.", tool_name="t", kind=kind)
     assert error.refused is False
-    assert error.render_observation() == (
+    assert error.failure_text() == (
         "Error in tool 't': No. The call did not work, and there is no result from it."
     )
 
@@ -546,7 +546,7 @@ def test_a_refusal_of_several_lines_starts_its_ending_on_a_line_of_its_own() -> 
         tool_name="t",
         kind=ToolInvocationError.Kind.REFUSED,
     )
-    assert error.render_observation() == (
+    assert error.failure_text() == (
         f"The call to tool 't' was refused: The file reads:\n--- end ---\n{END}"
     )
 
@@ -555,7 +555,7 @@ def test_a_validation_refusal_keeps_its_schema_hint_after_the_refusal() -> None:
     error = ToolInputValidationError(
         "Bad input.", tool_name="t", schema_hint="x (string)"
     )
-    assert error.render_observation() == (
+    assert error.failure_text() == (
         f"The call to tool 't' was refused: Bad input. {END}\nExpected input for 't':\n"
         "x (string)"
     )

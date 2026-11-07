@@ -14,7 +14,7 @@ def test_the_observation_prints_the_partial_output():
         stdout="the partial answer",
         stderr="a warning line",
     )
-    text = error.render_observation()
+    text = error.failure_text()
     assert "the partial answer" in text
     assert "a warning line" in text
     assert "the partial answer" not in str(error)

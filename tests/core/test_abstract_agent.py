@@ -32,7 +32,6 @@ from fairlib.core.generation_options import (
     generation_options_scope,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Message, normalize_user_input
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import (
@@ -42,12 +41,13 @@ from fairlib.core.session_records import (
     ResumeInput,
 )
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
-from fairlib.core.types import JobStatus, ModelNeeds
+from fairlib.core.types import JobStatus
 from fairlib.core.work_queue import WorkQueue
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.orchestration.file_job_store import FileJobStore
 from fairlib.modules.orchestration.job_runner import JobRunner
+from tests.core.settable_planner import SettablePlanner
 from tests.evaluation.conftest import scripted_chat_model
 from tests.tool_context import call_context
 
@@ -110,13 +110,7 @@ def _counts_binds(replies: List[object]) -> Tuple[ChatModel, List[int]]:
 
 
 def _simple_agent(llm: Optional[ChatModel] = None) -> SimpleAgent:
-    planner = MagicMock(
-        spec=AbstractPlanner,
-        tool_registry=None,
-        llm=None,
-        max_actions_per_turn=None,
-        model_needs=ModelNeeds(),
-    )
+    planner = SettablePlanner()
     return SimpleAgent(
         llm if llm is not None else ChatModel(ScriptedAdapter([])),
         planner,

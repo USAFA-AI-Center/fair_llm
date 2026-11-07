@@ -17,7 +17,14 @@ from fairlib import (
     search_text,
 )
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    Action,
+    FinalAnswer,
+    Message,
+    Observation,
+    Thought,
+    ToolCallBatch,
+)
 from fairlib.core.session_records import Commit, Rewound, Status
 from fairlib.core.types import SessionStatus
 
@@ -26,7 +33,7 @@ def _commits(session_id: str, start: int, count: int) -> tuple:
     return tuple(
         Commit(
             kind="user",
-            message=Message.user(f"turn {start + i}"),
+            content=Message.user(f"turn {start + i}"),
             session_id=session_id,
             position=start + i,
             boundary=i == count - 1,
@@ -195,9 +202,31 @@ def test_a_limit_that_is_not_none_or_a_non_negative_int_is_refused(bad: Any):
 
 def test_search_text_is_a_commits_message_text_lower_cased():
     commit = Commit(
-        kind="user", message=Message.user("The Needle"), session_id="s1", position=0
+        kind="user", content=Message.user("The Needle"), session_id="s1", position=0
     )
     assert search_text(commit) == "the needle"
+
+
+def test_search_text_of_a_step_is_its_thought_and_each_calls_name_and_input():
+    batch = ToolCallBatch(
+        Thought("Look It Up"),
+        (
+            Action("Web_Search", {"Query": "Caf\u00e9"}, call_id="a"),
+            Action("clock", "Now", call_id="b"),
+        ),
+    )
+    text = search_text(Commit("step", batch, call_ids=("a", "b")))
+    assert "look it up" in text
+    assert "web_search" in text
+    assert '{"query": "caf\u00e9"}' in text
+    assert "clock" in text
+    assert '"now"' in text
+
+
+def test_search_text_of_a_final_answer_and_an_observation_is_their_text():
+    assert search_text(Commit("step", FinalAnswer("The Answer"))) == "the answer"
+    seen = Commit("observation", Observation("echo", "Two Hits"), call_ids=("a",))
+    assert search_text(seen) == "two hits"
 
 
 def test_search_text_is_a_status_metadata_as_json_lower_cased():

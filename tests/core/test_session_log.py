@@ -36,6 +36,7 @@ from fairlib.core.session_records import (
 from fairlib.core.types import SessionStatus, Taint
 from fairlib.modules.memory.compactors import WindowCompactor
 from tests.core.compacting_log import window_log
+from tests.core.log_view import BLOCKS, TEXT, observation_of, step_of
 
 
 def _user(text: str) -> Commit:
@@ -43,15 +44,11 @@ def _user(text: str) -> Commit:
 
 
 def _step(text: str, *call_ids: str) -> Commit:
-    return Commit("step", Message.assistant(text), call_ids=call_ids)
+    return step_of(text, *call_ids)
 
 
 def _observation(call_id: str, text: str = "") -> Commit:
-    return Commit(
-        "observation",
-        Message.user(text or f"result of {call_id}", provenance=Provenance.OBSERVATION),
-        call_ids=(call_id,),
-    )
+    return observation_of(call_id, text)
 
 
 def _turn_holding(*call_ids: str) -> Message:
@@ -69,7 +66,7 @@ def _pending(*calls: PendingCall) -> Pending:
 
 
 def _texts(log: SessionLog) -> List[str]:
-    return [message.text for message in TranscriptView(log).messages]
+    return [message.text for message in TranscriptView(log, TEXT).messages]
 
 
 async def _append_each(log: SessionLog, records: Sequence[Any]) -> None:
@@ -182,7 +179,7 @@ class TestPurity:
         log = SessionLog()
         await log.append([_user("a"), _step("s", "c1"), _observation("c1")])
         before = log.records
-        view = TranscriptView(log)
+        view = TranscriptView(log, TEXT)
         first, second = view.messages, view.messages
         assert first == second
         assert log.records == before
@@ -223,7 +220,9 @@ class TestPurity:
         assert back == log.records
         replay = SessionLog()
         await replay.append(list(back))
-        assert TranscriptView(replay).messages == TranscriptView(log).messages
+        assert (
+            TranscriptView(replay, TEXT).messages == TranscriptView(log, TEXT).messages
+        )
 
     def test_the_fold_reads_no_model(self) -> None:
         """The view is a sync read over records, and the module knows no higher layer."""
@@ -243,12 +242,12 @@ class TestPurity:
     async def test_a_view_is_never_the_stored_list(self) -> None:
         log = SessionLog()
         await log.append([_user("a")])
-        assert isinstance(TranscriptView(log).messages, tuple)
+        assert isinstance(TranscriptView(log, TEXT).messages, tuple)
 
     @pytest.mark.asyncio
     async def test_a_view_follows_its_log(self) -> None:
         log = SessionLog()
-        view = TranscriptView(log)
+        view = TranscriptView(log, TEXT)
         assert view.messages == ()
         await log.append([_user("a")])
         assert [m.text for m in view.messages] == ["a"]
@@ -262,10 +261,10 @@ class TestRewind:
         log = SessionLog()
         await log.append([_user("a")])
         mark = log.position
-        before = TranscriptView(log).messages
+        before = TranscriptView(log, TEXT).messages
         await log.append([_step("s", "c1"), _observation("c1")])
         await log.rewind(mark)
-        assert TranscriptView(log).messages == before
+        assert TranscriptView(log, TEXT).messages == before
 
     @pytest.mark.asyncio
     async def test_position_zero_is_always_a_boundary(self) -> None:
@@ -436,7 +435,7 @@ class TestReset:
         assert isinstance(log.records[-1], Reset)
         first = log.records[0]
         assert isinstance(first, Commit)
-        assert first.message.text == "a"
+        assert first.content.text == "a"
 
     @pytest.mark.asyncio
     async def test_the_view_grows_again_after_a_reset(self) -> None:
@@ -465,7 +464,7 @@ class TestRange:
         await log.append([_user("c")])
         literal = Message.user("summary", provenance=Provenance.SUMMARY)
         await log.append([Range(0, 2, "compaction", messages=(literal,))])
-        assert TranscriptView(log).messages[0] is literal
+        assert TranscriptView(log, TEXT).messages[0] is literal
         assert _texts(log) == ["summary", "c"]
 
     @pytest.mark.asyncio
@@ -646,7 +645,7 @@ class TestOrphanRule:
             Message.user("snipped too", provenance=Provenance.OBSERVATION),
         )
         await log.append([Range(0, 2, "snip", messages=literal)])
-        assert TranscriptView(log).messages == literal
+        assert TranscriptView(log, TEXT).messages == literal
 
     @pytest.mark.asyncio
     async def test_a_literal_observation_of_another_call_is_left_out(self) -> None:
@@ -657,7 +656,7 @@ class TestOrphanRule:
         await log.append(
             [Range(0, 1, "trim", messages=(turn, _result_of("b")))],
         )
-        assert TranscriptView(log).messages == (turn,)
+        assert TranscriptView(log, TEXT).messages == (turn,)
 
     @pytest.mark.asyncio
     async def test_a_literal_observation_after_a_turn_with_no_calls_is_left_out(
@@ -667,7 +666,7 @@ class TestOrphanRule:
         log = SessionLog()
         await log.append([_user("a")])
         await log.append([Range(0, 1, "trim", messages=(turn, _result_of("b")))])
-        assert TranscriptView(log).messages == (turn,)
+        assert TranscriptView(log, TEXT).messages == (turn,)
 
     @pytest.mark.asyncio
     async def test_both_literal_observations_of_a_turns_two_calls_read(self) -> None:
@@ -675,7 +674,7 @@ class TestOrphanRule:
         log = SessionLog()
         await log.append([_user("a")])
         await log.append([Range(0, 1, "trim", messages=literal)])
-        assert TranscriptView(log).messages == literal
+        assert TranscriptView(log, TEXT).messages == literal
 
     @pytest.mark.asyncio
     async def test_a_foreign_observation_does_not_end_the_turns_own_run(self) -> None:
@@ -683,7 +682,7 @@ class TestOrphanRule:
         log = SessionLog()
         await log.append([_user("a")])
         await log.append([Range(0, 1, "trim", messages=(turn, _result_of("b"), own))])
-        assert TranscriptView(log).messages == (turn, own)
+        assert TranscriptView(log, TEXT).messages == (turn, own)
 
     @pytest.mark.asyncio
     async def test_an_observation_of_a_call_an_earlier_turn_held_is_left_out(
@@ -696,20 +695,19 @@ class TestOrphanRule:
         await log.append(
             [Range(0, 1, "trim", messages=(earlier, later, _result_of("a")))]
         )
-        assert TranscriptView(log).messages == (earlier, later)
+        assert TranscriptView(log, TEXT).messages == (earlier, later)
 
     @pytest.mark.asyncio
     async def test_a_committed_step_reads_with_its_native_observations(self) -> None:
-        turn = _turn_holding("a", "b")
         log = SessionLog()
         await log.append(
-            [
-                Commit("step", turn, call_ids=("a", "b")),
-                Commit("observation", _result_of("a"), call_ids=("a",)),
-                Commit("observation", _result_of("b"), call_ids=("b",)),
-            ]
+            [step_of("", "a", "b"), observation_of("a"), observation_of("b")]
         )
-        assert TranscriptView(log).messages == (turn, _result_of("a"), _result_of("b"))
+        assert TranscriptView(log, BLOCKS).messages == (
+            _turn_holding("a", "b"),
+            _result_of("a"),
+            _result_of("b"),
+        )
 
     @pytest.mark.asyncio
     async def test_a_second_observation_for_one_call_reads_once(self) -> None:
@@ -743,11 +741,11 @@ class TestCallIds:
     ) -> None:
         log = SessionLog()
         await log.append([_user("a"), _step("s", "c1"), _observation("c1")])
-        before, view = log.records, TranscriptView(log).messages
+        before, view = log.records, TranscriptView(log, TEXT).messages
         with pytest.raises(InvalidAgentInputError, match="c1"):
             await log.append([_step("again", "c1")])
         assert log.records == before
-        assert TranscriptView(log).messages == view
+        assert TranscriptView(log, TEXT).messages == view
 
     @pytest.mark.asyncio
     async def test_a_step_reusing_a_call_id_of_its_own_append_is_refused(self) -> None:
@@ -1338,7 +1336,8 @@ def _tainted(record: Commit, taint: Taint) -> Commit:
 
 
 async def _rewritten(log: SessionLog, messages: Sequence[Message], cause: Any) -> Range:
-    change = fairlib.core.session_log._rewrite(log.records, messages, cause)
+    folded = TranscriptView(log, TEXT)._folded()
+    change = fairlib.core.session_log._rewrite(log.records, folded, messages, cause)
     assert change is not None
     await log.append([change])
     return change
@@ -1350,26 +1349,26 @@ class TestTaint:
     @pytest.mark.asyncio
     async def test_an_empty_view_reads_clean(self) -> None:
         log = SessionLog()
-        assert TranscriptView(log).taint is Taint.CLEAN
+        assert TranscriptView(log, TEXT).taint is Taint.CLEAN
         await log.append([Status(SessionStatus.RUNNING)])
-        assert TranscriptView(log).taint is Taint.CLEAN
+        assert TranscriptView(log, TEXT).taint is Taint.CLEAN
 
     @pytest.mark.asyncio
     async def test_the_view_reads_the_strongest_taint_of_its_records(self) -> None:
         log = SessionLog()
         await log.append([_tainted(_user("a"), Taint.CLEAN)])
-        assert TranscriptView(log).taint is Taint.CLEAN
+        assert TranscriptView(log, TEXT).taint is Taint.CLEAN
         await log.append([_tainted(_step("s", "c1"), Taint.CLEAN)])
         await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        assert TranscriptView(log, TEXT).taint is Taint.UNTRUSTED
         await log.append([_tainted(_user("b"), Taint.CLEAN)])
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        assert TranscriptView(log, TEXT).taint is Taint.UNTRUSTED
 
     @pytest.mark.asyncio
     async def test_a_record_that_says_nothing_reads_unknown(self) -> None:
         log = SessionLog()
         await log.append([_tainted(_user("a"), Taint.CLEAN), _user("b")])
-        assert TranscriptView(log).taint is Taint.UNKNOWN
+        assert TranscriptView(log, TEXT).taint is Taint.UNKNOWN
 
     @pytest.mark.asyncio
     async def test_what_the_view_leaves_out_does_not_count(self) -> None:
@@ -1379,7 +1378,7 @@ class TestTaint:
         await log.append([_tainted(_step("s", "c1", "c2"), Taint.UNTRUSTED)])
         await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
         assert _texts(log) == ["a"]
-        assert TranscriptView(log).taint is Taint.CLEAN
+        assert TranscriptView(log, TEXT).taint is Taint.CLEAN
 
     @pytest.mark.asyncio
     async def test_a_rewind_or_a_reset_reads_what_is_left(self) -> None:
@@ -1388,12 +1387,12 @@ class TestTaint:
         mark = log.position
         await log.append([_tainted(_step("s", "c1"), Taint.CLEAN)])
         await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        assert TranscriptView(log, TEXT).taint is Taint.UNTRUSTED
         await log.rewind(mark)
-        assert TranscriptView(log).taint is Taint.CLEAN
+        assert TranscriptView(log, TEXT).taint is Taint.CLEAN
         await log.append([_tainted(_user("b"), Taint.UNTRUSTED)])
         await log.reset()
-        assert TranscriptView(log).taint is Taint.CLEAN
+        assert TranscriptView(log, TEXT).taint is Taint.CLEAN
 
     @pytest.mark.asyncio
     async def test_a_ranges_literal_messages_keep_its_taint(self) -> None:
@@ -1403,7 +1402,7 @@ class TestTaint:
         literal = Message.user("summary", provenance=Provenance.SUMMARY)
         await log.append([Range(0, 1, "compaction", (literal,), taint=Taint.UNTRUSTED)])
         assert _texts(log) == ["summary", "b"]
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        assert TranscriptView(log, TEXT).taint is Taint.UNTRUSTED
 
     @pytest.mark.asyncio
     async def test_a_range_that_drops_its_span_still_counts(self) -> None:
@@ -1412,7 +1411,7 @@ class TestTaint:
         await log.append([_tainted(_user("b"), Taint.UNTRUSTED)])
         await log.append([Range(1, 2, "trim", taint=Taint.UNTRUSTED)])
         assert _texts(log) == ["a"]
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        assert TranscriptView(log, TEXT).taint is Taint.UNTRUSTED
 
     @pytest.mark.asyncio
     async def test_a_trim_takes_the_strongest_taint_it_covers(self) -> None:
@@ -1422,10 +1421,10 @@ class TestTaint:
         await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
         await log.append([_tainted(_user("b"), Taint.CLEAN)])
         await log.append([_tainted(_step("t"), Taint.CLEAN)])
-        await log.compact(WindowCompactor(max_size=2), TranscriptView(log))
+        await log.compact(WindowCompactor(max_size=2), TranscriptView(log, TEXT))
         trims = [record for record in log.records if isinstance(record, Range)]
         assert [trim.taint for trim in trims] == [Taint.UNTRUSTED]
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        assert TranscriptView(log, TEXT).taint is Taint.UNTRUSTED
 
     @pytest.mark.asyncio
     async def test_a_summary_never_lowers_the_taint_it_replaces(self) -> None:
@@ -1434,22 +1433,22 @@ class TestTaint:
         await log.append([_tainted(_step("s", "c1"), Taint.CLEAN)])
         await log.append([_tainted(_observation("c1"), Taint.UNTRUSTED)])
         await log.append([_tainted(_user("b"), Taint.CLEAN)])
-        view = TranscriptView(log).messages
+        view = TranscriptView(log, TEXT).messages
         summary = Message.user("summary", provenance=Provenance.SUMMARY)
         change = await _rewritten(log, [summary, view[-1]], "compaction")
         assert change.taint is Taint.UNTRUSTED
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        assert TranscriptView(log, TEXT).taint is Taint.UNTRUSTED
 
     @pytest.mark.asyncio
     async def test_a_summary_of_clean_turns_reads_clean(self) -> None:
         log = SessionLog()
         await log.append([_tainted(_user("a"), Taint.CLEAN)])
         await log.append([_tainted(_user("b"), Taint.CLEAN)])
-        view = TranscriptView(log).messages
+        view = TranscriptView(log, TEXT).messages
         summary = Message.user("summary", provenance=Provenance.SUMMARY)
         change = await _rewritten(log, [summary, view[-1]], "compaction")
         assert change.taint is Taint.CLEAN
-        assert TranscriptView(log).taint is Taint.CLEAN
+        assert TranscriptView(log, TEXT).taint is Taint.CLEAN
 
     @pytest.mark.asyncio
     async def test_a_range_over_an_emptied_span_keeps_its_taint(self) -> None:
@@ -1463,7 +1462,7 @@ class TestTaint:
         change = await _rewritten(log, [summary], "compaction")
         assert (change.from_position, change.to_position) == (0, 3)
         assert change.taint is Taint.UNTRUSTED
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        assert TranscriptView(log, TEXT).taint is Taint.UNTRUSTED
 
 
 async def _log_trimmed_then_compacted() -> SessionLog:
@@ -1521,7 +1520,8 @@ _READ_LOGS = {
 
 
 def _fold_of(records: Sequence[Any]) -> Any:
-    folded = fairlib.core.session_log._fold_all(records)
+    scope = fairlib.core.session_log._scope_of(records)
+    folded = fairlib.core.session_log._fold_all(scope, TEXT)
     groups, ranges = folded.groups, folded.ranges
     messages = [message for group in groups for message in group.messages]
     return messages, fairlib.core.session_log._strongest(groups, ranges)
@@ -1550,7 +1550,7 @@ class TestRecordsTheViewReads:
         await log.append([_user("next")])
         await log.append([_step("s9", "c9")])
         await log.append([_observation("c9")])
-        trim = await log.compact(WindowCompactor(2), TranscriptView(log))
+        trim = await log.compact(WindowCompactor(2), TranscriptView(log, TEXT))
         assert trim is not None
         later = log.records[earlier:]
         assert _fold_of((*read, *later)) == _fold_of(log.records)
@@ -1571,7 +1571,7 @@ class TestRecordsTheViewReads:
     async def test_a_transcript_view_names_them_as_a_read_only_tuple(self) -> None:
         """TranscriptView.records reads them past a trim and a compaction in effect."""
         log = await _log_trimmed_then_compacted()
-        view = TranscriptView(log)
+        view = TranscriptView(log, TEXT)
         assert isinstance(view.records, tuple)
         assert [(type(r).__name__, r.position) for r in view.records] == [
             ("Status", 0),
@@ -1626,7 +1626,7 @@ def _positions(log: SessionLog) -> List[int]:
 
 
 def _folds(log: SessionLog) -> Any:
-    view = TranscriptView(log)
+    view = TranscriptView(log, TEXT)
     return (view.messages, view.taint, log.last_request, log.turn, log.pending)
 
 
@@ -1730,11 +1730,11 @@ class TestPurge:
         await log.append([_step("one")])
         await log.append([_user("b")])
         await log.append([Range(0, 3, "trim")])
-        view = TranscriptView(log).messages
+        view = TranscriptView(log, TEXT).messages
         await log.purge()
         assert _positions(log) == [3, 4, 5]
-        assert TranscriptView(log).messages == view
-        assert TranscriptView(log).records == log.records
+        assert TranscriptView(log, TEXT).messages == view
+        assert TranscriptView(log, TEXT).records == log.records
 
     @pytest.mark.asyncio
     async def test_purge_keeps_the_unfinished_turn(self) -> None:
@@ -1914,7 +1914,7 @@ class TestPublishedRecordsAreFrozen:
         await log.append([Commit("user", message)])
         (record,) = heard
         with pytest.raises(TypeError):
-            record.message.metadata["by"]["name"] = "them"
-        assert not hasattr(record.message.metadata["tags"], "append")
-        assert TranscriptView(log).messages[0].metadata["by"]["name"] == "me"
-        assert tuple(TranscriptView(log).messages[0].metadata["tags"]) == ("x",)
+            record.content.metadata["by"]["name"] = "them"
+        assert not hasattr(record.content.metadata["tags"], "append")
+        assert TranscriptView(log, TEXT).messages[0].metadata["by"]["name"] == "me"
+        assert tuple(TranscriptView(log, TEXT).messages[0].metadata["tags"]) == ("x",)

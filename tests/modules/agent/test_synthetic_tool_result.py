@@ -117,10 +117,10 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
             FinalAnswer(text="Done."),
         ]
     )
-    mock_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    mock_components["planner"].format_observation_for_memory = MagicMock(
+    mock_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -140,7 +140,9 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
 
     memory_calls = [
         message.text
-        for message in TranscriptView(mock_components["session_log"]).messages
+        for message in TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
     ]
     assert any("no result from it" in c.lower() for c in memory_calls)
 
@@ -163,10 +165,10 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="Done.")]
     )
-    mock_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    mock_components["planner"].format_observation_for_memory = MagicMock(
+    mock_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -232,7 +234,9 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
     assert [e.tool_name for e in post_events] == ["calc", "calc_b"]
     committed = [
         message.text
-        for message in TranscriptView(mock_components["session_log"]).messages
+        for message in TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     calc_obs = committed[0]

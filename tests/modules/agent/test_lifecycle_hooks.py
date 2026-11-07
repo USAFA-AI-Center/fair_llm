@@ -93,10 +93,10 @@ async def test_pre_tool_modify_reaches_executor(agent_components):
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -141,10 +141,10 @@ async def test_pre_tool_modify_event_records_before_after(agent_components):
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -186,7 +186,7 @@ async def test_pre_model_override_tool_input_emits_proceed_not_modify(
     hooks = CallableLifecycleHooks(pre_model=wrong_field)
     agent = _build_agent(agent_components, events=bus, lifecycle_hooks=hooks)
     agent_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="done"))
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
 
@@ -222,10 +222,10 @@ async def test_pre_tool_veto_skips_executor(agent_components):
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -236,7 +236,9 @@ async def test_pre_tool_veto_skips_executor(agent_components):
     agent_components["tool_executor"].aexecute.assert_not_awaited()
     memory_contents = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     assert any("blocked by policy" in content for content in memory_contents)
@@ -272,10 +274,10 @@ async def test_post_tool_modify_changes_committed_observation(agent_components):
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -285,7 +287,9 @@ async def test_post_tool_modify_changes_committed_observation(agent_components):
     await agent.arun("compute")
     memory_contents = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     assert memory_contents == ["[audited] result 4"]
@@ -303,7 +307,7 @@ async def test_pre_model_modify_reaches_planner(agent_components):
     agent = _build_agent(agent_components, lifecycle_hooks=hooks)
 
     agent_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="done"))
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
 
@@ -326,7 +330,7 @@ async def test_lifecycle_hook_error_aborts_run(agent_components):
     agent_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -351,7 +355,7 @@ async def test_lifecycle_hook_error_emits_event_before_abort(agent_components):
     agent_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -382,7 +386,7 @@ async def test_malformed_hook_result_reason_becomes_lifecycle_hook_error(
     agent_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -404,7 +408,7 @@ async def test_pre_model_veto_skips_planner(agent_components):
     agent_components["planner"].aplan = AsyncMock(
         return_value=FinalAnswer(text="should not run")
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
 
@@ -450,10 +454,10 @@ async def test_a_post_tool_veto_on_every_call_leaves_the_answer_unverified(
         )
 
     agent_components["planner"].aplan = AsyncMock(side_effect=_plan)
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -482,10 +486,10 @@ async def test_post_tool_veto_marks_outcome_failed(agent_components):
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -495,7 +499,9 @@ async def test_post_tool_veto_marks_outcome_failed(agent_components):
     await agent.arun("compute")
     memory_contents = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     assert any("post-tool policy" in content for content in memory_contents)
@@ -527,10 +533,10 @@ async def test_a_post_tool_veto_of_a_pre_vetoed_call_says_it_did_not_run(
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -543,7 +549,9 @@ async def test_a_post_tool_veto_of_a_pre_vetoed_call_says_it_did_not_run(
     assert seen_dispatched == [False]
     memory_contents = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     (vetoed,) = [c for c in memory_contents if "post-tool policy" in c]
@@ -641,10 +649,10 @@ async def test_batch_veto_emits_no_tool_events_when_executor_owns_bus(
     agent_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="done")]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -699,10 +707,10 @@ async def test_hooks_and_action_verifier_both_run(agent_components):
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -712,7 +720,9 @@ async def test_hooks_and_action_verifier_both_run(agent_components):
     await agent.arun("compute")
     memory_contents = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     assert memory_contents == ["[hooked] result 4"]
@@ -730,7 +740,7 @@ async def test_arun_lifecycle_hooks_override(agent_components):
     override_hooks = CallableLifecycleHooks(pre_model=override_proceed)
     agent = _build_agent(agent_components, lifecycle_hooks=ctor_hooks)
     agent_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="done"))
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
 
@@ -751,10 +761,10 @@ async def test_no_hooks_observation_path_matches_baseline(agent_components):
                 FinalAnswer(text="done"),
             ]
         )
-        agent_components["planner"].format_turn_for_memory = MagicMock(
+        agent_components["planner"].render_step = MagicMock(
             return_value=Message.assistant("turn")
         )
-        agent_components["planner"].format_observation_for_memory = MagicMock(
+        agent_components["planner"].render_observation = MagicMock(
             side_effect=lambda tool_name, observation, call_id=None: Message.user(
                 observation, provenance=Provenance.OBSERVATION
             )
@@ -767,7 +777,9 @@ async def test_no_hooks_observation_path_matches_baseline(agent_components):
     await baseline.arun("compute")
     baseline_obs = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
 
@@ -779,7 +791,9 @@ async def test_no_hooks_observation_path_matches_baseline(agent_components):
     await no_hooks.arun("compute")
     no_hooks_obs = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
 
@@ -816,10 +830,10 @@ async def test_pre_tool_hook_survives_bad_repr_tool_input(agent_components):
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -830,8 +844,12 @@ async def test_pre_tool_hook_survives_bad_repr_tool_input(agent_components):
     agent_components["tool_executor"].aexecute.assert_not_awaited()
     agent_components["tool_executor"].aexecute_batch.assert_not_awaited()
     assert seen == []
-    formatted = agent_components["planner"].format_observation_for_memory.call_args
-    assert "not JSON" in formatted.args[1]
+    (observation,) = [
+        record.content
+        for record in agent.session_log.records
+        if getattr(record, "kind", None) == "observation"
+    ]
+    assert "not JSON" in observation.tool_output
 
 
 @pytest.mark.asyncio
@@ -875,10 +893,10 @@ async def test_batch_partial_veto_preserves_original_step_indices(agent_componen
     agent_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="done")]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -916,10 +934,10 @@ async def test_batch_partial_veto_hook_events_carry_batch_index(agent_components
     agent_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="done")]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -958,10 +976,10 @@ async def test_pre_model_override_ignored_on_continuation_step(agent_components)
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -997,10 +1015,10 @@ async def test_pre_tool_veto_post_tool_hook_sees_not_dispatched(agent_components
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -1059,10 +1077,10 @@ async def test_unregistered_points_emit_no_lifecycle_event(agent_components):
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -1123,14 +1141,14 @@ async def test_uncopyable_override_tool_input_does_not_abort_the_run(
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
 
     assert await agent.arun("compute") == "done"
     agent_components["tool_executor"].aexecute_batch.assert_not_awaited()
     observation = next(
-        r.message.text
+        r.content.tool_output
         for r in agent.session_log.records
         if getattr(r, "kind", None) == "observation"
     )
@@ -1184,7 +1202,7 @@ def test_no_hooks_does_not_warn(agent_components, caplog):
 async def test_inert_hooks_warn_on_per_call_arun(agent_components, caplog):
     agent = _build_agent(agent_components)
     agent_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="done"))
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     with caplog.at_level(logging.WARNING):
@@ -1242,10 +1260,8 @@ def _three_call_turn(comps):
         ),
     )
     comps["planner"].aplan = AsyncMock(side_effect=[batch, FinalAnswer(text="done")])
-    comps["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message.assistant("turn")
-    )
-    comps["planner"].format_observation_for_memory = MagicMock(
+    comps["planner"].render_step = MagicMock(return_value=Message.assistant("turn"))
+    comps["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )

@@ -36,6 +36,7 @@ from fairlib import (
 )
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PromptConfigurationUnsupportedError
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import FinalAnswer, Message, Provenance
 from fairlib.core.session_records import Commit
 from fairlib.core.types import ModelNeeds
@@ -51,11 +52,10 @@ _REJECTION_TURNS = (30, 50)  # student turns where the validator first rejects
 _SUMMARY = "Summary of dialog covering quadratic-minimum tutoring."
 
 
-class _ScriptedPlanner:
+class _ScriptedPlanner(AbstractPlanner):
     """Planner double that yields FinalAnswers from a turn-indexed script.
 
-    Implements the AbstractPlanner members this test exercises without
-    inheriting, including the no-tools registry default.
+    It states no tools, no model and no count as class attributes.
     """
 
     model_needs = ModelNeeds()
@@ -87,12 +87,15 @@ class _ScriptedPlanner:
         text = f"tutor turn response {self._call}"
         return FinalAnswer(text=text)
 
-    def format_turn_for_memory(self, plan_result):
+    def render_step(self, plan_result):
         if isinstance(plan_result, FinalAnswer):
             return Message.assistant(plan_result.text)
         # Tuple form not used in this test
         thought, action = plan_result
         return Message.assistant(thought.text)
+
+    def render_observation(self, tool_name, observation, call_id):
+        return Message.user(observation)
 
 
 @pytest.mark.asyncio

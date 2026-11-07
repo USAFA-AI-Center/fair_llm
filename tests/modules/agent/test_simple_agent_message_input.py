@@ -18,9 +18,7 @@ from fairlib.core.session_log import TranscriptView
 
 def _set_planner_final(comps, text="OK"):
     comps["planner"].aplan = AsyncMock(return_value=FinalAnswer(text=text))
-    comps["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message.assistant(text)
-    )
+    comps["planner"].render_step = MagicMock(return_value=Message.assistant(text))
 
 
 def test_arun_accepts_message_and_preserves_importance_and_metadata(
@@ -39,7 +37,10 @@ def test_arun_accepts_message_and_preserves_importance_and_metadata(
 
     assert result == "OK"
     add_calls = [
-        message for message in TranscriptView(mock_components["session_log"]).messages
+        message
+        for message in TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
     ]
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert len(user_msgs) == 1
@@ -60,7 +61,7 @@ def test_arun_passes_the_stored_user_message_to_the_planner_as_its_request(
         return FinalAnswer(text="OK")
 
     mock_components["planner"].aplan = AsyncMock(side_effect=fake_aplan)
-    mock_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("OK")
     )
 
@@ -80,7 +81,10 @@ def test_arun_string_input_remains_supported(mock_components, build_agent):
     assert result == "OK"
 
     add_calls = [
-        message for message in TranscriptView(mock_components["session_log"]).messages
+        message
+        for message in TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
     ]
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert len(user_msgs) == 1
@@ -100,7 +104,10 @@ def test_arun_message_with_normal_importance_passes_through(
     asyncio.run(agent.arun(msg))
 
     add_calls = [
-        message for message in TranscriptView(mock_components["session_log"]).messages
+        message
+        for message in TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
     ]
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert user_msgs[0].importance == "normal"

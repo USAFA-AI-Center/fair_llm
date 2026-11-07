@@ -18,7 +18,6 @@ executor/agent event bus, and the helper-owned kwargs guard.
 
 import asyncio
 import json
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -38,10 +37,11 @@ from fairlib.core.message import (
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ModelNeeds, SideEffect
+from fairlib.core.types import SideEffect
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
+from tests.core.settable_planner import SettablePlanner
 from tests.fake_adapter import fake_capabilities
 
 
@@ -311,12 +311,7 @@ def test_security_manager_forwarded_to_worker_executors():
 
     llm = ChatModel(ScriptedAdapter([]))
     security = SecurityManager(LocalWorkspace(), allowed_egress=[("mgr.local", 443)])
-    planner = MagicMock(
-        tool_registry=None,
-        llm=None,
-        max_actions_per_turn=None,
-        model_needs=ModelNeeds(),
-    )
+    planner = SettablePlanner()
     worker = SimpleAgent(
         llm=llm,
         planner=planner,
@@ -360,12 +355,7 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
     leaf_executor = ToolExecutor(leaf_registry, security_manager=restrictive)
     leaf = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
-        planner=MagicMock(
-            tool_registry=None,
-            llm=None,
-            max_actions_per_turn=None,
-            model_needs=ModelNeeds(),
-        ),
+        planner=SettablePlanner(),
         tool_executor=leaf_executor,
     )
     tool = WorkerAgentTool(leaf, name="leaf", description="leaf worker")
@@ -381,12 +371,7 @@ def _leaf_tool_with_own_manager(parent_bag=None):
     leaf_executor = ToolExecutor(ToolRegistry(), security_manager=own)
     leaf = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
-        planner=MagicMock(
-            tool_registry=None,
-            llm=None,
-            max_actions_per_turn=None,
-            model_needs=ModelNeeds(),
-        ),
+        planner=SettablePlanner(),
         tool_executor=leaf_executor,
     )
     tool = WorkerAgentTool(
@@ -450,22 +435,12 @@ def test_propagate_security_manager_cycle_guard() -> None:
     reg_b = ToolRegistry()
     worker_a = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
-        planner=MagicMock(
-            tool_registry=reg_a,
-            llm=None,
-            max_actions_per_turn=None,
-            model_needs=ModelNeeds(),
-        ),
+        planner=SettablePlanner(tool_registry=reg_a),
         tool_executor=ToolExecutor(reg_a),
     )
     worker_b = SimpleAgent(
         llm=ChatModel(ScriptedAdapter([])),
-        planner=MagicMock(
-            tool_registry=reg_b,
-            llm=None,
-            max_actions_per_turn=None,
-            model_needs=ModelNeeds(),
-        ),
+        planner=SettablePlanner(tool_registry=reg_b),
         tool_executor=ToolExecutor(reg_b),
     )
     tool_a = WorkerAgentTool(worker_b, name="b", description="worker b")

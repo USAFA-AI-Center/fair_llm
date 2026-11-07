@@ -12,9 +12,11 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import CompactionFailedEvent, MemorySummarizedEvent
 from fairlib.core.message import (
     Message,
+    Observation,
     Provenance,
     TextBlock,
 )
+from fairlib.core.session_records import Commit
 from fairlib.modules.memory._compaction_text import SUMMARY_BANNER_OPEN
 from fairlib.modules.memory.compactors import SummarizingCompactor
 from tests.core.compacting_log import summarizing_log
@@ -35,10 +37,10 @@ _SUMMARY = "This is a concise summary."
 
 def _mk_msgs(n_user_assistant_pairs=6):
     """
-    Create a conversation with a leading system message + alternating user/assistant.
+    Create a conversation with a leading user turn + alternating user/assistant.
     Total length = 1 + 2 * n_user_assistant_pairs
     """
-    msgs = [Message.system("Starting user/assistant message turns.")]
+    msgs = [Message.user("Starting user/assistant message turns.")]
     for i in range(n_user_assistant_pairs):
         msgs.append(Message.user(f"U{i + 1}"))
         msgs.append(Message.assistant(f"A{i + 1}"))
@@ -79,7 +81,7 @@ async def test_a_read_over_limit_summarizes_and_formats_correctly():
 
     out = await mem.read()
 
-    # 1) The opening system message is summarized like any other unpinned
+    # 1) The opening turn is summarized like any other unpinned
     # message; the request of the turn in progress (U4) is in the tail.
     assert msgs[0] not in out
     # 2) The summary is a user/assistant exchange (role-faithful reinjection)
@@ -155,11 +157,11 @@ class TestSummarizingCompactorPinning:
     async def test_c1_pinned_message_preserved_in_returned_history(self):
         fake_llm = ChatModel(FakeAdapter("Summary of normal turns."))
         mem = summarizing_log(fake_llm, max_history_length=6, messages_to_keep_at_end=2)
-        # Layout: [system, U1, A1(pinned), U2, A2, U3, A3, U4, A4]
+        # Layout: [opening, U1, A1-PINNED (a pinned user turn), U2, A2, U3, A3, U4, A4]
         msgs = [
-            _norm("system instruction", role="system"),
+            _norm("opening"),
             _norm("U1"),
-            Message.assistant("A1-PINNED", importance="pinned"),
+            Message.user("A1-PINNED", importance="pinned"),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -182,9 +184,9 @@ class TestSummarizingCompactorPinning:
         fake_llm = ChatModel(adapter)
         mem = summarizing_log(fake_llm, max_history_length=6, messages_to_keep_at_end=2)
         msgs = [
-            _norm("system", role="system"),
+            _norm("opening"),
             _norm("U1"),
-            Message.assistant("PINNED-SHOULD-NOT-LEAK", importance="pinned"),
+            Message.user("PINNED-SHOULD-NOT-LEAK", importance="pinned"),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -209,7 +211,7 @@ class TestSummarizingCompactorPinning:
         fake_llm = ChatModel(FakeAdapter(_SUMMARY))
         mem = summarizing_log(fake_llm, max_history_length=6, messages_to_keep_at_end=2)
         msgs = [
-            _norm("system", role="system"),
+            _norm("opening"),
             _norm("U1"),
             Message.user("P-FIRST", importance="pinned"),
             _norm("A1", role="assistant"),
@@ -232,9 +234,9 @@ class TestSummarizingCompactorPinning:
         fake_llm = ChatModel(FakeAdapter(_SUMMARY))
         mem = summarizing_log(fake_llm, max_history_length=6, messages_to_keep_at_end=2)
         msgs = [
-            _norm("system", role="system"),
+            _norm("opening"),
             _norm("U1"),
-            Message.assistant("ANSWER", importance="pinned"),
+            Message.user("ANSWER", importance="pinned"),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -272,7 +274,7 @@ class TestSummarizingCompactorPinning:
         )
         # Layout: [first] + 4 pinned middle + 2 last_n. Total 7 > max_history_length=4.
         msgs = [
-            Message.system("first"),
+            Message.user("first"),
             Message.user("P1", importance="pinned"),
             Message.user("P2", importance="pinned"),
             Message.user("P3", importance="pinned"),
@@ -324,7 +326,7 @@ class TestSummarizingCompactorPinning:
             "Observation: orphaned", provenance=Provenance.OBSERVATION
         )
         msgs = [
-            Message.system("first"),
+            Message.user("first"),
             Message.user("P1", importance="pinned"),
             Message.user("P2", importance="pinned"),
             Message.user("P3", importance="pinned"),
@@ -342,7 +344,10 @@ class TestSummarizingCompactorPinning:
         # The log keeps the orphan's record; the view leaves it out.
         assert mem.view == out
         assert any(
-            getattr(record, "message", None) is orphan
+            isinstance(record, Commit)
+            and record.kind == "observation"
+            and isinstance(record.content, Observation)
+            and record.content.tool_output == orphan.text
             for record in mem.session_log.records
         )
         # Still no summarization: no LLM call and no event.
@@ -359,7 +364,7 @@ class TestSummarizingCompactorPinning:
         fake_llm = ChatModel(FakeAdapter("Summary of all middle."))
         mem = summarizing_log(fake_llm, max_history_length=4, messages_to_keep_at_end=0)
         msgs = [
-            Message.system("FIRST"),
+            Message.user("FIRST"),
             Message.user("m1"),
             Message.assistant("m2"),
             Message.user("m3"),
@@ -401,9 +406,9 @@ class TestSummarizingCompactorBusEvents:
             events=bus,
         )
         msgs = [
-            _norm("system", role="system"),
+            _norm("opening"),
             _norm("U1"),
-            Message.assistant("A1-PINNED", importance="pinned"),
+            Message.user("A1-PINNED", importance="pinned"),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -732,7 +737,7 @@ async def test_walk_back_that_cannot_compress_skips_the_llm_entirely():
     llm = ChatModel(adapter)
     mem = summarizing_log(llm, max_history_length=10, messages_to_keep_at_end=4)
     await mem.commit(Message.user("task"))
-    await mem.commit(Message.system("old summary"))
+    await mem.commit(Message.user("old summary"))
     await mem.commit(Message.assistant("batch turn"))
     for i in range(8):
         await mem.commit(

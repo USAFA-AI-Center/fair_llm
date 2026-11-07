@@ -21,7 +21,7 @@ from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.errors import ConfigurationError, DayLedgerBusyError
 from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.file_session_store import FileSessionStore
-from fairlib.core.message import Message, ToolCallBlock
+from fairlib.core.message import Action, Message, Thought, ToolCallBatch
 from fairlib.core.persistence import (
     checked_storage_id,
     fsync_directory,
@@ -210,14 +210,14 @@ def test_a_stored_turn_whose_tool_call_holds_a_list_is_read_back(
     tmp_path: Path,
 ) -> None:
     store = FileSessionStore(tmp_path)
-    message = Message(
-        role="assistant",
-        content=(ToolCallBlock("c1", "t", {"xs": [1, {"y": [2]}]}),),
+    step = ToolCallBatch(
+        Thought(""), (Action("t", {"xs": [1, {"y": [2]}]}, call_id="c1"),)
     )
-    turn = Commit("step", message, call_ids=("c1",), taint=Taint.CLEAN)
+    turn = Commit("step", step, call_ids=("c1",), taint=Taint.CLEAN)
     _append(store, "s1", [turn])
     (back,) = asyncio.run(store.read("s1"))
-    assert isinstance(back, Commit) and back.message == message
+    assert isinstance(back, Commit) and back.content == turn.content
+    assert back.content.actions[0].tool_input["xs"][1]["y"] == (2,)
 
 
 def test_a_symlink_to_a_shared_file_is_replaced_by_a_file_of_the_new_file_mode(

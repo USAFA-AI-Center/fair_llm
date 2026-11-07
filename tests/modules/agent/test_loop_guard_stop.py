@@ -29,7 +29,7 @@ def _plans_then_final(comps, actions, final_text="done"):
         return ToolCallBatch(thought=Thought(text="thinking"), actions=(plan,))
 
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
-    comps["planner"].format_turn_for_memory = MagicMock(
+    comps["planner"].render_step = MagicMock(
         side_effect=lambda step: Message.assistant(str(step))
     )
 

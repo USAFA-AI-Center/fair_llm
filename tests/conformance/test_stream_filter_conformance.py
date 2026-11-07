@@ -130,8 +130,8 @@ def test_the_shipped_filters_pass_on_replies_their_planner_writes(
     reply_format: ReplyFormat, make: Any
 ) -> None:
     planner = _react(reply_format)
-    answer = planner.format_turn_for_memory(FinalAnswer("forty-two, give or take"))
-    call = planner.format_turn_for_memory(_batch())
+    answer = planner.render_step(FinalAnswer("forty-two, give or take"))
+    call = planner.render_step(_batch())
     assert _not_passed(_check(make, answer.text, "forty-two, give or take")) == []
     assert _not_passed(_check(make, call.text, "")) == []
 

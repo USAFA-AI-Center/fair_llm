@@ -23,8 +23,11 @@ class AbstractPlanner(abc.ABC):
     complete and a final answer can be given.
 
     A concrete planner declares model_needs, a ModelNeeds stating what it
-    requires of its model, and implements aplan, format_turn_for_memory and
-    format_observation_for_memory.
+    requires of its model, and implements aplan, render_step and
+    render_observation. A session log stores a step and an observation as
+    what they are, and the planner reading the log renders them, so a
+    history reads in the current planner's format; a stored step keeps no
+    raw_text.
 
     Concrete planners may raise PlannerParseError from aplan when the LLM
     response contains nothing usable, so the agent loop can route to a retry
@@ -112,7 +115,10 @@ class AbstractPlanner(abc.ABC):
         None states no bound: an agent over such a planner bounds its turns
         only by that limit. SimpleAgent reads it once, when the planner is
         installed; a count the planner changes afterwards does not reach the
-        agent.
+        agent. A history renders through the planner reading it, so an agent
+        also refuses with ConfigurationError, when the planner is installed
+        and when a run starts, a planner stating fewer calls than a step its
+        history holds; the session log is reset or forked first.
 
         A planner class that AgentFactory loads takes a stated count back as
         the constructor keyword max_actions_per_turn.
@@ -193,61 +199,30 @@ class AbstractPlanner(abc.ABC):
         return None
 
     @abc.abstractmethod
-    def format_turn_for_memory(
-        self, step: Union[ToolCallBatch, FinalAnswer]
-    ) -> Message:
-        """Render a plan step into the memory format this planner's parser
-        can round-trip.
+    def render_step(self, step: Union[ToolCallBatch, FinalAnswer]) -> Message:
+        """Render a stored step as the assistant turn this planner's aplan reads back.
 
-        The agent calls this after a successful plan step to write an
-        assistant-role entry to memory. Every concrete planner owns its own
-        memory serialization, so agents never need to know which concrete
-        planner is in use.
-
-        The returned Message has role "assistant", and its content parses
-        cleanly under the same planner's aplan on the next turn. For a
-        FinalAnswer step the content may still carry scaffolding so the
-        planner's prompt examples and the stored history stay consistent;
-        the FinalAnswer text itself is returned separately to the agent's
-        caller. The validator retry path may hand this method a
-        framework-constructed FinalAnswer that did not pass through this
-        planner's parser, so the FinalAnswer arm must not assume its text
-        came from aplan.
-
-        It is a pure function of the step and the planner's configuration
-        (its model's declared capabilities, its tool registry and the
-        settings it read at construction): no I/O, no event and no state
-        written, so the same step under the same configuration gives an
-        equal Message.
-
-        Args:
-            step: What aplan returned - a ToolCallBatch or a FinalAnswer. A
-                batch's actions carry the call ids fairlib minted, and a
-                refused input that is not JSON data is replaced by an object
-                naming its type. The planner serializes all of a batch's
-                actions in the one assistant message so the turn round-trips
-                through its parser; a batch of one serializes as the planner's
-                single-call format. A planner that writes a ToolCallBlock for
-                an action keys it by the action's provider_call_id, or by its
-                call_id when provider_call_id is None or empty.
-
-        Returns:
-            A single assistant-role Message ready to add to memory.
+        fairlib calls it when the step is committed and on every read of the view, so
+        it is pure: a function of the step and the planner's configuration, with no
+        I/O, event or state written. All of a batch's actions go in the one turn, a
+        ToolCallBlock keyed by provider_call_id, or call_id when that is empty; the
+        step may be one fairlib built, such as a validator's rewrite. It renders every
+        batch of at most max_actions_per_turn calls (any count when None).
         """
         ...
 
     @abc.abstractmethod
-    def format_observation_for_memory(
-        self, tool_name: str, observation: str, call_id: Optional[str] = None
+    def render_observation(
+        self, tool_name: str, observation: str, call_id: str
     ) -> Message:
-        """Render one tool result as the Message the agent commits to memory.
+        """Render one stored tool result as the turn that answers its call.
 
-        The agent calls it once per tool call, in call order, and writes the
-        provenance itself; it is pure. Return a role "user" Message (a planner
-        keeping fairlib's observation block builds its text with
+        fairlib calls it per call, in call order, when the result is committed and on
+        every read of the view, and writes the provenance itself; it is pure, as
+        render_step is. call_id is the Action's provider_call_id when not empty, else
+        the id fairlib minted. Return a role "user" Message (fairlib's block is
         observation_text), or, only when the model declares tool_results and
-        format_turn_for_memory wrote the matching ToolCallBlock,
-        Message.tool_result(call_id, ...) as tool_turn_violation states. call_id
-        is the Action's provider_call_id when not empty, else the id fairlib minted.
+        render_step wrote the matching ToolCallBlock, Message.tool_result(call_id,
+        ...) as tool_turn_violation states.
         """
         ...

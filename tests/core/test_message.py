@@ -1084,3 +1084,237 @@ class TestObservationText:
         assert fairlib.observation_text is observation_text
         assert "observation_text" in fairlib.__all__
         assert "OBSERVATION_PREFIX" not in fairlib.__all__
+
+
+class TestStepDocuments:
+    """The loop value types write a JSON document and read it back equal."""
+
+    @staticmethod
+    def _samples():
+        from fairlib.core.message import (
+            Action,
+            DoneReason,
+            FinalAnswer,
+            Observation,
+            ThinkingBlock,
+            Thought,
+            ToolCallBatch,
+            Usage,
+        )
+
+        usage = Usage(
+            prompt_tokens=3,
+            completion_tokens=4,
+            total_duration_ms=1.5,
+            model="m",
+            done_reason=DoneReason.STOP,
+            raw_done_reason="stop",
+        )
+        thinking = (ThinkingBlock("first", token="sig-1"), ThinkingBlock("then"))
+        action = Action(
+            "search",
+            {"query": "caf\u00e9", "limits": [1, 2.5, None, True]},
+            call_id="c1",
+            provider_call_id="p1",
+        )
+        return [
+            Thought("Look it up."),
+            action,
+            Action("clock", "now", call_id="c2"),
+            Observation("search", "two hits"),
+            thinking[0],
+            FinalAnswer("Done.", usage=usage, thinking=thinking),
+            FinalAnswer("Plain."),
+            ToolCallBatch(
+                Thought("Two calls."),
+                (action, Action("clock", "now", call_id="c2")),
+                usage=usage,
+                thinking=thinking,
+            ),
+        ]
+
+    def test_every_value_reads_back_equal_through_json(self):
+        import json
+
+        for value in self._samples():
+            document = json.loads(json.dumps(value.to_dict()))
+            back = type(value).from_dict(document)
+            assert back == value, type(value).__name__
+            assert type(back) is type(value)
+
+    def test_every_field_of_a_step_is_written(self):
+        from fairlib.core.message import FinalAnswer, ToolCallBatch
+
+        for value in self._samples():
+            if not isinstance(value, (FinalAnswer, ToolCallBatch)):
+                continue
+            names = {item.name for item in dataclasses.fields(value)} - {"raw_text"}
+            assert names <= set(value.to_dict()), type(value).__name__
+
+    def test_a_step_document_names_its_type(self):
+        from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+
+        assert FinalAnswer("a").to_dict()["type"] == "FinalAnswer"
+        batch = ToolCallBatch(Thought("t"), (Action("x", {}, call_id="c"),))
+        assert batch.to_dict()["type"] == "ToolCallBatch"
+
+    def test_raw_text_is_not_written(self):
+        from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+
+        answer = FinalAnswer("a", raw_text="ANSWER a")
+        assert "raw_text" not in answer.to_dict()
+        assert FinalAnswer.from_dict(answer.to_dict()).raw_text is None
+        batch = ToolCallBatch(
+            Thought("t"), (Action("x", {}, call_id="c"),), raw_text="CALL"
+        )
+        assert "raw_text" not in batch.to_dict()
+
+    def test_a_thinking_block_writes_the_shape_a_message_holds_it_in(self):
+        from fairlib.core.message import ThinkingBlock
+
+        block = ThinkingBlock("why", token="sig")
+        message = Message("assistant", (block,))
+        assert message.to_dict()["content"] == [block.to_dict()]
+        assert ThinkingBlock.from_dict({"type": "thinking", "text": "why"}) == (
+            ThinkingBlock("why")
+        )
+
+    def test_a_frozen_tool_input_writes_as_plain_json(self):
+        from types import MappingProxyType
+
+        from fairlib.core.message import Action
+
+        frozen = Action(
+            "x", MappingProxyType({"a": (1, MappingProxyType({"b": 2}))}), call_id="c"
+        )
+        assert frozen.to_dict()["tool_input"] == {"a": [1, {"b": 2}]}
+
+    def test_a_tool_input_json_does_not_have_is_refused_when_written(self):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.message import Action
+
+        with pytest.raises(ConfigurationError, match="tool_input"):
+            Action("x", {"when": object()}, call_id="c").to_dict()
+
+    @pytest.mark.parametrize(
+        "name, document",
+        [
+            ("Thought", "text"),
+            ("Thought", {}),
+            ("Thought", {"text": 3}),
+            ("Action", {"tool_input": {}, "call_id": None, "provider_call_id": None}),
+            (
+                "Action",
+                {
+                    "tool_name": 1,
+                    "tool_input": {},
+                    "call_id": None,
+                    "provider_call_id": None,
+                },
+            ),
+            (
+                "Action",
+                {
+                    "tool_name": "x",
+                    "tool_input": {"a": float("nan")},
+                    "call_id": None,
+                    "provider_call_id": None,
+                },
+            ),
+            (
+                "Action",
+                {
+                    "tool_name": "x",
+                    "tool_input": {},
+                    "call_id": 4,
+                    "provider_call_id": None,
+                },
+            ),
+            ("Action", {"tool_name": "x", "tool_input": {}, "call_id": "c"}),
+            ("Observation", {"tool_name": "x"}),
+            ("Observation", {"tool_name": "x", "tool_output": ["a"]}),
+            ("ThinkingBlock", {"type": "text", "text": "a"}),
+            ("ThinkingBlock", {"type": "thinking"}),
+            ("ThinkingBlock", {"type": "thinking", "text": "a", "token": 1}),
+            ("FinalAnswer", {"type": "FinalAnswer", "usage": None, "thinking": []}),
+            (
+                "FinalAnswer",
+                {"type": "ToolCallBatch", "text": "a", "usage": None, "thinking": []},
+            ),
+            (
+                "FinalAnswer",
+                {"type": "FinalAnswer", "text": 5, "usage": None, "thinking": []},
+            ),
+            (
+                "FinalAnswer",
+                {"type": "FinalAnswer", "text": "a", "usage": "u", "thinking": []},
+            ),
+            (
+                "FinalAnswer",
+                {"type": "FinalAnswer", "text": "a", "usage": None, "thinking": "x"},
+            ),
+            (
+                "FinalAnswer",
+                {
+                    "type": "FinalAnswer",
+                    "text": "a",
+                    "usage": None,
+                    "thinking": [{"type": "text", "text": "a"}],
+                },
+            ),
+            (
+                "ToolCallBatch",
+                {
+                    "type": "ToolCallBatch",
+                    "thought": {"text": "t"},
+                    "actions": [],
+                    "usage": None,
+                    "thinking": [],
+                },
+            ),
+            (
+                "ToolCallBatch",
+                {
+                    "type": "ToolCallBatch",
+                    "thought": {"text": "t"},
+                    "actions": "a",
+                    "usage": None,
+                    "thinking": [],
+                },
+            ),
+            (
+                "ToolCallBatch",
+                {"type": "ToolCallBatch", "actions": [], "usage": None, "thinking": []},
+            ),
+            ("ToolCallBatch", ["not", "an", "object"]),
+        ],
+    )
+    def test_a_malformed_document_is_refused_typed(self, name, document):
+        from fairlib.core import message
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError):
+            getattr(message, name).from_dict(document)
+
+    def test_thinking_is_a_tuple_of_thinking_blocks_on_both_steps(self):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.message import (
+            Action,
+            FinalAnswer,
+            ThinkingBlock,
+            Thought,
+            ToolCallBatch,
+        )
+
+        blocks = [ThinkingBlock("a")]
+        answer = FinalAnswer("x", thinking=blocks)
+        blocks.clear()
+        assert answer.thinking == (ThinkingBlock("a"),)
+        assert FinalAnswer("x").thinking == ()
+        batch = ToolCallBatch(Thought("t"), (Action("a", {}),))
+        assert batch.thinking == ()
+        assert FinalAnswer("x", thinking=(ThinkingBlock("a"),)) != FinalAnswer("x")
+        with pytest.raises(ConfigurationError, match="thinking"):
+            FinalAnswer("x", thinking=("text",))
+        with pytest.raises(ConfigurationError, match="thinking"):
+            ToolCallBatch(Thought("t"), (Action("a", {}),), thinking="text")

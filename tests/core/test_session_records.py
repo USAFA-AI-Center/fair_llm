@@ -9,7 +9,17 @@ import pytest
 
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.events import FairlibEvent
-from fairlib.core.message import Message, Provenance
+from fairlib.core.message import (
+    Action,
+    FinalAnswer,
+    Message,
+    Observation,
+    Provenance,
+    ThinkingBlock,
+    Thought,
+    ToolCallBatch,
+    Usage,
+)
 from fairlib.core.session_records import (
     SESSION_LOG_FORMAT_VERSION,
     SESSION_RECORD_TYPES,
@@ -94,7 +104,15 @@ _SAMPLES: Dict[type, Dict[str, Any]] = {
     Commit: {
         **_STAMP,
         "kind": "step",
-        "message": Message.assistant("calling"),
+        "content": ToolCallBatch(
+            Thought("calling"),
+            (
+                Action("search", {"q": ["a", 1]}, call_id="c1", provider_call_id="p1"),
+                Action("clock", "now", call_id="c2"),
+            ),
+            usage=Usage(prompt_tokens=2, model="m"),
+            thinking=(ThinkingBlock("why", token="sig"),),
+        ),
         "call_ids": ("c1", "c2"),
         "taint": Taint.UNTRUSTED,
     },
@@ -295,27 +313,37 @@ def test_a_record_stamps_defaults_until_a_log_writes_it() -> None:
     assert record.format_version == SESSION_LOG_FORMAT_VERSION
 
 
+def _batch(*call_ids: str) -> ToolCallBatch:
+    return ToolCallBatch(
+        Thought("t"), tuple(Action("echo", {}, call_id=cid) for cid in call_ids)
+    )
+
+
 def test_commit_call_ids_follow_its_kind() -> None:
-    message = Message.assistant("x")
-    assert Commit("step", message).call_ids == ()
-    assert Commit("step", message, call_ids=["a", "b"]).call_ids == ("a", "b")
-    assert Commit("observation", message, call_ids=("a",)).call_ids == ("a",)
+    answer = FinalAnswer("x")
+    seen = Observation("echo", "x")
+    assert Commit("step", answer).call_ids == ()
+    assert Commit("step", _batch("a", "b"), call_ids=["a", "b"]).call_ids == (
+        "a",
+        "b",
+    )
+    assert Commit("observation", seen, call_ids=("a",)).call_ids == ("a",)
     with pytest.raises(ConfigurationError, match="share"):
-        Commit("step", message, call_ids=("a", "a"))
+        Commit("step", _batch("a", "a"), call_ids=("a", "a"))
     with pytest.raises(ConfigurationError, match="exactly one"):
-        Commit("observation", message)
+        Commit("observation", seen)
     with pytest.raises(ConfigurationError, match="exactly one"):
-        Commit("observation", message, call_ids=("a", "b"))
+        Commit("observation", seen, call_ids=("a", "b"))
     with pytest.raises(ConfigurationError, match="no call ids"):
-        Commit("user", message, call_ids=("a",))
+        Commit("user", Message.user("x"), call_ids=("a",))
     with pytest.raises(ConfigurationError, match="no call ids"):
-        Commit("correction", message, call_ids=("a",))
+        Commit("correction", Message.user("x"), call_ids=("a",))
     with pytest.raises(ConfigurationError):
-        Commit("step", message, call_ids=("",))
+        Commit("step", _batch(""), call_ids=("",))
     with pytest.raises(ConfigurationError):
-        Commit("step", message, call_ids=(1,))
+        Commit("step", _batch("a"), call_ids=(1,))
     with pytest.raises(ConfigurationError):
-        Commit("step", message, call_ids=3)
+        Commit("step", _batch("a"), call_ids=3)
 
 
 @pytest.mark.parametrize("kind", ["final", "", None])
@@ -327,6 +355,119 @@ def test_commit_refuses_a_kind_outside_its_vocabulary(kind: Any) -> None:
 def test_commit_refuses_a_message_that_is_not_one() -> None:
     with pytest.raises(ConfigurationError):
         Commit("user", "plain text")
+
+
+@pytest.mark.parametrize(
+    "kind, content",
+    [
+        ("user", FinalAnswer("a")),
+        ("user", Observation("echo", "a")),
+        ("correction", _batch("a")),
+        ("step", Message.assistant("a")),
+        ("step", Observation("echo", "a")),
+        ("step", "a"),
+        ("observation", Message.tool_result("a", "a")),
+        ("observation", FinalAnswer("a")),
+    ],
+)
+def test_a_commits_content_is_the_type_its_kind_holds(kind: str, content: Any) -> None:
+    call_ids = ("a",) if kind == "observation" else ()
+    with pytest.raises(ConfigurationError, match=f"{kind} Commit holds"):
+        Commit(kind, content, call_ids=call_ids)
+
+
+def test_a_step_names_exactly_its_actions_call_ids() -> None:
+    assert Commit("step", _batch("a", "b"), call_ids=("a", "b")).call_ids == (
+        "a",
+        "b",
+    )
+    with pytest.raises(ConfigurationError, match="call ids"):
+        Commit("step", _batch("a", "b"))
+    with pytest.raises(ConfigurationError, match="call ids"):
+        Commit("step", _batch("a", "b"), call_ids=("b", "a"))
+    with pytest.raises(ConfigurationError, match="call ids"):
+        Commit("step", FinalAnswer("x"), call_ids=("a",))
+    unminted = ToolCallBatch(Thought("t"), (Action("echo", {}),))
+    with pytest.raises(ConfigurationError, match="call_id"):
+        Commit("step", unminted)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        FinalAnswer(3),
+        FinalAnswer("a", usage={"model": "m"}),
+        ToolCallBatch(Thought(4), (Action("echo", {}, call_id="a"),)),
+        ToolCallBatch(Thought("t"), (Action(5, {}, call_id="a"),)),
+        ToolCallBatch(Thought("t"), (Action("echo", {"when": object()}, call_id="a"),)),
+        ToolCallBatch(Thought("t"), (Action("echo", float("inf"), call_id="a"),)),
+        ToolCallBatch(
+            Thought("t"), (Action("echo", {}, call_id="a", provider_call_id=6),)
+        ),
+        ToolCallBatch(Thought("t"), ("not an action",)),
+    ],
+)
+def test_a_step_holding_what_its_document_cannot_is_refused(content: Any) -> None:
+    call_ids = ("a",) if isinstance(content, ToolCallBatch) else ()
+    with pytest.raises(ConfigurationError, match="Commit"):
+        Commit("step", content, call_ids=call_ids)
+
+
+@pytest.mark.parametrize("seen", [Observation("echo", 3), Observation(None, "x")])
+def test_an_observation_is_a_tool_name_and_its_text(seen: Observation) -> None:
+    with pytest.raises(ConfigurationError, match="Commit"):
+        Commit("observation", seen, call_ids=("a",))
+
+
+def test_a_stored_step_keeps_no_raw_text_and_holds_its_input_frozen() -> None:
+    action = Action("echo", {"items": [1, {"k": "v"}]}, call_id="a")
+    batch = ToolCallBatch(Thought("t"), (action,), raw_text="the reply")
+    commit = Commit("step", batch, call_ids=("a",))
+    assert commit.content.raw_text is None
+    stored = commit.content.actions[0].tool_input
+    with pytest.raises(TypeError):
+        stored["items"] = []
+    assert stored["items"] == (1, {"k": "v"})
+    assert not hasattr(stored["items"], "append")
+    assert action.tool_input == {"items": [1, {"k": "v"}]}
+    answer = Commit("step", FinalAnswer("a", raw_text="ANSWER a")).content
+    assert answer.raw_text is None
+
+
+@pytest.mark.parametrize(
+    "kind, content, call_ids",
+    [
+        ("user", Message.user("hi", metadata={"k": [1]}), ()),
+        ("correction", Message.user("again", provenance=Provenance.CORRECTION), ()),
+        ("step", FinalAnswer("done", usage=Usage(completion_tokens=1)), ()),
+        ("step", _batch("a", "b"), ("a", "b")),
+        ("observation", Observation("echo", "seen"), ("a",)),
+    ],
+)
+def test_every_kind_reads_back_equal(
+    kind: str, content: Any, call_ids: Tuple[str, ...]
+) -> None:
+    built = Commit(kind, content, call_ids=call_ids, session_id="s1", position=0)
+    back = record_from_dict(_through_json(built.to_dict()))
+    assert back == built
+    assert type(back.content) is type(built.content)
+
+
+def test_a_document_of_the_shape_before_content_is_refused_naming_it() -> None:
+    document = Commit("user", Message.user("hi"), session_id="s1", position=3).to_dict()
+    document["message"] = document.pop("content")
+    with pytest.raises(ConfigurationError, match="position 3 of session 's1'"):
+        record_from_dict(document)
+
+
+@pytest.mark.parametrize("type_name", ["Message", "Observation", None, 3])
+def test_a_step_document_naming_no_step_type_is_refused(type_name: Any) -> None:
+    document = _through_json(
+        Commit("step", FinalAnswer("a"), session_id="s1", position=0).to_dict()
+    )
+    document["content"]["type"] = type_name
+    with pytest.raises(ConfigurationError, match="step"):
+        record_from_dict(document)
 
 
 @pytest.mark.parametrize(
@@ -753,11 +894,11 @@ class TestARecordHoldsItsMessagesFrozen:
         message = Message.user("a", metadata={"tags": ["x"], "by": {"name": "me"}})
         commit = Commit("user", message)
         with pytest.raises(TypeError):
-            commit.message.metadata["by"]["name"] = "them"
-        assert not hasattr(commit.message.metadata["tags"], "append")
-        assert commit.message.metadata["by"]["name"] == "me"
-        assert tuple(commit.message.metadata["tags"]) == ("x",)
-        assert commit.message.text == "a"
+            commit.content.metadata["by"]["name"] = "them"
+        assert not hasattr(commit.content.metadata["tags"], "append")
+        assert commit.content.metadata["by"]["name"] == "me"
+        assert tuple(commit.content.metadata["tags"]) == ("x",)
+        assert commit.content.text == "a"
 
     def test_a_ranges_messages_are_read_only_through_every_level(self) -> None:
         message = Message.user(
@@ -772,7 +913,7 @@ class TestARecordHoldsItsMessagesFrozen:
         message = Message.user("a", metadata={"tags": ["x"], "by": {"name": "me"}})
         commit = Commit("user", message, session_id="s1", position=0, boundary=True)
         document = _through_json(commit.to_dict())
-        assert document["message"]["metadata"] == {"tags": ["x"], "by": {"name": "me"}}
+        assert document["content"]["metadata"] == {"tags": ["x"], "by": {"name": "me"}}
         assert record_from_dict(document) == commit
         summary = Range(
             0, 1, "compaction", messages=(message,), session_id="s1", position=1

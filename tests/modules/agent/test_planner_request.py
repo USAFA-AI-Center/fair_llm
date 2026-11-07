@@ -27,6 +27,7 @@ from fairlib.core.message import (
     Action,
     FinalAnswer,
     Message,
+    Observation,
     Provenance,
     Thought,
     ToolCallBatch,
@@ -94,12 +95,12 @@ class _RecordingPlanner(AbstractPlanner):
             raise plan
         return plan
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text)
         return Message.assistant(step.thought.text)
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))
@@ -180,17 +181,27 @@ class TestTheRequestPerStep:
         await agent.session_log.append(
             [Status(SessionStatus.RUNNING), Commit("user", Message.user("first"))]
         )
-        seen = Message.user("seen c1", provenance=Provenance.OBSERVATION)
+        seen = Observation("echo", "seen c1")
         await agent.session_log.append(
             [
-                Commit("step", Message.assistant("looking"), call_ids=("c1",)),
+                Commit(
+                    "step",
+                    ToolCallBatch(
+                        Thought("looking"), (Action("echo", {}, call_id="c1"),)
+                    ),
+                    call_ids=("c1",),
+                ),
                 Commit("observation", seen, call_ids=("c1",)),
             ]
         )
         assert await agent.arun("go", resume=True) == "done"
         call = planner.calls[0]
         assert call["request"] is None
-        assert [m.text for m in call["messages"]] == ["first", "looking", "seen c1"]
+        assert [m.text for m in call["messages"]] == [
+            "first",
+            "looking",
+            observation_text("echo", "seen c1"),
+        ]
 
     @pytest.mark.asyncio
     async def test_a_resume_continuing_a_recorded_turn_gives_the_hook_no_request(
@@ -239,10 +250,10 @@ class _Undeclared(AbstractPlanner):
     async def aplan(self, messages, request, *, step, generation_options):
         return FinalAnswer("done")
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         return Message.assistant(step.text)
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))

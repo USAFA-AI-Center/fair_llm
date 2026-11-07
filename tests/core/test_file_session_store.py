@@ -204,7 +204,7 @@ async def test_a_writer_killed_mid_write_leaves_the_session_whole_and_a_peer_wai
     assert await store.list_sessions() == ("s1",)
     await store.append("s1", commits("s1", BATCH, 2), expected_position=BATCH)
     back = await store.read("s1")
-    assert [dict(r.message.metadata)["batch"] for r in back] == [0] * BATCH + [
+    assert [dict(r.content.metadata)["batch"] for r in back] == [0] * BATCH + [
         2
     ] * BATCH
 
@@ -237,7 +237,7 @@ def test_two_processes_racing_one_position_leave_one_whole_batch(
     assert sorted(results) == ["PositionConflict", "won"], results
     winner = results.index("won")
     back = _run(make().read("s1"))
-    assert [dict(r.message.metadata)["batch"] for r in back] == [winner] * BATCH
+    assert [dict(r.content.metadata)["batch"] for r in back] == [winner] * BATCH
     assert [r.position for r in back] == list(range(BATCH))
 
 

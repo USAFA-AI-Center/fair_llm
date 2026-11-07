@@ -39,6 +39,7 @@ from fairlib.modules.memory._compaction_text import (
     SUMMARY_BANNER_OPEN,
 )
 from fairlib.modules.memory.file_context import FileContextProvider
+from tests.core.log_view import TEXT
 
 _ZWSP = "\u200b"
 _RLO = "\u202e"
@@ -46,7 +47,7 @@ _RLO = "\u202e"
 
 def _provided(provider: FileContextProvider) -> Sequence[Message]:
     """What provider answers for an empty view with no request."""
-    view = TranscriptView(SessionLog())
+    view = TranscriptView(SessionLog(), TEXT)
     return asyncio.run(asyncio.wait_for(provider.provide(view, None), 5))
 
 
@@ -338,7 +339,9 @@ def test_the_files_are_read_off_the_event_loop_thread(
     provider = FileContextProvider([path])
 
     async def provide_on_the_loop() -> int:
-        await asyncio.wait_for(provider.provide(TranscriptView(SessionLog()), None), 5)
+        await asyncio.wait_for(
+            provider.provide(TranscriptView(SessionLog(), TEXT), None), 5
+        )
         return threading.get_ident()
 
     loop_thread = asyncio.run(provide_on_the_loop())
@@ -375,10 +378,10 @@ class _Reading(AbstractPlanner):
         self.reads.append(list(history))
         return FinalAnswer(text="done")
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         return Message.assistant("final")
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: Optional[str] = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))

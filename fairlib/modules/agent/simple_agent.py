@@ -104,6 +104,7 @@ from fairlib.core.message import (
     DoneReason,
     FinalAnswer,
     Message,
+    Observation,
     Provenance,
     ToolCallBatch,
     Usage,
@@ -111,11 +112,17 @@ from fairlib.core.message import (
     contribution_problem,
     current_request_index,
     normalize_user_input,
-    tool_turn_violation,
     with_context,
 )
 from fairlib.core.model_invocation import reply_usage
-from fairlib.core.session_log import SessionLog, TranscriptView
+from fairlib.core.session_log import (
+    SessionLog,
+    TranscriptView,
+    checked_observation,
+    checked_planner,
+    rendered_observation,
+    rendered_step,
+)
 from fairlib.core.session_records import (
     Commit,
     LogRecord,
@@ -227,13 +234,13 @@ def _checked_contribution(provider_id: str, answer: object) -> List[Message]:
 
 
 class _TurnEnd(NamedTuple):
-    """How a run's loop ended: the answer text, its stored message, its step and its taint.
+    """How a run's loop ended: the answer text, the answer, its step and its taint.
 
     taint is the taint of the view the answer was planned from.
     """
 
     text: str
-    message: Message
+    answer: FinalAnswer
     step: int
     taint: Taint
 
@@ -307,18 +314,21 @@ def _checked_max_tool_retries(value: object) -> int:
     return _checked_count(value, "max_tool_retries", 0)
 
 
-def _planner_ceiling(planner: AbstractPlanner, ceiling_limit: int) -> Optional[int]:
-    """The per-turn ceiling planner gives an agent under ceiling_limit (0 = no limit).
+def _planner_counts(
+    planner: AbstractPlanner, ceiling_limit: int
+) -> Tuple[Optional[int], Optional[int]]:
+    """The count planner states and the per-turn ceiling it gives an agent under ceiling_limit.
 
-    A stated count that is not an exact int of at least 1, or that is above
-    a set limit, is refused with ConfigurationError, and so is a read of the
-    count that raises (_planner_read). A planner that states None gives
-    the limit when it is set, else None.
+    ceiling_limit 0 is no limit. A stated count that is not an exact int of
+    at least 1, or that is above a set limit, is refused with
+    ConfigurationError, and so is a read of the count that raises
+    (_planner_read). A planner that states None gives the limit when it is
+    set, else None.
     """
     with _planner_read(planner, "max_actions_per_turn"):
         stated = planner.max_actions_per_turn
     if stated is None:
-        return ceiling_limit or None
+        return None, ceiling_limit or None
     name = f"SimpleAgent planner {type_name(planner)}.max_actions_per_turn"
     count = exact_int(stated, name, minimum=1)
     if ceiling_limit and count > ceiling_limit:
@@ -328,7 +338,44 @@ def _planner_ceiling(planner: AbstractPlanner, ceiling_limit: int) -> Optional[i
             f"limits.agent.max_actions_per_turn_ceiling={ceiling_limit}. Give "
             "the planner a count of at most the limit, or raise the limit."
         )
-    return count
+    return count, count
+
+
+def _check_stored_steps(
+    planner: AbstractPlanner, stated: Optional[int], log: SessionLog
+) -> None:
+    """Refuse planner when a step in log's view holds more calls than stated; render the view.
+
+    stated is the count planner stated when it was installed; None states no
+    bound. A Range's messages are literal and hold no step. Rendering the
+    whole view once refuses, as a read of it would, a stored step or
+    observation planner cannot render, before anything is written.
+
+    Raises:
+        ConfigurationError: Naming the planner, its count, the step's position
+            and session and the calls it holds, and saying to reset or fork
+            the log first; or what rendering the view raises.
+    """
+    view = TranscriptView(log, planner)
+    if stated is not None:
+        largest: Optional[Commit] = None
+        for record in view.records:
+            if not isinstance(record, Commit) or record.kind != "step":
+                continue
+            if len(record.call_ids) > max(
+                stated, 0 if largest is None else len(largest.call_ids)
+            ):
+                largest = record
+        if largest is not None:
+            held = len(largest.call_ids)
+            raise ConfigurationError(
+                f"SimpleAgent planner {type_name(planner)} states "
+                f"max_actions_per_turn={stated}, but the step at position "
+                f"{largest.position} of session {bounded(log.session_id, 80)!r} "
+                f"holds {held} calls; install a planner that states at least "
+                f"{held}, or reset or fork the log first."
+            )
+    _ = view.messages
 
 
 def _check_model_needs(planner: AbstractPlanner) -> None:
@@ -546,7 +593,7 @@ class SimpleAgent(AbstractAgent):
         # every construction check has passed, so a refused construction
         # leaves it unbound; the
         # tool_executor setter runs the executor's checks and binds it.
-        self._max_actions_per_turn = self._checked_planner(planner)
+        self._planner_count, self._max_actions_per_turn = self._checked_planner(planner)
         self._planner = planner
         self._take_log(SessionLog() if session_log is None else session_log)
         if compactor is not None and not exact_isinstance(compactor, Compactor):
@@ -635,8 +682,8 @@ class SimpleAgent(AbstractAgent):
 
     @property
     def transcript(self) -> TranscriptView:
-        """The view of session_log, read with no model call."""
-        return TranscriptView(self.session_log)
+        """The view of session_log, rendered by planner, read with no model call."""
+        return TranscriptView(self.session_log, self.planner)
 
     @property
     def max_actions_per_turn(self) -> Optional[int]:
@@ -658,27 +705,37 @@ class SimpleAgent(AbstractAgent):
     def planner(self, planner: AbstractPlanner) -> None:
         """Install a planner, at construction or later, under the construction checks.
 
-        The planner must declare model_needs as a ModelNeeds, must share the
-        agent's llm and the installed executor's registry, and a count it
-        states must be an exact int of at least 1 and not above
-        limits.agent.max_actions_per_turn_ceiling when that limit is set;
-        each is refused with ConfigurationError before anything changes, so
-        a refused assignment keeps the current planner.
+        The planner's real type must be an AbstractPlanner, it must declare
+        model_needs as a ModelNeeds, must share the agent's llm and the
+        installed executor's registry, and a count it states must be an exact
+        int of at least 1 and not above
+        limits.agent.max_actions_per_turn_ceiling when that limit is set.
+        Assigned after construction, it must also state at least the calls of
+        every step the session log's view reads, and render that view. Each
+        is refused with ConfigurationError before anything changes, so a
+        refused assignment keeps the current planner; reset or fork the log
+        to start over under a planner stating fewer calls.
         An accepted planner is bound to this agent's bus, and its count is
         the agent's per-turn ceiling.
         """
-        ceiling = self._checked_planner(planner)
+        stated, ceiling = self._checked_planner(planner)
+        _check_stored_steps(planner, stated, self.session_log)
         planner.bind_event_bus(self.events)
         self._planner = planner
+        self._planner_count = stated
         self._max_actions_per_turn = ceiling
 
-    def _checked_planner(self, planner: AbstractPlanner) -> Optional[int]:
-        """The per-turn ceiling planner gives this agent, after the planner checks; changes nothing.
+    def _checked_planner(
+        self, planner: AbstractPlanner
+    ) -> Tuple[Optional[int], Optional[int]]:
+        """The count planner states and its per-turn ceiling here, after the checks.
 
-        Refuses with ConfigurationError a planner whose model_needs is not a
-        ModelNeeds, whose llm is not the agent's, whose registry is not the
-        installed executor's, or whose count _planner_ceiling refuses.
+        It changes nothing. Refuses with ConfigurationError a planner whose real
+        type is not an AbstractPlanner, whose model_needs is not a ModelNeeds,
+        whose llm is not the agent's, whose registry is not the installed
+        executor's, or whose count _planner_counts refuses.
         """
+        checked_planner(planner, "SimpleAgent")
         _check_model_needs(planner)
         require_shared_llm(planner, self.llm)
         # During construction no executor is installed yet; the
@@ -686,7 +743,7 @@ class SimpleAgent(AbstractAgent):
         executor = getattr(self, "_tool_executor", None)
         if executor is not None:
             require_shared_tool_registry(planner, executor)
-        return _planner_ceiling(planner, self._max_actions_per_turn_limit)
+        return _planner_counts(planner, self._max_actions_per_turn_limit)
 
     @property
     def tool_executor(self) -> ToolExecutor:
@@ -1024,6 +1081,9 @@ class SimpleAgent(AbstractAgent):
                 # What the run's entry refuses starts no run: no begin_run, no
                 # source opened and no on_run_start for a call that never got to run.
                 generation_options = checked_generation_options(generation_options)
+                # A planner stating fewer calls than a stored step, or one that
+                # cannot render the view, is refused before anything is written.
+                _check_stored_steps(self.planner, self._planner_count, self.session_log)
                 user_msg, request_text = normalize_user_input(user_input)
                 # A screen passed to the run's security manager judges the
                 # user turn here, before the run starts, so a refused turn
@@ -1217,7 +1277,7 @@ class SimpleAgent(AbstractAgent):
         if verdict.approved:
             await self._commit(
                 [
-                    Commit("step", ended.message, taint=ended.taint),
+                    Commit("step", ended.answer, taint=ended.taint),
                     Status(SessionStatus.COMPLETED),
                 ]
             )
@@ -1253,18 +1313,15 @@ class SimpleAgent(AbstractAgent):
             if verdict.approved:
                 approved = FinalAnswer(text=retry_response, usage=retry_usage)
                 self._report_length_cut_final_answer(approved, ended.step)
-                # Serialize through the planner's memory format so the
-                # next turn's planner sees a history shape consistent
-                # with what its parser expects.
-                approved_msg = self.planner.format_turn_for_memory(approved)
+                # The planner renders the stored answer in its own format on
+                # every read, so it must be able to render this one.
+                rendered_step(self.planner, approved)
                 # The rewrite reads the view the rejected answer was planned
                 # from, which no turn has changed since, and what the
                 # providers added to it.
                 await self._commit(
                     [
-                        Commit(
-                            "step", approved_msg, taint=max(ended.taint, retry_taint)
-                        ),
+                        Commit("step", approved, taint=max(ended.taint, retry_taint)),
                         Status(SessionStatus.COMPLETED),
                     ]
                 )
@@ -1302,8 +1359,8 @@ class SimpleAgent(AbstractAgent):
         later step, and the step after a correction, is a continuation the
         planner gets with no request.
 
-        commit_final_answer controls whether the FinalAnswer planner
-        message is committed to the session log before return. The no-validator path
+        commit_final_answer controls whether the planner's FinalAnswer
+        is committed to the session log before return. The no-validator path
         commits it (the public contract is "this is the final answer");
         the validator path defers the commit until after the validator
         approves so a rejected attempt leaves no trace beyond intermediate
@@ -1311,9 +1368,9 @@ class SimpleAgent(AbstractAgent):
         read them).
 
         Returns:
-            (response_text, final_answer_msg). final_answer_msg is already
-            in the session log when commit_final_answer was True; otherwise the
-            caller commits it on approval.
+            The _TurnEnd of the answer, which is already in the session log
+            when commit_final_answer was True; otherwise the caller commits it
+            on approval.
         """
         request = initial_request
 
@@ -1347,12 +1404,16 @@ class SimpleAgent(AbstractAgent):
         for step in range(self.max_steps):
             logger.info(f"--- Step {step + 1}/{self.max_steps} ---")
 
+            # One view serves the step: the compactor reads it, and the history
+            # and the taint read it after any change, so each read path renders
+            # the log once.
+            view = self.transcript
             if self.compactor is not None:
-                await self.session_log.compact(self.compactor, self.transcript)
-            history = list(self.transcript.messages)
+                await self.session_log.compact(self.compactor, view)
+            history = list(view.messages)
             # The taint of the view this step plans from: its step, its
             # dispatch and any retry of it run under it.
-            view_taint = self.transcript.taint
+            view_taint = view.taint
 
             self.events.emit(
                 AgentStepEvent(
@@ -1385,7 +1446,7 @@ class SimpleAgent(AbstractAgent):
             # The providers add to the request this step sends, and what they
             # add is text nothing vouches for.
             contributions = await self._contributions(
-                history, run_id=run_id, step=step, attempt=1
+                view, history, run_id=run_id, step=step, attempt=1
             )
             planner_messages = history
             if contributions:
@@ -1521,13 +1582,16 @@ class SimpleAgent(AbstractAgent):
                 ", ".join(a.tool_name for a in actions),
             )
 
-            # The planner owns its memory format, so it serializes its plan with
-            # the minted call ids and a stand-in for each refused input.
+            # The stored step holds the minted call ids and a stand-in for each
+            # refused input. The planner renders it, and each observation
+            # against it, on every read; each is rendered once here and the
+            # turn discarded, so a turn the planner cannot render never
+            # reaches the log.
             stored_step = step_to_store(batch, refusals)
-            step_turn = self.planner.format_turn_for_memory(stored_step)
+            step_turn = rendered_step(self.planner, stored_step)
             # The step's records, appended together when the step commits.
             turn_records: List[Commit] = [
-                Commit("step", step_turn, call_ids=call_ids, taint=view_taint)
+                Commit("step", stored_step, call_ids=call_ids, taint=view_taint)
             ]
 
             # Pre-tool hooks run over the whole turn before dispatch; a veto
@@ -1535,7 +1599,7 @@ class SimpleAgent(AbstractAgent):
             # refused input, which no hook sees.
             resolved_actions: List[Action] = []
             veto_by_index: dict[int, str] = {
-                idx: refusal.render_observation() for idx, refusal in refusals.items()
+                idx: refusal.failure_text() for idx, refusal in refusals.items()
             }
             # A refused input publishes the tool events any input refused before
             # dispatch does, holding the stand-in, never the value. It reaches
@@ -1631,7 +1695,7 @@ class SimpleAgent(AbstractAgent):
                     )
                     result = dataclasses.replace(
                         result,
-                        observation=error.render_observation(),
+                        observation=error.failure_text(),
                         succeeded=False,
                         error=error,
                         output=None,
@@ -1695,19 +1759,21 @@ class SimpleAgent(AbstractAgent):
                 # executor wraps it.
                 logger.info("Observation: %s", observation)
                 # The planner renders the result for the wire, so it reads the
-                # provider's id where the planner set one, else fairlib's.
+                # provider's id where the planner set one, else fairlib's. The
+                # stored text is the text as it stands now.
+                self._checked_observation(
+                    step_turn,
+                    rendered_observation(
+                        self.planner,
+                        outcome.tool_name,
+                        observation,
+                        actions[index].provider_call_id or call_ids[index],
+                    ),
+                )
                 turn_records.append(
                     Commit(
                         "observation",
-                        self._checked_observation(
-                            step_turn,
-                            self.planner.format_observation_for_memory(
-                                outcome.tool_name,
-                                observation,
-                                call_id=actions[index].provider_call_id
-                                or call_ids[index],
-                            ),
-                        ),
+                        Observation(outcome.tool_name, observation),
                         call_ids=(call_ids[index],),
                         taint=outcome.taint,
                     )
@@ -1801,11 +1867,12 @@ class SimpleAgent(AbstractAgent):
 
         Both the pre-model lifecycle-hook veto and the planner's own
         FinalAnswer converge here: emit the unverified-completion event when
-        the run attempted tools and none succeeded, serialize the answer
-        through the planner's memory format, and return the text, the message,
-        the step and taint, the taint of the view it was planned from
-        (_TurnEnd). commit_final_answer decides whether the final
-        message is committed here, with Status completed, or left for the
+        the run attempted tools and none succeeded, render the answer once
+        through the planner's own format, so one the planner cannot render is
+        refused before it is stored, and return the text, the answer, the step
+        and taint, the taint of the view it was planned from (_TurnEnd).
+        commit_final_answer decides whether the final
+        answer is committed here, with Status completed, or left for the
         validator path to commit on approval; it is returned either way. veto
         only changes the log line; the completion sequence is identical.
         """
@@ -1827,17 +1894,17 @@ class SimpleAgent(AbstractAgent):
                     output=final_answer_text,
                 )
             )
-        final_msg = self.planner.format_turn_for_memory(final_answer)
+        rendered_step(self.planner, final_answer)
         if commit_final_answer:
             await self._commit(
                 [
-                    Commit("step", final_msg, taint=taint),
+                    Commit("step", final_answer, taint=taint),
                     Status(SessionStatus.COMPLETED),
                 ]
             )
         # Otherwise the final answer is handed back for the caller to commit on
         # approval.
-        return _TurnEnd(final_answer_text, final_msg, step, taint)
+        return _TurnEnd(final_answer_text, final_answer, step, taint)
 
     # Final-answer validation and corrective retry
 
@@ -2160,9 +2227,10 @@ class SimpleAgent(AbstractAgent):
         is stored with its own usage, and UNTRUSTED when a provider added to
         the call, else CLEAN.
         """
-        history = list(self.transcript.messages)
+        view = self.transcript
+        history = list(view.messages)
         contributions = await self._contributions(
-            history, run_id=run_id, step=step, attempt=attempt
+            view, history, run_id=run_id, step=step, attempt=attempt
         )
         taint = Taint.UNTRUSTED if contributions else Taint.CLEAN
         if contributions:
@@ -2195,13 +2263,19 @@ class SimpleAgent(AbstractAgent):
         return response_msg.text, reply_usage(response_msg), taint
 
     async def _contributions(
-        self, history: Sequence[Message], *, run_id: str, step: int, attempt: int
+        self,
+        view: TranscriptView,
+        history: Sequence[Message],
+        *,
+        run_id: str,
+        step: int,
+        attempt: int,
     ) -> List[Message]:
         """What the context providers add to one model request, in provider order.
 
-        Each provider is asked with the view and the stored request history
-        holds, or None when it holds none. What one answers is stamped
-        Provenance.CONTEXT, screened, and published on one
+        Each provider is asked with view, the view history was read from, and
+        the stored request history holds, or None when it holds none. What one
+        answers is stamped Provenance.CONTEXT, screened, and published on one
         ContextContributedEvent when it is not empty.
 
         Raises:
@@ -2215,7 +2289,6 @@ class SimpleAgent(AbstractAgent):
             return []
         at = current_request_index(history)
         request = None if at is None else history[at]
-        view = self.transcript
         added: List[Message] = []
         for provider_id, provider in self._context_providers:
             answer = await self._provided(provider_id, provider, view, request)
@@ -2299,28 +2372,20 @@ class SimpleAgent(AbstractAgent):
             )
         return screened, reason
 
-    def _checked_observation(self, step_turn: Message, observation: Any) -> Message:
+    def _checked_observation(self, step_turn: Message, observation: Message) -> Message:
         """Return the planner's observation, stamped, when every model carries its shape.
 
-        The accepted shapes are a role "user" message, and a role "tool"
-        message when the model declares tool_results and the message answers a
-        tool_calls entry of this step's assistant turn (tool_turn_violation).
-        Anything else would reach the model as a turn it refuses or misreads,
-        so it is refused before it is committed. The returned copy holds
+        The shape is checked_observation's: a role "user" message, or a role
+        "tool" message answering a tool_calls entry of this step's assistant
+        turn, which also needs a model that declares tool_results. Anything
+        else would reach the model as a turn it refuses or misreads, so it is
+        refused before it is committed. The returned copy holds
         Provenance.OBSERVATION, so a planner has no provenance to write.
 
         Raises:
             ConfigurationError: Naming the planner class and the rule, when
                 the observation has any other shape; nothing is committed.
         """
-        planner_name = type_name(self.planner)
-        if not exact_isinstance(observation, Message):
-            raise ConfigurationError(
-                f"{planner_name}.format_observation_for_memory returned "
-                f"{type_name(observation)}; it must return a Message."
-            )
-        if observation.role == "user":
-            return dataclasses.replace(observation, provenance=Provenance.OBSERVATION)
         if observation.role == "tool":
             declared = self.llm.get_model_capabilities().tool_results
             if declared is not True:
@@ -2330,24 +2395,11 @@ class SimpleAgent(AbstractAgent):
                     else "does not declare tool_results"
                 )
                 raise ConfigurationError(
-                    f"{planner_name}.format_observation_for_memory returned a role "
+                    f"{type_name(self.planner)}.render_observation returned a role "
                     f"'tool' observation, but {type_name(self.llm)} {stated}; return "
                     "a role 'user' observation."
                 )
-            violation = tool_turn_violation([step_turn, observation])
-            if violation is not None:
-                raise ConfigurationError(
-                    f"{planner_name}.format_observation_for_memory returned a role "
-                    f"'tool' observation that breaks the tool-turn rule: {violation}."
-                )
-            return dataclasses.replace(observation, provenance=Provenance.OBSERVATION)
-        role = observation.role
-        shown = repr(role) if type(role) is str else type_name(role)
-        raise ConfigurationError(
-            f"{planner_name}.format_observation_for_memory returned a role "
-            f"{shown} observation; an observation is a role 'user' "
-            "turn, or a keyed role 'tool' turn on a model that declares tool_results."
-        )
+        return checked_observation(self.planner, step_turn, observation)
 
     def _publish_rejection(
         self, run_id: str, step: int, attempt: int, draft: str, feedback: str

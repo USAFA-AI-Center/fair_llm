@@ -17,23 +17,23 @@ class _NoObservationPlanner(AbstractPlanner):
     async def aplan(self, messages, request, *, step, generation_options):
         return FinalAnswer(text="done")
 
-    def format_turn_for_memory(self, step):
+    def render_step(self, step):
         return Message.assistant("done")
 
 
 class _LinePlanner(_NoObservationPlanner):
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         return Message.user(observation_text(tool_name, observation))
 
 
 def test_every_planner_writes_its_own_observation_message() -> None:
-    assert "format_observation_for_memory" in AbstractPlanner.__abstractmethods__
-    with pytest.raises(TypeError, match="format_observation_for_memory"):
+    assert "render_observation" in AbstractPlanner.__abstractmethods__
+    with pytest.raises(TypeError, match="render_observation"):
         _NoObservationPlanner()
 
 
 def test_a_planner_keeping_the_observation_block_calls_observation_text() -> None:
-    message = _LinePlanner().format_observation_for_memory("clock", "12:00")
+    message = _LinePlanner().render_observation("clock", "12:00", "c1")
     assert message.role == "user"
     assert message.text == observation_text("clock", "12:00")
 

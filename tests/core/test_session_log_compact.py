@@ -25,6 +25,7 @@ from fairlib.core.session_log import SessionLog, TranscriptView, ViewGroup
 from fairlib.core.session_records import Commit, Compaction, Range
 from fairlib.core.trace import _TRACE_EVENT_TYPES
 from fairlib.core.types import Taint
+from tests.core.log_view import BLOCKS, observation_of, step_of
 
 
 def _user(text: str) -> Commit:
@@ -36,15 +37,11 @@ def _call(call_id: str) -> Message:
 
 
 def _step(call_id: str) -> Commit:
-    return Commit("step", _call(call_id), call_ids=(call_id,))
+    return step_of("", call_id)
 
 
 def _observation(call_id: str, taint: Taint = Taint.CLEAN) -> Commit:
-    message = replace(
-        Message.tool_result(call_id, f"result of {call_id}"),
-        provenance=Provenance.OBSERVATION,
-    )
-    return Commit("observation", message, call_ids=(call_id,), taint=taint)
+    return observation_of(call_id, taint=taint)
 
 
 def _correction(text: str) -> Commit:
@@ -173,7 +170,7 @@ class TestTheContract:
 class TestTheGroups:
     @pytest.mark.asyncio
     async def test_an_empty_view_has_no_groups(self) -> None:
-        assert TranscriptView(SessionLog()).groups == ()
+        assert TranscriptView(SessionLog(), BLOCKS).groups == ()
 
     @pytest.mark.asyncio
     async def test_each_group_holds_its_messages_and_the_request_is_marked(
@@ -181,12 +178,12 @@ class TestTheGroups:
     ) -> None:
         log = SessionLog()
         await _three_steps(log)
-        groups = TranscriptView(log).groups
+        groups = TranscriptView(log, BLOCKS).groups
         assert [len(group.messages) for group in groups] == [1, 2, 2, 2]
         assert [group.request for group in groups] == [True, False, False, False]
         assert all(isinstance(group.messages, tuple) for group in groups)
         assert [m for group in groups for m in group.messages] == list(
-            TranscriptView(log).messages
+            TranscriptView(log, BLOCKS).messages
         )
 
     @pytest.mark.asyncio
@@ -194,14 +191,17 @@ class TestTheGroups:
         log = SessionLog()
         pinned = Message.user("keep me", importance="pinned")
         await log.append([Commit("user", pinned), _user("question")])
-        assert [group.pinned for group in TranscriptView(log).groups] == [True, False]
+        assert [group.pinned for group in TranscriptView(log, BLOCKS).groups] == [
+            True,
+            False,
+        ]
 
     @pytest.mark.asyncio
     async def test_a_loop_guard_note_joins_the_step_it_follows(self) -> None:
         log = SessionLog()
         await log.append([_user("question")])
         await log.append([_step("c1"), _observation("c1"), _correction("repeated")])
-        groups = TranscriptView(log).groups
+        groups = TranscriptView(log, BLOCKS).groups
         assert [len(group.messages) for group in groups] == [1, 3]
         assert groups[1].messages[-1].text == "repeated"
 
@@ -211,7 +211,7 @@ class TestTheGroups:
         await log.append([_user("first")])
         await log.append([_step("c1"), _observation("c1")])
         await log.append([_correction("the last request went unanswered"), _user("q")])
-        groups = TranscriptView(log).groups
+        groups = TranscriptView(log, BLOCKS).groups
         assert [m.text for m in groups[-1].messages] == [
             "the last request went unanswered",
             "q",
@@ -226,7 +226,7 @@ class TestTheGroups:
         await log.append([_user("first")])
         await log.append([_step("c1"), _observation("c1"), _correction("repeated")])
         await log.append([_user("second")])
-        groups = TranscriptView(log).groups
+        groups = TranscriptView(log, BLOCKS).groups
         assert [len(group.messages) for group in groups] == [1, 3, 1]
 
     @pytest.mark.asyncio
@@ -238,7 +238,7 @@ class TestTheGroups:
         await log.append([_user("question")])
         stray = Message.tool_result("gone", "result of a call the view lost")
         await log.append([Range(1, 1, "compaction", (stray,))])
-        assert [m.text for m in TranscriptView(log).messages] == ["question"]
+        assert [m.text for m in TranscriptView(log, BLOCKS).messages] == ["question"]
 
     @pytest.mark.asyncio
     async def test_a_literal_tool_turn_answering_the_step_before_joins_it(
@@ -248,7 +248,7 @@ class TestTheGroups:
         await log.append([_user("question")])
         literal = (_call("c9"), Message.tool_result("c9", "nine"))
         await log.append([Range(1, 1, "compaction", literal)])
-        groups = TranscriptView(log).groups
+        groups = TranscriptView(log, BLOCKS).groups
         assert [len(group.messages) for group in groups] == [1, 2]
 
 
@@ -260,13 +260,13 @@ class TestARecordedCompaction:
         summary = _summary()
         compactor = _Fixed(lambda view: Compaction(1, 3, (summary,)), "squash")
         before = log.position
-        entry = await log.compact(compactor, TranscriptView(log))
+        entry = await log.compact(compactor, TranscriptView(log, BLOCKS))
         assert isinstance(entry, Range)
         assert log.position == before + 1
         assert log.records[-1] is entry
         assert entry.compactor_id == "squash"
         assert entry.cause == "compaction"
-        view = TranscriptView(log)
+        view = TranscriptView(log, BLOCKS)
         assert [m.text for m in view.messages] == [
             "question",
             "summary",
@@ -279,8 +279,10 @@ class TestARecordedCompaction:
     async def test_the_summary_event_follows_the_range_on_the_bound_bus(self) -> None:
         log, seen = await _bound_log()
         await _three_steps(log)
-        dropped = [m for g in TranscriptView(log).groups[1:3] for m in g.messages]
-        entry = await log.compact(_span(1, 3, _summary()), TranscriptView(log))
+        dropped = [
+            m for g in TranscriptView(log, BLOCKS).groups[1:3] for m in g.messages
+        ]
+        entry = await log.compact(_span(1, 3, _summary()), TranscriptView(log, BLOCKS))
         assert seen[-2] is entry
         event = seen[-1]
         assert isinstance(event, MemorySummarizedEvent)
@@ -293,7 +295,9 @@ class TestARecordedCompaction:
     async def test_a_trim_names_its_cause_and_reads_no_replacement(self) -> None:
         log, seen = await _bound_log()
         await _three_steps(log)
-        entry = await log.compact(_span(1, 2, cause="trim"), TranscriptView(log))
+        entry = await log.compact(
+            _span(1, 2, cause="trim"), TranscriptView(log, BLOCKS)
+        )
         assert entry is not None and entry.cause == "trim"
         assert entry.messages == ()
         event = seen[-1]
@@ -306,7 +310,10 @@ class TestARecordedCompaction:
         log, seen = await _bound_log()
         await _three_steps(log)
         before, published = log.records, len(seen)
-        assert await log.compact(_Fixed(lambda view: None), TranscriptView(log)) is None
+        assert (
+            await log.compact(_Fixed(lambda view: None), TranscriptView(log, BLOCKS))
+            is None
+        )
         assert log.records == before
         assert len(seen) == published
 
@@ -319,8 +326,8 @@ class TestARecordedCompaction:
         def same(view: TranscriptView) -> Compaction:
             return Compaction(1, 2, view.groups[1].messages)
 
-        assert await log.compact(_Fixed(same), TranscriptView(log)) is None
-        assert await log.compact(_span(2, 2), TranscriptView(log)) is None
+        assert await log.compact(_Fixed(same), TranscriptView(log, BLOCKS)) is None
+        assert await log.compact(_span(2, 2), TranscriptView(log, BLOCKS)) is None
         assert log.records == before
         assert len(seen) == published
 
@@ -328,7 +335,7 @@ class TestARecordedCompaction:
     async def test_a_log_no_agent_holds_compacts_and_publishes_nothing(self) -> None:
         log = SessionLog()
         await _three_steps(log)
-        assert await log.compact(_span(1, 2), TranscriptView(log)) is not None
+        assert await log.compact(_span(1, 2), TranscriptView(log, BLOCKS)) is not None
 
     @pytest.mark.asyncio
     async def test_a_summary_keeps_the_strongest_taint_it_replaced(self) -> None:
@@ -336,9 +343,9 @@ class TestARecordedCompaction:
         await log.append([_user("question")])
         await log.append([_step("c1"), _observation("c1", Taint.UNTRUSTED)])
         await log.append([_step("c2"), _observation("c2")])
-        entry = await log.compact(_span(1, 2, _summary()), TranscriptView(log))
+        entry = await log.compact(_span(1, 2, _summary()), TranscriptView(log, BLOCKS))
         assert entry is not None and entry.taint is Taint.UNTRUSTED
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
+        assert TranscriptView(log, BLOCKS).taint is Taint.UNTRUSTED
 
     @pytest.mark.asyncio
     async def test_a_group_sharing_a_position_with_the_span_is_kept_whole(
@@ -350,10 +357,10 @@ class TestARecordedCompaction:
         pair = (_summary("first"), Message.user("second"))
         await log.append([Range(1, 1, "compaction", pair)])
         await log.append([_step("c1"), _observation("c1")])
-        groups = TranscriptView(log).groups
+        groups = TranscriptView(log, BLOCKS).groups
         assert [m.text for m in groups[1].messages] == ["first"]
-        await log.compact(_span(1, 2), TranscriptView(log))
-        assert [m.text for m in TranscriptView(log).messages] == [
+        await log.compact(_span(1, 2), TranscriptView(log, BLOCKS))
+        assert [m.text for m in TranscriptView(log, BLOCKS).messages] == [
             "question",
             "second",
             "",
@@ -371,12 +378,14 @@ class TestARecordedCompaction:
         def around(view: TranscriptView) -> Compaction:
             return Compaction(0, 3, (_summary(), *view.groups[2].messages))
 
-        assert await log.compact(_Fixed(around), TranscriptView(log)) is not None
-        assert [m.text for m in TranscriptView(log).messages][:2] == [
+        assert (
+            await log.compact(_Fixed(around), TranscriptView(log, BLOCKS)) is not None
+        )
+        assert [m.text for m in TranscriptView(log, BLOCKS).messages][:2] == [
             "summary",
             "question",
         ]
-        assert TranscriptView(log).groups[1].request
+        assert TranscriptView(log, BLOCKS).groups[1].request
         assert not _failures(seen)
 
     @pytest.mark.asyncio
@@ -386,14 +395,16 @@ class TestARecordedCompaction:
         log, seen = await _bound_log()
         await log.append([Commit("user", Message.user("pin", importance="pinned"))])
         await _three_steps(log)
-        pin, request = (group.messages for group in TranscriptView(log).groups[:2])
+        pin, request = (
+            group.messages for group in TranscriptView(log, BLOCKS).groups[:2]
+        )
 
-        assert await log.compact(_span(0, 3, _summary()), TranscriptView(log))
+        assert await log.compact(_span(0, 3, _summary()), TranscriptView(log, BLOCKS))
         assert not _failures(seen)
-        reads = TranscriptView(log).messages
+        reads = TranscriptView(log, BLOCKS).messages
         assert [m.text for m in reads[:3]] == ["summary", "pin", "question"]
         assert reads[1:3] == (*pin, *request)
-        assert TranscriptView(log).groups[2].request
+        assert TranscriptView(log, BLOCKS).groups[2].request
         summarized = [e for e in seen if isinstance(e, MemorySummarizedEvent)]
         assert [m.text for m in summarized[0].dropped] == ["", "result of c1"]
 
@@ -402,7 +413,10 @@ class TestARecordedCompaction:
         log, seen = await _bound_log()
         await _three_steps(log)
         before, published = log.records, len(seen)
-        assert await log.compact(_span(0, 1, cause="trim"), TranscriptView(log)) is None
+        assert (
+            await log.compact(_span(0, 1, cause="trim"), TranscriptView(log, BLOCKS))
+            is None
+        )
         assert log.records == before
         assert len(seen) == published
 
@@ -415,8 +429,10 @@ class TestARecordedCompaction:
             request = view.groups[0].messages[0]
             return Compaction(0, 2, (replace(request), _summary()))
 
-        assert await log.compact(_Fixed(copied), TranscriptView(log)) is not None
-        texts = [m.text for m in TranscriptView(log).messages]
+        assert (
+            await log.compact(_Fixed(copied), TranscriptView(log, BLOCKS)) is not None
+        )
+        texts = [m.text for m in TranscriptView(log, BLOCKS).messages]
         assert texts[:3] == ["question", "summary", "question"]
         assert not _failures(seen)
 
@@ -427,18 +443,20 @@ class TestARecordedCompaction:
         log, seen = await _bound_log()
         await log.append([_user("question")])
         pinned_call = replace(_call("c1"), importance="pinned")
-        await log.append(
-            [Commit("step", pinned_call, call_ids=("c1",)), _observation("c1")]
+        result = replace(
+            Message.tool_result("c1", "result of c1"), provenance=Provenance.OBSERVATION
         )
+        end = log.position
+        await log.append([Range(end, end, "compaction", (pinned_call, result))])
         await log.append([_step("c2"), _observation("c2")])
-        group = TranscriptView(log).groups[1]
+        group = TranscriptView(log, BLOCKS).groups[1]
         assert group.pinned
 
         def part(view: TranscriptView) -> Compaction:
             return Compaction(1, 2, (_summary(), view.groups[1].messages[0]))
 
-        assert await log.compact(_Fixed(part), TranscriptView(log)) is not None
-        reads = TranscriptView(log).messages
+        assert await log.compact(_Fixed(part), TranscriptView(log, BLOCKS)) is not None
+        reads = TranscriptView(log, BLOCKS).messages
         assert reads[1].text == "summary"
         assert reads[2:4] == group.messages
         assert len(reads) == 6
@@ -450,7 +468,7 @@ class TestAFailedCompaction:
         self, log: SessionLog, seen: List[FairlibEvent], compactor: Compactor
     ) -> CompactionFailedEvent:
         before = log.records
-        assert await log.compact(compactor, TranscriptView(log)) is None
+        assert await log.compact(compactor, TranscriptView(log, BLOCKS)) is None
         assert log.records == before
         failures = _failures(seen)
         assert len(failures) == 1
@@ -525,9 +543,11 @@ class TestAFailedCompaction:
         def keep_pin(view: TranscriptView) -> Compaction:
             return Compaction(0, 1, (*view.groups[0].messages, _summary()))
 
-        assert await log.compact(_Fixed(keep_pin), TranscriptView(log)) is not None
+        assert (
+            await log.compact(_Fixed(keep_pin), TranscriptView(log, BLOCKS)) is not None
+        )
         assert not _failures(seen)
-        assert TranscriptView(log).messages[0].text == "pin"
+        assert TranscriptView(log, BLOCKS).messages[0].text == "pin"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -571,7 +591,7 @@ class TestAFailedCompaction:
                 return Compaction(1, 2)
 
         before = log.position
-        assert await log.compact(Writer(), TranscriptView(log)) is None
+        assert await log.compact(Writer(), TranscriptView(log, BLOCKS)) is None
         assert log.position == before + 1
         assert not any(isinstance(record, Range) for record in log.records)
         failures = _failures(seen)
@@ -609,7 +629,7 @@ class TestAFailedCompaction:
                 return Compaction(1, 2)
 
         before, published = log.records, len(seen)
-        task = asyncio.ensure_future(log.compact(Slow(), TranscriptView(log)))
+        task = asyncio.ensure_future(log.compact(Slow(), TranscriptView(log, BLOCKS)))
         await asyncio.wait_for(started.wait(), 5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -631,7 +651,7 @@ class TestAFailedCompaction:
         await _three_steps(log)
         before = log.records
         with pytest.raises(ConfigurationError, match="read-only"):
-            await log.compact(_span(1, 2, cause="trim"), TranscriptView(log))
+            await log.compact(_span(1, 2, cause="trim"), TranscriptView(log, BLOCKS))
         assert log.records == before
         failures = _failures(seen)
         assert [(f.error_type, f.reason) for f in failures] == [
@@ -654,7 +674,10 @@ class TestAFailedCompaction:
         log, seen = await _bound_store_log(Conflicting())
         await _three_steps(log)
         before = log.records
-        assert await log.compact(_span(1, 2, cause="trim"), TranscriptView(log)) is None
+        assert (
+            await log.compact(_span(1, 2, cause="trim"), TranscriptView(log, BLOCKS))
+            is None
+        )
         assert log.records == before
         assert [f.error_type for f in _failures(seen)] == ["PositionConflict"]
 
@@ -674,7 +697,7 @@ class TestAFailedCompaction:
         log, seen = await _bound_store_log(Gated())
         await _three_steps(log)
         task = asyncio.ensure_future(
-            log.compact(_span(1, 2, cause="trim"), TranscriptView(log))
+            log.compact(_span(1, 2, cause="trim"), TranscriptView(log, BLOCKS))
         )
         await asyncio.wait_for(writing.wait(), 5)
         await log.append([_user("a later turn")])
@@ -702,7 +725,7 @@ class TestAFailedCompaction:
         log, seen = await _bound_store_log(Gated())
         await _three_steps(log)
         task = asyncio.ensure_future(
-            log.compact(_span(1, 2, cause="trim"), TranscriptView(log))
+            log.compact(_span(1, 2, cause="trim"), TranscriptView(log, BLOCKS))
         )
         await asyncio.wait_for(writing.wait(), 5)
         task.cancel()
@@ -719,13 +742,13 @@ class TestWhatCompactRefusesToRun:
     async def test_a_compactor_that_is_not_one_is_refused(self) -> None:
         log = SessionLog()
         with pytest.raises(ConfigurationError, match="Compactor"):
-            await log.compact(object(), TranscriptView(log))  # type: ignore[arg-type]
+            await log.compact(object(), TranscriptView(log, BLOCKS))  # type: ignore[arg-type]
 
     @pytest.mark.asyncio
     async def test_a_view_of_another_log_is_refused(self) -> None:
         log = SessionLog()
         with pytest.raises(ConfigurationError, match="view"):
-            await log.compact(_span(0, 0), TranscriptView(SessionLog()))
+            await log.compact(_span(0, 0), TranscriptView(SessionLog(), BLOCKS))
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["", 7, None])
@@ -734,7 +757,7 @@ class TestWhatCompactRefusesToRun:
         with pytest.raises(ConfigurationError, match="id"):
             await log.compact(
                 _Fixed(lambda view: None, name),  # type: ignore[arg-type]
-                TranscriptView(log),
+                TranscriptView(log, BLOCKS),
             )
 
 
@@ -762,7 +785,7 @@ async def _trimmed_steps(log: SessionLog, steps: int, keep: int = 3) -> None:
     for index in range(steps):
         call_id = f"c{index}"
         await log.append([_step(call_id), _observation(call_id)])
-        await log.compact(compactor, TranscriptView(log))
+        await log.compact(compactor, TranscriptView(log, BLOCKS))
 
 
 class TestTheFold:
@@ -772,10 +795,10 @@ class TestTheFold:
     ) -> None:
         log = SessionLog()
         await _trimmed_steps(log, 40)
-        ranges = session_log_module._fold_all(log.records).ranges
+        ranges = session_log_module._scope_of(log.records).ranges
         assert len(ranges) == 1
-        assert [m.text for m in TranscriptView(log).messages][0] == "question"
-        assert len(TranscriptView(log).groups) == 4
+        assert [m.text for m in TranscriptView(log, BLOCKS).messages][0] == "question"
+        assert len(TranscriptView(log, BLOCKS).groups) == 4
 
     @pytest.mark.asyncio
     async def test_a_trim_keeps_the_taint_of_the_ranges_it_reaches_back_over(
@@ -787,8 +810,8 @@ class TestTheFold:
         for index in range(1, 6):
             call_id = f"c{index}"
             await log.append([_step(call_id), _observation(call_id)])
-            await log.compact(_KeepRecent(2), TranscriptView(log))
-        assert TranscriptView(log).taint is Taint.UNTRUSTED
+            await log.compact(_KeepRecent(2), TranscriptView(log, BLOCKS))
+        assert TranscriptView(log, BLOCKS).taint is Taint.UNTRUSTED
 
     @pytest.mark.asyncio
     async def test_reads_at_one_position_fold_once(self, monkeypatch) -> None:
@@ -797,12 +820,12 @@ class TestTheFold:
         calls: List[int] = []
         real = session_log_module._fold_all
 
-        def counting(records):  # type: ignore[no-untyped-def]
-            calls.append(len(records))
-            return real(records)
+        def counting(scope, planner):  # type: ignore[no-untyped-def]
+            calls.append(len(scope.items))
+            return real(scope, planner)
 
         monkeypatch.setattr(session_log_module, "_fold_all", counting)
-        view = TranscriptView(log)
+        view = TranscriptView(log, BLOCKS)
         view.messages, view.groups, view.taint, view.messages
         assert len(calls) == 1
         await log.append([_user("again")])
@@ -813,12 +836,12 @@ class TestTheFold:
     async def test_a_purge_reads_the_view_again(self) -> None:
         log = SessionLog()
         await _trimmed_steps(log, 6)
-        before = TranscriptView(log).messages
+        before = TranscriptView(log, BLOCKS).messages
         await log.purge()
-        assert TranscriptView(log).messages == before
-        assert TranscriptView(log).groups == tuple(
+        assert TranscriptView(log, BLOCKS).messages == before
+        assert TranscriptView(log, BLOCKS).groups == tuple(
             ViewGroup(group.messages, group.request, group.pinned)
-            for group in TranscriptView(log).groups
+            for group in TranscriptView(log, BLOCKS).groups
         )
 
     @pytest.mark.asyncio
@@ -826,10 +849,10 @@ class TestTheFold:
         log = SessionLog()
         await _three_steps(log)
         position = log.position
-        texts = [m.text for m in TranscriptView(log).messages]
-        await log.compact(_span(1, 3, _summary()), TranscriptView(log))
+        texts = [m.text for m in TranscriptView(log, BLOCKS).messages]
+        await log.compact(_span(1, 3, _summary()), TranscriptView(log, BLOCKS))
         await log.rewind(position)
-        assert [m.text for m in TranscriptView(log).messages] == texts
+        assert [m.text for m in TranscriptView(log, BLOCKS).messages] == texts
 
     @pytest.mark.serial
     @pytest.mark.asyncio
@@ -849,8 +872,8 @@ class TestTheFold:
         for index in range(20):
             call_id = f"late{index}"
             await log.append([_step(call_id), _observation(call_id)])
-            await log.compact(compactor, TranscriptView(log))
-            TranscriptView(log).messages
+            await log.compact(compactor, TranscriptView(log, BLOCKS))
+            TranscriptView(log, BLOCKS).messages
         per_step = (time.perf_counter() - started) / 20
         assert per_step < 0.25
-        assert len(session_log_module._fold_all(log.records).ranges) == 1
+        assert len(session_log_module._scope_of(log.records).ranges) == 1

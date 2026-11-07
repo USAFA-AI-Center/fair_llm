@@ -261,10 +261,10 @@ an agent loop drives one step at a time: a planner declares model\_needs,
 a ModelNeeds stating what it needs of its model; its async aplan(messages,
 request, *, step, generation\_options) returns the next step, a
 ToolCallBatch of the turn's tool calls or a FinalAnswer; its
-format\_turn\_for\_memory(step) renders that step as the assistant Message
-the agent commits to memory; and its
-format\_observation\_for\_memory(tool\_name, observation, call\_id) renders
-one tool result as the Message the agent commits after the call. A plan
+render\_step(step) renders a step the session log holds as the assistant
+Message the model reads; and its
+render\_observation(tool\_name, observation, call\_id) renders one stored
+tool result, both each time the agent reads its history. A plan
 of many steps is none of these, so PlanGenerator is a plain class: its
 generate method calls the LLM with the plan-generation prompt and returns
 a validated ExecutionPlan object.

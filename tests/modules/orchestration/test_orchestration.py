@@ -44,7 +44,7 @@ from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.orchestration import AbstractJobStore
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import FinalAnswer, Message, Provenance, observation_text
+from fairlib.core.message import FinalAnswer, Message, observation_text
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, Status
 from fairlib.core.tool_executor import ToolExecutor
@@ -55,6 +55,7 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.orchestration import FileJobStore, JobRunner
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.conftest import CLOCK_START, Clock
+from tests.core.log_view import TEXT, observation_of, step_of
 
 # How long a test waits for a signal that proves progress (a renew, a
 # finished run). It bounds only a failing run; a passing run returns
@@ -90,7 +91,7 @@ class _FakeAgent(AbstractAgent):
 
     @property
     def history(self) -> tuple[Message, ...]:
-        return TranscriptView(self.session_log).messages
+        return TranscriptView(self.session_log, TEXT).messages
 
     async def arun(self, goal: str, *, resume: bool = False) -> str:
         self.arun_calls += 1
@@ -112,7 +113,7 @@ class _FakeAgent(AbstractAgent):
             while time.time() < deadline:
                 self.ticks += 1
                 await asyncio.sleep(0.02)
-            await self.session_log.append([Commit("step", Message.assistant("ok"))])
+            await self.session_log.append([step_of("ok")])
             return "ok"
         except asyncio.CancelledError:
             self.cancelled = True
@@ -631,9 +632,11 @@ async def test_run_one_crash_resume_via_session_store(tmp_path: Path):
     assert agent2.session_log.session_id == "resume"
     assert any(m.role == "user" for m in agent2.history)
     assert any(m.text == "ok" for m in agent2.history)
-    assert [m.text for m in TranscriptView(agent2.session_log).messages] == [
+    assert [m.text for m in TranscriptView(agent2.session_log, TEXT).messages] == [
         m.text
-        for m in TranscriptView(await SessionLog.open(sessions, "resume")).messages
+        for m in TranscriptView(
+            await SessionLog.open(sessions, "resume"), TEXT
+        ).messages
     ]
 
 
@@ -647,8 +650,10 @@ async def test_run_one_resume_uses_the_agent_contract(tmp_path: Path):
 
         async def arun(self, user_input, *, resume: bool = False):
             self.resume_seen = resume
-            self.prior = [m.text for m in TranscriptView(self.session_log).messages]
-            await self.session_log.append([Commit("step", Message.assistant("done"))])
+            self.prior = [
+                m.text for m in TranscriptView(self.session_log, TEXT).messages
+            ]
+            await self.session_log.append([step_of("done")])
             return "done"
 
     sessions = FileSessionStore(tmp_path / "sessions")
@@ -1135,7 +1140,9 @@ async def test_a_simple_agent_runs_a_job_from_a_queue_over_a_minimal_store():
     assert [type(e).__name__ for e in seen] == ["JobClaimedEvent", "JobCompletedEvent"]
     assert seen[1].result == "42"
     stored = await SessionLog.open(sessions, "answer")
-    assert [m.text for m in TranscriptView(stored).messages][0] == "What is 6 * 7?"
+    assert [m.text for m in TranscriptView(stored, agent.planner).messages][0] == (
+        "What is 6 * 7?"
+    )
     assert stored.turn.answered
 
 
@@ -1174,7 +1181,7 @@ async def test_a_position_conflict_completes_the_attempt_failed(tmp_path: Path):
     assert released == []
     assert await queue.claim(worker_id="late") is None
     stored = await sessions.read("stale")
-    assert [r.message.text for r in stored if isinstance(r, Commit)] == [
+    assert [r.content.text for r in stored if isinstance(r, Commit)] == [
         "another worker's turn"
     ]
 
@@ -1233,11 +1240,13 @@ class _OneAnswerPlanner(AbstractPlanner):
         self.planned += 1
         return FinalAnswer(self.text)
 
-    def format_turn_for_memory(self, step) -> Message:
-        return Message.assistant(step.text)
+    def render_step(self, step) -> Message:
+        if isinstance(step, FinalAnswer):
+            return Message.assistant(step.text)
+        return Message.assistant(step.thought.text)
 
-    def format_observation_for_memory(
-        self, tool_name: str, observation: str, call_id: str | None = None
+    def render_observation(
+        self, tool_name: str, observation: str, call_id: str
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))
 
@@ -1252,9 +1261,7 @@ class _DiesAfterItsTurn(AbstractAgent):
         await self.session_log.append(
             [Status(SessionStatus.RUNNING), Commit("user", Message.user(goal))]
         )
-        await self.session_log.append(
-            [Commit("step", Message.assistant("41")), Status(SessionStatus.COMPLETED)]
-        )
+        await self.session_log.append([step_of("41"), Status(SessionStatus.COMPLETED)])
         raise RuntimeError("worker died before the job completed")
 
 
@@ -1308,11 +1315,10 @@ class _DiesMidTurn(AbstractAgent):
         await self.session_log.append(
             [Status(SessionStatus.RUNNING), Commit("user", Message.user(goal))]
         )
-        seen = Message.user("6 * 7 = 42", provenance=Provenance.OBSERVATION)
         await self.session_log.append(
             [
-                Commit("step", Message.assistant("multiply"), call_ids=("c1",)),
-                Commit("observation", seen, call_ids=("c1",)),
+                step_of("multiply", "c1", tool="calculator"),
+                observation_of("c1", "6 * 7 = 42", tool="calculator"),
             ]
         )
         raise RuntimeError("worker died before its next step")
@@ -1344,7 +1350,7 @@ async def test_a_retried_job_continues_the_turn_its_dead_worker_left(tmp_path: P
     assert [m.text for m in agent.transcript.messages] == [
         "What is 6 * 7?",
         "multiply",
-        "6 * 7 = 42",
+        observation_text("calculator", "6 * 7 = 42"),
         "42",
     ]
     stored = await sessions.read("mid")

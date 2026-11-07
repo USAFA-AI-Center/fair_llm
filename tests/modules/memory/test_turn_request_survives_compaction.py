@@ -19,6 +19,7 @@ from fairlib.core.message import (
     current_request_index,
 )
 from fairlib.core.model_events import ModelRequest
+from fairlib.core.session_records import Range
 from fairlib.modules.memory._compaction_text import SUMMARY_BANNER_OPEN
 from tests.core.compacting_log import summarizing_log, window_log
 from tests.fake_adapter import FakeAdapter
@@ -335,6 +336,21 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
             llm, max_history_length=8, messages_to_keep_at_end=2, events=bus
         )
 
+    @staticmethod
+    async def _commit(memory, messages):
+        """Commit each turn; a pinned call and the observation after it go in as literal turns."""
+        pending = list(messages)
+        while pending:
+            message = pending.pop(0)
+            if message.role == "assistant" and message.importance == "pinned":
+                end = memory.session_log.position
+                literal = (message, pending.pop(0))
+                await memory.session_log.append(
+                    [Range(end, end, "compaction", literal)]
+                )
+            else:
+                await memory.commit(message)
+
     @pytest.mark.asyncio
     async def test_earlier_turns_precede_the_request_and_its_steps_follow_it(self):
         from fairlib.modules.memory import compactors
@@ -346,8 +362,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         llm = ChatModel(adapter)
         memory = self._memory(llm, bus)
         q1, a1, q2, steps = self._history()
-        for message in (q1, a1, q2, *steps):
-            await memory.commit(message)
+        await self._commit(memory, (q1, a1, q2, *steps))
 
         history = await memory.read()
 
@@ -401,8 +416,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         memory = self._memory(ChatModel(_numbered_adapter()), bus)
         q1, a1, q2, steps = self._history(pinned_step=True)
         pinned = steps[2]
-        for message in (q1, a1, q2, *steps):
-            await memory.commit(message)
+        await self._commit(memory, (q1, a1, q2, *steps))
 
         history = await memory.read()
 
@@ -436,8 +450,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         )
         q1, a1, q2, steps = self._history(pinned_step=True)
         pinned = steps[2]
-        for message in (q1, a1, q2, *steps):
-            await memory.commit(message)
+        await self._commit(memory, (q1, a1, q2, *steps))
 
         history = await memory.read()
 

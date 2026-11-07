@@ -195,7 +195,7 @@ async def main() -> None:
             )
         print("The session worker-a left on disk:")
         left_behind = await SessionLog.open(sessions, "job-calc")
-        for message in TranscriptView(left_behind).messages:
+        for message in TranscriptView(left_behind, agent_a.planner).messages:
             print(f"  [{message.role}] {message.text}")
 
         # A job file that is not JSON lands among the store's job files.

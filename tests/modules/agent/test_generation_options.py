@@ -91,7 +91,9 @@ def test_a_truncated_turn_is_reported_as_truncation_not_format(
     assert events[0].truncated is True
     assert events[0].retry_max_tokens is None
     # The correction the retry runs with names the budget, not the format.
-    correction = TranscriptView(mock_components["session_log"]).messages[-2]
+    correction = TranscriptView(
+        mock_components["session_log"], mock_components["planner"]
+    ).messages[-2]
     assert correction.role == "user"
     assert correction.provenance is Provenance.CORRECTION
     assert "cut off by the output budget" in correction.text

@@ -65,6 +65,8 @@ _ROWS = (
     "a_framework_final_answer_renders",
     "the_observation_is_well_formed",
     "renderers_are_pure",
+    "a_stored_step_renders_as_given",
+    "renders_every_count_it_states",
     "a_step_carries_usage_and_raw_text",
     "the_request_is_read_once",
     "a_context_turn_joins_the_request",
@@ -277,7 +279,7 @@ class _JoinsNoTurns(MinimalPlanner):
 
 
 class _AnswersAnotherCall(MinimalNativePlanner):
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         return Message.tool_result("another-call", observation)
 
 
@@ -372,10 +374,10 @@ class _DropsSpaces(MinimalPlanner):
 
 
 class _CannotWriteAColon(MinimalPlanner):
-    def format_turn_for_memory(self, step):
+    def render_step(self, step):
         if isinstance(step, ToolCallBatch) and ":" in step.actions[0].tool_name:
             raise ConfigurationError("MinimalPlanner cannot write a colon.")
-        return super().format_turn_for_memory(step)
+        return super().render_step(step)
 
 
 class _CatchesDegraded(MinimalPlanner):
@@ -558,46 +560,41 @@ class _ReadsInputsInCapitals(MinimalPlanner):
 
 
 class _WritesTheFirstLine(MinimalPlanner):
-    def format_turn_for_memory(self, step):
+    def render_step(self, step):
         if isinstance(step, FinalAnswer):
             return Message.assistant(f"ANSWER\n{step.text.splitlines()[0]}")
-        return super().format_turn_for_memory(step)
+        return super().render_step(step)
 
 
 class _ObservesAsTheAssistant(MinimalPlanner):
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         return Message.assistant(observation_text(tool_name, observation))
 
 
 class _ObservesNothing(MinimalPlanner):
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         return Message.user(f"The tool {tool_name} ran.")
 
 
 class _ResultWithNoNeed(MinimalPlanner):
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
-        return Message.tool_result(call_id, observation)
-
-
-class _ResultWithNoId(MinimalNativePlanner):
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         return Message.tool_result(call_id, observation)
 
 
 class _CountsRenders(MinimalPlanner):
     _renders = 0
 
-    def format_turn_for_memory(self, step):
+    def render_step(self, step):
         self._renders += 1
-        turn = super().format_turn_for_memory(step)
+        turn = super().render_step(step)
         return replace(turn, metadata={"render": self._renders})
 
 
 class _MarksTheStep(MinimalPlanner):
-    def format_turn_for_memory(self, step):
+    def render_step(self, step):
         for action in getattr(step, "actions", ()):
             action.tool_input["seen"] = True
-        turn = super().format_turn_for_memory(step)
+        turn = super().render_step(step)
         return turn
 
 
@@ -607,12 +604,12 @@ class _AnnouncesRenders(_KeepsEveryBus):
             self, messages, request, step=step, generation_options=generation_options
         )
 
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         for bus in self._buses:
             bus.emit(
                 PlannerParseErrorEvent(attempt=1, raw_output=None, will_retry=False)
             )
-        return super().format_observation_for_memory(tool_name, observation, call_id)
+        return super().render_observation(tool_name, observation, call_id)
 
 
 class _RendersItsLastStep(MinimalPlanner):
@@ -624,17 +621,37 @@ class _RendersItsLastStep(MinimalPlanner):
             messages, request, step=step, generation_options=generation_options
         )
 
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
-        observed = super().format_observation_for_memory(
-            tool_name, observation, call_id
-        )
+    def render_observation(self, tool_name, observation, call_id=None):
+        observed = super().render_observation(tool_name, observation, call_id)
         return replace(observed, metadata={"after_step": self._last})
 
 
 class _SignsItsTurns(MinimalPlanner):
-    def format_turn_for_memory(self, step):
-        turn = super().format_turn_for_memory(step)
+    def render_step(self, step):
+        turn = super().render_step(step)
         return replace(turn, metadata={"planner": id(self)})
+
+
+class _RendersTheReplyText(MinimalPlanner):
+    """Renders a step it parsed as the reply it read, which a stored step does not keep."""
+
+    def render_step(self, step):
+        if step.raw_text is not None:
+            return Message.assistant(step.raw_text, usage=step.usage)
+        return super().render_step(step)
+
+
+class _RendersTwoOfThree(MinimalNativePlanner):
+    """States three calls a turn but renders a batch of two at most."""
+
+    @property
+    def max_actions_per_turn(self):
+        return 3
+
+    def render_step(self, step):
+        if isinstance(step, ToolCallBatch) and len(step.actions) > 2:
+            raise ConfigurationError("_RendersTwoOfThree renders two calls at most.")
+        return super().render_step(step)
 
 
 class _ReadsAUserSummaryAsAReply(MinimalPlanner):
@@ -771,17 +788,18 @@ _BROKEN: Sequence[Tuple[type, str, bool, Dict[str, Any]]] = (
     (_ObservesAsTheAssistant, "the_observation_is_well_formed", False, {}),
     (_ObservesNothing, "the_observation_is_well_formed", True, {}),
     (_ResultWithNoNeed, "the_observation_is_well_formed", False, {}),
-    (
-        _ResultWithNoId,
-        "the_observation_is_well_formed",
-        True,
-        {"unreadable_reply": None},
-    ),
-    (_CountsRenders, "renderers_are_pure", True, {}),
-    (_MarksTheStep, "renderers_are_pure", True, {}),
+    (_CountsRenders, "renderers_are_pure", False, {}),
+    (_MarksTheStep, "renderers_are_pure", False, {}),
     (_AnnouncesRenders, "renderers_are_pure", True, {}),
     (_RendersItsLastStep, "renderers_are_pure", True, {}),
     (_SignsItsTurns, "renderers_are_pure", True, {}),
+    (_RendersTheReplyText, "a_stored_step_renders_as_given", True, {}),
+    (
+        _RendersTwoOfThree,
+        "renders_every_count_it_states",
+        True,
+        {"unreadable_reply": None},
+    ),
     (_DropsUsage, "a_step_carries_usage_and_raw_text", True, {}),
     (_DropsRawText, "a_step_carries_usage_and_raw_text", True, {}),
     (_AppendsTheRequest, "the_request_is_read_once", False, {}),
@@ -937,6 +955,13 @@ def test_the_render_and_pairing_findings_name_what_the_planner_did() -> None:
     assert "emitted PlannerParseErrorEvent" in _detail(_check(_AnnouncesRenders), pure)
     assert "after a plan step" in _detail(_check(_RendersItsLastStep), pure)
     assert "by a second planner" in _detail(_check(_SignsItsTurns), pure)
+    assert "the final answer read back from its record" in _detail(
+        _check(_RendersTheReplyText), "a_stored_step_renders_as_given"
+    )
+    assert "_RendersTwoOfThree renders two calls at most" in _detail(
+        _check(_RendersTwoOfThree, unreadable_reply=None),
+        "renders_every_count_it_states",
+    )
     compacted = "a_compacted_view_is_read"
     assert "over a view with a summary in the user's place" in _detail(
         _check(_ReadsAUserSummaryAsAReply), compacted
@@ -992,8 +1017,8 @@ def test_the_react_planner_conforms_and_its_filter_passes_on_its_replies(
     )
     answer = "forty-two, give or take"
     for reply, wanted in (
-        (planner.format_turn_for_memory(FinalAnswer(answer)), answer),
-        (planner.format_turn_for_memory(ToolCallBatch(Thought("echo"), calls)), ""),
+        (planner.render_step(FinalAnswer(answer)), answer),
+        (planner.render_step(ToolCallBatch(Thought("echo"), calls)), ""),
     ):
         case = StreamFilterCase(
             make=planner.stream_filter,

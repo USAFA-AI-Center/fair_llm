@@ -88,10 +88,10 @@ async def test_agent_appends_verification_feedback_on_reject(agent_components):
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -108,7 +108,9 @@ async def test_agent_appends_verification_feedback_on_reject(agent_components):
 
     memory_contents = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
     ]
     assert any("Verification failed:" in content for content in memory_contents)
     assert any(content.startswith("plain words only") for content in memory_contents)
@@ -133,10 +135,10 @@ async def test_agent_leaves_observation_unchanged_when_verifier_passes(
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -149,7 +151,9 @@ async def test_agent_leaves_observation_unchanged_when_verifier_passes(
 
     memory_contents = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
     ]
     assert "result 4" in memory_contents
     assert not any("Verification failed:" in content for content in memory_contents)
@@ -175,10 +179,10 @@ async def test_agent_batch_verifies_each_succeeded_outcome(agent_components):
     agent_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="done")]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -220,7 +224,7 @@ async def test_action_verifier_error_aborts_run(agent_components):
     agent_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -258,10 +262,10 @@ async def test_verifier_cannot_mutate_tool_input_used_by_loop_guard(
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -304,10 +308,10 @@ async def test_a_stateful_verifier_object_is_called_once_per_successful_outcome(
     agent_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="done")]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -374,10 +378,10 @@ async def test_a_persistent_verification_rejection_counts_every_call_failed(
         )
 
     agent_components["planner"].aplan = AsyncMock(side_effect=_plan)
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -407,7 +411,7 @@ async def test_malformed_verifier_return_becomes_action_verification_error(
     agent_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -433,7 +437,7 @@ async def test_non_str_feedback_becomes_action_verification_error(agent_componen
     agent_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -466,10 +470,10 @@ async def test_verification_event_carries_call_id(agent_components):
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -501,10 +505,10 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
                 FinalAnswer(text="done"),
             ]
         )
-        agent_components["planner"].format_turn_for_memory = MagicMock(
+        agent_components["planner"].render_step = MagicMock(
             return_value=Message.assistant("turn")
         )
-        agent_components["planner"].format_observation_for_memory = MagicMock(
+        agent_components["planner"].render_observation = MagicMock(
             side_effect=lambda tool_name, observation, call_id=None: Message.user(
                 observation, provenance=Provenance.OBSERVATION
             )
@@ -517,7 +521,9 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
     await baseline.arun("compute")
     baseline_obs = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
 
@@ -528,7 +534,9 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
     await no_verifier.arun("compute")
     no_verifier_obs = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
 
@@ -563,10 +571,10 @@ async def test_verification_feedback_truncated_in_observation(
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -580,7 +588,9 @@ async def test_verification_feedback_truncated_in_observation(
 
     memory_contents = [
         message.text
-        for message in TranscriptView(agent_components["session_log"]).messages
+        for message in TranscriptView(
+            agent_components["session_log"], agent_components["planner"]
+        ).messages
         if message.provenance is Provenance.OBSERVATION
     ]
     assert len(memory_contents) == 1
@@ -683,10 +693,10 @@ async def test_a_verification_rejection_is_logged_as_an_observation_not_an_error
             FinalAnswer(text="done"),
         ]
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
+    agent_components["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
@@ -754,10 +764,8 @@ def _report_agent(comps, *, max_observation_chars=None, **kwargs):
             FinalAnswer(text="done"),
         ]
     )
-    comps["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message.assistant("turn")
-    )
-    comps["planner"].format_observation_for_memory = MagicMock(
+    comps["planner"].render_step = MagicMock(return_value=Message.assistant("turn"))
+    comps["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )

@@ -427,12 +427,10 @@ def test_a_planner_that_offers_no_registry_gets_an_executor_over_an_empty_one():
         ) -> Union[ToolCallBatch, FinalAnswer]:
             return FinalAnswer(text="done")
 
-        def format_turn_for_memory(
-            self, step: Union[ToolCallBatch, FinalAnswer]
-        ) -> Message:
+        def render_step(self, step: Union[ToolCallBatch, FinalAnswer]) -> Message:
             return Message.assistant(str(step))
 
-        def format_observation_for_memory(
+        def render_observation(
             self, tool_name: str, observation: str, call_id: str | None = None
         ) -> Message:
             return Message.user(observation_text(tool_name, observation))

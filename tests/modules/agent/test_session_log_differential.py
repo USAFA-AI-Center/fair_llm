@@ -804,7 +804,7 @@ class _NativePlanner(AbstractPlanner):
             )
         return ToolCallBatch(Thought(""), tuple(actions), usage=reply.usage)
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text, usage=step.usage)
         blocks = tuple(
@@ -813,7 +813,7 @@ class _NativePlanner(AbstractPlanner):
         )
         return Message(role="assistant", content=blocks, usage=step.usage)
 
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         return Message.tool_result(call_id, observation)
 
 
@@ -942,14 +942,14 @@ class _Cell:
             return Message.assistant(json.dumps({"tool": calls}), usage=usage)
         assert self.agent is not None
         step = ToolCallBatch(Thought(f"thinking {self.counter}"), actions)
-        text = self.agent.planner.format_turn_for_memory(step).text
+        text = self.agent.planner.render_step(step).text
         return Message.assistant(text, usage=usage)
 
     def final(self, text: str, usage: Usage = STOP) -> Message:
         if self.planner_kind == "native":
             return Message.assistant(json.dumps({"final": text}), usage=usage)
         assert self.agent is not None
-        content = self.agent.planner.format_turn_for_memory(FinalAnswer(text)).text
+        content = self.agent.planner.render_step(FinalAnswer(text)).text
         return Message.assistant(content, usage=usage)
 
     def garbage(self, usage: Usage = STOP) -> Message:

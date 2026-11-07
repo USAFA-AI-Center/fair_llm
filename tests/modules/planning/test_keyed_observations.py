@@ -2,7 +2,7 @@
 """Keyed tool_result observations, end to end below the MAL.
 
 The optional call id threads Action -> ToolCallResult -> the planner's
-format_observation_for_memory, and the agent stamps every observation Message
+render_observation, and the agent stamps every observation Message
 with Provenance.OBSERVATION so memory sanitation and the summarization
 tail walk-back recognize it whatever role it uses. Text planners that never
 set a call id are byte-unaffected.
@@ -24,7 +24,6 @@ from fairlib.core.message import (
     observation_text,
 )
 from fairlib.core.session_log import SessionLog, TranscriptView, _readable
-from fairlib.core.session_records import Commit
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -37,6 +36,7 @@ from fairlib.core.types import (
 from fairlib.modules.memory.compactors import SummarizingCompactor
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.core.compacting_log import commit_of, summarizing_log
+from tests.core.log_view import BLOCKS, TEXT
 from tests.dispatching import dispatch_batch
 from tests.fake_adapter import FakeAdapter, result_block
 
@@ -91,7 +91,7 @@ def _react() -> ReActPlanner:
 
 
 def test_the_observation_is_a_user_turn_with_nothing_to_write():
-    msg = _react().format_observation_for_memory("echo_tool", "42")
+    msg = _react().render_observation("echo_tool", "42", "c1")
     assert msg.role == "user"
     assert msg.text == '<observation tool="echo_tool">\n42\n</observation>'
     assert msg.text == observation_text("echo_tool", "42")
@@ -104,7 +104,7 @@ def test_the_observation_ignores_call_id_on_the_user_shape():
     # role="tool" message, so it is not carried (a native planner that
     # returns role="tool" does). call_id is in the signature every planner
     # shares.
-    msg = _react().format_observation_for_memory("echo_tool", "42", call_id="call_abc")
+    msg = _react().render_observation("echo_tool", "42", call_id="call_abc")
     assert msg.role == "user"
     assert result_block(msg) is None
     assert msg.provenance is None
@@ -116,7 +116,7 @@ def test_a_batch_planner_takes_the_same_block_and_no_id():
         tool_registry=_registry(),
         max_actions_per_turn=16,
     )
-    msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
+    msg = planner.render_observation("echo_tool", "42", call_id="c1")
     assert msg.text == observation_text("echo_tool", "42")
     assert msg.role == "user"
     assert result_block(msg) is None  # the user-role shape carries no call id
@@ -132,7 +132,7 @@ def test_a_one_action_planner_takes_the_observation_text_block(reply_format):
         tool_registry=_registry(),
         reply_format=reply_format,
     )
-    msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
+    msg = planner.render_observation("echo_tool", "42", call_id="c1")
     expected = Message.user(observation_text("echo_tool", "42"))
     assert msg.text == observation_text("echo_tool", "42")
     assert (msg.role, msg.text, msg.metadata) == (
@@ -187,8 +187,8 @@ async def test_the_summary_transcript_labels_by_the_provenance_only():
         Message.user("q"),
         _calling("c1"),
         _keyed_observation("42", "c1"),
-        Message.system(observation_text("echo_tool", "legacy stored")),
-        Message.system("just a note"),
+        Message.user(observation_text("echo_tool", "legacy stored")),
+        Message.user("just a note"),
         Message.assistant("reply"),
         Message.user("next"),
     ):
@@ -197,13 +197,13 @@ async def test_the_summary_transcript_labels_by_the_provenance_only():
     compactor = SummarizingCompactor(
         ChatModel(summarizer), max_history_length=1, messages_to_keep_at_end=0
     )
-    assert await compactor.compact(TranscriptView(log)) is not None
+    assert await compactor.compact(TranscriptView(log, TEXT)) is not None
     (request,) = summarizer.requests
     lines = request.messages[-1].text.splitlines()
     assert "observation: 42" in lines
     assert '<observation tool="echo_tool">' in lines[lines.index("observation: 42") + 1]
-    assert lines[lines.index("observation: 42") + 1].startswith("system: ")
-    assert "system: just a note" in lines
+    assert lines[lines.index("observation: 42") + 1].startswith("user: ")
+    assert "user: just a note" in lines
     assert [line for line in lines if line.startswith("observation: ")] == [
         "observation: 42"
     ]
@@ -237,24 +237,15 @@ async def test_summarization_walk_back_covers_keyed_observations():
         max_history_length=6,
         messages_to_keep_at_end=2,
     )
+    memory.planner = BLOCKS
     calling = _calling("c1", "c2")
     first = _keyed_observation("result 1", "c1")
     second = _keyed_observation("result 2", "c2")
-    earlier = [Commit("step", Message.system("[first]"))]
+    turns = [Message.user("[first]")]
     for turn in range(3):
-        earlier += [
-            Commit("user", Message.user(f"old {turn}")),
-            Commit("step", Message.assistant(f"answer {turn}")),
-        ]
-    await memory.session_log.append(
-        [
-            *earlier,
-            Commit("user", Message.user("q")),
-            Commit("step", calling, call_ids=("c1", "c2")),
-            Commit("observation", first, call_ids=("c1",)),
-            Commit("observation", second, call_ids=("c2",)),
-        ]
-    )
+        turns += [Message.user(f"old {turn}"), Message.assistant(f"answer {turn}")]
+    turns += [Message.user("q"), calling, first, second]
+    await memory.session_log.append([commit_of(message) for message in turns])
     assert len(memory.view) == 11
     history = await memory.read()
     # The boundary two messages from the end falls inside the observation

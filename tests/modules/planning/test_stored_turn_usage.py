@@ -13,7 +13,14 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelStreamEndEvent, StreamSource
-from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
+from fairlib.core.message import (
+    DoneReason,
+    FinalAnswer,
+    Message,
+    ThinkingBlock,
+    ToolCallBatch,
+    Usage,
+)
 from fairlib.core.model_events import ModelRequest
 from fairlib.core.streaming import StreamResult, consume_model_stream
 from fairlib.core.tool_registry import ToolRegistry
@@ -79,7 +86,7 @@ def test_aplan_attaches_usage_and_the_stored_turn_carries_it(settings, reply):
     )
     assert isinstance(step, FinalAnswer)
     assert step.usage == _USAGE
-    stored = planner.format_turn_for_memory(step)
+    stored = planner.render_step(step)
     assert stored.role == "assistant"
     assert stored.usage == _USAGE
     # The round trip through the session shape keeps the record.
@@ -90,7 +97,20 @@ def test_a_framework_built_step_stores_no_usage():
     planner = ReActPlanner(
         llm=_model_with_usage(_JSON_FINAL), tool_registry=ToolRegistry()
     )
-    assert planner.format_turn_for_memory(FinalAnswer(text="x")).usage is None
+    assert planner.render_step(FinalAnswer(text="x")).usage is None
+
+
+def test_a_text_planner_reads_no_thinking_and_sends_none_back():
+    """ReActPlanner's steps hold no thinking, and a step holding some renders without it."""
+    planner = ReActPlanner(
+        llm=_model_with_usage(_JSON_FINAL), tool_registry=ToolRegistry()
+    )
+    step = asyncio.run(
+        planner.aplan([Message.user("q")], None, step=0, generation_options={})
+    )
+    assert step.thinking == ()
+    thought = FinalAnswer(text="x", thinking=(ThinkingBlock("why", token="t"),))
+    assert planner.render_step(thought) == planner.render_step(FinalAnswer(text="x"))
 
 
 def test_the_streaming_branch_carries_usage_from_the_final_chunk():
@@ -197,7 +217,7 @@ def test_the_stored_turn_never_carries_a_usage_the_reply_cannot_vouch_for():
     )
     assert isinstance(step, FinalAnswer)
     assert step.usage is None
-    stored = planner.format_turn_for_memory(step)
+    stored = planner.render_step(step)
     assert stored.usage is None
     assert Message.from_dict(stored.to_dict()).usage is None
 

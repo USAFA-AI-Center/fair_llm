@@ -47,7 +47,7 @@ def _planner_returns_final_answer(comps, text="answer"):
         return FinalAnswer(text=text)
 
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
-    comps["planner"].format_turn_for_memory = MagicMock(
+    comps["planner"].render_step = MagicMock(
         side_effect=lambda step: Message.assistant(step.text)
     )
 
@@ -64,7 +64,7 @@ def _planner_returns_actions_then_final(comps, actions, final_text="done"):
         return ToolCallBatch(thought=Thought(text="thinking"), actions=(plan,))
 
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
-    comps["planner"].format_turn_for_memory = MagicMock(
+    comps["planner"].render_step = MagicMock(
         side_effect=lambda step: Message.assistant(str(step))
     )
 
@@ -134,7 +134,7 @@ class TestPlannerParseErrorEvent:
             return FinalAnswer(text="ok")
 
         mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        mock_components["planner"].format_turn_for_memory = MagicMock(
+        mock_components["planner"].render_step = MagicMock(
             side_effect=lambda step: Message.assistant(step.text)
         )
 
@@ -572,7 +572,7 @@ class TestParseErrorEventStepAndRetryOrdering:
             return FinalAnswer(text="ok")
 
         mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        mock_components["planner"].format_turn_for_memory = MagicMock(
+        mock_components["planner"].render_step = MagicMock(
             side_effect=lambda step: Message.assistant(step.text)
         )
 
@@ -601,13 +601,17 @@ class TestParseErrorEventStepAndRetryOrdering:
             return FinalAnswer(text="four")
 
         mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        mock_components["planner"].format_turn_for_memory = MagicMock(
+        mock_components["planner"].render_step = MagicMock(
             side_effect=lambda step: Message.assistant(step.text)
         )
 
         assert await agent.arun("What is 2+2?") == "four"
 
-        history = list(TranscriptView(mock_components["session_log"]).messages)
+        history = list(
+            TranscriptView(
+                mock_components["session_log"], mock_components["planner"]
+            ).messages
+        )
         roles = [(m.role, m.text) for m in history]
         user_idx = next(
             i for i, (r, c) in enumerate(roles) if r == "user" and c == "What is 2+2?"
@@ -794,7 +798,7 @@ class TestRunStartAndEnd:
     async def test_the_start_view_and_later_records_fold_to_each_steps_view(
         self, mock_components, build_agent
     ):
-        from fairlib import AgentRunStartEvent, AgentStepEvent, TranscriptView
+        from fairlib import AgentRunStartEvent, AgentStepEvent
         from fairlib.core.session_records import SESSION_RECORD_TYPES
         from fairlib.modules.memory.compactors import WindowCompactor
         from tests.core.log_view import view_of
@@ -814,12 +818,15 @@ class TestRunStartAndEnd:
         before_step = seen[seen.index(start) + 1 : seen.index(step)]
         records = [e for e in before_step if type(e) in SESSION_RECORD_TYPES]
         assert len(start.view) < len(agent.session_log.records)
-        assert len(await view_of((*start.view, *records))) == step.history_length
+        assert (
+            len(await view_of((*start.view, *records), agent.planner))
+            == step.history_length
+        )
         after = [
             e for e in seen[seen.index(start) + 1 :] if type(e) in SESSION_RECORD_TYPES
         ]
-        view = TranscriptView(agent.session_log).messages
-        assert await view_of((*start.view, *after)) == view
+        view = agent.transcript.messages
+        assert await view_of((*start.view, *after), agent.planner) == view
 
     @pytest.mark.asyncio
     async def test_a_run_that_answers_ends_completed(

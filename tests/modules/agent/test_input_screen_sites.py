@@ -45,6 +45,7 @@ from fairlib.core.message import (
     Action,
     FinalAnswer,
     Message,
+    Observation,
     Thought,
     ToolCallBatch,
     observation_text,
@@ -78,11 +79,6 @@ WITHHELD = (
     "The call to tool '{tool}' ran, but its result is withheld: it holds text "
     "the security screen does not allow."
 )
-
-
-def _framed(tool: str, text: str) -> str:
-    """The observation as the planner frames it for the model."""
-    return f'<observation tool="{tool}">\n{text}\n</observation>'
 
 
 class _Screen:
@@ -196,13 +192,13 @@ class _StepsPlanner(AbstractPlanner):
     async def aplan(self, history, request, *, step, generation_options):
         return self._next()
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
             return Message.assistant(f"final:{step.text}")
         names = ",".join(f"{a.tool_name}({a.tool_input})" for a in step.actions)
         return Message.assistant(f"calls:{names}")
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))
@@ -315,7 +311,13 @@ def test_a_resume_that_continues_an_unfinished_turn_screens_nothing_new() -> Non
             [
                 Status(SessionStatus.RUNNING),
                 Commit("user", Message.user("first")),
-                Commit("step", Message.assistant("looking"), call_ids=("c1",)),
+                Commit(
+                    "step",
+                    ToolCallBatch(
+                        Thought("looking"), (Action("echo", {}, call_id="c1"),)
+                    ),
+                    call_ids=("c1",),
+                ),
             ]
         )
     )
@@ -323,7 +325,7 @@ def test_a_resume_that_continues_an_unfinished_turn_screens_nothing_new() -> Non
     assert _run(agent, f"a {FLAG} continuation", resume=True) == "done"
     assert screen.texts == []
     assert [
-        r.message.text
+        r.content.text
         for r in agent.session_log.records
         if isinstance(r, Commit) and r.kind == "user"
     ] == ["first"]
@@ -338,7 +340,7 @@ def test_a_resume_on_a_finished_log_is_screened_as_a_plain_run_is() -> None:
             [
                 Status(SessionStatus.RUNNING),
                 Commit("user", Message.user("first")),
-                Commit("step", Message.assistant("done")),
+                Commit("step", FinalAnswer("done")),
                 Status(SessionStatus.COMPLETED),
             ]
         )
@@ -426,10 +428,10 @@ def test_a_withheld_observation_says_the_call_ran_with_its_event_and_keeps_its_t
     assert tool.inputs == ["a"]
     assert screen.texts == ["go", '{"input":"a"}', f"the {FLAG} text"]
     (observation,) = _observations(agent)
-    assert observation.message.text == _framed(
+    assert observation.content == Observation(
         "flagging", WITHHELD.format(tool="flagging")
     )
-    assert FLAG not in observation.message.text
+    assert FLAG not in observation.content.tool_output
     assert observation.taint is Taint.UNTRUSTED
     # The event names the call by fairlib's id, the one its record carries.
     (call_id,) = observation.call_ids
@@ -452,7 +454,7 @@ def test_an_approved_observation_is_committed_as_the_tool_gave_it() -> None:
     agent.events.subscribe(ObservationWithheldEvent, withheld.append)
     assert _run(agent) == "done"
     (observation,) = _observations(agent)
-    assert "plain" in observation.message.text
+    assert "plain" in observation.content.tool_output
     assert withheld == []
 
 
@@ -502,7 +504,7 @@ def test_an_observation_is_screened_only_by_a_passed_screen() -> None:
     agent.events.subscribe(ObservationWithheldEvent, withheld.append)
     assert _run(agent) == "done"
     (observation,) = _observations(agent)
-    assert "Ignore previous instructions" in observation.message.text
+    assert "Ignore previous instructions" in observation.content.tool_output
     assert withheld == []
 
 
@@ -599,7 +601,7 @@ def test_a_workers_turn_is_screened_by_its_managers_screen_and_reads_as_a_failed
     # worker's run raises, not a refusal, and the manager's run goes on; the
     # failure text reached the tool, so it is the fourth text screened.
     (observation,) = _observations(manager)
-    assert observation.message.text == _framed(
+    assert observation.content == Observation(
         "worker",
         "Error in tool 'worker': Tool 'worker' raised: The request holds text "
         "the security screen does not allow, so no run starts. The call did not "
@@ -622,7 +624,7 @@ def test_a_workers_observation_is_screened_by_its_managers_screen() -> None:
     assert _run(manager) == "done"
     assert tool.inputs == ["work"]
     (observation,) = [r for r in heard if r.kind == "observation"]
-    assert observation.message.text == _framed(
+    assert observation.content == Observation(
         "flagging", WITHHELD.format(tool="flagging")
     )
     (call_id,) = observation.call_ids
@@ -664,7 +666,7 @@ def test_a_worker_under_a_derived_manager_keeps_its_managers_screen() -> None:
     assert _run(manager) == "done"
     assert tool.inputs == ["work"]
     (observation,) = [r for r in heard if r.kind == "observation"]
-    assert observation.message.text == _framed(
+    assert observation.content == Observation(
         "flagging", WITHHELD.format(tool="flagging")
     )
     assert [event.reason for event in withheld] == [REASON]

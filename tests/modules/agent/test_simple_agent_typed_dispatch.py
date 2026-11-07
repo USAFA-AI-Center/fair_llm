@@ -80,7 +80,7 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(
             FinalAnswer(text="Done despite tool failure."),
         ]
     )
-    mock_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     # SimpleAgent prefers aexecute when present; spec-based MagicMock
@@ -103,7 +103,9 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(
     # exact memory-write sequence is owned by the planner contract.
     added_contents = [
         message.text
-        for message in TranscriptView(mock_components["session_log"]).messages
+        for message in TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
     ]
     assert any("calculator" in c and "Error" in c for c in added_contents), (
         f"Expected typed observation referencing 'calculator'; got {added_contents}"
@@ -128,7 +130,7 @@ def test_validation_error_echoes_expected_input_into_observation(
             FinalAnswer(text="Recovered after seeing the schema."),
         ]
     )
-    mock_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     mock_components["tool_executor"].aexecute = AsyncMock(
@@ -145,7 +147,9 @@ def test_validation_error_echoes_expected_input_into_observation(
     assert result == "Recovered after seeing the schema."
     added_contents = [
         message.text
-        for message in TranscriptView(mock_components["session_log"]).messages
+        for message in TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
     ]
     # The observation carries the typed error AND the echoed expected-input shape.
     assert any(
@@ -171,7 +175,7 @@ def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(
             FinalAnswer(text="Recovered."),
         ]
     )
-    mock_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     mock_components["tool_executor"].aexecute = AsyncMock(
@@ -185,7 +189,9 @@ def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(
     # action.tool_name through), proving the bare Exception was wrapped.
     added_contents = [
         message.text
-        for message in TranscriptView(mock_components["session_log"]).messages
+        for message in TranscriptView(
+            mock_components["session_log"], mock_components["planner"]
+        ).messages
     ]
     assert any("web_search" in c and "network is down" in c for c in added_contents), (
         f"Expected wrapped observation referencing 'web_search'; got {added_contents}"
@@ -207,7 +213,7 @@ def test_max_steps_exhausted_raises_with_partial_history(mock_components, build_
     mock_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
-    mock_components["planner"].format_turn_for_memory = MagicMock(
+    mock_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("turn")
     )
     mock_components["tool_executor"].aexecute = AsyncMock(return_value="ok")

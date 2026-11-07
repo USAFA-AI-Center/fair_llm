@@ -3,8 +3,9 @@
 
 A Message holds a tuple of blocks: TextBlock, MediaBlock, ThinkingBlock,
 ToolCallBlock and ToolResultBlock. Thought, Action, Observation, FinalAnswer,
-and ToolCallBatch are the transient objects the planner and agent loop exchange
-before a Message is committed.
+and ToolCallBatch are the values the planner and the agent loop exchange; a
+session log stores a step and an observation as them, and the planner renders
+them as Messages whenever the log is read.
 """
 
 import base64
@@ -48,7 +49,11 @@ from fairlib.core.limits import (
     optional_str,
     type_name,
 )
-from fairlib.core.persistence import plain_containers, read_only_containers
+from fairlib.core.persistence import (
+    plain_containers,
+    read_only_containers,
+    strict_json_data,
+)
 
 # How a refusal of a tool call's arguments names what it judged.
 _A_TOOL_CALL = "A tool call"
@@ -174,6 +179,35 @@ def _optional_text(value: Any, what: str) -> Optional[str]:
     return None if value is None else _exact_text(value, what)
 
 
+def _document(data: Any, what: str) -> Dict[str, Any]:
+    """Return a document read as a plain dict, refusing anything that is not an object."""
+    if not exact_isinstance(data, Mapping):
+        raise ConfigurationError(f"{what} is {type_name(data)}, not an object.")
+    try:
+        return dict(data)
+    except Exception as exc:
+        raise ConfigurationError(
+            f"{what} could not be read: {exception_text(exc)}"
+        ) from exc
+
+
+def _field(entry: Mapping[str, Any], key: str, what: str) -> Any:
+    """Read one key of a document, refusing one that is absent."""
+    if key not in entry:
+        raise ConfigurationError(f"{what} has no {key}.")
+    return entry[key]
+
+
+def _typed_document(data: Any, name: str) -> Dict[str, Any]:
+    """Return a step's document, refusing one whose type key is not name."""
+    what = f"{name}.from_dict: the document"
+    entry = _document(data, what)
+    kind = entry.get("type")
+    if type(kind) is not str or kind != name:
+        raise ConfigurationError(f"{what} does not name its type as {name}.")
+    return entry
+
+
 @dataclass(frozen=True)
 class TextBlock:
     """Text in a message.
@@ -234,6 +268,25 @@ class ThinkingBlock:
         object.__setattr__(
             self, "token", _optional_text(self.token, "ThinkingBlock token")
         )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Write the object a message document holds the block as; from_dict reads it back."""
+        return {"type": _THINKING, "text": self.text, "token": self.token}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "ThinkingBlock":
+        """Read what to_dict wrote; a document with no token reads None.
+
+        Raises:
+            ConfigurationError: When data is not an object, its type is not
+                "thinking", it has no text, or the block refuses a value.
+        """
+        what = "ThinkingBlock.from_dict: the block"
+        entry = _document(data, what)
+        kind = entry.get("type")
+        if type(kind) is not str or kind != _THINKING:
+            raise ConfigurationError(f"{what} is not a thinking block.")
+        return cls(_field(entry, "text", what), entry.get("token"))
 
 
 @dataclass(frozen=True)
@@ -342,7 +395,7 @@ def _block_to_dict(block: Block) -> Dict[str, Any]:
             "data": base64.b64encode(block.data).decode("ascii"),
         }
     if isinstance(block, ThinkingBlock):
-        return {"type": _THINKING, "text": block.text, "token": block.token}
+        return block.to_dict()
     if isinstance(block, ToolCallBlock):
         return {
             "type": _TOOL_CALL,
@@ -387,7 +440,7 @@ def _block_from_dict(entry: Any) -> Block:
     if kind == _MEDIA:
         return MediaBlock(data["media_type"], _media_bytes(data["data"]))
     if kind == _THINKING:
-        return ThinkingBlock(data["text"], data.get("token"))
+        return ThinkingBlock.from_dict(data)
     if kind == _TOOL_CALL:
         return ToolCallBlock(data["id"], data["name"], data["arguments"])
     return ToolResultBlock(data.get("tool_call_id"), data.get("name"), data["content"])
@@ -843,6 +896,42 @@ class Message:
 
 
 # ReAct loop value types, exchanged between the planner and the agent loop.
+# Each writes a JSON document with to_dict and reads it back with from_dict, the
+# shape a session log stores a step and an observation in.
+
+
+def _usage_document(usage: Any, what: str) -> Optional[Dict[str, Any]]:
+    """Write a step's usage, refusing a value that is not a Usage."""
+    if usage is None:
+        return None
+    if not exact_isinstance(usage, Usage):
+        raise ConfigurationError(f"{what}.usage is {type_name(usage)}, not a Usage.")
+    return usage.to_dict()
+
+
+def _usage_from(value: Any) -> Optional[Usage]:
+    return None if value is None else Usage.from_dict(value)
+
+
+def _thinking_of(value: Any, what: str) -> Tuple[ThinkingBlock, ...]:
+    """Return a step's thinking as a tuple, refusing anything but ThinkingBlocks."""
+    if not exact_isinstance(value, (list, tuple)):
+        raise ConfigurationError(
+            f"{what}.thinking is {type_name(value)}; expected a tuple of ThinkingBlock."
+        )
+    blocks = tuple(value)
+    for block in blocks:
+        if not exact_isinstance(block, ThinkingBlock):
+            raise ConfigurationError(
+                f"{what}.thinking holds {type_name(block)}, not a ThinkingBlock."
+            )
+    return blocks
+
+
+def _thinking_from(value: Any, what: str) -> Tuple[ThinkingBlock, ...]:
+    if not exact_isinstance(value, (list, tuple)):
+        raise ConfigurationError(f"{what}: thinking is {type_name(value)}, not a list.")
+    return tuple(ThinkingBlock.from_dict(entry) for entry in value)
 
 
 @dataclass(frozen=True)
@@ -850,6 +939,25 @@ class Thought:
     """The planner's reasoning before it acts."""
 
     text: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Write the shape a stored step holds; from_dict reads it back.
+
+        Raises:
+            ConfigurationError: When text is not a str.
+        """
+        return {"text": _exact_text(self.text, "Thought.text")}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "Thought":
+        """Read what to_dict wrote.
+
+        Raises:
+            ConfigurationError: When data is not an object or its text is not a str.
+        """
+        what = "Thought.from_dict: the thought"
+        entry = _document(data, what)
+        return cls(_exact_text(_field(entry, "text", what), f"{what}'s text"))
 
 
 @dataclass(frozen=True)
@@ -879,13 +987,83 @@ class Action:
 
     provider_call_id: Optional[str] = None
 
+    def to_dict(self) -> Dict[str, Any]:
+        """Write the shape a stored step holds; from_dict reads it back.
+
+        tool_input is written as strict JSON data, a read-only mapping as a
+        dict and a tuple as a list.
+
+        Raises:
+            ConfigurationError: When tool_name is not a str, tool_input is
+                not JSON data, or an id is neither a str nor None.
+        """
+        what = "Action.tool_input"
+        return {
+            "tool_name": _exact_text(self.tool_name, "Action.tool_name"),
+            "tool_input": strict_json_data(
+                plain_containers(self.tool_input, what=what), what=what
+            ),
+            "call_id": _optional_text(self.call_id, "Action.call_id"),
+            "provider_call_id": _optional_text(
+                self.provider_call_id, "Action.provider_call_id"
+            ),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "Action":
+        """Read what to_dict wrote.
+
+        Raises:
+            ConfigurationError: When data is not an object, a key is missing,
+                tool_name is not a str, tool_input is not strict JSON data,
+                or an id is neither a str nor None.
+        """
+        what = "Action.from_dict: the action"
+        entry = _document(data, what)
+        return cls(
+            _exact_text(_field(entry, "tool_name", what), f"{what}'s tool_name"),
+            strict_json_data(
+                _field(entry, "tool_input", what), what=f"{what}'s tool_input"
+            ),
+            call_id=_optional_text(_field(entry, "call_id", what), f"{what}'s call_id"),
+            provider_call_id=_optional_text(
+                _field(entry, "provider_call_id", what), f"{what}'s provider_call_id"
+            ),
+        )
+
 
 @dataclass(frozen=True)
 class Observation:
-    """The result of executing one tool."""
+    """The result of executing one tool: the tool's name and the text it gave back."""
 
     tool_name: str
     tool_output: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Write the shape a stored observation holds; from_dict reads it back.
+
+        Raises:
+            ConfigurationError: When tool_name or tool_output is not a str.
+        """
+        return {
+            "tool_name": _exact_text(self.tool_name, "Observation.tool_name"),
+            "tool_output": _exact_text(self.tool_output, "Observation.tool_output"),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "Observation":
+        """Read what to_dict wrote.
+
+        Raises:
+            ConfigurationError: When data is not an object, a key is missing,
+                or a value is not a str.
+        """
+        what = "Observation.from_dict: the observation"
+        entry = _document(data, what)
+        return cls(
+            _exact_text(_field(entry, "tool_name", what), f"{what}'s tool_name"),
+            _exact_text(_field(entry, "tool_output", what), f"{what}'s tool_output"),
+        )
 
 
 @dataclass(frozen=True)
@@ -896,12 +1074,51 @@ class FinalAnswer:
     the answer, when the planner had one; the stored turn carries it so a
     session trace reproduces cost and truncation on its own. raw_text is
     the reply text the model returned that the answer was parsed from, when
-    the planner had one; it plays no part in equality or repr.
+    the planner had one; it plays no part in equality or repr, and to_dict
+    does not write it. thinking holds the model's reasoning blocks of that
+    reply, tokens kept, in order.
+
+    Raises:
+        ConfigurationError: When thinking is not a list or tuple of
+            ThinkingBlock.
     """
 
     text: str
     usage: Optional[Usage] = None
     raw_text: Optional[str] = field(default=None, repr=False, compare=False)
+    thinking: Tuple[ThinkingBlock, ...] = field(default=(), kw_only=True)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "thinking", _thinking_of(self.thinking, "FinalAnswer"))
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Write the shape a stored step holds, its type named; from_dict reads it back.
+
+        Raises:
+            ConfigurationError: When text is not a str or usage is not a Usage.
+        """
+        return {
+            "type": "FinalAnswer",
+            "text": _exact_text(self.text, "FinalAnswer.text"),
+            "usage": _usage_document(self.usage, "FinalAnswer"),
+            "thinking": [block.to_dict() for block in self.thinking],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "FinalAnswer":
+        """Read what to_dict wrote.
+
+        Raises:
+            ConfigurationError: When data is not an object naming its type as
+                FinalAnswer, a key is missing, or a value is refused.
+        """
+        what = "FinalAnswer.from_dict: the document"
+        entry = _typed_document(data, "FinalAnswer")
+        return cls(
+            _exact_text(_field(entry, "text", what), f"{what}'s text"),
+            usage=_usage_from(_field(entry, "usage", what)),
+            thinking=_thinking_from(_field(entry, "thinking", what), what),
+        )
 
 
 @dataclass(frozen=True)
@@ -913,13 +1130,21 @@ class ToolCallBatch:
     observation per action, keeping the call/observation pairing balanced.
     raw_text is the reply text the model returned that the batch was parsed
     from, when the planner had one; a refusal of the batch quotes it. It
-    plays no part in equality or repr.
+    plays no part in equality or repr, and to_dict does not write it.
+    thinking holds the model's reasoning blocks of that reply, tokens kept,
+    in order.
+
+    Raises:
+        PlannerParseError: When actions is empty.
+        ConfigurationError: When thinking is not a list or tuple of
+            ThinkingBlock.
     """
 
     thought: Thought
     actions: Tuple[Action, ...]
     usage: Optional[Usage] = None
     raw_text: Optional[str] = field(default=None, repr=False, compare=False)
+    thinking: Tuple[ThinkingBlock, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
         # Coerce to tuple so a list from JSON parsing cannot be mutated after
@@ -929,6 +1154,55 @@ class ToolCallBatch:
             raise PlannerParseError(
                 "ToolCallBatch requires at least one action; got an empty batch."
             )
+        object.__setattr__(
+            self, "thinking", _thinking_of(self.thinking, "ToolCallBatch")
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Write the shape a stored step holds, its type named; from_dict reads it back.
+
+        Raises:
+            ConfigurationError: When thought is not a Thought, an action is
+                not an Action, or either refuses a value (see their to_dict),
+                or usage is not a Usage.
+        """
+        if not exact_isinstance(self.thought, Thought):
+            raise ConfigurationError(
+                f"ToolCallBatch.thought is {type_name(self.thought)}, not a Thought."
+            )
+        for action in self.actions:
+            if not exact_isinstance(action, Action):
+                raise ConfigurationError(
+                    f"ToolCallBatch.actions holds {type_name(action)}, not an Action."
+                )
+        return {
+            "type": "ToolCallBatch",
+            "thought": self.thought.to_dict(),
+            "actions": [action.to_dict() for action in self.actions],
+            "usage": _usage_document(self.usage, "ToolCallBatch"),
+            "thinking": [block.to_dict() for block in self.thinking],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "ToolCallBatch":
+        """Read what to_dict wrote.
+
+        Raises:
+            ConfigurationError: When data is not an object naming its type as
+                ToolCallBatch, a key is missing, actions is not a list of at
+                least one action, or a value is refused.
+        """
+        what = "ToolCallBatch.from_dict: the document"
+        entry = _typed_document(data, "ToolCallBatch")
+        actions = _field(entry, "actions", what)
+        if not exact_isinstance(actions, (list, tuple)) or not actions:
+            raise ConfigurationError(f"{what}'s actions is not a list of actions.")
+        return cls(
+            Thought.from_dict(_field(entry, "thought", what)),
+            tuple(Action.from_dict(action) for action in actions),
+            usage=_usage_from(_field(entry, "usage", what)),
+            thinking=_thinking_from(_field(entry, "thinking", what), what),
+        )
 
 
 def current_request_index(messages: Sequence[Message]) -> Optional[int]:

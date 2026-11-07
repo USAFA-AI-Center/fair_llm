@@ -1223,13 +1223,13 @@ def test_a_lone_surrogate_reply_is_retried_and_never_stored(kind):
     planner = _planner(kind, llm, constrained_decoding=False)
     planner.tool_registry = registry
     stored: List[Any] = []
-    format_turn = planner.format_turn_for_memory
+    format_turn = planner.render_step
 
     def spy(step: Any) -> Message:
         stored.append(step)
         return format_turn(step)
 
-    planner.format_turn_for_memory = spy
+    planner.render_step = spy
     agent = SimpleAgent(
         llm=llm,
         planner=planner,

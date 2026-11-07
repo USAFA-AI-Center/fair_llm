@@ -428,6 +428,11 @@ class _ListsUnsorted(MinimalSessionStore):
         return tuple(reversed(await super().list_sessions()))
 
 
+def _is_user(record):
+    """Whether record is a user Commit, the only kind the search row writes."""
+    return type(record).__name__ == "Commit" and record.kind == "user"
+
+
 class _SearchIsCaseSensitive(MinimalSessionStore):
     async def search(self, query, *, limit=None):
         checked_search(query, limit)
@@ -435,7 +440,7 @@ class _SearchIsCaseSensitive(MinimalSessionStore):
         kept = []
         for session_id in found:
             records = await super().read(session_id)
-            texts = [r.message.text for r in records if type(r).__name__ == "Commit"]
+            texts = [r.content.text for r in records if _is_user(r)]
             texts += [
                 json.dumps(dict(r.metadata))
                 for r in records
@@ -454,9 +459,7 @@ class _SearchIgnoresStatus(MinimalSessionStore):
         for session_id in found:
             records = await super().read(session_id)
             if any(
-                query.lower() in r.message.text.lower()
-                for r in records
-                if type(r).__name__ == "Commit"
+                query.lower() in r.content.text.lower() for r in records if _is_user(r)
             ):
                 kept.append(session_id)
         return tuple(kept[:limit])

@@ -15,6 +15,7 @@ import pytest
 
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import (
     Action,
@@ -28,6 +29,7 @@ from fairlib.core.message import (
     current_request_index,
     observation_text,
 )
+from fairlib.core.session_records import Commit
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelNeeds, ToolCallContext
@@ -37,7 +39,7 @@ from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 class _FakePlanner(AbstractPlanner):
     """Returns a caller-provided sequence of plan steps and records what the
-    agent hands back to format_turn_for_memory."""
+    agent hands back to render_step."""
 
     model_needs = ModelNeeds()
 
@@ -48,7 +50,7 @@ class _FakePlanner(AbstractPlanner):
     async def aplan(self, history, request, *, step, generation_options):
         return self._steps.pop(0)
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         self.format_calls.append(step)
         if isinstance(step, FinalAnswer):
             return Message.assistant(f"[fake-final]{step.text}")
@@ -57,7 +59,7 @@ class _FakePlanner(AbstractPlanner):
             f"[fake-step]{thought.text}|{action.tool_name}|{action.tool_input}"
         )
 
-    def format_observation_for_memory(
+    def render_observation(
         self, tool_name: str, observation: str, call_id: str | None = None
     ) -> Message:
         return Message.user(observation_text(tool_name, observation))
@@ -76,8 +78,8 @@ class TestSimpleAgentHasNoConcreteCoupling:
         src = inspect.getsource(simple_agent)
         assert "isinstance(self.planner" not in src
 
-    def test_source_has_no_inline_memory_formatting(self):
-        """The planner owns the JSON/KV memory shape. Accessing
+    def test_source_has_no_inline_step_rendering(self):
+        """The planner owns the JSON/KV rendering of a step. Accessing
         action.tool_name for logging or executor dispatch is fine - what is
         forbidden is the agent serializing a plan step into JSON or a KV
         template itself.
@@ -90,6 +92,15 @@ class TestSimpleAgentHasNoConcreteCoupling:
         # belongs to the planner.
         assert "json.dumps" not in src
         assert "import json" not in src
+
+
+def _stored_steps(agent: SimpleAgent) -> list:
+    """The steps agent's log holds, in order."""
+    return [
+        record.content
+        for record in agent.session_log.records
+        if isinstance(record, Commit) and record.kind == "step"
+    ]
 
 
 class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
@@ -109,10 +120,9 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
         )
         result = await agent.arun("hi")
         assert result == "hello"
-        # Exactly one format_turn_for_memory call, with the FinalAnswer.
-        assert len(planner.format_calls) == 1
-        assert isinstance(planner.format_calls[0], FinalAnswer)
-        # Memory contains the planner-owned format verbatim.
+        # The log stores the FinalAnswer and the view renders it in the
+        # planner's own format.
+        assert _stored_steps(agent) == [FinalAnswer(text="hello")]
         history = list(agent.transcript.messages)
         assistant_msgs = [m for m in history if m.role == "assistant"]
         assert assistant_msgs[0].text == "[fake-final]hello"
@@ -155,9 +165,11 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
         )
         result = await agent.arun("hi")
         assert result == "done"
-        assert len(planner.format_calls) == 2
-        # Memory layout: user, assistant (step1 via planner), system (observation),
-        # assistant (final via planner).
+        (batch, answer) = _stored_steps(agent)
+        assert isinstance(batch, ToolCallBatch) and batch.thought.text == "think"
+        assert answer == FinalAnswer(text="done")
+        # The view: the user turn, the step as the planner renders it, the
+        # observation, and the answer as the planner renders it.
         history = list(agent.transcript.messages)
         assistant_msgs = [m for m in history if m.role == "assistant"]
         assert assistant_msgs[0].text == "[fake-step]think|echo|payload"
@@ -792,7 +804,7 @@ class _ObservationShapePlanner(_FakePlanner):
         super().__init__(steps)
         self._shape = shape
 
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         return self._shape(observation, call_id)
 
 
@@ -842,9 +854,9 @@ class TestTheObservationIsCheckedAtCommit:
     @pytest.mark.asyncio
     async def test_a_paired_tool_observation_is_accepted_on_a_declaring_model(self):
         class _NativePlanner(_ObservationShapePlanner):
-            def format_turn_for_memory(self, step):
+            def render_step(self, step):
                 if isinstance(step, FinalAnswer):
-                    return super().format_turn_for_memory(step)
+                    return super().render_step(step)
                 return Message(
                     role="assistant",
                     content=(
@@ -963,6 +975,54 @@ def _ceiling_limit(value):
 async def _observations(agent):
     history = list(agent.transcript.messages)
     return [m for m in history if m.provenance is Provenance.OBSERVATION]
+
+
+class _StepShapePlanner(_FakePlanner):
+    """Renders the kind of step named by kind as shape gives it."""
+
+    def __init__(self, steps, kind, shape):
+        super().__init__(steps)
+        self._kind = kind
+        self._shape = shape
+
+    def render_step(self, step):
+        if isinstance(step, self._kind):
+            return self._shape(step)
+        return super().render_step(step)
+
+
+def _refuses(step):
+    raise ConfigurationError("this planner cannot render it")
+
+
+class TestTheStepIsRenderedBeforeItIsStored:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", [ToolCallBatch, FinalAnswer])
+    @pytest.mark.parametrize(
+        ("shape", "match"),
+        [
+            (
+                lambda step: "a str",
+                "render_step returned str; it must return a Message",
+            ),
+            (_refuses, "this planner cannot render it"),
+        ],
+    )
+    async def test_a_step_the_planner_cannot_render_is_never_stored(
+        self, kind, shape, match
+    ):
+        agent = SimpleAgent(
+            llm=ChatModel(ScriptedAdapter([])),
+            planner=_StepShapePlanner(_one_call_then_done("c1"), kind, shape),
+            tool_executor=ToolExecutor(_echo_registry()),
+        )
+        with pytest.raises(ConfigurationError, match=match):
+            await agent.arun("hi")
+        stored = [type(step) for step in _stored_steps(agent)]
+        assert kind not in stored
+        # The view still renders, so the next run is not refused by the log.
+        agent.planner = _FakePlanner([FinalAnswer(text="again")])
+        assert await agent.arun("again") == "again"
 
 
 class TestThePerTurnCeilingIsThePlannersCount:
@@ -1323,7 +1383,7 @@ class TestCallIdsAreMintedAtNormalization:
         refusal = refusals[1]
         assert type(refusal) is ToolInputValidationError
         assert refusal.tool_name == "calc"
-        assert "not JSON" in refusal.render_observation()
+        assert "not JSON" in refusal.failure_text()
 
     def test_json_inputs_of_every_shape_are_taken(self):
         from fairlib.modules.agent.turn_normalize import normalize_step
@@ -1341,7 +1401,7 @@ class TestCallIdsAreMintedAtNormalization:
 class _ToolCallBlockPlanner(_FakePlanner):
     """Stores each step as ToolCallBlocks, as a native planner does."""
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         self.format_calls.append(step)
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text)
@@ -1353,7 +1413,7 @@ class _ToolCallBlockPlanner(_FakePlanner):
             ),
         )
 
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         return Message.tool_result(call_id, observation)
 
 

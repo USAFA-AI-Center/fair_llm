@@ -3,8 +3,9 @@
 
 The log is the state. SessionLog.append is the only write, and every change to
 the view goes through it, so nothing else can disagree with the records. A read
-is a pure fold: TranscriptView says what the model reads, and SessionLog.turn says
-what each call of the last step is. Neither calls a model nor holds anything.
+is a pure fold: TranscriptView says what the model reads, each stored step and
+observation rendered by the planner it names, and SessionLog.turn says what
+each call of the last step is. Neither calls a model.
 """
 
 import asyncio
@@ -26,6 +27,7 @@ from typing import (
 
 from fairlib.core.errors import (
     ConfigurationError,
+    FairlibError,
     InvalidAgentInputError,
     PositionConflict,
 )
@@ -36,6 +38,7 @@ from fairlib.core.events import (
     MemorySummarizedEvent,
 )
 from fairlib.core.interfaces.compactor import Compactor
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.limits import (
     exact_isinstance,
@@ -44,12 +47,17 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.message import (
+    FinalAnswer,
     Message,
+    Observation,
     Provenance,
+    ToolCallBatch,
     ToolCallBlock,
     ToolResultBlock,
     current_request_index,
+    tool_turn_violation,
 )
+from fairlib.core.persistence import plain_containers
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Answered,
@@ -281,6 +289,35 @@ def _readable(messages: Sequence[Message]) -> List[Message]:
 
 
 @dataclass(frozen=True)
+class _Scope:
+    """What a log's records fold to before any planner renders them.
+
+    items and ranges are what is left once each Range has replaced its span,
+    and the Ranges in effect. wire_ids maps the call id of every action a step
+    of the log holds, in the view or not, to the id its observation is
+    rendered under: the provider's id when the action has one, else fairlib's.
+    """
+
+    items: List[_Item]
+    ranges: List[Range]
+    wire_ids: Dict[str, str]
+
+
+def _scope_of(records: Sequence[LogRecord]) -> _Scope:
+    """Fold records to their _Scope."""
+    items, ranges = _items_after_ranges(_in_scope(records))
+    wire_ids: Dict[str, str] = {}
+    for record in records:
+        if isinstance(record, Commit) and exact_isinstance(
+            record.content, ToolCallBatch
+        ):
+            for action in cast(ToolCallBatch, record.content).actions:
+                call_id = cast(str, action.call_id)
+                wire_ids[call_id] = action.provider_call_id or call_id
+    return _Scope(items, ranges, wire_ids)
+
+
+@dataclass(frozen=True)
 class _Folded:
     """One fold of a log: what is left after the Ranges, its groups, and the Ranges in effect."""
 
@@ -289,19 +326,175 @@ class _Folded:
     ranges: List[Range]
 
 
-def _fold_all(records: Sequence[LogRecord]) -> _Folded:
-    """Fold the records to their groups, in order, and the Ranges in effect.
+def _plain_step(
+    step: Union[ToolCallBatch, FinalAnswer],
+) -> Union[ToolCallBatch, FinalAnswer]:
+    """A copy of step as the log holds it: no raw_text, tool inputs as plain dicts and lists."""
+    if not exact_isinstance(step, ToolCallBatch):
+        return replace(step, raw_text=None)
+    batch = cast(ToolCallBatch, step)
+    return replace(
+        batch,
+        raw_text=None,
+        actions=tuple(
+            replace(
+                action,
+                tool_input=plain_containers(
+                    action.tool_input, what="A stored action's tool_input"
+                ),
+            )
+            for action in batch.actions
+        ),
+    )
+
+
+def _rendered_turn(
+    planner: AbstractPlanner, member: str, render: Callable[[], object]
+) -> Message:
+    """What render returns, refused typed unless a Message, as is any raise not a fairlib error."""
+    try:
+        turn = render()
+    except Exception as exc:  # a planner is a plugin; its raise is typed by name
+        if exact_isinstance(exc, FairlibError):
+            raise
+        raise ConfigurationError(
+            f"{type_name(planner)}.{member} raised {exception_type_name(exc)}: "
+            f"{exception_text(exc)}"
+        ) from None
+    if not exact_isinstance(turn, Message):
+        raise ConfigurationError(
+            f"{type_name(planner)}.{member} returned {type_name(turn)}; it "
+            "must return a Message."
+        )
+    return cast(Message, turn)
+
+
+def rendered_step(
+    planner: AbstractPlanner, step: Union[ToolCallBatch, FinalAnswer]
+) -> Message:
+    """The turn planner renders step as, the step handed over as the log holds it.
+
+    The agent's commit and every read of a view render through this, so a
+    step renders alike wherever it is read.
+
+    Raises:
+        ConfigurationError: When render_step returns anything but a Message,
+            or raises anything but a fairlib error, naming the planner.
+        FairlibError: What render_step raises of that family, as raised.
+    """
+    return _rendered_turn(
+        planner, "render_step", lambda: planner.render_step(_plain_step(step))
+    )
+
+
+def rendered_observation(
+    planner: AbstractPlanner, tool_name: str, observation: str, call_id: str
+) -> Message:
+    """The turn planner renders one call's observation as, before its shape is checked.
+
+    The agent's commit and every read of a view render through this, and
+    checked_observation then checks and stamps the turn.
+
+    Raises:
+        ConfigurationError: When render_observation returns anything but a
+            Message, or raises anything but a fairlib error, naming the
+            planner.
+        FairlibError: What render_observation raises of that family, as
+            raised.
+    """
+    return _rendered_turn(
+        planner,
+        "render_observation",
+        lambda: planner.render_observation(tool_name, observation, call_id),
+    )
+
+
+def checked_planner(value: object, owner: str) -> AbstractPlanner:
+    """Return value when its real type is an AbstractPlanner; a taker of a planner runs this first.
+
+    Raises:
+        ConfigurationError: When it is not, naming owner and the type got.
+    """
+    if exact_isinstance(value, AbstractPlanner):
+        return value
+    raise ConfigurationError(
+        f"{owner} takes an AbstractPlanner; got {type_name(value)}. A planner "
+        "subclasses AbstractPlanner and implements aplan, render_step and "
+        "render_observation."
+    )
+
+
+def checked_observation(
+    planner: AbstractPlanner, step_turn: Optional[Message], observation: Message
+) -> Message:
+    """Return the observation planner rendered, stamped, when it has a shape a model reads.
+
+    The accepted shapes are a role "user" Message, and a role "tool" Message
+    that answers a tool_calls entry of step_turn, the rendered turn of its
+    step, as tool_turn_violation states. With no step_turn, for an
+    observation whose step the view does not read, a role "tool" one reads
+    only where a turn before it holds its call. The returned copy holds
+    Provenance.OBSERVATION, so a planner has no provenance to write.
+
+    Raises:
+        ConfigurationError: Naming the planner class and the rule, when the
+            observation has any other shape.
+    """
+    planner_name = type_name(planner)
+    message = observation
+    if message.role == "user":
+        return replace(message, provenance=Provenance.OBSERVATION)
+    if message.role == "tool":
+        if step_turn is not None:
+            violation = tool_turn_violation([step_turn, message])
+            if violation is not None:
+                raise ConfigurationError(
+                    f"{planner_name}.render_observation returned a role "
+                    f"'tool' observation that breaks the tool-turn rule: {violation}."
+                )
+        return replace(message, provenance=Provenance.OBSERVATION)
+    role = message.role
+    shown = repr(role) if type(role) is str else type_name(role)
+    raise ConfigurationError(
+        f"{planner_name}.render_observation returned a role "
+        f"{shown} observation; an observation is a role 'user' "
+        "turn, or a keyed role 'tool' turn on a model that declares tool_results."
+    )
+
+
+def _observation_turn(
+    planner: AbstractPlanner,
+    commit: Commit,
+    scope: _Scope,
+    step_turn: Optional[Message],
+) -> Message:
+    """The turn planner renders an observation Commit as, checked and stamped."""
+    observation = cast(Observation, commit.content)
+    call_id = commit.call_ids[0]
+    rendered = rendered_observation(
+        planner,
+        observation.tool_name,
+        observation.tool_output,
+        scope.wire_ids.get(call_id, call_id),
+    )
+    return checked_observation(planner, step_turn, rendered)
+
+
+def _fold_all(scope: _Scope, planner: AbstractPlanner) -> _Folded:
+    """Fold a log's scope to its groups, in order, rendered by planner.
 
     A step reads only when every call has an observation, and then with them in
     call order, wherever the log holds them, so a step with an unsettled call is
-    not in the view and the first observation of a call stands. An observation
-    whose call id names no step in the view, and a Range's literal messages, are
-    placed by the one orphan rule (_place), so an observation whose call is not
-    in the view is left out, whichever compactor made the view. A
+    not in the view and the first observation of a call stands. planner
+    renders each step and observation the view reads; a user turn, a
+    correction and a Range's literal messages read as stored. An observation
+    whose call id names no step in the view, and a Range's literal messages,
+    are placed by the one orphan rule (_place), so an observation whose call
+    is not in the view is left out, whichever compactor made the view. A
     correction appended just before a user turn, in the same append, opens
     that turn; a literal correction opens the request literal after it.
     """
-    items, ranges = _items_after_ranges(_in_scope(records))
+    items, ranges = scope.items, scope.ranges
     step_call_ids = {
         call_id
         for _, item, _ in items
@@ -329,9 +522,18 @@ def _fold_all(records: Sequence[LogRecord]) -> _Folded:
         elif item.kind == "step" and item.call_ids:
             if all(call_id in observations for call_id in item.call_ids):
                 answers = [observations[call_id] for call_id in item.call_ids]
+                turn = rendered_step(
+                    planner, cast(Union[ToolCallBatch, FinalAnswer], item.content)
+                )
                 groups.append(
                     _Group(
-                        [item.message, *(answer.message for answer in answers)],
+                        [
+                            turn,
+                            *(
+                                _observation_turn(planner, answer, scope, turn)
+                                for answer in answers
+                            ),
+                        ],
                         [position, *(answer.position for answer in answers)],
                         taint=max(taint, *(answer.taint for answer in answers)),
                     )
@@ -344,7 +546,15 @@ def _fold_all(records: Sequence[LogRecord]) -> _Folded:
                 and following.kind == "user"
                 and following.position == position + 1
             )
-            _place(groups, position, item.message, taint, opens=opens)
+            if item.kind == "step":
+                message = rendered_step(
+                    planner, cast(Union[ToolCallBatch, FinalAnswer], item.content)
+                )
+            elif item.kind == "observation":
+                message = _observation_turn(planner, item, scope, None)
+            else:
+                message = cast(Message, item.content)
+            _place(groups, position, message, taint, opens=opens)
     return _Folded(items, groups, ranges)
 
 
@@ -380,10 +590,10 @@ def _same(group: _Group, messages: Sequence[Message], at: int) -> bool:
 
 def _rewrite(
     records: Sequence[LogRecord],
+    folded: _Folded,
     messages: Sequence[Message],
     cause: RangeCause,
     compactor_id: Optional[str] = None,
-    folded: Optional[_Folded] = None,
 ) -> Optional[Range]:
     """Return the Range that makes the view read messages, or None when it does.
 
@@ -399,10 +609,8 @@ def _rewrite(
 
     The Range takes the strongest taint of the groups and the Ranges in effect
     it covers, so a summary or a trim never lowers the view's taint. folded
-    is the fold of records when the caller holds it.
+    is the fold of records the messages were read from.
     """
-    if folded is None:
-        folded = _fold_all(records)
     groups, ranges = folded.groups, folded.ranges
     head, taken = 0, 0
     while head < len(groups) and _same(groups[head], messages, taken):
@@ -717,8 +925,10 @@ class SessionLog:
         # The positions below position no record holds: dropped by a purge, or
         # absent from what a store read back.
         self._dropped: Set[int] = set()
-        # One fold of the records, kept until the next write or drop.
-        self._folded: Optional[_Folded] = None
+        # The fold of the records no planner reads, kept until the next write
+        # or drop; a view renders from it, and its identity tells a view when
+        # what it rendered is stale.
+        self._scope: Optional[_Scope] = None
 
     @classmethod
     async def open(cls, store: AbstractSessionStore, session_id: str) -> "SessionLog":
@@ -826,19 +1036,21 @@ class SessionLog:
     ) -> Optional[Range]:
         """Ask compactor for one change to view and record it as one Range, or nothing.
 
-        The Range is named by compactor.id and covers the span's groups whole,
-        widened to any group sharing a position with them; it keeps the
-        strongest taint of what it covers. A request or pinned group in the
-        span that the messages do not carry, the same objects in order, reads
-        whole, in its order, after them. Once the Range is appended,
-        MemorySummarizedEvent follows it on the bus. None, or a change that
-        leaves the view as it reads, records nothing. A raise, a return that
-        is not a Compaction, a span past the view, a tool's result among the
-        messages with no provenance, a message stamped Provenance.CONTEXT
-        among them, a span reaching an unfinished step, a log that moved while
-        compactor ran, or a store refusing the Range records nothing and
-        publishes CompactionFailedEvent instead. A cancel during the store's
-        write records and announces what the store wrote, as append does.
+        The change is read against the messages view rendered through its
+        planner, which compactor reads. The Range is named by compactor.id and
+        covers the span's groups whole, widened to any group sharing a position
+        with them; it keeps the strongest taint of what it covers. A request or
+        pinned group in the span that the messages do not carry, the same
+        objects in order, reads whole, in its order, after them. Once the Range
+        is appended, MemorySummarizedEvent follows it on the bus. None, or a
+        change that leaves the view as it reads, records nothing. A raise, a
+        return that is not a Compaction, a span past the view, a tool's result
+        among the messages with no provenance, a message stamped
+        Provenance.CONTEXT among them, a span reaching an unfinished step, a log
+        that moved while compactor ran, or a store refusing the Range records
+        nothing and publishes CompactionFailedEvent instead. A cancel during the
+        store's write records and announces what the store wrote, as append
+        does.
 
         Raises:
             ConfigurationError: When compactor is not a Compactor, its id is
@@ -856,7 +1068,7 @@ class SessionLog:
             )
         compactor_id = _compactor_id(compactor)
         position = self.position
-        folded = self._fold_now()
+        folded = view._folded()
         try:
             compaction = await compactor.compact(view)
             if compaction is None:
@@ -898,11 +1110,11 @@ class SessionLog:
         self._emit(summarized)
         return cast(Range, stamped[0])
 
-    def _fold_now(self) -> _Folded:
-        """The fold of the records as they stand, folded once per write."""
-        if self._folded is None:
-            self._folded = _fold_all(self._records)
-        return self._folded
+    def _scope_now(self) -> _Scope:
+        """The scope of the records as they stand, folded once per write."""
+        if self._scope is None:
+            self._scope = _scope_of(self._records)
+        return self._scope
 
     def _change_of(
         self,
@@ -961,9 +1173,7 @@ class SessionLog:
             *kept,
             *(m for group in groups[compaction.stop :] for m in group.messages),
         ]
-        entry = _rewrite(
-            self._records, flat, compaction.cause, compactor_id, folded=folded
-        )
+        entry = _rewrite(self._records, folded, flat, compaction.cause, compactor_id)
         if entry is None:
             return None
         self._refuse_a_range_over_an_unfinished_step(entry, ())
@@ -1246,7 +1456,7 @@ class SessionLog:
 
     def _write(self, stamped: Sequence[LogRecord]) -> None:
         """Hold one append's records, or the records a store holds. The one place records enter the log."""
-        self._folded = None
+        self._scope = None
         self._records.extend(stamped)
         for record in stamped:
             if record.boundary:
@@ -1260,7 +1470,7 @@ class SessionLog:
         The boundaries and the call ids stay: a boundary is still one, and a
         call that ran keeps its id.
         """
-        self._folded = None
+        self._scope = None
         gone = set(positions)
         kept = [record for record in self._records if record.position not in gone]
         self._records.clear()
@@ -1283,29 +1493,52 @@ class ViewGroup:
 
 
 class TranscriptView:
-    """The messages a session's records fold to, read with no model call.
+    """The messages a session's records fold to, rendered by a planner, read with no model call.
 
-    It holds nothing, so each read folds the log's records as they stand and
-    returns a tuple no reader can change the log through. The log keeps one
-    fold until its next write, so reads between writes fold once.
+    planner renders each stored step and observation the view reads, through
+    render_step and render_observation, so a history reads in that planner's
+    format as it stands; a user turn, a correction and a Range's messages read
+    as stored. Each read returns a tuple no reader can change the log through.
+    A view holds what it rendered until the log next writes, so its reads
+    between writes return the same objects, which is how compact matches a
+    compactor's messages to the view; a new view renders afresh.
+
+    A read raises what render_step or render_observation raises when that
+    is a fairlib error, and ConfigurationError naming the planner when it is
+    anything else or the planner returns a turn no model reads.
+
+    Raises:
+        ConfigurationError: When session_log is not a SessionLog, or the real
+            type of planner is not an AbstractPlanner.
     """
 
-    def __init__(self, session_log: SessionLog) -> None:
+    def __init__(self, session_log: SessionLog, planner: AbstractPlanner) -> None:
+        if not exact_isinstance(session_log, SessionLog):
+            raise ConfigurationError(
+                f"TranscriptView takes a SessionLog; got {type_name(session_log)}."
+            )
         self._session_log = session_log
+        self._planner = checked_planner(planner, "TranscriptView")
+        self._held: Optional[Tuple[_Scope, _Folded]] = None
+
+    def _folded(self) -> _Folded:
+        """The fold this view reads, rendered once per write of its log."""
+        scope = self._session_log._scope_now()
+        if self._held is None or self._held[0] is not scope:
+            self._held = (scope, _fold_all(scope, self._planner))
+        return self._held[1]
 
     @property
     def messages(self) -> Tuple[Message, ...]:
         """The view now."""
         return tuple(
-            message
-            for group in self._session_log._fold_now().groups
-            for message in group.messages
+            message for group in self._folded().groups for message in group.messages
         )
 
     @property
     def groups(self) -> Tuple[ViewGroup, ...]:
         """The view now as its atomic groups, in order: what a Compaction spans."""
-        groups = self._session_log._fold_now().groups
+        groups = self._folded().groups
         request = _request_group(groups)
         return tuple(
             ViewGroup(tuple(group.messages), index == request, _pinned(group))
@@ -1324,5 +1557,5 @@ class TranscriptView:
         A Range in effect counts whether or not it left a message, so a trim or
         a summary never lowers it.
         """
-        folded = self._session_log._fold_now()
+        folded = self._folded()
         return _strongest(folded.groups, folded.ranges)

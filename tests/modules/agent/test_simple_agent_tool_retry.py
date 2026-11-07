@@ -74,7 +74,7 @@ def _retryable_failure(tool_name: str = "flaky") -> ToolCallResult:
     )
     return ToolCallResult(
         tool_name=tool_name,
-        observation=error.render_observation(),
+        observation=error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.READ_ONLY,
         error=error,
@@ -143,7 +143,7 @@ def test_agent_does_not_retry_external_side_effect(mock_components, build_agent)
     )
     fail_result = ToolCallResult(
         tool_name="probe",
-        observation=error.render_observation(),
+        observation=error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.EXTERNAL,
         error=error,
@@ -175,7 +175,7 @@ def test_agent_retries_external_read_side_effect(mock_components, build_agent):
     )
     fail_result = ToolCallResult(
         tool_name="fetch",
-        observation=error.render_observation(),
+        observation=error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.EXTERNAL_READ,
         error=error,
@@ -289,7 +289,7 @@ async def test_agent_ignores_non_finite_retry_after(
     )
     failure = ToolCallResult(
         tool_name="flaky",
-        observation=error.render_observation(),
+        observation=error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.READ_ONLY,
         error=error,
@@ -338,14 +338,14 @@ async def test_agent_clamps_retry_after_before_round_max(
     )
     bad_fail = ToolCallResult(
         tool_name="bad",
-        observation=bad_error.render_observation(),
+        observation=bad_error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.READ_ONLY,
         error=bad_error,
     )
     good_fail = ToolCallResult(
         tool_name="good",
-        observation=good_error.render_observation(),
+        observation=good_error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.READ_ONLY,
         error=good_error,
@@ -398,14 +398,14 @@ async def test_retry_event_stamps_per_call_retry_after(
     )
     quiet_fail = ToolCallResult(
         tool_name="quiet",
-        observation=quiet_error.render_observation(),
+        observation=quiet_error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.READ_ONLY,
         error=quiet_error,
     )
     loud_fail = ToolCallResult(
         tool_name="loud",
-        observation=loud_error.render_observation(),
+        observation=loud_error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.READ_ONLY,
         error=loud_error,
@@ -555,7 +555,7 @@ def test_agent_does_not_retry_non_retryable_failure(mock_components, build_agent
     )
     fail_result = ToolCallResult(
         tool_name="calc",
-        observation=error.render_observation(),
+        observation=error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.READ_ONLY,
         error=error,
@@ -587,7 +587,7 @@ def test_agent_does_not_retry_mutating_side_effect(mock_components, build_agent)
     )
     fail_result = ToolCallResult(
         tool_name="write",
-        observation=error.render_observation(),
+        observation=error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.MUTATING,
         error=error,
@@ -623,7 +623,7 @@ async def test_agent_does_not_retry_when_external_sibling_already_ran(
     )
     probe_fail = ToolCallResult(
         tool_name="probe_a",
-        observation=probe_error.render_observation(),
+        observation=probe_error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.EXTERNAL,
         error=probe_error,
@@ -669,7 +669,7 @@ async def test_agent_does_not_retry_when_mutating_sibling_already_ran(
     )
     read_fail = ToolCallResult(
         tool_name="read",
-        observation=read_error.render_observation(),
+        observation=read_error.failure_text(),
         succeeded=False,
         side_effect=SideEffect.READ_ONLY,
         error=read_error,
