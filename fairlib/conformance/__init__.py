@@ -33,6 +33,7 @@ from fairlib.conformance.compactors import CompactorCase
 from fairlib.conformance.context_providers import ContextProviderCase
 from fairlib.conformance.cost_ledgers import CostLedgerCase
 from fairlib.conformance.embedders import EmbedderCase
+from fairlib.conformance.input_channels import InputChannelCase
 from fairlib.conformance.job_stores import JobStoreCase
 from fairlib.conformance.model_adapters import (
     ConcurrencyGate,
@@ -67,6 +68,7 @@ __all__ = [
     "CrossEncoderScorerCase",
     "EmbedderCase",
     "GroundedContextBuilderCase",
+    "InputChannelCase",
     "InputScreenCase",
     "JobStoreCase",
     "ModelAdapterCase",

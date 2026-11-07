@@ -56,6 +56,7 @@ from fairlib.core.errors import (
     MCPError,
     ToolInvocationError,
     ToolInputValidationError,
+    InputRequired,
     NetworkEgressDeniedError,
     EgressPolicyDeniedError,
     ResourceBoundExceededError,
@@ -167,6 +168,7 @@ _LAZY_LOAD_MAP = {
     "ActionVerifier": "fairlib.core.interfaces.action_verifier",
     # Tool-call authorization
     "Authorizer": "fairlib.core.interfaces.authorizer",
+    "InputChannel": "fairlib.core.interfaces.input_channel",
     "Allow": "fairlib.core.authorization",
     "Deny": "fairlib.core.authorization",
     "Ask": "fairlib.core.authorization",
@@ -219,6 +221,8 @@ _LAZY_LOAD_MAP = {
     "InputRequest": "fairlib.core.session_records",
     "InputResponse": "fairlib.core.session_records",
     "ResumeInput": "fairlib.core.session_records",
+    "Unavailable": "fairlib.core.session_records",
+    "CallResume": "fairlib.core.session_records",
     "Commit": "fairlib.core.session_records",
     "Range": "fairlib.core.session_records",
     "Rewound": "fairlib.core.session_records",
@@ -434,6 +438,7 @@ _LAZY_LOAD_MAP = {
     "TextExtractorCase": "fairlib.conformance",
     "AgentBuilderCase": "fairlib.conformance",
     "AuthorizerCase": "fairlib.conformance",
+    "InputChannelCase": "fairlib.conformance",
     "SourceLookupCase": "fairlib.conformance",
     "GroundedContextBuilderCase": "fairlib.conformance",
     "CommunicatorCase": "fairlib.conformance",
@@ -536,6 +541,7 @@ __all__ = [
     "ActionVerificationError",
     "LifecycleHookError",
     "ContextProviderError",
+    "InputRequired",
     "EventBusError",
     "ConfigurationError",
     "DocumentProcessingError",
@@ -607,6 +613,7 @@ __all__ = [
     "Verdict",
     "ActionVerifier",
     "Authorizer",
+    "InputChannel",
     "Allow",
     "Deny",
     "Ask",
@@ -656,6 +663,8 @@ __all__ = [
     "InputRequest",
     "InputResponse",
     "ResumeInput",
+    "Unavailable",
+    "CallResume",
     "Commit",
     "Range",
     "Rewound",
@@ -866,6 +875,7 @@ __all__ = [
     "TextExtractorCase",
     "AgentBuilderCase",
     "AuthorizerCase",
+    "InputChannelCase",
     "SourceLookupCase",
     "GroundedContextBuilderCase",
     "CommunicatorCase",
@@ -908,6 +918,7 @@ if TYPE_CHECKING:
     from fairlib.core.session_log import SessionLog, TranscriptView, ViewGroup
     from fairlib.core.session_records import (
         Answered,
+        CallResume,
         Commit,
         Compaction,
         InputRequest,
@@ -920,6 +931,7 @@ if TYPE_CHECKING:
         ResumeInput,
         Rewound,
         Status,
+        Unavailable,
         record_from_dict,
     )
     from fairlib.core.trace import (
@@ -1040,6 +1052,7 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.session_store import AbstractSessionStore
     from fairlib.core.interfaces.compactor import Compactor
     from fairlib.core.interfaces.context_provider import ContextProvider
+    from fairlib.core.interfaces.input_channel import InputChannel
     from fairlib.core.file_session_store import FileSessionStore
     from fairlib.core.sqlite_session_store import SqliteSessionStore
     from fairlib.core.interfaces.action_verifier import ActionVerifier
@@ -1249,6 +1262,7 @@ if TYPE_CHECKING:
         TextExtractorCase,
         AgentBuilderCase,
         AuthorizerCase,
+        InputChannelCase,
         SourceLookupCase,
         GroundedContextBuilderCase,
         CommunicatorCase,

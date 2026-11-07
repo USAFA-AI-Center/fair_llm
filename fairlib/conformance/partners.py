@@ -73,6 +73,7 @@ from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.context_provider import ContextProvider
 from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
 from fairlib.core.interfaces.embedder import AbstractEmbedder
+from fairlib.core.interfaces.input_channel import InputChannel
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.orchestration import AbstractJobStore
@@ -127,7 +128,10 @@ from fairlib.core.sandbox import (
 from fairlib.core.session_log import TranscriptView
 from fairlib.core.session_records import (
     Compaction,
+    InputRequest,
+    InputResponse,
     LogRecord,
+    Unavailable,
     record_from_dict,
 )
 from fairlib.core.session_store_checks import (
@@ -171,6 +175,13 @@ class MinimalAuthorizer(Authorizer):
 
     async def authorize(self, request: AuthorizationRequest) -> Decision:
         return Allow()
+
+
+class MinimalInputChannel(InputChannel):
+    """Answers Unavailable to every request: nobody is there to ask."""
+
+    async def request(self, request: InputRequest) -> Union[InputResponse, Unavailable]:
+        return Unavailable()
 
 
 class MinimalCommunicator(AbstractCommunicator):
@@ -1281,6 +1292,7 @@ __all__ = [
     "MinimalContextProvider",
     "MinimalCostLedger",
     "MinimalEmbedder",
+    "MinimalInputChannel",
     "MinimalJobStore",
     "MinimalNativePlanner",
     "MinimalPlanner",

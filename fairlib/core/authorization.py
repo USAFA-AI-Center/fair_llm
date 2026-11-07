@@ -77,9 +77,10 @@ class Deny:
 class Ask:
     """Say a person must approve the call before it runs.
 
-    The pass goes on past an Ask, and any Deny wins over it. An executor with
-    no channel to ask a person through ends the run with a ConfigurationError
-    when nobody denied and any authorizer asked.
+    The pass goes on past an Ask, and any Deny wins over it. When nobody
+    denied, the person is asked through the security manager's input channel,
+    once per Ask: any No is a Deny, all Yes runs the call. With no channel,
+    or no answer, a top-level call pauses and a delegated one is denied.
 
     Attributes:
         prompt: What the person is asked, in a sentence.

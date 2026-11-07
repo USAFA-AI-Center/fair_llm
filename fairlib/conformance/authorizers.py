@@ -8,9 +8,10 @@ request the suite builds. The rest place it in a chain that ToolExecutor, the
 concrete owner that walks the chain, runs beside the suite's own authorizers,
 and hold the executor to its promises with the case's authorizer there: the
 decision it gives is honoured, the chain meets the calls of a run one at a
-time, the first Deny stops the pass and an Ask does not, a derived manager
-keeps the chain, a worker's run-ending refusal ends the run that delegated to
-it, the request reports the confinement of a tool bounded_tools= routes, a
+time, the first Deny stops the pass and an Ask does not, an Ask nobody
+answers pauses a call of the run's own and is a Deny inside a delegation, a
+derived manager keeps the chain, a worker's run-ending refusal ends the run
+that delegated to it, the request reports the confinement of a tool bounded_tools= routes, a
 loop that passes no taint reads UNKNOWN, which the example policy of
 refusing a mutating call while anything in context is not clean refuses, a
 loop a tool runs reads no weaker a taint than the dispatch it runs inside,
@@ -48,8 +49,13 @@ from fairlib.conformance._report import (
     passed,
 )
 from fairlib.conformance._runner import (
+    ECHO,
+    Asker,
     Check,
     ConformanceCase,
+    Delegates,
+    Echo,
+    EchoInput,
     Suite,
     answered,
     bound,
@@ -95,16 +101,13 @@ from fairlib.core.types import (
     SideEffect,
     Taint,
     TextResult,
-    ToolCallContext,
     ToolCallResult,
-    ToolOutput,
 )
 
 _DUTY_NAME = "Authorizer.name"
 _DUTY_AUTHORIZE = "Authorizer.authorize"
 _DUTY_CHAIN = "ToolExecutor, with an Authorizer in its chain"
 
-_TOOL = "conformance_echo"
 _WRITE = "conformance_write"
 _TEXT = "The suite's text."
 _REWRITTEN = "The text an authorizer gave instead."
@@ -129,46 +132,6 @@ class AuthorizerCase(ConformanceCase[Authorizer]):
     built as a SecurityManager or a run would hold it. The suite builds every
     request and every chain it needs, so the case needs nothing more.
     """
-
-
-class _EchoInput(BaseModel):
-    """The suite's tool input: one text."""
-
-    text: str
-
-
-class _Echo(AbstractTool):
-    """Gives back the text it ran with, so a row reads what ran from the output.
-
-    It refuses an empty text with ToolInvocationError.
-    """
-
-    name = _TOOL
-    description = "Give the text back."
-    input_schema = _EchoInput
-    output_schema = TextResult
-    side_effect = SideEffect.READ_ONLY
-
-    def __init__(self) -> None:
-        self.taints: List[Taint] = []
-
-    async def acall(
-        self, tool_input: _EchoInput, context: ToolCallContext
-    ) -> ToolOutput:
-        self.taints.append(context.taint)
-        if not tool_input.text:
-            raise ToolInvocationError(
-                "There is no text to give back.", tool_name=self.name
-            )
-        return TextResult(result=tool_input.text)
-
-
-class _Write(_Echo):
-    """The suite's mutating tool: declared MUTATING, it gives the text back as _Echo does."""
-
-    name = _WRITE
-    description = "Write the text and give it back."
-    side_effect = SideEffect.MUTATING
 
 
 class _Unmet(FairlibError):
@@ -275,7 +238,7 @@ class _ForTheWorker(Authorizer):
         self._witness = witness
 
     async def authorize(self, request: AuthorizationRequest) -> Decision:
-        if request.tool_name != _TOOL:
+        if request.tool_name != ECHO:
             return Allow()
         return await self._witness.authorize(request)
 
@@ -346,63 +309,6 @@ class _NoRuns(AbstractWorkspace):
         )
 
 
-class _Delegates(AbstractTool):
-    """Hands its text to a run of its own worker executor, as a tool that awaits an agent does.
-
-    The worker executor holds manager, when given, and its run takes the
-    authorizers it was given; the chain of the run around it reaches the
-    worker through the dispatch, with no parameter. The worker's loop passes
-    taint, which a loop that says nothing reads as UNKNOWN. It notes each
-    worker call and its result. As an agent loop does, it raises the
-    security refusal a worker call settles with, so the refusal leaves this
-    call as raised. A worker call that fails otherwise fails this call with
-    ToolInvocationError.
-    """
-
-    name = "conformance_delegate"
-    description = "Hand the text to a worker and report what its call gave."
-    input_schema = _EchoInput
-    output_schema = TextResult
-    side_effect = SideEffect.READ_ONLY
-
-    def __init__(
-        self,
-        authorizers: Sequence[Authorizer] = (),
-        *,
-        manager: Optional[SecurityManager] = None,
-        taint: Taint = Taint.UNKNOWN,
-    ) -> None:
-        self.echo = _Echo()
-        self._worker = _executor(self.echo, manager=manager)
-        self._authorizers = tuple(authorizers)
-        self._taint = taint
-        self.calls: List[Action] = []
-        self.results: List[ToolCallResult] = []
-        self.refusals: List[FairlibError] = []
-
-    async def acall(
-        self, tool_input: _EchoInput, context: ToolCallContext
-    ) -> ToolOutput:
-        call = Action(
-            tool_name=_TOOL,
-            tool_input={"text": tool_input.text},
-            call_id="conformance-worker-call",
-        )
-        self.calls.append(call)
-        async with self._worker.run(authorizers=self._authorizers):
-            (result,) = await self._worker.aexecute_batch([call], taint=self._taint)
-        self.results.append(result)
-        refusal = result.security_refusal
-        if refusal is not None:
-            self.refusals.append(refusal)
-            raise refusal
-        if not result.succeeded:
-            raise ToolInvocationError(
-                f"The worker's call failed: {result.observation}", tool_name=self.name
-            )
-        return TextResult(result=result.observation)
-
-
 # What the executor does with an answer.
 
 
@@ -410,11 +316,13 @@ def _effect(heard: _Heard) -> Tuple[str, Optional[BaseModel]]:
     """What the chain does with what the authorizer gave, and the input a rewrite runs.
 
     allow passes the call on as it stands and rewrite with new arguments; ask
-    passes it on and is refused once nobody denied; deny stops the pass with
-    a failed call; end stops it and ends the run. These are the rules the
-    contract states: an Allow whose arguments differ from the request's input
-    in wire form once validated is a rewrite, and one that does not validate
-    is a Deny; a raise, or any answer but a Decision, ends the run.
+    passes it on, and once nobody denied the call waits for a person, whom
+    the suite's managers give no channel to answer, so a call of the run's
+    own pauses and a call inside a delegation is a Deny; deny stops the pass
+    with a failed call; end stops it and ends the run. These are the rules
+    the contract states: an Allow whose arguments differ from the request's
+    input in wire form once validated is a rewrite, and one that does not
+    validate is a Deny; a raise, or any answer but a Decision, ends the run.
     """
     if heard.raised is not None or heard.raised_other:
         return "end", None
@@ -434,7 +342,7 @@ def _effect(heard: _Heard) -> Tuple[str, Optional[BaseModel]]:
         if input_wire_dump(arguments) == held:
             return "allow", None
         validated = validate_tool_input(
-            _EchoInput, arguments, tool_name=heard.request.tool_name
+            EchoInput, arguments, tool_name=heard.request.tool_name
         )
         if input_wire_dump(validated) == held:
             return "allow", None
@@ -492,7 +400,7 @@ def _ended_as_given(
     if type(refusal) is not ConfigurationError:
         return (
             f"the run ended with a {type_name(refusal)}, not the ConfigurationError "
-            "an Ask or an answer that is not a Decision ends it with"
+            "an answer that is not a Decision ends it with"
         )
     return ""
 
@@ -505,9 +413,27 @@ def _denied_as_given(action: Action, result: ToolCallResult) -> str:
         return "a call that did not run does not hold the call's own input"
     if result.security_refusal is not None:
         return "a Deny that does not end the run ended it"
+    if result.pause is not None:
+        return "a denied call paused"
     error = result.error
     if error is None or error.retryable:
         return "a denied call settled as a call to retry"
+    return ""
+
+
+def _paused_as_given(action: Action, result: ToolCallResult) -> str:
+    """What is wrong with how a call of the run's own that an Ask left waiting settled, or nothing."""
+    if result.succeeded or result.dispatched:
+        return "a call that waits for a person reached its tool"
+    if result.tool_input is not action.tool_input:
+        return "a call that did not run does not hold the call's own input"
+    if result.security_refusal is not None:
+        return "an Ask nobody answered ended the run"
+    if result.pause is None:
+        return "an Ask nobody answered did not pause the call"
+    error = result.error
+    if error is None or error.kind is not ToolInvocationError.Kind.PAUSED:
+        return "a paused call settled with no error of kind PAUSED"
     return ""
 
 
@@ -518,17 +444,24 @@ def _settled_as_given(
     action: Action,
     result: ToolCallResult,
     name: str,
+    *,
+    delegated: bool = False,
 ) -> str:
-    """What is wrong with how the call settled, against what the authorizer gave."""
-    if effect == "deny":
+    """What is wrong with how the call settled, against what the authorizer gave.
+
+    delegated says the call was a worker's, inside a delegation.
+    """
+    if effect == "deny" or (effect == "ask" and delegated):
         return _denied_as_given(action, result)
-    if effect in ("end", "ask"):
+    if effect == "ask":
+        return _paused_as_given(action, result)
+    if effect == "end":
         return _ended_as_given(heard, action, result, name)
     if not result.succeeded or not result.dispatched:
         return f"an Allow did not run the tool: {result.observation[:120]}"
     if effect == "rewrite":
         arguments = cast(Allow, heard.answer).arguments
-        if result.output != TextResult(result=cast(_EchoInput, ran).text):
+        if result.output != TextResult(result=cast(EchoInput, ran).text):
             return "the tool did not run with the arguments the Allow gave"
         if result.tool_input != arguments:
             return "the result does not hold the arguments the Allow gave as what ran"
@@ -561,7 +494,7 @@ def _executor(
     )
 
 
-def _call(call_id: str = _CALLS[0], tool: str = _TOOL) -> Action:
+def _call(call_id: str = _CALLS[0], tool: str = ECHO) -> Action:
     return Action(tool_name=tool, tool_input={"text": _TEXT}, call_id=call_id)
 
 
@@ -652,7 +585,7 @@ async def _blocked(case: AuthorizerCase, authorizer: Authorizer, chain: bool) ->
 def _requests() -> List[Tuple[str, AuthorizationRequest]]:
     """A fresh request with every field set, and one for each other form a field takes."""
     base = AuthorizationRequest(
-        tool_name=_TOOL,
+        tool_name=ECHO,
         tool_input={"text": _TEXT},
         call_id=_CALLS[0],
         run_id="conformance-run",
@@ -788,7 +721,7 @@ async def _check_honoured(case: AuthorizerCase, authorizer: Authorizer) -> str:
     bus = AgentEventBus()
     events: List[AuthorizationEvent] = []
     bus.subscribe(AuthorizationEvent, events.append)
-    executor = await touch(case, lambda: _executor(_Echo(), events=bus))
+    executor = await touch(case, lambda: _executor(Echo(), events=bus))
     action = _call()
     (result,) = await _batch(case, executor, [action], [witness])
     heard = _once(witness)
@@ -816,7 +749,7 @@ async def _check_one_at_a_time(case: AuthorizerCase, authorizer: Authorizer) -> 
     log: List[Optional[str]] = []
     quota = _Quota(log)
     witness = await _witness(case, authorizer, log)
-    executor = await touch(case, lambda: _executor(_Echo(), parallel=len(_CALLS)))
+    executor = await touch(case, lambda: _executor(Echo(), parallel=len(_CALLS)))
     calls = [_call(call_id) for call_id in _CALLS]
     results = await _batch(case, executor, calls, [quota, witness])
     met: List[Optional[str]] = []
@@ -843,11 +776,11 @@ async def _check_one_at_a_time(case: AuthorizerCase, authorizer: Authorizer) -> 
 
 
 async def _check_first_deny(case: AuthorizerCase, authorizer: Authorizer) -> str:
-    asks = _Scripted("conformance-asks", lambda request: Ask("May this call run?"))
+    asks = Asker("conformance-asks", "May this call run?")
     denies = _Scripted("conformance-denies", lambda request: Deny("Not this call."))
     after = _Scripted("conformance-after-the-deny", lambda request: Allow())
     witness = await _witness(case, authorizer)
-    executor = await touch(case, lambda: _executor(_Echo()))
+    executor = await touch(case, lambda: _executor(Echo()))
     action = _call()
     (result,) = await _batch(case, executor, [action], [asks, witness, denies, after])
     if len(asks.asked) != 1:
@@ -882,13 +815,13 @@ async def _check_derived_manager(case: AuthorizerCase, authorizer: Authorizer) -
 
     def derived() -> SecurityManager:
         manager = SecurityManager(_NoRuns(), authorizers=[witness, after])
-        return manager.with_capability_bag(CapabilityBag(tools=frozenset({_TOOL})))
+        return manager.with_capability_bag(CapabilityBag(tools=frozenset({ECHO})))
 
     copy = await touch(case, derived)
     held = copy.authorizers
     if len(held) != 2 or held[0] is not witness or held[1] is not after:
         return "a manager derived with with_capability_bag does not hold the chain"
-    executor = await touch(case, lambda: _executor(_Echo(), manager=copy))
+    executor = await touch(case, lambda: _executor(Echo(), manager=copy))
     action = _call()
     (result,) = await _batch(case, executor, [action])
     if not witness.heard:
@@ -920,8 +853,8 @@ async def _worker_ends_the_run(
     """
     witness = await _witness(case, authorizer)
 
-    def built() -> Tuple[ToolExecutor, _Delegates]:
-        delegate = _Delegates((witness,))
+    def built() -> Tuple[ToolExecutor, Delegates]:
+        delegate = Delegates(Echo(), authorizers=(witness,))
         return _executor(delegate), delegate
 
     executor, delegate = await touch(case, built)
@@ -947,7 +880,7 @@ async def _check_worker_deny(case: AuthorizerCase, authorizer: Authorizer) -> st
         "conformance-ends-the-run",
         lambda request: (
             Deny("The suite ends the run here.", ends_run=True)
-            if request.tool_name == _TOOL
+            if request.tool_name == ECHO
             else Allow()
         ),
     )
@@ -957,7 +890,7 @@ async def _check_worker_deny(case: AuthorizerCase, authorizer: Authorizer) -> st
         if (
             type(raised) is not AuthorizationDeniedError
             or denied.authorizer != ender.name
-            or denied.tool_name != _TOOL
+            or denied.tool_name != ECHO
         ):
             return (
                 f"the worker's run ended with a {type_name(raised)}, not an "
@@ -972,7 +905,7 @@ async def _check_worker_raise(case: AuthorizerCase, authorizer: Authorizer) -> s
     raised: List[FairlibError] = []
 
     def rule(request: AuthorizationRequest) -> Decision:
-        if request.tool_name != _TOOL:
+        if request.tool_name != ECHO:
             return Allow()
         failure = _PolicyFailure("The suite's policy failed.")
         raised.append(failure)
@@ -993,8 +926,8 @@ async def _check_confinement(case: AuthorizerCase, authorizer: Authorizer) -> st
     denies = _Scripted("conformance-denies", lambda request: Deny("No child here."))
 
     def built() -> ToolExecutor:
-        manager = SecurityManager(_NoRuns(), bounded_tools={_TOOL: _BOUNDS})
-        return _executor(_Echo(), manager=manager)
+        manager = SecurityManager(_NoRuns(), bounded_tools={ECHO: _BOUNDS})
+        return _executor(Echo(), manager=manager)
 
     executor = await touch(case, built)
     (result,) = await _batch(case, executor, [_call()], [witness, denies])
@@ -1013,7 +946,7 @@ async def _check_confinement(case: AuthorizerCase, authorizer: Authorizer) -> st
 async def _check_silent_loop(case: AuthorizerCase, authorizer: Authorizer) -> str:
     witness = await _witness(case, authorizer)
     policy = _Scripted("conformance-read-only-when-tainted", _read_only_when_tainted)
-    executor = await touch(case, lambda: _executor(_Write()))
+    executor = await touch(case, lambda: _executor(Echo(_WRITE, SideEffect.MUTATING)))
     action = _call(tool=_WRITE)
     (result,) = await _batch(case, executor, [action], [witness, policy])
     heard = _once(witness)
@@ -1041,9 +974,10 @@ async def _check_silent_loop(case: AuthorizerCase, authorizer: Authorizer) -> st
 
 async def _check_nested_loop(case: AuthorizerCase, authorizer: Authorizer) -> str:
     witness = await _witness(case, authorizer)
+    echo = Echo()
 
-    def built() -> Tuple[ToolExecutor, _Delegates]:
-        delegate = _Delegates((witness,), taint=Taint.CLEAN)
+    def built() -> Tuple[ToolExecutor, Delegates]:
+        delegate = Delegates(echo, authorizers=(witness,), taint=Taint.CLEAN)
         return _executor(delegate), delegate
 
     executor, delegate = await touch(case, built)
@@ -1056,7 +990,7 @@ async def _check_nested_loop(case: AuthorizerCase, authorizer: Authorizer) -> st
             "a loop passing CLEAN inside a dispatch under UNTRUSTED read "
             f"{heard.request.taint.name} at its chain"
         )
-    weaker = [taint.name for taint in delegate.echo.taints if taint < Taint.UNTRUSTED]
+    weaker = [taint.name for taint in echo.taints if taint < Taint.UNTRUSTED]
     if weaker:
         return (
             "a loop passing CLEAN inside a dispatch under UNTRUSTED handed its "
@@ -1073,9 +1007,9 @@ async def _check_run_policy_reaches_a_worker(
     managers = _Noted("conformance-workers-manager", log)
     own = _Noted("conformance-workers-own", log)
 
-    def built() -> Tuple[ToolExecutor, _Delegates]:
+    def built() -> Tuple[ToolExecutor, Delegates]:
         manager = SecurityManager(_NoRuns(), authorizers=[managers])
-        delegate = _Delegates((own,), manager=manager)
+        delegate = Delegates(Echo(), manager=manager, authorizers=(own,))
         return _executor(delegate), delegate
 
     executor, delegate = await touch(case, built)
@@ -1101,7 +1035,9 @@ async def _check_run_policy_reaches_a_worker(
             f"{expected}"
         )
     (result,) = delegate.results
-    problem = _settled_as_given(heard, effect, ran, action, result, witness.name)
+    problem = _settled_as_given(
+        heard, effect, ran, action, result, witness.name, delegated=True
+    )
     if problem:
         return f"the run's policy gave {effect} at the worker, and {problem}"
     return ""

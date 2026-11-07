@@ -150,7 +150,7 @@ def _call(
         context = (
             call_context(tool)
             if driver is None
-            else ToolCallContext("t", "c", driver, None, Taint.UNKNOWN)
+            else ToolCallContext("t", "c", driver, None, Taint.UNKNOWN, (), None)
         )
         with security_manager_scope(manager):
             result = await tool.acall(RunPythonInput(file=file), context)

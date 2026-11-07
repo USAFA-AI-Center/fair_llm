@@ -16,4 +16,6 @@ def call_context(
         ManagedWorkspace(None, tool),
         None,
         Taint.UNKNOWN,
+        (),
+        None,
     )

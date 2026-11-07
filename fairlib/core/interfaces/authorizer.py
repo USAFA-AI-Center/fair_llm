@@ -19,7 +19,7 @@ class Authorizer(ABC):
     runs one call at a time per run, in call order, but not across parallel
     delegations, which are runs of their own: a policy shared across
     parallel delegations that awaits between a read and a write holds a lock
-    of its own.
+    of its own. A person's rewrite of an Ask's arguments is decided anew.
     """
 
     name: str

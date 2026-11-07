@@ -348,7 +348,10 @@ run and the runs its tools open. The chain runs after input validation and
 before the manager's capability, budget, input-screen and egress checks; any
 `Deny` is final, a decision is held per call id for the run, and each dispatch
 that reaches the chain emits one `AuthorizationEvent`, a retry of a held call
-too. An `Ask` is refused until an input channel exists. A refused call reads to the model as "The call to tool 'x' was refused:
+too. An `Ask` nobody denied goes to a person through
+`SecurityManager(input_channel=)`: No is a deny, all Yes runs the call; with
+no channel or no answer a top-level call pauses and a delegated one is
+denied. A refused call reads to the model as "The call to tool 'x' was refused:
 <reason> It has no result, and the same call will be refused again.", and a
 call that ran and failed as "Error in tool 'x': ... The call did not work, and
 there is no result from it." See docs/SECURITY.md.
@@ -646,6 +649,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### security
 
+  * `demos/security/demo_ask_before_writes.py`: An `Authorizer` answers `Ask` for every MUTATING call and `SecurityManager(input_channel=)` holds an in-process `InputChannel`, the application's person: an agent's save is approved, and with the person away a worker's save reaches the same person through the derived manager and goes unanswered: a delegation cannot pause, so an `Ask` nobody answers is a deny.
   * `demos/security/demo_bounded_entry_point.py`: An application runs its own compute over an agent's answers with `arun_bounded`, outside any tool (the entry point in `demos/security/number_factoring.py`): a `BoundedResult`, a `RaisedInChild` from an input the entry point refuses, and a `ResourceBoundExceededError` from a CPU bound the compute really exceeds.
   * `demos/security/demo_bounded_tool_evaluation.py`: Tools run in child processes under bounds: the shipped `AdvancedCalculusTool` (`IsolationLevel.BOUNDED`, its bounds given as `SecurityManager(LocalWorkspace(), bounded_tools=)`) and a calculator of the adopter's own that declares `IsolationLevel.ISOLATED`, `executables`, `path_grants` and `bounded_construction`, its bounds set under `limits.compute.tools`; one call runs past its wall bound and reaches the model as `ResourceExhaustedError`, another returns a reply over `limits.compute.reply_bytes`, refused as a `SandboxWorkerError` (`FAIR_LLM_DEMO_MODEL`).
   * `demos/security/demo_input_validation.py`: A security manager given an input screen (`SecurityManager(input_screen=)`, here `default_input_screen` wrapped to print each verdict) judges the user turn, each tool input as JSON and each tool result; a plain note is saved, and a request quoting a prompt-injection phrase is refused before the run starts with `InvalidAgentInputError`, so the model never reads it (`FAIR_LLM_DEMO_MODEL`).

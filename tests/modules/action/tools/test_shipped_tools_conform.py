@@ -20,7 +20,7 @@ import pytest
 
 import fairlib.core.config as config_mod
 from fairlib.conformance import CheckStatus, ToolCase, check_conformance
-from fairlib.conformance.authorizers import _Delegates, _Echo, _Write
+from fairlib.conformance._runner import Delegates, Echo
 from fairlib.conformance.partners import MinimalTool
 from fairlib.conformance.workspaces import (
     _BoundedSuiteTool,
@@ -40,7 +40,7 @@ from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_declarations import output_taint_of
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import Document, StringInput, Taint
+from fairlib.core.types import Document, SideEffect, StringInput, Taint
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
     CalculusInput,
@@ -461,14 +461,14 @@ CASES: Dict[str, Callable] = {
         make=lambda: _mcp_adapter(), expected_fragment="mcp says hello"
     ),
     "authorizer_suite_echo": lambda tmp: ToolCase(
-        make=_Echo,
+        make=Echo,
         example_input={"text": "conformance suite output " * 3},
         expected_fragment="conformance suite output",
         failing_input={"text": ""},
         parallel_inputs=({"text": "a"}, {"text": "b"}, {"text": "c"}),
     ),
     "authorizer_suite_delegate": lambda tmp: ToolCase(
-        make=_Delegates,
+        make=lambda: Delegates(Echo()),
         example_input={"text": "conformance suite output " * 3},
         expected_fragment="conformance suite output",
         failing_input={"text": ""},
@@ -492,7 +492,7 @@ CASES: Dict[str, Callable] = {
     ),
     "workspace_suite_dumpable_probe": lambda tmp: _dumpable_probe_case(tmp),
     "authorizer_suite_write": lambda tmp: ToolCase(
-        make=_Write,
+        make=lambda: Echo("conformance_write", SideEffect.MUTATING),
         example_input={"text": "conformance suite output " * 3},
         expected_fragment="conformance suite output",
         failing_input={"text": ""},

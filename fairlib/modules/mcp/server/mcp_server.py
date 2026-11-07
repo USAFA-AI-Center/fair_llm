@@ -260,7 +260,8 @@ class MCPServer:
 
             A failure is returned as the protocol's tool error, a result
             with isError set, so the client reads it as a failed call
-            rather than as the tool's output. Its text is the failure's own,
+            rather than as the tool's output. Its text is the failure's own
+            (a call that waits for a person's input reads a fixed text),
             with no framing, since the client frames it, and is bounded,
             since it can carry the client's own input back. A call a check
             refused also sets MCP_REFUSED_META_KEY in the result's _meta.
@@ -366,7 +367,10 @@ def _failure_detail(name: str, exc: Exception) -> Tuple[str, bool]:
     executor's manager is wider than the enclosing scope's, the handler
     runs outside a run of the executor, or an authorizer could not decide),
     and so is an authorizer's run-ending Deny; the detail of either is
-    logged here and the client reads a fixed text. A ToolInvocationError is
+    logged here and the client reads a fixed text. A paused call, one that
+    waits for a person's input, is logged and read as a fixed text too,
+    not refused: the server has nobody to ask and no way to resume it.
+    Any other ToolInvocationError is
     shown as it is, refused when its kind is a refusal. A spent external
     budget is shown as it is and refused; any other fairlib error is shown
     as it is. Any other raise is a defect in the executor, logged once with
@@ -381,7 +385,19 @@ def _failure_detail(name: str, exc: Exception) -> Tuple[str, bool]:
         )
         return _SECURITY_REFUSAL_TEXT, True
     if exact_isinstance(exc, ToolInvocationError):
-        return exception_text(exc), cast(ToolInvocationError, exc).refused
+        failure = cast(ToolInvocationError, exc)
+        if failure.kind is ToolInvocationError.Kind.PAUSED:
+            logger.warning(
+                "MCP call to tool %r needs a person's input, which this server "
+                "cannot ask for; the call fails.",
+                quoted,
+            )
+            return (
+                f"The call to tool '{quoted}' needs a person's input, and this "
+                f"server cannot ask for it.",
+                False,
+            )
+        return exception_text(exc), failure.refused
     if exact_isinstance(exc, BudgetExceededError):
         return exception_text(exc), True
     if exact_isinstance(exc, FairlibError):

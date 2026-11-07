@@ -43,6 +43,8 @@ from fairlib.conformance.cost_ledgers import SUITE as _COST_LEDGERS
 from fairlib.conformance.cost_ledgers import CostLedgerCase
 from fairlib.conformance.embedders import SUITE as _EMBEDDERS
 from fairlib.conformance.embedders import EmbedderCase
+from fairlib.conformance.input_channels import SUITE as _INPUT_CHANNELS
+from fairlib.conformance.input_channels import InputChannelCase
 from fairlib.conformance.job_stores import SUITE as _JOB_STORES
 from fairlib.conformance.job_stores import JobStoreCase
 from fairlib.conformance.model_adapters import SUITE as _MODEL_ADAPTERS
@@ -80,6 +82,7 @@ _SUITES: Dict[type, Suite] = {
     CrossEncoderScorerCase: _SCORERS,
     EmbedderCase: _EMBEDDERS,
     GroundedContextBuilderCase: _GROUNDED_CONTEXT_BUILDERS,
+    InputChannelCase: _INPUT_CHANNELS,
     InputScreenCase: _INPUT_SCREENS,
     JobStoreCase: _JOB_STORES,
     ModelAdapterCase: _MODEL_ADAPTERS,

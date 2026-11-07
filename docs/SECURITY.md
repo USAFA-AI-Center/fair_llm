@@ -352,13 +352,42 @@ await agent.arun(goal, authorizers=[TurnPolicy(evidence)])  # this run and its w
   ends the run with `AuthorizationDeniedError`, which the model never reads
   and which crosses `WorkerAgentTool` to end a manager's run. An authorizer
   that raises or returns anything but a decision ends the run the same way
-  (its `FairlibError`, or a `ConfigurationError`). An `Ask` nobody denied ends
-  the run with a `ConfigurationError`, since the executor has no input
-  channel to ask a person through.
+  (its `FairlibError`, or a `ConfigurationError`). An `Ask` nobody denied
+  goes to a person, below.
+- **Asking a person.** `SecurityManager(input_channel=)` takes an
+  `InputChannel` (`fairlib.core.interfaces.input_channel`), the adopter's
+  connection to a person, and a manager derived with `with_capability_bag`
+  shares it, so a worker asks through its manager's channel. When nobody
+  denied, the executor sends one `InputRequest` per `Ask` (origin
+  `"authorizer"`, the arguments that would run) to the effective manager's
+  channel, outside the one-at-a-time line, in chain order: the first No is a
+  deny the model reads ("A person did not approve it."), and all Yes runs
+  the call, its `AuthorizationEvent` naming `decided_by="person"`. A Yes
+  whose `arguments` differ from the call's is a rewrite, validated and
+  decided by the chain again; one that does not validate reads as no
+  answer. With no channel, or an `Unavailable` answer, a top-level call
+  pauses: its `ToolCallResult.pause` holds the requests, its error is
+  `ToolInvocationError(PAUSED)`, the tool has not run, and the calls of the
+  batch's later groups are not dispatched (`not_dispatched`). `SimpleAgent`
+  reads a paused call as a failed call, so the model reads "The call to
+  tool 'x' is waiting for a person's input: ..." and the run goes on; a
+  custom loop resumes it with `ToolExecutor.run(resume=)`. A delegation
+  cannot pause, so an `Ask` nobody answers there is a deny the model reads
+  ("It needs a person's approval, and nobody could be asked."). The channel
+  fails closed: one that raises, returns something other than an
+  `InputResponse` or `Unavailable`, or answers another request ends the run
+  as an authorizer's raise does (its `FairlibError`, or a
+  `ConfigurationError`, marked as a security refusal), its event naming
+  `decided_by="channel"`. A channel answers only an `Ask`; a tool asks a
+  person by raising `InputRequired`, which pauses a top-level call in the
+  agent's process and is a failed call in a delegated run, in a bounded
+  child, from a worker that lets it out of `arun`, and an MCP tool error
+  through `MCPServer`.
 - **One event per dispatch.** Each dispatch that reaches the chain emits one
   `AuthorizationEvent`, in a run with no authorizer too: an allow, a deny
   naming the authorizer or the manager's check that refused (beside that
-  check's own event), or an ask. It is one per dispatch, not per call id: a
+  check's own event), or an ask for a call that pauses. It is one per
+  dispatch, not per call id: a
   retry of a held call emits its own, carrying the held verdict, since the
   manager's checks judge every dispatch again; a call refused before the
   chain (an unknown tool, an input that does not validate or is not JSON
@@ -511,17 +540,22 @@ are opt-in: with no policy that reads it, taint changes nothing a run does.
   them is `UNTRUSTED` whatever the view reads. `SessionLog.compact` refuses
   a compaction that carries one.
 
-**What reaches a run a tool opens.** Two things reach a run a tool opens,
+**What reaches a run a tool opens.** Three things reach a run a tool opens,
 such as a worker's, with no parameter: the per-run chain (the
-`authorizers=` of the runs around it) and the taint of the dispatch that
-opened it. Both travel in one context variable the executor sets around
-each dispatch. It crosses `asyncio.gather`, a spawned task and
-`asyncio.to_thread`. It does not cross `loop.run_in_executor`, a queue or a
-bounded child, and past that limit a run reads as a top-level run for both:
-the per-run policies of the runs around it do not reach its calls (its own
-manager's chain and its own `authorizers=` still do), and its user turn
-reads `CLEAN`, so its taint starts from its own records rather than from
-the dispatch that handed it the work. In a bounded child,
+`authorizers=` of the runs around it), the taint of the dispatch that
+opened it, and that it is delegated. All three travel in one context
+variable the executor sets around each dispatch; a run that finds it set
+at entry is delegated, so nobody is asked inside it: an `Ask` nobody can
+answer through the channel is a deny and a tool's `InputRequired` a
+failed call, and the run above stays the only one that pauses. It crosses
+`asyncio.gather`, a spawned task and `asyncio.to_thread`. It does not cross
+`loop.run_in_executor`, a queue or a bounded child, and past that limit a
+run reads as a top-level run for all three: the per-run policies of the
+runs around it do not reach its calls (its own manager's chain and its own
+`authorizers=` still do), its user turn reads `CLEAN`, so its taint starts
+from its own records rather than from the dispatch that handed it the
+work, and a call of it can pause, the pause reaching the code that opened
+that run rather than the agent's run above. In a bounded child,
 `ToolCallContext.taint` reads `UNKNOWN`. A caller that hands work across that
 limit, or knows the text it hands on is not its own, passes a strict
 `authorizers=` to that run.

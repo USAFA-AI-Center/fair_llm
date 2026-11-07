@@ -20,6 +20,7 @@ from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
+    InputRequired,
     ResourceBoundExceededError,
     SandboxUnavailableError,
     SandboxWorkerError,
@@ -38,6 +39,7 @@ from fairlib.core.sandbox import (
     RaisedInChild,
 )
 from fairlib.core.security_manager import SecurityManager
+from fairlib.core.session_records import InputRequest
 from fairlib.core.types import (
     SideEffect,
     StringInput,
@@ -2199,3 +2201,52 @@ def test_path_grants_whose_read_raises_are_refused() -> None:
     tool = _PathGrantsRaising()
     with pytest.raises(ConfigurationError, match="path_grants.*reading it raised"):
         bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
+
+
+class _AsksInTheChild(_Echo):
+    """A bounded tool that asks a person for input, which a child cannot do."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        raise InputRequired([InputRequest(prompt="SECRET-question")], state=None)
+
+
+class TestAPauseInTheChild:
+    def test_a_bounded_tool_that_asks_for_input_is_refused_typed(self) -> None:
+        with pytest.raises(ToolInvocationError) as refused:
+            run_tool(
+                f"{_AsksInTheChild.__module__}:_AsksInTheChild",
+                {},
+                {"input": "x"},
+                "t",
+                "c",
+            )
+        error = refused.value
+        assert type(error) is ToolInvocationError
+        assert error.tool_name == "echo_tool"
+        assert error.kind is ToolInvocationError.Kind.UNKNOWN
+        assert error.retryable is False
+        assert type(error.__cause__) is InputRequired
+        assert "SECRET-question" not in str(error)
+        assert protocol.describe_tool_failure(error) == "unknown"
+
+    def test_a_child_reported_pause_reads_as_an_unknown_failure(self) -> None:
+        raised = RaisedInChild(type_name="ToolInvocationError", text="t", kind="paused")
+        with pytest.raises(ToolInvocationError) as info:
+            bounded_tool_output(_Echo(), _result(value=None, raised=raised))
+        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
+
+    def test_a_forged_pause_on_the_managers_route_is_an_unknown_failure(
+        self,
+    ) -> None:
+        raised = RaisedInChild(type_name="ToolInvocationError", text="t", kind="paused")
+        manager = _RecordingManager(_result(value=None, raised=raised))
+        dispatch = BoundedDispatch(bounds=_WALL, required=IsolationLevel.BOUNDED)
+        with pytest.raises(ToolInvocationError) as info:
+            asyncio.run(
+                manager.arun_tool_bounded(
+                    _Echo(), StringInput(input="x"), dispatch, call_context(_Echo())
+                )
+            )
+        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN

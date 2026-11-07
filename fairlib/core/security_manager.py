@@ -38,6 +38,7 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BudgetExceededEvent, Verdict
 from fairlib.core.interfaces.authorizer import Authorizer
+from fairlib.core.interfaces.input_channel import InputChannel
 from fairlib.core.interfaces.input_screen import InputScreen
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
@@ -277,7 +278,8 @@ class SecurityManager:
     A policy of your own is passed in: the authorizers each tool call passes
     (authorizers=), the InputScreen (input_screen=), the capability bag, the
     egress allowlist (allowed_egress=) and the compute bounds (compute_bounds=,
-    bounded_tools=).
+    bounded_tools=); a person is reached through an InputChannel
+    (input_channel=).
     """
 
     def __init__(
@@ -292,6 +294,7 @@ class SecurityManager:
         compute_bounds: Optional[ComputeBounds] = None,
         bounded_tools: Optional[Mapping[str, ComputeBounds]] = None,
         authorizers: Sequence[Authorizer] = (),
+        input_channel: Optional[InputChannel] = None,
     ) -> None:
         """
         Args:
@@ -333,6 +336,10 @@ class SecurityManager:
                 meets first, in order, before those of the run; a list or a
                 tuple of Authorizer, each with a non-empty str name, or
                 ConfigurationError is raised.
+            input_channel: The InputChannel an authorizer's Ask reaches a
+                person through, or None. With none, an Ask nobody denied
+                pauses a top-level call and denies a delegated one. Anything
+                else is refused with ConfigurationError.
         """
         if not exact_isinstance(workspace, AbstractWorkspace):
             raise ConfigurationError(
@@ -364,6 +371,14 @@ class SecurityManager:
             )
         self._input_screen = input_screen
         self._authorizers = checked_authorizers(authorizers, type_name(self))
+        if input_channel is not None and not exact_isinstance(
+            input_channel, InputChannel
+        ):
+            raise ConfigurationError(
+                f"{type_name(self)} takes an InputChannel or None as input_channel, "
+                f"not a {type_name(input_channel)}."
+            )
+        self._input_channel = input_channel
         self._compute_bounds = compute_bounds
         self._bounded_tools = dict(bounded_tools) if bounded_tools is not None else None
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
@@ -541,6 +556,15 @@ class SecurityManager:
         """
         return self._authorizers
 
+    @property
+    def input_channel(self) -> Optional[InputChannel]:
+        """The InputChannel an Ask reaches a person through, or None.
+
+        A manager derived with with_capability_bag holds the same channel, so
+        a worker under a derived manager asks the same person.
+        """
+        return self._input_channel
+
     def get_capability_bag(self) -> Optional[CapabilityBag]:
         """Return the attached capability bag, or None when grants are not enforced."""
         return self._capability_bag
@@ -554,7 +578,7 @@ class SecurityManager:
 
         The EXTERNAL run budget object is shared by reference so worker clones
         cannot multiply the parent ceiling. The copy keeps this manager's
-        workspace, its input screen and its authorizers.
+        workspace, its input screen, its authorizers and its input channel.
         """
         derived = copy.copy(self)
         derived._owns_external_run = False

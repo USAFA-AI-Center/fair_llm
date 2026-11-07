@@ -775,8 +775,9 @@ class AuthorizationEvent(FairlibEvent):
     too, between the call's ToolCallPreEvent and ToolCallPostEvent, once the
     verdict is final: a deny when an authorizer's Deny stops the pass, or when
     one of the manager's checks refuses the call, beside that check's own
-    event; an ask when nobody denied and an authorizer asked; else an allow
-    once the checks pass. It is one per dispatch, not one per call id: a retry
+    event, or when a person said No; an ask when nobody denied, an authorizer
+    asked and the call waits for a person; else an allow once the checks
+    pass. It is one per dispatch, not one per call id: a retry
     of a call whose verdict is held emits its own, carrying that verdict,
     since the manager's checks judge every dispatch again; and a call refused
     before the chain (an unknown tool, an input that does not validate or is
@@ -793,7 +794,10 @@ class AuthorizationEvent(FairlibEvent):
         kind: "allow", "deny" or "ask".
         decided_by: The name of the authorizer that denied or asked, or of the
             manager's check that refused ("capability", "budget",
-            "input_scan", "egress"); empty for an allow.
+            "input_scan", "egress"); "person" when a person's answer decided
+            it; "channel" when the input channel failed; empty for an allow
+            the chain gave. A resumed call's allow names who decided it when
+            its decision was recorded.
         arguments: The input as JSON data in wire form at the verdict: after
             any rewrite, and as the denier read it.
         tool_input: A defensive copy of the model's own input to the call.
@@ -1164,6 +1168,10 @@ class ToolCallPostEvent(FairlibEvent):
         observation: The result text the log's commit wraps for the next planner step.
         call_index: The call's position within the turn's batch, matching the pre event.
         error: The typed ToolInvocationError when succeeded is False; None otherwise.
+        paused: True when the call waits for a person's input
+            (ToolCallResult.pause is set). succeeded is then False, which
+            means not finished, not failed; the call's re-call is a pair of
+            its own.
         output: When succeeded is True, a defensive copy of the ToolOutput the
             call returned (an instance of the tool's output_schema, validated
             in the parent when the call ran in a child) that the observation
@@ -1181,11 +1189,18 @@ class ToolCallPostEvent(FairlibEvent):
     observation: str
     call_index: int
     error: Optional[FairlibError] = None
+    paused: bool = False
     output: Optional[ToolOutput] = None
 
     def __post_init__(self) -> None:
         from fairlib.core.errors import ConfigurationError
 
+        if type(self.paused) is not bool:
+            raise ConfigurationError(
+                f"ToolCallPostEvent.paused is a bool, not a {type_name(self.paused)}."
+            )
+        if self.paused and self.succeeded:
+            raise ConfigurationError("A paused ToolCallPostEvent has not succeeded.")
         if self.succeeded:
             if not exact_isinstance(self.output, ToolOutput):
                 raise ConfigurationError(

@@ -46,8 +46,9 @@ from fairlib.core.security_context import is_security_refusal
 if TYPE_CHECKING:
     from fairlib.core.interfaces.evaluation import Checker
     from fairlib.core.managed_workspace import ManagedWorkspace
+    from fairlib.core.sandbox import JsonValue
     from fairlib.core.security_manager import SecurityManager
-    from fairlib.core.session_records import InputRequest, InputResponse
+    from fairlib.core.session_records import CallPause, InputRequest, InputResponse
     from fairlib.core.trace import AgentRunTrace
 
 
@@ -221,7 +222,8 @@ class ToolCallContext:
 
     One is built per dispatch, so two calls at once hold two and share nothing.
     Each field is required: a test that calls a tool directly builds one,
-    ToolCallContext("t", "c", ManagedWorkspace(None, tool), None, Taint.UNKNOWN).
+    ToolCallContext("t", "c", ManagedWorkspace(None, tool), None, Taint.UNKNOWN,
+    (), None).
 
     Attributes:
         run_id: The id of the run this dispatch happens in, the one
@@ -240,6 +242,11 @@ class ToolCallContext:
         taint: How far the text the run's context holds can be trusted, the
             stronger of what the loop passed and what an enclosing run holds;
             UNKNOWN in a bounded child, which the taint does not cross.
+        responses: On a re-call of a pause the tool raised InputRequired for,
+            every answer to its own requests so far, in the order given;
+            empty on any other call.
+        state: On that re-call, the state the tool raised InputRequired
+            with; None on any other call.
     """
 
     run_id: str
@@ -247,6 +254,8 @@ class ToolCallContext:
     workspace: "ManagedWorkspace"
     security: Optional["SecurityManager"]
     taint: Taint
+    responses: "tuple[InputResponse, ...]"
+    state: "JsonValue"
 
 
 @dataclass(frozen=True)
@@ -321,6 +330,16 @@ class ToolCallResult:
             one that did not, whose text is fairlib's or a policy's.
             Taint.UNTRUSTED, the default, stands for a result built by hand.
             A value other than a Taint is refused at construction.
+        pause: The CallPause of a call that waits for a person's input,
+            else None. A paused result failed, and its error is the
+            ToolInvocationError of kind PAUSED, which no other result carries,
+            so a loop that reads no pause sees a failed call and never a
+            silent success. Its call reached its tool when the tool raised
+            InputRequired, and did not when an authorizer asked.
+        not_dispatched: True for a call the batch did not start because an
+            earlier call in it paused: it met no check and no tool, so it is
+            never dispatched and never paused. False, the default, for every
+            call the batch started, refused or not.
 
     A call refused for security settles like any failed call, with the
     refusal as its error's __cause__; security_refusal reads it. That is a
@@ -332,7 +351,9 @@ class ToolCallResult:
     wherever the dispatch or the tool read it, the ConfigurationError of a
     tool whose declarations can never work on the dispatch's workspace, and
     an authorizer's refusal that ends the run (an AuthorizationDeniedError,
-    an authorizer's raise or wrong return, an Ask with no input channel).
+    an authorizer's raise or wrong return), and an input channel's raise or
+    wrong return. An Ask nobody answered is not one: it pauses its call, or
+    denies it in a delegated run.
     """
 
     tool_name: str
@@ -345,12 +366,15 @@ class ToolCallResult:
     tool_input: object = None
     dispatched: bool = True
     taint: Taint = Taint.UNTRUSTED
+    pause: Optional["CallPause"] = None
+    not_dispatched: bool = False
 
     def __post_init__(self) -> None:
         if not exact_isinstance(self.taint, Taint):
             raise ConfigurationError(
                 f"ToolCallResult.taint is a Taint, not a {type_name(self.taint)}."
             )
+        self._check_pause()
         if type(self.dispatched) is not bool:
             raise ConfigurationError(
                 "ToolCallResult.dispatched is a bool, not a "
@@ -370,6 +394,44 @@ class ToolCallResult:
             raise ConfigurationError(
                 "A failed ToolCallResult carries no output; it carries a "
                 f"{type_name(self.output)}."
+            )
+
+    def _check_pause(self) -> None:
+        """Refuse a pause or a not-dispatched flag the rest of the result contradicts."""
+        if type(self.not_dispatched) is not bool:
+            raise ConfigurationError(
+                "ToolCallResult.not_dispatched is a bool, not a "
+                f"{type_name(self.not_dispatched)}."
+            )
+        paused_error = (
+            self.error is not None
+            and self.error.kind is ToolInvocationError.Kind.PAUSED
+        )
+        if self.pause is None:
+            if paused_error:
+                raise ConfigurationError(
+                    "A ToolCallResult whose error is PAUSED holds its CallPause "
+                    "as pause."
+                )
+        else:
+            from fairlib.core.session_records import CallPause
+
+            if not exact_isinstance(self.pause, CallPause):
+                raise ConfigurationError(
+                    "ToolCallResult.pause is a CallPause or None, not a "
+                    f"{type_name(self.pause)}."
+                )
+            if self.succeeded:
+                raise ConfigurationError("A paused ToolCallResult has not succeeded.")
+            if not paused_error:
+                raise ConfigurationError(
+                    "A paused ToolCallResult carries a ToolInvocationError of "
+                    "kind PAUSED as its error."
+                )
+        if self.not_dispatched and (self.dispatched or self.pause is not None):
+            raise ConfigurationError(
+                "A ToolCallResult with not_dispatched never started: dispatched "
+                "is False and pause is None."
             )
 
     @property

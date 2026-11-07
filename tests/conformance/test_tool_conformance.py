@@ -76,6 +76,7 @@ from tests.conformance._printing_tool import (
     IsolatedPrintingEchoTool,
     PrintingEchoTool,
 )
+from tests.conformance.executor_breaches import never_delegated, scope_with
 
 
 class EchoTool(AbstractTool):
@@ -171,6 +172,7 @@ def test_static_only_case_leaves_behaviour_not_observed_and_not_proven():
         "result_carries_output_taint",
         "context_holds_a_managed_workspace",
         "each_workspace_run_emits_one_event",
+        "input_required_pauses_and_the_re_call_reads_the_answer",
     }
     assert "not proven" in report.render()
 
@@ -3503,3 +3505,179 @@ def test_a_run_started_in_a_fresh_context_is_not_observed(how):
     assert finding.status is CheckStatus.NOT_OBSERVED, finding.detail
     assert "ran no command through its workspace" in finding.detail, finding.detail
     assert "dispatch's context" in finding.detail, finding.detail
+
+
+# The pause rows: run_state, restore_run_state, a tool's own question, and the
+# executor's promises to a re-call.
+
+_PAUSE_ROWS = (
+    "run_state_is_json",
+    "restore_run_state_takes_its_own_state",
+    "input_required_pauses_and_the_re_call_reads_the_answer",
+    "input_required_in_a_delegation_is_a_failed_call",
+    "a_re_call_is_neither_budget_checked_nor_charged",
+    "a_spent_budget_still_stops_a_new_call",
+    "an_asks_first_real_run_is_checked_and_charged",
+)
+
+
+def _failed_checks(report) -> set:
+    return {finding.check for finding in report.failures}
+
+
+def test_the_pause_rows_close_the_table_and_pass_for_a_conforming_tool():
+    assert [check.name for check in SUITE.checks][-len(_PAUSE_ROWS) :] == list(
+        _PAUSE_ROWS
+    )
+    report = _report(_case(EchoTool()))
+    for row in _PAUSE_ROWS:
+        assert _status(report, row) is CheckStatus.PASSED, report.render()
+
+
+class _KeepsBytes(EchoTool):
+    async def run_state(self):
+        return b"not json"
+
+
+class _SyncRunState(EchoTool):
+    def run_state(self):  # type: ignore[override]
+        return None
+
+
+class _RestoreAnswers(EchoTool):
+    async def restore_run_state(self, state):
+        return "restored"
+
+
+class _ForgetsOnRestore(EchoTool):
+    """Keeps a count it reports, and forgets it when given its own state back."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    async def on_run_start(self, context) -> None:
+        self.count = 1
+
+    async def run_state(self):
+        return {"count": self.count}
+
+    async def restore_run_state(self, state) -> None:
+        self.count = 0
+
+
+class _KeepsItsCount(_ForgetsOnRestore):
+    async def restore_run_state(self, state) -> None:
+        self.count = state["count"]
+
+
+def test_a_tool_that_keeps_its_state_and_takes_it_back_conforms():
+    report = _report(_case(_KeepsItsCount()))
+    assert _status(report, "run_state_is_json") is CheckStatus.PASSED
+    assert _detail(report, "run_state_is_json") == "a JSON value"
+    assert _status(report, "restore_run_state_takes_its_own_state") is (
+        CheckStatus.PASSED
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool", "row"),
+    [
+        (_KeepsBytes(), "run_state_is_json"),
+        (_SyncRunState(), "run_state_is_json"),
+        (_RestoreAnswers(), "restore_run_state_takes_its_own_state"),
+        (_ForgetsOnRestore(), "restore_run_state_takes_its_own_state"),
+    ],
+    ids=["bytes", "sync", "restore_answers", "forgets_on_restore"],
+)
+def test_a_run_state_breach_fails_its_row_alone(tool, row):
+    report = _report(_case(tool))
+    assert _failed_checks(report) == {row}, report.render()
+
+
+def test_a_run_state_that_is_not_json_leaves_the_restore_row_not_observed():
+    report = _report(_case(_KeepsBytes()))
+    assert _status(report, "restore_run_state_takes_its_own_state") is (
+        CheckStatus.NOT_OBSERVED
+    )
+    assert "the run_state_is_json row fails" in _detail(
+        report, "restore_run_state_takes_its_own_state"
+    )
+
+
+def test_a_tool_the_executor_runs_in_a_child_reads_the_question_row_not_applicable():
+    report = _report(_case(EchoTool(), security_manager=_minimal_by_name()))
+    row = "input_required_pauses_and_the_re_call_reads_the_answer"
+    assert _status(report, row) is CheckStatus.NOT_APPLICABLE, report.render()
+    assert "fairlib's child" in _detail(report, row)
+
+
+def _recall_without_its_answer(monkeypatch):
+    """The re-call's context holds no answer and no state."""
+    built = executor_module.ToolCallContext
+
+    def context(*fields):
+        return dataclasses.replace(built(*fields), responses=(), state=None)
+
+    monkeypatch.setattr(executor_module, "ToolCallContext", context)
+
+
+class _HoldsEveryId(set):
+    def __contains__(self, item) -> bool:
+        return True
+
+
+def _recall_charged(monkeypatch):
+    """A re-call meets the budget as a new call does."""
+    scope_with(monkeypatch, recalled=_HoldsEveryId)
+
+
+def _budget_never_checked(monkeypatch):
+    """The external budget counts every call and refuses none."""
+
+    def counted(self, *, tool_name, record):
+        if record:
+            self._external_run.count += 1
+        return None, None
+
+    monkeypatch.setattr(SecurityManager, "_exhaustion_under_lock", counted)
+
+
+@pytest.mark.parametrize(
+    ("breach", "rows"),
+    [
+        (
+            _recall_without_its_answer,
+            {
+                "input_required_pauses_and_the_re_call_reads_the_answer",
+                "a_re_call_is_neither_budget_checked_nor_charged",
+                "a_spent_budget_still_stops_a_new_call",
+            },
+        ),
+        (never_delegated, {"input_required_in_a_delegation_is_a_failed_call"}),
+        (
+            _recall_charged,
+            {
+                "a_re_call_is_neither_budget_checked_nor_charged",
+                "a_spent_budget_still_stops_a_new_call",
+            },
+        ),
+        (
+            _budget_never_checked,
+            {
+                "a_spent_budget_still_stops_a_new_call",
+                "an_asks_first_real_run_is_checked_and_charged",
+            },
+        ),
+    ],
+    ids=[
+        "recall_without_its_answer",
+        "never_delegated",
+        "recall_charged",
+        "budget_never_checked",
+    ],
+)
+def test_a_broken_executor_seam_fails_exactly_its_pause_rows(monkeypatch, breach, rows):
+    assert not _failed_checks(_report(_case(EchoTool())))
+    breach(monkeypatch)
+    report = _report(_case(EchoTool()))
+    assert _failed_checks(report) == rows, report.render()

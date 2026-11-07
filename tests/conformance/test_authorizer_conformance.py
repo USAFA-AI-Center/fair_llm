@@ -498,3 +498,58 @@ def test_a_broken_executor_seam_fails_exactly_its_row(
     breach(monkeypatch)
     report = _check(_case(make))
     assert _failed_rows(report) == {row}, report.render()
+
+
+# What makes the rows an asking authorizer meets go red.
+
+
+def _ask_nobody_answers_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An Ask nobody answers ends the run instead of pausing or denying the call."""
+    ask_person = ToolExecutor._ask_person
+
+    async def asked(self: Any, *args: Any) -> Any:
+        verdict, model, answered = await ask_person(self, *args)
+        if verdict.kind == "ask":
+            refusal = ConfigurationError("Nobody answered the Ask.")
+            verdict = dataclasses.replace(verdict, kind="deny", refusal=refusal)
+        return verdict, model, answered
+
+    monkeypatch.setattr(ToolExecutor, "_ask_person", asked)
+
+
+def _never_delegated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run opened inside a dispatch reads as a run of its own, so a worker's Ask pauses."""
+
+    @dataclasses.dataclass
+    class _Scope(tool_executor._RunScope):
+        def __post_init__(self) -> None:
+            self.delegated = False
+
+    monkeypatch.setattr(tool_executor, "_RunScope", _Scope)
+
+
+@pytest.mark.parametrize(
+    ("breach", "rows"),
+    [
+        (
+            _ask_nobody_answers_ends_the_run,
+            {"decision_is_honoured", "derived_manager_keeps_the_chain"},
+        ),
+        (
+            _never_delegated,
+            {"run_policy_reaches_a_worker_between_its_managers_chain_and_its_own"},
+        ),
+    ],
+    ids=["ask_ends_the_run", "never_delegated"],
+)
+def test_a_broken_ask_seam_fails_exactly_the_rows_an_asking_authorizer_meets(
+    monkeypatch: pytest.MonkeyPatch,
+    breach: Callable[[pytest.MonkeyPatch], None],
+    rows: set,
+) -> None:
+    def make() -> Authorizer:
+        return _Answers(_CONFORMING["ask"])
+
+    assert _check(_case(make)).ok
+    breach(monkeypatch)
+    assert _failed_rows(_check(_case(make))) == rows

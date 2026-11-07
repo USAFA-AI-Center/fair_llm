@@ -555,6 +555,101 @@ class PendingCall:
 
 
 @dataclass(frozen=True)
+class Unavailable:
+    """What an InputChannel returns when nobody can answer a request now.
+
+    It is the normal no-answer, never a failure: the call pauses at the top
+    level, and inside a delegation it is a Deny saying nobody could be asked.
+    """
+
+
+@dataclass(frozen=True)
+class CallResume:
+    """What the records say about one unsettled call when a pass resumes it.
+
+    ToolExecutor.run(resume=) takes one per call id. decision is the decision
+    recorded for the call, and policy the answers to its Asks. A call whose
+    tool paused itself has tool_paused True, and its tool is called again with
+    responses, every answer to its own requests so far, and the state it
+    raised InputRequired with.
+
+    Raises:
+        ConfigurationError: When policy or responses holds anything but
+            InputResponse, decision or state is not JSON, tool_paused is not a
+            bool, or responses or state is given for a tool that did not pause.
+    """
+
+    decision: JsonValue = None
+    policy: Tuple[InputResponse, ...] = ()
+    responses: Tuple[InputResponse, ...] = ()
+    state: JsonValue = None
+    tool_paused: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("policy", "responses"):
+            answers = _tuple_of(
+                getattr(self, name), InputResponse, f"CallResume.{name}"
+            )
+            object.__setattr__(self, name, answers)
+        for name in ("decision", "state"):
+            held = _frozen_json(getattr(self, name), f"CallResume.{name}")
+            object.__setattr__(self, name, held)
+        if type(self.tool_paused) is not bool:
+            raise ConfigurationError(
+                "CallResume.tool_paused must be a bool; got "
+                f"{type_name(self.tool_paused)}."
+            )
+        if not self.tool_paused and (self.responses or self.state is not None):
+            raise ConfigurationError(
+                "CallResume.responses and state go back to a tool that paused "
+                "itself; tool_paused is False."
+            )
+
+
+@dataclass(frozen=True)
+class CallPause:
+    """What a paused ToolCallResult holds: why its call waits, and what it waits on.
+
+    requests are the questions the call waits on, with their origin. state is
+    what the tool raised InputRequired with, and decision the decision recorded
+    for the call. answered holds each channel answer given on a call still
+    paused, beside the request it answers.
+
+    Raises:
+        ConfigurationError: When requests is empty or holds anything but
+            InputRequest, state or decision is not JSON, or an answered entry
+            is not a pair of an InputRequest and the InputResponse naming it.
+    """
+
+    requests: Tuple[InputRequest, ...]
+    state: JsonValue = None
+    decision: JsonValue = None
+    answered: Tuple[Tuple[InputRequest, InputResponse], ...] = ()
+
+    def __post_init__(self) -> None:
+        requests = _tuple_of(self.requests, InputRequest, "CallPause.requests")
+        if not requests:
+            raise ConfigurationError("CallPause has nothing to ask.")
+        object.__setattr__(self, "requests", requests)
+        for name in ("state", "decision"):
+            held = _frozen_json(getattr(self, name), f"CallPause.{name}")
+            object.__setattr__(self, name, held)
+        pairs = _tuple_of(self.answered, tuple, "CallPause.answered")
+        for pair in pairs:
+            if not (
+                len(pair) == 2
+                and exact_isinstance(pair[0], InputRequest)
+                and exact_isinstance(pair[1], InputResponse)
+                and pair[1].request_id == pair[0].request_id
+            ):
+                raise ConfigurationError(
+                    "CallPause.answered holds pairs of an InputRequest and the "
+                    "InputResponse naming its request_id."
+                )
+        object.__setattr__(self, "answered", pairs)
+
+
+@dataclass(frozen=True)
 class _RecordStamp:
     """The fields every record carries, which SessionLog.append stamps.
 

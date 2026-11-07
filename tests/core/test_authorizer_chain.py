@@ -375,18 +375,16 @@ def test_the_pass_goes_on_past_an_ask_and_a_later_deny_wins() -> None:
     assert result.security_refusal is None and "no" in result.observation
 
 
-def test_an_ask_with_no_input_channel_ends_the_run_with_a_marked_configuration_error() -> (
-    None
-):
+def test_an_ask_with_no_input_channel_pauses_the_call_and_ends_no_run() -> None:
     probe = _Probe()
     log: List[str] = []
     executor = _executor(probe)
     asker = _Policy("asker", lambda request: Ask("may I?"), log)
     [result] = _batch(executor, [_call()], authorizers=[asker, _allow("after", log)])
     assert log == ["asker", "after"]
-    refusal = result.security_refusal
-    assert type(refusal) is ConfigurationError
-    assert "asker" in str(refusal) and "input channel" in str(refusal)
+    assert result.security_refusal is None and result.pause is not None
+    assert result.error is not None
+    assert result.error.kind is ToolInvocationError.Kind.PAUSED
     assert probe.inputs == [] and result.dispatched is False
 
 

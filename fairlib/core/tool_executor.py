@@ -15,16 +15,38 @@ from typing import (
     Callable,
     Dict,
     List,
-    Literal,
+    Mapping,
     NoReturn,
     Optional,
     Sequence,
+    Set,
     Tuple,
+    Union,
     cast,
 )
 
 from pydantic import BaseModel, ValidationError
 
+from fairlib.core._call_decisions import (
+    _ASK_PAUSED,
+    _NOBODY_ASKED,
+    _PERSON_SAID_NO,
+    _RECALL_NOTE,
+    _TOOL_PAUSED,
+    _checked_resume,
+    _input_required_problem,
+    _Kind,
+    _not_started,
+    _pause_of,
+    _person_allows,
+    _Recorded,
+    _recorded_of,
+    _rekinded,
+    _removed_while_paused,
+    _Verdict,
+    _verdict_of,
+    _wire_or_none,
+)
 from fairlib.core.authorization import (
     _AMBIENT,
     Allow,
@@ -42,6 +64,7 @@ from fairlib.core.errors import (
     ConfigurationError,
     EgressPolicyDeniedError,
     FairlibError,
+    InputRequired,
     NetworkEgressDeniedError,
     SandboxUnavailableError,
     ToolInputValidationError,
@@ -61,6 +84,7 @@ from fairlib.core.events import (
     defensive_copy,
 )
 from fairlib.core.interfaces.authorizer import Authorizer
+from fairlib.core.interfaces.input_channel import InputChannel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
@@ -75,6 +99,7 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import Action
+from fairlib.core.persistence import plain_containers
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.sandbox import (
     BoundedDispatch,
@@ -97,6 +122,13 @@ from fairlib.core.security_manager import (
     checked_authorizers,
     checked_security_manager,
     default_input_screen,
+)
+from fairlib.core.session_records import (
+    CallPause,
+    CallResume,
+    InputRequest,
+    InputResponse,
+    Unavailable,
 )
 from fairlib.core.tool_declarations import (
     exec_isolation_of,
@@ -123,28 +155,6 @@ from fairlib.core.types import (
 )
 
 logger = get_logger(__name__)
-
-# What a verdict of the authorizer chain is.
-_Kind = Literal["allow", "deny", "ask"]
-
-
-@dataclass(frozen=True)
-class _Verdict:
-    """The chain's answer for one call: its kind, who decided and why, and what runs.
-
-    arguments is the input in wire form at the verdict. rewrite is the
-    arguments object of the last authorizer that rewrote the input, or None.
-    refusal is set when the verdict ends the run. told is the reason the
-    model reads for a Deny when it is not reason itself.
-    """
-
-    kind: _Kind
-    decided_by: str
-    reason: str
-    arguments: Any
-    rewrite: Optional[Dict[str, Any]] = None
-    refusal: Optional[FairlibError] = None
-    told: Optional[str] = None
 
 
 @dataclass
@@ -193,13 +203,23 @@ class _RunScope:
     calls meet it one at a time in the order they were dispatched, whatever
     each awaits on the way. decisions holds, for each call id for the run,
     the tool name and the input as JSON text the verdict was decided for, and
-    the verdict.
+    the verdict. delegated says the run was opened inside a dispatch, so no
+    call of it pauses. resume holds, per call id, the CallResume the run was
+    given and the decision it records. request_ids are the ids of every
+    request the run has made or been answered on, and recalled the call ids
+    whose re-call has met the manager's checks.
     """
 
     run_id: str
     authorizers: Tuple[Authorizer, ...]
     decisions: Dict[str, Tuple[Tuple[str, str], _Verdict]] = field(default_factory=dict)
     last: "Optional[asyncio.Future[None]]" = None
+    delegated: bool = False
+    resume: Dict[str, Tuple[CallResume, Optional[_Recorded]]] = field(
+        default_factory=dict
+    )
+    request_ids: Set[str] = field(default_factory=set)
+    recalled: Set[str] = field(default_factory=set)
 
     def take_turn(self) -> _Turn:
         """The next place in the line, behind every call that took one before.
@@ -242,8 +262,13 @@ class _CallState:
     for a child run refused before any child starts; output_taint is what the
     tool's class declares, read in this process whatever route the call takes,
     and counts only once the tool may have been reached; rewritten says an
-    authorizer changed the arguments; turn is the call's place in the line to
-    the chain, None when no authorizer meets it.
+    authorizer changed the arguments, and by_person that a person did; turn
+    is the call's place in the line to the chain, None when no authorizer
+    meets it. key is the input in wire form before any rewrite, once read;
+    allowed is the allow verdict the call runs under; decided_by names who
+    allowed it on its AuthorizationEvent. resumed is the CallResume of a
+    re-call of the tool's own pause, whose answers and state the tool is
+    given, and pause the CallPause of a call that settles paused.
     """
 
     tool_input: object
@@ -252,6 +277,12 @@ class _CallState:
     output_taint: Taint = Taint.CLEAN
     rewritten: bool = False
     turn: Optional[_Turn] = None
+    by_person: bool = False
+    key: Any = None
+    allowed: Optional[_Verdict] = None
+    decided_by: str = ""
+    resumed: Optional[CallResume] = None
+    pause: Optional[CallPause] = None
 
 
 # The runs that enclose this context, as (executor, run scope), innermost last.
@@ -385,21 +416,45 @@ def _ending(
     reason: str,
     request: AuthorizationRequest,
     refusal: FairlibError,
-    *,
-    kind: _Kind = "deny",
 ) -> _Verdict:
     """A verdict that ends the run with refusal, marked so ToolCallResult.security_refusal reads it."""
     _mark_security_refusal(refusal)
-    return _Verdict(kind, name, reason, request.tool_input, refusal=refusal)
+    return _Verdict("deny", name, reason, request.tool_input, refusal=refusal)
 
 
-def _rewrite_note(arguments: object) -> str:
-    """The sentence an observation starts with when an authorizer changed the call's arguments."""
+def _with_requests(verdict: _Verdict, tool_name: str, scope: _RunScope) -> _Verdict:
+    """verdict holding one InputRequest per Ask, minted once and known to its run."""
+    if verdict.requests:
+        return verdict
+    requests = tuple(
+        InputRequest(
+            prompt=prompt,
+            tool_name=tool_name,
+            tool_input=verdict.arguments,
+            origin="authorizer",
+        )
+        for _, prompt in verdict.asks
+    )
+    scope.request_ids.update(request.request_id for request in requests)
+    return dataclasses.replace(verdict, requests=requests)
+
+
+def _channel_failed(refusal: FairlibError, arguments: Any) -> _Verdict:
+    """A verdict that ends the run because the input channel failed, marked as a security refusal."""
+    _mark_security_refusal(refusal)
+    return _Verdict(
+        "deny", "channel", exception_text(refusal), arguments, refusal=refusal
+    )
+
+
+def _rewrite_note(arguments: object, by_person: bool = False) -> str:
+    """The sentence an observation starts with when an authorizer or a person changed the call's arguments."""
     try:
         shown = json.dumps(arguments, ensure_ascii=False, default=type_name)
     except (TypeError, ValueError):
         shown = type_name(arguments)
-    return f"An authorizer changed the arguments of this call to {shown}.\n\n"
+    who = "A person" if by_person else "An authorizer"
+    return f"{who} changed the arguments of this call to {shown}.\n\n"
 
 
 def _field_of(refusal: BaseException, name: str) -> object:
@@ -916,6 +971,7 @@ class ToolExecutor:
         *,
         run_id: Optional[str] = None,
         authorizers: Sequence[Authorizer] = (),
+        resume: Optional[Mapping[str, CallResume]] = None,
     ) -> AsyncIterator[str]:
         """One run of this executor, the scope every dispatch happens in; yields the run id.
 
@@ -924,6 +980,20 @@ class ToolExecutor:
         dispatch hands to any run its tool opens (a worker's). A list or a
         tuple of Authorizer, each with a non-empty str name, or
         ConfigurationError is raised before anything starts.
+
+        resume maps the call id of each unsettled call of a paused pass to
+        the CallResume its records give, for a pass that continues it. A
+        call dispatched under one of those ids, of the tool and input its
+        decision was made for, uses the recorded decision: an allow without
+        the chain, an Ask with the answers in its policy. The re-call of a
+        tool's own pause gets the responses and the state in its
+        ToolCallContext and is neither checked against the external call
+        budget nor charged, while every other check of the manager runs. A
+        call of another tool or input under the id is decided again.
+
+        A run opened inside a dispatch (a worker's) is delegated, so none of
+        its calls pause: an Ask nobody can answer is a Deny, and a tool's
+        InputRequired a failed call.
 
         Entering binds the run's security manager (this executor's own, held
         under the enclosing scope's bag, or the enclosing one when it has
@@ -954,7 +1024,7 @@ class ToolExecutor:
         Raises:
             CapabilityAttenuationError: When the executor's manager carries no
                 bag, or a bag wider than the enclosing scope's. Nothing starts.
-            ConfigurationError: When authorizers is refused, reading a manager's
+            ConfigurationError: When authorizers or resume is refused, reading a manager's
                 bag is refused, a tool source is refused (add_source, refresh_tools), or a tool's
                 declarations can never work (ManagedWorkspace.check_wiring). The
                 tools after it are not started, and the body does not run.
@@ -965,6 +1035,7 @@ class ToolExecutor:
                 tools after it are not started, and the body does not run.
         """
         own = checked_authorizers(authorizers, "ToolExecutor.run")
+        resumed, request_ids = _checked_resume(resume)
         ambient = _AMBIENT.get()
         passed_down = () if ambient is None else ambient.authorizers
         manager = self.security_manager
@@ -976,7 +1047,13 @@ class ToolExecutor:
                 manager.begin_run()
             run_id = uuid.uuid4().hex if run_id is None else run_id
             context = ToolSourceContext(run_id=run_id, step=0)
-            scope = _RunScope(run_id, (*passed_down, *own))
+            scope = _RunScope(
+                run_id,
+                (*passed_down, *own),
+                delegated=ambient is not None,
+                resume=resumed,
+                request_ids=request_ids,
+            )
             async with self._tool_registry.hold_sources(context):
                 await self._read_tools(context)
                 run_token = _ACTIVE_RUNS.set((*_ACTIVE_RUNS.get(), (self, scope)))
@@ -1102,7 +1179,11 @@ class ToolExecutor:
                 subclass ToolInputValidationError, with the schema hint), a
                 refused security scan, or a failure inside the tool. It
                 carries the tool name, so a caller routes on it without
-                parsing the observation.
+                parsing the observation. A call that waits for a person's
+                input raises one of kind PAUSED, whose cause is the tool's
+                InputRequired when the tool asked, never the InputRequired
+                itself, so a tool that dispatches through aexecute cannot
+                pass an inner pause off as its own.
             BudgetExceededError: when the EXTERNAL call ceiling refuses the
                 call.
             CapabilityAttenuationError: when the call was refused because
@@ -1113,10 +1194,10 @@ class ToolExecutor:
                 declarations can never work on the effective manager's workspace,
                 or because a security manager's bag answer is not a CapabilityBag,
                 or reading it raised, wherever the dispatch or the tool read it,
-                or because an authorizer raised, returned something other than
-                a Decision, or asked with no input channel, or because the
-                dispatch was made in its run while a call of that run held its
-                turn at the chain, from that call's tool start or from an
+                or because an authorizer or the input channel raised or
+                returned something other than its contract's answer, or because
+                the dispatch was made in its run while a call of that run held
+                its turn at the chain, from that call's tool start or from an
                 authorizer (ToolCallResult.security_refusal).
             AuthorizationDeniedError: when an authorizer denied the call with
                 ends_run True. An authorizer that raised a FairlibError ends
@@ -1168,9 +1249,13 @@ class ToolExecutor:
         """
         tool_name = action.tool_name
         tool_input = action.tool_input
+        scope = self._current_scope()
         try:
             tool = self.tool_registry.get_by_name(tool_name)
         except ToolNotFoundError as exc:
+            entry = scope.resume.get(state.call_id)
+            if entry is not None:
+                raise _removed_while_paused(tool_name, entry[0]) from exc
             self._refuse_unknown_tool(tool_name, exc)
 
         # The refusal a run's entry and refresh_tools make when a tool first becomes
@@ -1198,10 +1283,12 @@ class ToolExecutor:
 
         # The authorizer chain decides first, so the manager's checks below
         # judge the arguments that will run.
-        scope = self._current_scope()
         model, arguments = await self._authorize(
             tool, action, model, manager, scope, state, step, taint, confinement
         )
+        # The re-call of a tool's own pause is the same call: the budget
+        # neither checks nor charges it, and every other check runs.
+        recall = state.resumed is not None and state.call_id not in scope.recalled
 
         # The manager's checks run at every dispatch, each refusal on its own
         # raising path with its own event, and an AuthorizationEvent naming
@@ -1237,7 +1324,7 @@ class ToolExecutor:
                 SideEffect.EXTERNAL,
                 SideEffect.EXTERNAL_READ,
             )
-            if external_budgeted and manager is not None:
+            if external_budgeted and manager is not None and not recall:
                 manager.check_external_tool_budget(tool_name=tool_name)
 
             # The input screen reads text, so it reads the normalized model's
@@ -1271,7 +1358,7 @@ class ToolExecutor:
             self._check_network_egress(tool, manager)
 
             check = "budget"
-            if external_budgeted and manager is not None:
+            if external_budgeted and manager is not None and not recall:
                 manager.record_external_tool_call()
         except Exception as exc:
             self._emit_authorization(
@@ -1286,8 +1373,18 @@ class ToolExecutor:
             )
             raise
         self._emit_authorization(
-            action, state.call_id, "allow", "", arguments, model, "", taint
+            action,
+            state.call_id,
+            "allow",
+            state.decided_by,
+            arguments,
+            model,
+            "",
+            taint,
         )
+        if recall:
+            scope.recalled.add(state.call_id)
+        resumed = state.resumed
 
         security_token = set_security_manager(manager)
         ambient_token = _AMBIENT.set(_Ambient(scope.authorizers, taint))
@@ -1302,6 +1399,8 @@ class ToolExecutor:
                 ),
                 manager,
                 taint,
+                () if resumed is None else resumed.responses,
+                None if resumed is None else resumed.state,
             )
             if dispatch is None:
                 state.dispatched = True
@@ -1385,6 +1484,12 @@ class ToolExecutor:
                         reason=str(exc),
                     )
             raise
+        except InputRequired as exc:
+            # A tool in this process asks a person through its own raise; one
+            # of another route, or a subclass, is a failure like any other.
+            if type(exc) is not InputRequired or dispatch is not None:
+                raise ToolInvocationError.wrap(tool_name, exc) from exc
+            raise self._tool_paused(tool_name, exc, model, scope, state) from exc
         except Exception as exc:
             if not exact_isinstance(exc, FairlibError):
                 # A tool fails by raising ToolInvocationError; an untyped
@@ -1564,17 +1669,28 @@ class ToolExecutor:
         for each dispatch, so it is decided at each dispatch; a custom loop
         that wants a decision held across its own retry puts its own ids on
         its Actions. A Deny settles a failed call that is
-        never retried; Deny(ends_run=True), an authorizer's raise or wrong
-        return, and an Ask (this executor has no input channel) settle as a
-        security refusal, as does a dispatch through this executor and run
-        made from a call's tool start or from an authorizer while that call
-        holds its turn, which would otherwise wait for itself. The manager's
-        checks (capability, budget, input scan, egress) then judge the
-        arguments that will run. Each dispatch that reaches the chain emits
-        one AuthorizationEvent, a retry of a held call too; a call refused
-        before the chain emits none. The result's
-        tool_input is the input that ran and dispatched says whether the tool
-        was reached.
+        never retried; Deny(ends_run=True) and an authorizer's raise or wrong
+        return settle as a security refusal, as does a dispatch through this
+        executor and run made from a call's tool start or from an authorizer
+        while that call holds its turn, which would otherwise wait for itself.
+        When nobody denied and any authorizer asked, the call leaves the line
+        and one InputRequest per Ask goes to the effective manager's
+        input_channel, so parallel members ask together: any No is a Deny,
+        all Yes runs the arguments the person saw, and a person's rewrite is
+        validated and walks the chain again under a fresh turn. A channel
+        that raises or answers anything else settles as a security refusal.
+        With no channel, or Unavailable, a top-level call settles paused,
+        and a call of a delegated run is a Deny saying nobody could be asked.
+        A tool's own InputRequired settles paused too, or as a failed call
+        in a delegated run. A paused result holds its CallPause as pause and
+        an error of kind PAUSED, and every call after its group settles with
+        not_dispatched True and no event of its own; a parallel group already
+        running settles whole. The manager's checks (capability, budget,
+        input scan, egress) then judge the arguments that will run. Each
+        dispatch that reaches the chain emits one AuthorizationEvent, a retry
+        of a held call too, decided by "person" when a person answered; a
+        call refused before the chain emits none. The result's tool_input is
+        the input that ran and dispatched says whether the tool was reached.
 
         Args:
             calls: The turn's tool calls.
@@ -1627,7 +1743,14 @@ class ToolExecutor:
         security = self._security_snapshot()
         results: List[Optional[ToolCallResult]] = [None] * len(calls)
         semaphore = asyncio.Semaphore(self._max_parallel_tools)
+        paused = False
         for parallel, indices in groups:
+            if paused:
+                # A barrier's order is a promise, and a person's answer can take
+                # hours: nothing after a paused call starts.
+                for i in indices:
+                    results[i] = self._not_dispatched(calls[i], side_effects[i])
+                continue
             if parallel and len(indices) > 1:
                 gathered = await asyncio.gather(
                     *(
@@ -1656,6 +1779,9 @@ class ToolExecutor:
                         security,
                         taint,
                     )
+            paused = any(
+                cast(ToolCallResult, results[i]).pause is not None for i in indices
+            )
         # Every index is assigned exactly once above; the filter is a type guard.
         return [result for result in results if result is not None]
 
@@ -1711,7 +1837,9 @@ class ToolExecutor:
         its error's cause, and no tool runs. Every result holds the input that
         ran and whether the tool was reached. call_id is the id the dispatch
         runs under (_with_call_id), which action holds, the same for everything
-        the dispatch names its call by.
+        the dispatch names its call by. A call that waits for a person settles
+        paused, with its CallPause; a paused error from anywhere else, such as
+        a call the tool made itself, settles as a failed call.
         """
         state = _CallState(action.tool_input, call_id)
         held_token: Optional[Token] = None
@@ -1742,6 +1870,17 @@ class ToolExecutor:
                 action, side_effect, state, wrapped.failure_text(), error=wrapped
             )
         except ToolInvocationError as exc:
+            if exc.kind is ToolInvocationError.Kind.PAUSED:
+                if state.pause is not None:
+                    return self._settled(
+                        action,
+                        side_effect,
+                        state,
+                        exc.failure_text(),
+                        error=exc,
+                        pause=state.pause,
+                    )
+                exc = _rekinded(action.tool_name, exc)
             return self._settled(
                 action, side_effect, state, exc.failure_text(), error=exc
             )
@@ -1783,18 +1922,21 @@ class ToolExecutor:
         *,
         output: Optional[ToolOutput] = None,
         error: Optional[ToolInvocationError] = None,
+        pause: Optional[CallPause] = None,
     ) -> ToolCallResult:
         """The result of one call: what it observed, what ran, and whether the tool was reached.
 
         Its taint is the tool's declaration when the tool was reached, else
-        CLEAN. An observation of a call whose arguments an authorizer changed starts
-        with a note saying so and naming the arguments it ran with.
+        CLEAN. An observation of a call whose arguments an authorizer or a
+        person changed starts with a note saying so and naming the arguments
+        it ran with. One of a re-call the manager's checks refused before the
+        tool ran again starts with a note that the call ran and paused before.
         """
         if state.rewritten:
-            observation = self._cap_observation(
-                _rewrite_note(state.tool_input) + observation
-            )
-        elif error is not None:
+            observation = _rewrite_note(state.tool_input, state.by_person) + observation
+        if state.resumed is not None and error is not None and not state.dispatched:
+            observation = _RECALL_NOTE + observation
+        if state.rewritten or error is not None:
             observation = self._cap_observation(observation)
         return ToolCallResult(
             tool_name=action.tool_name,
@@ -1807,6 +1949,30 @@ class ToolExecutor:
             tool_input=state.tool_input,
             dispatched=state.dispatched,
             taint=state.output_taint if state.dispatched else Taint.CLEAN,
+            pause=pause,
+        )
+
+    def _not_dispatched(
+        self, action: Action, side_effect: SideEffect
+    ) -> ToolCallResult:
+        """The result of a call a batch did not start, behind a call that paused.
+
+        It met no check, no authorizer and no tool, and emits no event of its
+        own; the batch's ToolBatchScheduledEvent names it.
+        """
+        action, _ = _with_call_id(action)
+        error = _not_started(action)
+        return ToolCallResult(
+            tool_name=action.tool_name,
+            observation=self._cap_observation(error.failure_text()),
+            succeeded=False,
+            side_effect=side_effect,
+            error=error,
+            call_id=action.call_id,
+            tool_input=action.tool_input,
+            dispatched=False,
+            taint=Taint.CLEAN,
+            not_dispatched=True,
         )
 
     def effective_taint(self, taint: Taint) -> Taint:
@@ -1898,27 +2064,55 @@ class ToolExecutor:
     ) -> Tuple[BaseModel, Any]:
         """Decide one call with the chain and return the model to run and its wire form.
 
-        With no authorizer the model returns as it came, and its wire form is
-        None, read only for an event. A verdict held for the call id answers
-        a call of the same tool with the same input in wire form; any other
-        call under that id is decided again, and its verdict is held instead.
-        A Deny raises a ToolInvocationError that is not retryable; a verdict
-        that ends the run raises one whose cause is the marked refusal.
+        With no authorizer and no recorded decision the model returns as it
+        came, and its wire form is None, read only for an event. A verdict
+        held for the call id answers a call of the same tool with the same
+        input in wire form, and so does a decision the run's resume records;
+        any other call under that id is decided again, and its verdict is
+        held instead. An Ask nobody denied goes to a person once the call has
+        left the line (_ask_person). A Deny raises a ToolInvocationError that
+        is not retryable; a verdict that ends the run raises one whose cause
+        is the marked refusal; a call that waits for a person raises one of
+        kind PAUSED, with its CallPause on state.
         """
         tool_name = action.tool_name
+        call_id = state.call_id
         chain = _chain_of(manager, scope)
-        if not chain:
+        entry = scope.resume.get(call_id)
+        if not chain and entry is None:
             return model, None
         try:
             arguments = input_wire_dump(model)
         except ConfigurationError as exc:
+            if not chain:
+                # An input with no wire form recorded no decision to match.
+                if entry is not None and entry[0].tool_paused and entry[1] is None:
+                    state.resumed = entry[0]
+                return model, None
             raise ToolInputValidationError(
                 f"Input for tool '{tool_name}' holds a value an authorizer cannot "
                 f"read as JSON data: {exception_text(exc)}",
                 tool_name=tool_name,
                 schema_hint=render_schema_hint(tool.input_schema),
             ) from exc
-        call_id = state.call_id
+        state.key = arguments
+        recorded: Optional[_Recorded] = None
+        policy: Tuple[InputResponse, ...] = ()
+        if entry is not None:
+            resume, recorded = entry
+            if recorded is not None and (
+                recorded.tool != tool_name or recorded.key != arguments
+            ):
+                # The records describe another call under this id.
+                recorded = None
+            else:
+                state.resumed = resume if resume.tool_paused else None
+                policy = resume.policy
+        if not chain and recorded is None:
+            return model, None
+        request = self._request_for(
+            tool, tool_name, arguments, call_id, scope, step, taint, confinement
+        )
         rewritten_model: Optional[BaseModel] = None
         turn = state.turn
         if turn is not None:
@@ -1927,30 +2121,29 @@ class ToolExecutor:
             asked = (tool_name, json.dumps(arguments, sort_keys=True))
             held = scope.decisions.get(call_id)
             verdict = held[1] if held is not None and held[0] == asked else None
+            if verdict is None and recorded is not None:
+                verdict = _verdict_of(recorded)
             if verdict is None:
-                request = AuthorizationRequest(
-                    tool_name=tool_name,
-                    tool_input=arguments,
-                    call_id=call_id,
-                    run_id=scope.run_id,
-                    step=step,
-                    taint=taint,
-                    side_effect=tool.side_effect,
-                    required_capability=tool.required_capability,
-                    reaches_network=tool.reaches_network,
-                    network_egress=tool.network_egress,
-                    confinement=confinement,
-                )
                 verdict, rewritten_model = await self._walk(chain, tool, request)
-                scope.decisions[call_id] = (asked, verdict)
+            scope.decisions[call_id] = (asked, verdict)
         finally:
             if turn is not None:
                 turn.leave()
+        answered: Tuple[Tuple[InputRequest, InputResponse], ...] = ()
+        if verdict.kind == "ask":
+            # The line is left, so parallel members ask their person together.
+            verdict, rewritten_model, answered = await self._ask_person(
+                tool, chain, request, verdict, rewritten_model, policy, manager, scope
+            )
+            scope.decisions[call_id] = (asked, verdict)
         if verdict.kind == "allow":
+            state.allowed = verdict
+            state.decided_by = verdict.decided_by
             if verdict.rewrite is None:
                 return model, verdict.arguments
             state.tool_input = verdict.rewrite
             state.rewritten = True
+            state.by_person = verdict.by_person
             if rewritten_model is None:
                 rewritten_model = self._normalize_input(tool, verdict.rewrite)
             return rewritten_model, verdict.arguments
@@ -1970,10 +2163,308 @@ class ToolExecutor:
                 tool_name=tool_name,
                 retryable=False,
             ) from verdict.refusal
+        if verdict.kind == "ask":
+            recorded = _recorded_of(verdict, "ask", tool_name, arguments)
+            state.pause = _pause_of(verdict.requests, None, recorded, answered)
+            raise ToolInvocationError(
+                _ASK_PAUSED,
+                tool_name=tool_name,
+                kind=ToolInvocationError.Kind.PAUSED,
+                retryable=False,
+            )
         raise ToolInvocationError(
             verdict.reason if verdict.told is None else verdict.told,
             tool_name=tool_name,
             kind=ToolInvocationError.Kind.REFUSED,
+            retryable=False,
+        )
+
+    def _request_for(
+        self,
+        tool: AbstractTool,
+        tool_name: str,
+        arguments: Any,
+        call_id: str,
+        scope: _RunScope,
+        step: Optional[int],
+        taint: Taint,
+        confinement: Optional[IsolationLevel],
+    ) -> AuthorizationRequest:
+        """The AuthorizationRequest of one call with arguments as its input."""
+        return AuthorizationRequest(
+            tool_name=tool_name,
+            tool_input=arguments,
+            call_id=call_id,
+            run_id=scope.run_id,
+            step=step,
+            taint=taint,
+            side_effect=tool.side_effect,
+            required_capability=tool.required_capability,
+            reaches_network=tool.reaches_network,
+            network_egress=tool.network_egress,
+            confinement=confinement,
+        )
+
+    async def _ask_person(
+        self,
+        tool: AbstractTool,
+        chain: Sequence[Authorizer],
+        request: AuthorizationRequest,
+        verdict: _Verdict,
+        rewritten_model: Optional[BaseModel],
+        policy: Tuple[InputResponse, ...],
+        manager: Optional[SecurityManager],
+        scope: _RunScope,
+    ) -> Tuple[
+        _Verdict, Optional[BaseModel], Tuple[Tuple[InputRequest, InputResponse], ...]
+    ]:
+        """Settle an ask verdict with a person's answers, and give the channel's answers on a call still waiting.
+
+        One InputRequest per Ask goes to the effective manager's channel, in
+        chain order, each answered from policy first; the first No is a Deny
+        by the person. All Yes allows the arguments the person saw, unless
+        the answers rewrite them: a rewrite is validated and goes to the
+        chain as a new request under a fresh turn, and one that does not
+        validate, or two that differ, read as Unavailable. Unavailable, or no
+        channel, leaves the ask verdict, which pauses the call, or in a
+        delegated run is a Deny saying nobody could be asked. A channel that
+        raises or answers anything else gives a verdict that ends the run,
+        marked as a security refusal. A cancellation propagates.
+        """
+        channel = None if manager is None else manager.input_channel
+        given = {answer.request_id: answer for answer in policy}
+        while True:
+            verdict = _with_requests(verdict, request.tool_name, scope)
+            answered: List[Tuple[InputRequest, InputResponse]] = []
+            outcome, rewrite = await self._answers(verdict, given, channel, answered)
+            if outcome is not None:
+                model = rewritten_model if outcome.kind == "allow" else None
+                return outcome, model, ()
+            validated: Optional[BaseModel] = None
+            wire: Any = None
+            if rewrite is not None:
+                answered = []
+                try:
+                    validated = self._normalize_input(tool, rewrite)
+                    wire = input_wire_dump(validated)
+                except (ToolInvocationError, ConfigurationError) as exc:
+                    logger.warning(
+                        "A person rewrote the arguments of tool '%s' to ones that "
+                        "do not validate, so the call waits: %s",
+                        request.tool_name,
+                        exception_text(exc),
+                    )
+                    validated = None
+            if validated is None:
+                if not scope.delegated:
+                    return verdict, None, tuple(answered)
+                denied = _Verdict(
+                    "deny", verdict.decided_by, _NOBODY_ASKED, verdict.arguments
+                )
+                return denied, None, ()
+            if wire == verdict.arguments:
+                return _person_allows(verdict), rewritten_model, ()
+            # A person's rewrite is a new request: the chain judges it again.
+            again = dataclasses.replace(request, tool_input=wire)
+            verdict, rewritten_model = await self._walk_in_turn(
+                chain, tool, again, scope
+            )
+            if verdict.kind == "allow":
+                # The person answered, so the person decided the allow.
+                if verdict.rewrite is not None:
+                    return (
+                        dataclasses.replace(verdict, decided_by="person"),
+                        rewritten_model,
+                        (),
+                    )
+                verdict = dataclasses.replace(
+                    verdict, decided_by="person", rewrite=rewrite, by_person=True
+                )
+                return verdict, validated, ()
+            if verdict.kind != "ask":
+                return verdict, None, ()
+            if verdict.rewrite is None:
+                verdict = dataclasses.replace(verdict, rewrite=rewrite, by_person=True)
+                rewritten_model = validated
+            # An Ask's answers are the latest round's.
+            given = {}
+
+    async def _answers(
+        self,
+        verdict: _Verdict,
+        given: Dict[str, InputResponse],
+        channel: Optional[InputChannel],
+        answered: List[Tuple[InputRequest, InputResponse]],
+    ) -> Tuple[Optional[_Verdict], Optional[Dict[str, Any]]]:
+        """The person's verdict on an ask verdict's requests, or the rewrite the answers agree on.
+
+        Returns a deny, a verdict that ends the run, or an allow on the
+        arguments the person saw, with None; None and a rewrite when every
+        answer is Yes and they rewrite the arguments alike; None and None
+        while any request waits, or when two answers rewrite them apart.
+        Each channel answer is added to given and to answered.
+        """
+        yes: List[InputResponse] = []
+        waiting = False
+        for request in verdict.requests:
+            answer: object = given.get(request.request_id)
+            if answer is None and channel is not None:
+                answer = await self._channel_answer(channel, request, verdict.arguments)
+                if type(answer) is _Verdict:
+                    return answer, None
+                if type(answer) is InputResponse:
+                    given[request.request_id] = answer
+                    answered.append((request, answer))
+            if type(answer) is not InputResponse:
+                waiting = True
+                continue
+            response = cast(InputResponse, answer)
+            if not response.allowed:
+                denied = _Verdict("deny", "person", _PERSON_SAID_NO, verdict.arguments)
+                return denied, None
+            yes.append(response)
+        if waiting:
+            return None, None
+        rewrites: Dict[str, Dict[str, Any]] = {}
+        for response in yes:
+            if response.arguments is None:
+                continue
+            plain = plain_containers(response.arguments, what="InputResponse.arguments")
+            if plain != verdict.arguments:
+                rewrites[json.dumps(plain, sort_keys=True)] = plain
+        if len(rewrites) > 1:
+            answered.clear()
+            return None, None
+        if rewrites:
+            return None, next(iter(rewrites.values()))
+        return _person_allows(verdict), None
+
+    async def _channel_answer(
+        self, channel: InputChannel, request: InputRequest, arguments: Any
+    ) -> Union[InputResponse, Unavailable, _Verdict]:
+        """The channel's answer to request, or a verdict that ends the run when the channel fails.
+
+        A raise is taken as raised when it is a FairlibError and wrapped as a
+        ConfigurationError otherwise; a return of anything but Unavailable or
+        an InputResponse naming request is a ConfigurationError. Either is
+        marked as a security refusal, so it never reads as an answer. A
+        cancellation propagates.
+        """
+        try:
+            answer: object = await channel.request(request)
+        except Exception as exc:
+            if exact_isinstance(exc, FairlibError):
+                refusal = cast(FairlibError, exc)
+            else:
+                refusal = ConfigurationError(
+                    f"The input channel raised {exception_type_name(exc)}: "
+                    f"{exception_text(exc)}"
+                )
+                refusal.__cause__ = exc
+            return _channel_failed(refusal, arguments)
+        if type(answer) is Unavailable:
+            return cast(Unavailable, answer)
+        if (
+            type(answer) is InputResponse
+            and cast(InputResponse, answer).request_id == request.request_id
+        ):
+            return cast(InputResponse, answer)
+        refusal = ConfigurationError(
+            f"The input channel answered request '{request.request_id}' with "
+            f"{type_name(answer)}, not an InputResponse naming it or Unavailable."
+        )
+        return _channel_failed(refusal, arguments)
+
+    async def _walk_in_turn(
+        self,
+        chain: Sequence[Authorizer],
+        tool: AbstractTool,
+        request: AuthorizationRequest,
+        scope: _RunScope,
+    ) -> Tuple[_Verdict, Optional[BaseModel]]:
+        """Walk the chain for a person's rewrite under a fresh turn, behind every call that met it since."""
+        if not chain:
+            return _Verdict("allow", "", "", request.tool_input), None
+        turn = scope.take_turn()
+        held_token = _HELD_TURNS.set((*_HELD_TURNS.get(), (scope, turn)))
+        try:
+            await turn.wait()
+            return await self._walk(chain, tool, request)
+        finally:
+            turn.leave()
+            _HELD_TURNS.reset(held_token)
+
+    def _tool_paused(
+        self,
+        tool_name: str,
+        exc: InputRequired,
+        model: BaseModel,
+        scope: _RunScope,
+        state: _CallState,
+    ) -> ToolInvocationError:
+        """The error a tool's own InputRequired settles with: a pause, or a typed failed call.
+
+        In a delegated run nobody can be asked, so it is a failed call. A
+        raise with no request, a request that is not an InputRequest, two
+        requests under one id, an id the run already holds, or a state that
+        is not JSON is a failed call too. Otherwise each request is marked as
+        the tool's own and names the call and the arguments that ran, and
+        state.pause holds them with the decision the call ran under.
+        """
+        if scope.delegated:
+            return ToolInvocationError(
+                "It asked for a person's input, and nobody can be asked inside a "
+                "delegation.",
+                tool_name=tool_name,
+                retryable=False,
+            )
+        allowed = state.allowed
+        ran = allowed.arguments if allowed is not None else None
+        if ran is None:
+            ran = _wire_or_none(model)
+        problem = _input_required_problem(exc, scope.request_ids)
+        requests: List[InputRequest] = []
+        if problem is None:
+            for asked in exc.requests:
+                try:
+                    marked = dataclasses.replace(
+                        asked, origin="tool", tool_name=tool_name, tool_input=ran
+                    )
+                except ConfigurationError:
+                    marked = dataclasses.replace(
+                        asked, origin="tool", tool_name=tool_name, tool_input=None
+                    )
+                requests.append(marked)
+            try:
+                CallPause(tuple(requests), state=exc.state)
+            except ConfigurationError:
+                problem = "its state is not JSON data"
+        if problem is not None:
+            logger.warning(
+                "Tool '%s' asked for a person's input in a form the executor "
+                "refuses: %s",
+                tool_name,
+                problem,
+            )
+            return ToolInvocationError(
+                f"It asked for a person's input in a form the executor refuses: "
+                f"{problem}.",
+                tool_name=tool_name,
+                retryable=False,
+            )
+        key = state.key if state.key is not None else ran
+        decision = _recorded_of(
+            allowed if allowed is not None else _Verdict("allow", "", "", ran),
+            "allow",
+            tool_name,
+            key,
+        )
+        state.pause = _pause_of(tuple(requests), exc.state, decision, ())
+        scope.request_ids.update(request.request_id for request in requests)
+        return ToolInvocationError(
+            _TOOL_PAUSED,
+            tool_name=tool_name,
+            kind=ToolInvocationError.Kind.PAUSED,
             retryable=False,
         )
 
@@ -1987,12 +2478,14 @@ class ToolExecutor:
 
         The pass stops at the first Deny and goes on past an Ask. A rewrite
         is validated, and the next authorizer reads it; one that does not
-        validate is a Deny. A raise, a wrong return or an Ask nobody denied
-        gives a verdict holding a marked refusal. A cancellation propagates.
+        validate is a Deny. Every Ask is kept, and when nobody denied the
+        verdict is an ask on the arguments the call would run with, which a
+        person settles. A raise or a wrong return gives a verdict holding a
+        marked refusal. A cancellation propagates.
         Each authorizer is handed its own copy of the input and of the egress
         declaration, so a change it makes in place reaches nothing.
         """
-        asked: Optional[Tuple[str, str]] = None
+        asks: List[Tuple[str, str]] = []
         rewrite: Optional[Dict[str, Any]] = None
         rewritten_model: Optional[BaseModel] = None
         for authorizer in chain:
@@ -2027,8 +2520,7 @@ class ToolExecutor:
                     return _ending(name, deny.reason, request, refusal), None
                 return _Verdict("deny", name, deny.reason, request.tool_input), None
             if kind is Ask:
-                if asked is None:
-                    asked = (name, cast(Ask, decision).prompt)
+                asks.append((name, cast(Ask, decision).prompt))
                 continue
             if kind is not Allow:
                 refusal = ConfigurationError(
@@ -2067,16 +2559,20 @@ class ToolExecutor:
             rewritten_model = validated
             rewrite = arguments
             request = dataclasses.replace(request, tool_input=wire)
-        if asked is not None:
-            name, prompt = asked
-            refusal = ConfigurationError(
-                f"Authorizer '{name}' asked for a person's approval of a call of "
-                f"tool '{request.tool_name}' ({prompt}), and this executor has no "
-                "input channel to ask through."
+        model = rewritten_model if rewrite is not None else None
+        if asks:
+            name, prompt = asks[0]
+            verdict = _Verdict(
+                "ask",
+                name,
+                prompt,
+                request.tool_input,
+                rewrite=rewrite,
+                asks=tuple(asks),
             )
-            return _ending(name, prompt, request, refusal, kind="ask"), None
+            return verdict, model
         verdict = _Verdict("allow", "", "", request.tool_input, rewrite=rewrite)
-        return verdict, (rewritten_model if rewrite is not None else None)
+        return verdict, model
 
     def _emit_authorization(
         self,
@@ -2448,6 +2944,7 @@ class ToolExecutor:
                 observation=result.observation,
                 call_index=index,
                 error=result.error,
+                paused=result.pause is not None,
                 output=output,
             )
         )

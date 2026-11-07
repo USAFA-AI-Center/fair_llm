@@ -17,6 +17,7 @@ Hierarchy:
             ToolInputValidationError
             NetworkEgressDeniedError
             ResourceExhaustedError
+        InputRequired
         EgressPolicyDeniedError
         ResourceBoundExceededError
         SandboxWorkerError
@@ -50,6 +51,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Sequence,
     Union,
 )
 
@@ -70,7 +72,8 @@ from fairlib.core.text_hygiene import collapse_untrusted_text
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
     from fairlib.core.message import Usage
-    from fairlib.core.sandbox import Bound, IsolationLevel
+    from fairlib.core.sandbox import Bound, IsolationLevel, JsonValue
+    from fairlib.core.session_records import InputRequest
 
 __all__ = [
     "FairlibError",
@@ -81,6 +84,7 @@ __all__ = [
     "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
+    "InputRequired",
     "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
     "ResourceBoundExceededError",
@@ -504,6 +508,8 @@ class ToolInvocationError(FairlibError):
         REFUSED are refusals; REFUSED names a refusal no narrower kind
         names: an authorizer's Deny, the external call budget, the security
         screen on tool input, or a dispatch whose isolation cannot be given.
+        PAUSED is neither: the call waits for a person's input, and its
+        ToolCallResult holds the pause.
         """
 
         TIMEOUT = "timeout"
@@ -515,6 +521,7 @@ class ToolInvocationError(FairlibError):
         RESOURCE_EXHAUSTED = "resource_exhausted"
         TOOL_NOT_FOUND = "tool_not_found"
         REFUSED = "refused"
+        PAUSED = "paused"
         UNKNOWN = "unknown"
 
     _RETRYABLE_KINDS = frozenset({Kind.TIMEOUT, Kind.CONNECTION, Kind.RATE_LIMIT})
@@ -711,9 +718,11 @@ class ToolInvocationError(FairlibError):
         message of several lines whose last line does not, such as one that
         ends with a shown line of a file, gets no period, and the sentence
         starts on a line of its own, so nothing is added to the text the
-        message shows. A refusal with no message reads "was refused."
-        Subclasses extend the text with their own guidance after that line (see
-        ToolInputValidationError).
+        message shows. A refusal with no message reads "was refused." A
+        paused call (PAUSED) reads "The call to tool 'x' is waiting for a
+        person's input: " and the message, then that it has no result until
+        the person answers. Subclasses extend the text with their own guidance
+        after that line (see ToolInputValidationError).
 
         The detail can quote text from whatever the tool talked to (an MCP
         server's error message, an HTTP error body), so when
@@ -728,6 +737,17 @@ class ToolInvocationError(FairlibError):
                 gap = "\n"
             else:
                 detail += "."
+        if self.kind is self.Kind.PAUSED:
+            head = (
+                f"The call to tool '{self.tool_name}' is waiting for a person's "
+                f"input: {detail}{gap}"
+                if detail
+                else f"The call to tool '{self.tool_name}' is waiting for a "
+                "person's input. "
+            )
+            return collapse_untrusted_text(
+                f"{head}It has no result until the person answers.", None
+            )
         if not self.refused:
             return collapse_untrusted_text(
                 f"Error in tool '{self.tool_name}': {detail}{gap}The call did not "
@@ -768,6 +788,29 @@ _TOOL_KIND_OF_MODEL_KIND: Mapping[DegradedResponse.Kind, ToolInvocationError.Kin
         ToolInvocationError.Kind.RESOURCE_EXHAUSTED
     ),
 }
+
+
+class InputRequired(FairlibError):
+    """Raised by a tool's acall to ask a person for input before the call can finish.
+
+    The executor settles the call as paused, a ToolCallResult whose pause
+    holds the requests, and calls the tool again once every request is
+    answered, with the answers in context.responses and state in
+    context.state. It holds what the tool gave, unchecked: the executor
+    checks it, so a raise with no request, a request id the run already
+    knows, or a state that is not JSON settles as a typed failed call.
+
+    Attributes:
+        requests: One InputRequest per question the tool asks.
+        state: JSON the tool wants back on the re-call, or None.
+    """
+
+    def __init__(
+        self, requests: Sequence["InputRequest"], state: "JsonValue" = None
+    ) -> None:
+        super().__init__("A tool asked for a person's input.")
+        self.requests = requests
+        self.state = state
 
 
 class EgressPolicyDeniedError(FairlibError):

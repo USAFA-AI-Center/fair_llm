@@ -25,12 +25,14 @@ from fairlib.conformance.partners import MinimalCommunicator, ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     ConfigurationError,
+    InputRequired,
     ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tools import ToolSource
 from fairlib.core.message import Action
+from fairlib.core.session_records import InputRequest
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, ToolCallContext, WorkerSummaryResult
@@ -1900,3 +1902,42 @@ def test_a_simple_agent_worker_publishes_a_delegation_and_keeps_its_own_log():
     assert worker.session_log is own
     assert own.records == ()
     assert [record.content.text for record in heard] == ["do it", "worked"]
+
+
+class _LetsAPauseOut(AbstractAgent):
+    """A custom worker that lets a tool's InputRequired out of its own arun."""
+
+    async def arun(self, user_input):
+        raise InputRequired([InputRequest(prompt="Which region?")], state={"k": 1})
+
+
+def test_an_input_required_a_worker_lets_out_of_arun_is_a_typed_failed_delegation():
+    tool = _tool(_LetsAPauseOut(), name="pauser")
+    with pytest.raises(ToolInvocationError) as failed:
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
+    error = failed.value
+    assert type(error) is ToolInvocationError
+    assert error.tool_name == "pauser"
+    assert error.kind is ToolInvocationError.Kind.UNKNOWN
+    assert error.refused is False
+    assert error.retryable is False
+    assert type(error.__cause__) is InputRequired
+    assert "Which region?" not in str(error)
+
+
+def test_a_workers_let_out_pause_is_a_failed_call_of_the_manager_not_its_pause():
+    """The manager's executor never reads a worker's InputRequired as its own tool's pause."""
+    registry = ToolRegistry()
+    registry.register_tool(_tool(_LetsAPauseOut(), name="pauser"))
+    executor = ToolExecutor(registry)
+
+    (result,) = asyncio.run(
+        dispatch_batch(executor, [Action("pauser", {"subtask": "task"})])
+    )
+
+    assert result.succeeded is False
+    assert result.pause is None
+    assert result.security_refusal is None
+    assert result.error is not None
+    assert result.error.kind is ToolInvocationError.Kind.UNKNOWN
+    assert "nobody can be asked" in result.observation

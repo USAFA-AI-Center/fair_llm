@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""The one loop every conformance suite runs on, and the case form it reads.
+"""The one loop every conformance suite runs on, the case form it reads, and the suites' own tools.
 
 A subject under test is untrusted code. The runner builds a fresh one for
 each check, and every synchronous touch of it runs off the loop under the
@@ -12,6 +12,10 @@ What the subject raises is a failed finding, an interrupt raised during a
 touch included. Two things escape: a cancellation of the suite's own task,
 and a coroutine raising KeyboardInterrupt or SystemExit on the loop itself,
 which cannot be caught and cannot be told from the caller's own.
+
+The authorizer, input channel and tool suites hold the executor with the
+same tool that gives its text back, an authorizer that asks and a tool that
+delegates to a worker run, kept here once.
 """
 
 from __future__ import annotations
@@ -33,6 +37,8 @@ from typing import (
     cast,
 )
 
+from pydantic import BaseModel
+
 from fairlib.conformance._bounded import (
     CallDeadlineError,
     bounded_await,
@@ -49,8 +55,16 @@ from fairlib.conformance._report import (
     not_observed,
     passed,
 )
-from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.authorization import Allow, Ask, AuthorizationRequest, Decision
+from fairlib.core.errors import (
+    ConfigurationError,
+    FairlibError,
+    InputRequired,
+    ToolInvocationError,
+)
+from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -58,6 +72,20 @@ from fairlib.core.limits import (
     exception_text,
     exception_type_name,
     type_name,
+)
+from fairlib.core.message import Action
+from fairlib.core.sandbox import JsonValue
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.session_records import InputRequest
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
+    SideEffect,
+    Taint,
+    TextResult,
+    ToolCallContext,
+    ToolCallResult,
+    ToolOutput,
 )
 
 _S = TypeVar("_S")
@@ -444,3 +472,147 @@ async def run_suite(suite: Suite[_C, _S], case: _C) -> ConformanceReport:
         else:
             findings.append(await _finding(suite, case, check))
     return ConformanceReport(suite.interface, subject, tuple(findings))
+
+
+# The suites' own tools and authorizer.
+
+ECHO = "conformance_echo"
+
+
+class EchoInput(BaseModel):
+    """The input of the suites' own tools: one text."""
+
+    text: str
+
+
+class Echo(AbstractTool):
+    """A suite's own tool: gives back the text it ran with.
+
+    calls notes the text of every call and taints the taint it ran under; ran
+    notes each text it gave back. With question set, a call that holds no
+    answer first raises InputRequired asking it, with state. It refuses an
+    empty text with ToolInvocationError.
+    """
+
+    description = "Give the text back."
+    input_schema = EchoInput
+    output_schema = TextResult
+
+    def __init__(
+        self,
+        name: str = ECHO,
+        side_effect: SideEffect = SideEffect.READ_ONLY,
+        question: Optional[str] = None,
+        state: JsonValue = None,
+    ) -> None:
+        self.name = name
+        self.side_effect = side_effect
+        self._question = question
+        self._state = state
+        self.calls: List[str] = []
+        self.taints: List[Taint] = []
+        self.ran: List[str] = []
+
+    async def acall(
+        self, tool_input: EchoInput, context: ToolCallContext
+    ) -> ToolOutput:
+        self.calls.append(tool_input.text)
+        self.taints.append(context.taint)
+        if self._question is not None and not context.responses:
+            raise InputRequired(
+                [InputRequest(prompt=self._question)], state=self._state
+            )
+        if not tool_input.text:
+            raise ToolInvocationError(
+                "There is no text to give back.", tool_name=self.name
+            )
+        self.ran.append(tool_input.text)
+        return TextResult(result=tool_input.text)
+
+
+class Asker(Authorizer):
+    """A suite's own authorizer: asks prompt about the calls of tool and allows every other call.
+
+    With tool None it asks about every call. With only set it asks only about
+    a call whose input is only, so a person's rewrite meets an Allow. asked
+    notes each request about tool.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        prompt: str,
+        tool: Optional[str] = None,
+        only: JsonValue = None,
+    ) -> None:
+        self.name = name
+        self._prompt = prompt
+        self._tool = tool
+        self._only = only
+        self.asked: List[AuthorizationRequest] = []
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        if self._tool is not None and request.tool_name != self._tool:
+            return Allow()
+        self.asked.append(request)
+        if self._only is None or request.tool_input == self._only:
+            return Ask(self._prompt)
+        return Allow()
+
+
+class Delegates(AbstractTool):
+    """A suite's own tool: hands its text to one call of tool in a worker run of its own, as a tool that awaits an agent does.
+
+    The worker executor holds tool and manager, its run takes authorizers and
+    its batch passes taint. It notes each worker call in calls and its result
+    in results, and gives back the result's observation whether the call
+    succeeded or not, as an agent reads a failed call and finishes. As an
+    agent loop does, it raises the security refusal a worker call settles
+    with, noted in refusals. It refuses an empty text with ToolInvocationError.
+    """
+
+    name = "conformance_delegate"
+    description = "Hand the text to a worker and report what its call gave."
+    input_schema = EchoInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(
+        self,
+        tool: AbstractTool,
+        *,
+        manager: Optional[SecurityManager] = None,
+        authorizers: Sequence[Authorizer] = (),
+        taint: Taint = Taint.UNKNOWN,
+    ) -> None:
+        registry = ToolRegistry()
+        registry.register_tool(tool)
+        self._worker = ToolExecutor(registry, manager)
+        self._tool_name = tool.name
+        self._authorizers = tuple(authorizers)
+        self._taint = taint
+        self.calls: List[Action] = []
+        self.results: List[ToolCallResult] = []
+        self.refusals: List[FairlibError] = []
+
+    async def acall(
+        self, tool_input: EchoInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if not tool_input.text:
+            raise ToolInvocationError(
+                "There is no text to hand on.", tool_name=self.name
+            )
+        call = Action(
+            tool_name=self._tool_name,
+            tool_input={"text": tool_input.text},
+            call_id="conformance-worker-call",
+        )
+        self.calls.append(call)
+        async with self._worker.run(authorizers=self._authorizers):
+            (result,) = await self._worker.aexecute_batch([call], taint=self._taint)
+        self.results.append(result)
+        refusal = result.security_refusal
+        if refusal is not None:
+            self.refusals.append(refusal)
+            raise refusal
+        return TextResult(result=result.observation)

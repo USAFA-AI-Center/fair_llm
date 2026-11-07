@@ -215,6 +215,14 @@ class AbstractTool(ABC):
         """
         return None
 
+    async def run_state(self) -> JsonValue:
+        """Return this tool's per-run state as JSON; the default returns None."""
+        return None
+
+    async def restore_run_state(self, state: JsonValue) -> None:
+        """Take back a state this tool's run_state returned; the default ignores it."""
+        return None
+
     @abstractmethod
     async def acall(self, tool_input: Any, context: ToolCallContext) -> ToolOutput:
         """Run the tool's logic over a validated input model.
@@ -257,6 +265,10 @@ class AbstractTool(ABC):
                 the typed error rather than returning a formatted error
                 string, so the failure travels on the typed channel the agent
                 loop reads.
+            InputRequired: any tool in the parent may raise it to ask a
+                person; the call pauses, and its re-call reads the answers in
+                context.responses and the state in context.state. In a bounded
+                child it is refused, and inside a delegation it is a failed call.
             CapabilityAttenuationError, ConfigurationError: a security
                 refusal raised inside acall (a nested agent's, a refused
                 read of the bound manager's bag through its check methods,

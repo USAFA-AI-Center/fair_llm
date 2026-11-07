@@ -12,16 +12,20 @@ import pytest
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.authorization import (
     Allow,
+    Ask,
     AuthorizationRequest,
     Decision,
     Deny,
 )
+from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     AuthorizationDeniedError,
     ConfigurationError,
     FairlibError,
+    InputRequired,
     ToolInputValidationError,
+    ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -43,6 +47,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.security_context import is_security_refusal
 from fairlib.core.security_manager import SecurityManager
+from fairlib.core.session_records import InputRequest
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -58,6 +63,7 @@ from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.modules.planning.scripted_model import reply_model
+from tests.scripted_channel import ScriptedChannel, no, yes
 
 PATIENCE = 5.0
 
@@ -488,3 +494,173 @@ def test_a_refused_inputs_events_name_the_run_and_the_stored_call() -> None:
         step.call_ids[1],
         step.call_ids[1],
     ]
+
+
+# A person's input: the Ask in a worker, and a pause at the top level
+
+
+def _ask_probe(request: AuthorizationRequest) -> Decision:
+    if request.tool_name == "probe":
+        return Ask("May the probe run?")
+    return Allow()
+
+
+class _Asks(_Probe):
+    """A tool that asks a person for input before it does anything."""
+
+    name = "asks"
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        self.inputs.append(tool_input.input)
+        raise InputRequired([InputRequest(prompt="Which region?")], state=None)
+
+
+def _shared_team(
+    worker: SimpleAgent,
+    manager: SecurityManager,
+    capability_bag: Optional[CapabilityBag] = None,
+) -> SimpleAgent:
+    tool = WorkerAgentTool(worker, name="worker", description="Delegates.")
+    model: ChatModel = reply_model(
+        json.dumps(
+            {
+                "thought": "delegate",
+                "actions": [{"tool_name": "worker", "tool_input": {"subtask": "go"}}],
+            }
+        ),
+        json.dumps(
+            {
+                "thought": "done",
+                "actions": [
+                    {"tool_name": "final_answer", "tool_input": {"text": "done"}}
+                ],
+            }
+        ),
+    )
+    return build_worker_manager(
+        model, [tool], security_manager=manager, capability_bag=capability_bag
+    )
+
+
+def _heard(agent: SimpleAgent) -> List[Any]:
+    heard: List[Any] = []
+    agent.events.subscribe(ToolCallPostEvent, heard.append)
+    agent.events.subscribe(AuthorizationEvent, heard.append)
+    return heard
+
+
+def _of(heard: List[Any], kind: type, tool_name: str) -> List[Any]:
+    return [e for e in heard if type(e) is kind and e.tool_name == tool_name]
+
+
+def test_a_workers_ask_with_no_channel_is_a_deny_and_the_managers_run_stays_green() -> (
+    None
+):
+    """Rule 7 through the real WorkerAgentTool and SimpleAgent, by the ambient value."""
+    log: List[str] = []
+    probe = _Probe()
+    worker = _probe_worker(probe)
+    in_worker = _heard(worker)
+    team = _shared_team(worker, _manager(_Policy("asks", log, _ask_probe)))
+    above = _heard(team)
+    assert _run(team) == "done"
+    assert probe.inputs == []
+    assert log == ["asks:worker", "asks:probe"]
+    (verdict,) = _of(in_worker, AuthorizationEvent, "probe")
+    assert (verdict.kind, verdict.reason) == (
+        "deny",
+        "It needs a person's approval, and nobody could be asked.",
+    )
+    (post,) = _of(in_worker, ToolCallPostEvent, "probe")
+    assert (post.succeeded, post.paused) == (False, False)
+    assert type(post.error) is ToolInvocationError
+    assert post.error.kind is ToolInvocationError.Kind.REFUSED
+    assert "nobody could be asked" in post.observation
+    (delegation,) = _of(above, ToolCallPostEvent, "worker")
+    assert (delegation.succeeded, delegation.paused) == (True, False)
+
+
+def test_a_workers_tool_that_asks_for_input_is_a_failed_call_in_the_delegation() -> (
+    None
+):
+    tool = _Asks()
+    worker = _agent(tool, steps=[_turn("asks", {"input": "x"})])
+    in_worker = _heard(worker)
+    team = _shared_team(worker, _manager())
+    above = _heard(team)
+    assert _run(team) == "done"
+    assert tool.inputs == ["x"]
+    (post,) = _of(in_worker, ToolCallPostEvent, "asks")
+    assert (post.succeeded, post.paused) == (False, False)
+    assert post.error is not None
+    assert post.error.kind is ToolInvocationError.Kind.UNKNOWN
+    assert "nobody can be asked inside a delegation" in post.observation
+    (delegation,) = _of(above, ToolCallPostEvent, "worker")
+    assert (delegation.succeeded, delegation.paused) == (True, False)
+
+
+@pytest.mark.parametrize("bagged", [False, True])
+@pytest.mark.parametrize("allowed", [True, False])
+def test_a_worker_asks_through_the_channel_its_derived_manager_shares(
+    allowed: bool, bagged: bool
+) -> None:
+    log: List[str] = []
+    probe = _Probe()
+    channel = ScriptedChannel(yes if allowed else no)
+    worker = _probe_worker(probe)
+    in_worker = _heard(worker)
+    bag = (
+        CapabilityBag.from_grants(
+            tools=["worker", "probe"],
+            models=["scripted", worker.llm.describe_config().model_name],
+        )
+        if bagged
+        else None
+    )
+    manager = SecurityManager(
+        LocalWorkspace(),
+        authorizers=[_Policy("asks", log, _ask_probe)],
+        input_channel=channel,
+        capability_bag=bag,
+    )
+    assert _run(_shared_team(worker, manager, bag)) == "done"
+    (asked,) = channel.requests
+    assert (asked.prompt, asked.tool_name, asked.origin) == (
+        "May the probe run?",
+        "probe",
+        "authorizer",
+    )
+    (verdict,) = _of(in_worker, AuthorizationEvent, "probe")
+    assert verdict.decided_by == "person"
+    if allowed:
+        assert probe.inputs == ["work"]
+        assert verdict.kind == "allow"
+    else:
+        assert probe.inputs == []
+        assert verdict.kind == "deny"
+        (post,) = _of(in_worker, ToolCallPostEvent, "probe")
+        assert "A person did not approve it." in post.observation
+
+
+def test_a_top_level_agent_reads_a_paused_call_as_a_failed_call() -> None:
+    """The agent reads an Ask nobody can answer as a failed call, and the run goes on."""
+    log: List[str] = []
+    probe = _Probe()
+    agent = _agent(
+        probe,
+        steps=[_turn("probe", {"input": "a"})],
+        manager=_manager(_Policy("asks", log, _ask_probe)),
+    )
+    heard = _heard(agent)
+    assert _run(agent) == "done"
+    assert probe.inputs == []
+    (post,) = _of(heard, ToolCallPostEvent, "probe")
+    assert (post.succeeded, post.paused) == (False, True)
+    assert post.error is not None
+    assert post.error.kind is ToolInvocationError.Kind.PAUSED
+    (verdict,) = _of(heard, AuthorizationEvent, "probe")
+    assert verdict.kind == "ask"
+    assert post.observation in _manager_read(agent)
+    assert "is waiting for a person's input" in post.observation

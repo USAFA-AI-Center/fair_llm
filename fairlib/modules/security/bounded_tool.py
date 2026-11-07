@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Coroutine, Mapping, Optional, Sequence
 from fairlib.core.capability_bag import CapabilityBag, bag_from_wire
 from fairlib.core.errors import (
     ConfigurationError,
+    InputRequired,
     SandboxUnavailableError,
     ToolInputValidationError,
     ToolInvocationError,
@@ -164,6 +165,10 @@ def run_tool(
     Returns:
         The output_schema value as JSON data, for the parent to validate
         through the same schema and render as it renders every tool.
+
+    Raises:
+        ToolInvocationError: When the tool raises InputRequired; a tool in a
+            child cannot ask a person, so the call fails.
     """
     if type(run_id) is not str:
         raise ConfigurationError(
@@ -201,11 +206,20 @@ def run_tool(
     # The child holds no security manager a tool may reach, and the run's taint
     # does not cross the process boundary, so the child's context reads as unknown.
     context = ToolCallContext(
-        run_id, call_id, ManagedWorkspace(None, instance), None, Taint.UNKNOWN
+        run_id, call_id, ManagedWorkspace(None, instance), None, Taint.UNKNOWN, (), None
     )
     token = set_security_manager(manager)
     try:
         output = _run_on_a_private_loop(instance.acall(model, context))
+    except InputRequired as asked:
+        # A child has nobody to ask and no way back to the parent's pause,
+        # so a tool asking here is a failed call, never a pause on the wire.
+        raise ToolInvocationError(
+            f"Tool {tool_name!r} asked for a person's input, and a tool in a "
+            f"bounded child cannot ask for it.",
+            tool_name=tool_name,
+            retryable=False,
+        ) from asked
     finally:
         reset_security_manager(token)
     if not isinstance(output, ToolOutput):

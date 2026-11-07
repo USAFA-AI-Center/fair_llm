@@ -19,10 +19,11 @@ from mcp.shared.memory import (
 )
 from pydantic import AnyUrl, BaseModel
 
-from fairlib.core.authorization import AuthorizationRequest, Decision, Deny
+from fairlib.core.authorization import Ask, AuthorizationRequest, Decision, Deny
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
+    InputRequired,
     SandboxUnavailableError,
     ToolInvocationError,
 )
@@ -39,6 +40,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
 )
 from fairlib.core.security_manager import SecurityManager
+from fairlib.core.session_records import InputRequest
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolRunContext
@@ -1020,3 +1022,72 @@ async def test_a_run_ending_deny_hides_its_reason_from_the_client(
         if record.name == "fairlib.modules.mcp.server.mcp_server"
     )
     assert "SECRET-policy-detail" in logged
+
+
+class _AsksFirst(Authorizer):
+    """Asks a person before every call, with a prompt the client must not read."""
+
+    name = "asks_first"
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        return Ask("SECRET-ask-prompt")
+
+
+class _AsksAQuestion(_ExternalTool):
+    """A tool that asks a person for input mid-call."""
+
+    name = "asks_a_question"
+
+    async def acall(
+        self, tool_input: _ExternalInput, context: ToolCallContext
+    ) -> TextResult:
+        self.reached += 1
+        raise InputRequired([InputRequest(prompt="SECRET-tool-question")])
+
+
+_PAUSED_TEXT = (
+    "The call to tool '{}' needs a person's input, and this server cannot ask for it."
+)
+
+
+@pytest.mark.asyncio
+async def test_an_ask_the_server_cannot_put_to_a_person_is_a_fixed_tool_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tool = _ExternalTool()
+    manager = SecurityManager(LocalWorkspace(), authorizers=[_AsksFirst()])
+    executor = _executor(tool, security_manager=manager)
+    with caplog.at_level(
+        logging.WARNING, logger="fairlib.modules.mcp.server.mcp_server"
+    ):
+        result = await _call(MCPServer(executor), "external", {"text": "sent"})
+    assert result.isError is True
+    assert result.content[0].text == _PAUSED_TEXT.format("external")
+    assert result.meta is None
+    assert tool.reached == 0
+    logged = " ".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "fairlib.modules.mcp.server.mcp_server"
+    )
+    assert "needs a person's input" in logged
+
+
+@pytest.mark.asyncio
+async def test_a_tool_that_asks_a_question_through_the_server_is_a_fixed_tool_error() -> (
+    None
+):
+    tool = _AsksAQuestion()
+    result = await _call(MCPServer(_executor(tool)), "asks_a_question", {"text": "x"})
+    assert result.isError is True
+    assert result.content[0].text == _PAUSED_TEXT.format("asks_a_question")
+    assert "SECRET-tool-question" not in result.content[0].text
+    assert result.meta is None
+    assert tool.reached == 1
+
+
+def test_a_paused_failure_maps_to_the_fixed_text_and_is_not_refused() -> None:
+    paused = ToolInvocationError(
+        "SECRET-detail", tool_name="t", kind=ToolInvocationError.Kind.PAUSED
+    )
+    assert mcp_server._failure_detail("t", paused) == (_PAUSED_TEXT.format("t"), False)

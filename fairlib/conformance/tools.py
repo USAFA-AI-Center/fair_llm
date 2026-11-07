@@ -22,6 +22,10 @@ a workspace only through its context cannot be proved: every context acall
 gets holds a ManagedWorkspace, and every run on the case's workspace emits
 one BoundedRunEvent. What a tool's body prints in fairlib's child lands on
 the run's stderr, and no check reads a separate stdout there.
+
+The rows that hold the executor with the suite's own tools read the same
+for every case, and still run once per case, since the runner runs each row
+for a case and keeps nothing from one case to the next.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from typing import (
     Any,
     Awaitable,
     Callable,
+    Dict,
     FrozenSet,
     List,
     Mapping,
@@ -48,6 +53,7 @@ from typing import (
     Set,
     Tuple,
     Type,
+    cast,
     get_args,
 )
 
@@ -63,8 +69,11 @@ from fairlib.conformance._report import (
     passed,
 )
 from fairlib.conformance._runner import (
+    Asker,
     Check,
     ConformanceCase,
+    Delegates,
+    Echo,
     Suite,
     bound,
     failure_text,
@@ -73,15 +82,17 @@ from fairlib.conformance._runner import (
     started_call,
     touch,
 )
-from fairlib.conformance.partners import MinimalToolSource
+from fairlib.conformance.partners import MinimalToolSource, MinimalWorkspace
 from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.errors import (
     ConfigurationError,
+    InputRequired,
     ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent
+from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.limits import (
@@ -101,6 +112,7 @@ from fairlib.core.prompts.schema_render import (
 )
 from fairlib.core.sandbox import (
     IsolationLevel,
+    JsonValue,
     ToolRoute,
     ToolRouteKind,
     is_json_value,
@@ -110,6 +122,7 @@ from fairlib.core.security_context import (
     security_manager_scope,
 )
 from fairlib.core.security_manager import SecurityManager
+from fairlib.core.session_records import CallResume, InputRequest, InputResponse
 from fairlib.core.tool_declarations import (
     declaration_refusal,
     declares_network_reach,
@@ -233,6 +246,8 @@ def _context_without_a_backend(tool: AbstractTool) -> ToolCallContext:
         ManagedWorkspace(None, tool),
         None,
         Taint.UNKNOWN,
+        (),
+        None,
     )
 
 
@@ -445,7 +460,7 @@ async def _called(case: ToolCase, tool: AbstractTool, model: BaseModel) -> objec
             else manager.workspace_for(tool, tool_name=name)
         )
         return ToolCallContext(
-            run_id, uuid.uuid4().hex, workspace, manager, Taint.UNKNOWN
+            run_id, uuid.uuid4().hex, workspace, manager, Taint.UNKNOWN, (), None
         )
 
     context = await touch(case, built)
@@ -1802,6 +1817,454 @@ async def _check_each_run_emits_one_event(
     )
 
 
+# The pause. A tool may raise InputRequired; the executor pauses a call of
+# the run's own and gives the answer to its re-call, which the case's tool is
+# checked through. Inside a delegation it is a failed call, and the re-call is
+# the same call, so the external budget neither checks nor charges it; those
+# rows, and the one on an Ask's first real run, hold the executor with the
+# suite's own tools, so they read the same for every case.
+
+_QUESTION = "Which value should the suite's call use?"
+_STATE: JsonValue = {"suite": "state"}
+_ANSWER = "the suite's answer"
+_PAUSED_CALL = "conformance-paused-call"
+_SPENDING_CALL = "conformance-spending-call"
+_NEW_CALL = "conformance-new-call"
+
+
+def _external(asks: bool = False) -> Echo:
+    """The suite's EXTERNAL tool, which a run's external budget counts.
+
+    With asks True a call that holds no answer asks the suite's question first.
+    """
+    if asks:
+        return Echo("conformance_pauses", SideEffect.EXTERNAL, _QUESTION, _STATE)
+    return Echo("conformance_spends", SideEffect.EXTERNAL)
+
+
+def _asking(tool: AbstractTool, seen: List[ToolCallContext]) -> None:
+    """Shadow the tool's acall on the instance: a call with no answer asks the suite's question.
+
+    A call that holds an answer runs the tool's own acall, and every context
+    the shadow gets is noted in seen.
+    """
+    original = tool.acall
+
+    async def asking(tool_input: BaseModel, context: ToolCallContext) -> object:
+        seen.append(context)
+        if not context.responses:
+            raise InputRequired([InputRequest(prompt=_QUESTION)], state=_STATE)
+        return await original(tool_input, context)
+
+    setattr(tool, "acall", asking)
+
+
+def _recall(result: ToolCallResult) -> Optional[Dict[str, CallResume]]:
+    """The resume that answers the question a paused result holds, or None when it holds none."""
+    pause = result.pause
+    if pause is None or len(pause.requests) != 1:
+        return None
+    response = InputResponse(pause.requests[0].request_id, allowed=True, answer=_ANSWER)
+    return {
+        _PAUSED_CALL: CallResume(
+            decision=pause.decision,
+            responses=(response,),
+            state=pause.state,
+            tool_paused=True,
+        )
+    }
+
+
+def _answered(result: ToolCallResult) -> Optional[Dict[str, CallResume]]:
+    """The resume that says Yes to every Ask a paused result holds, or None when it holds none."""
+    pause = result.pause
+    if pause is None:
+        return None
+    policy = tuple(
+        InputResponse(request.request_id, allowed=True) for request in pause.requests
+    )
+    return {_PAUSED_CALL: CallResume(decision=pause.decision, policy=policy)}
+
+
+def _pause_problem(result: ToolCallResult, name: str) -> str:
+    """What is wrong with a call a tool's own question paused, or nothing."""
+    pause = result.pause
+    if pause is None:
+        return f"the call settled {'succeeded' if result.succeeded else 'failed'}, not paused: {exact_str(result.observation)[:120]}"
+    error = result.error
+    if (
+        result.succeeded
+        or error is None
+        or error.kind is not ToolInvocationError.Kind.PAUSED
+    ):
+        return "a paused call settled with no error of kind PAUSED"
+    held = [
+        (request.origin, request.tool_name, request.prompt)
+        for request in pause.requests
+    ]
+    if held != [("tool", name, _QUESTION)]:
+        return f"the pause holds {held}, not the tool's own question naming the tool"
+    if pause.state != _STATE:
+        return "the pause does not hold the state the tool raised with"
+    return ""
+
+
+async def _suite_batch(
+    case: ToolCase,
+    executor: ToolExecutor,
+    batches: Sequence[Sequence[Action]],
+    *,
+    resume: Optional[Mapping[str, CallResume]] = None,
+    authorizers: Sequence[Authorizer] = (),
+) -> List[ToolCallResult]:
+    """Each batch in turn, in one run of the executor; every result in order."""
+
+    async def in_a_run() -> List[ToolCallResult]:
+        results: List[ToolCallResult] = []
+        async with executor.run(resume=resume, authorizers=authorizers):
+            for batch in batches:
+                results.extend(await executor.aexecute_batch(list(batch)))
+        return results
+
+    return await bound(case, in_a_run())
+
+
+def _budgeted(
+    *tools: AbstractTool,
+) -> Tuple[ToolExecutor, SecurityManager]:
+    """An executor holding the suite's tools under a manager whose run may make one EXTERNAL call."""
+    manager = SecurityManager(MinimalWorkspace(), external_call_ceiling=1)
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register_tool(tool)
+    return ToolExecutor(registry, manager), manager
+
+
+def _text_call(tool: AbstractTool, call_id: str) -> Action:
+    return Action(tool_name=tool.name, tool_input={"text": call_id}, call_id=call_id)
+
+
+async def _wrapped(
+    case: ToolCase, tool: AbstractTool, check: str
+) -> Tuple[Optional[ConformanceFinding], List[ToolCallContext]]:
+    """The contexts the shadowed acall gets, or the finding that ends the row before it."""
+    seen: List[ToolCallContext] = []
+    blocked = await _blocked(case, tool)
+    if blocked:
+        return not_observed(check, blocked), seen
+    if case.example_input is None:
+        return not_observed(check, "no example_input"), seen
+    problem = await touch(
+        case, lambda: _case_input_error(tool, case.example_input, "example_input")
+    )
+    if problem:
+        return failed(check, problem), seen
+    route = await _route(case, tool)
+    reason = _unreached(route)
+    if reason:
+        return not_observed(check, reason), seen
+    if route.kind is ToolRouteKind.CHILD:
+        return (
+            not_applicable(
+                check,
+                "it runs in fairlib's child, where a tool's InputRequired is refused, "
+                "typed, as a failed call",
+            ),
+            seen,
+        )
+    try:
+        await touch(case, lambda: _asking(tool, seen))
+    except Exception as exc:
+        return (
+            not_observed(
+                check,
+                f"its question cannot be planted: wrapping acall raised {failure_words(exc)}",
+            ),
+            seen,
+        )
+    return None, seen
+
+
+async def _started(case: ToolCase, tool: AbstractTool) -> None:
+    """The tool starts a run, as the executor starts it before the first call."""
+    started = await started_call(
+        case, lambda: tool.on_run_start(ToolRunContext(run_id=uuid.uuid4().hex))
+    )
+    if started is not None:
+        await bound(case, started)
+
+
+async def _read_state(case: ToolCase, tool: AbstractTool) -> Tuple[bool, object]:
+    """Whether run_state gave something to await, and what it gave."""
+    started = await started_call(case, tool.run_state)
+    if started is None:
+        return False, None
+    return True, await bound(case, started)
+
+
+def _same_json(first: object, second: object) -> bool:
+    return json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+
+
+async def _check_run_state(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
+    """run_state is an async call that returns JSON, read once the tool has started a run."""
+    check = "run_state_is_json"
+    await _started(case, tool)
+    awaited, state = await _read_state(case, tool)
+    if not awaited:
+        return failed(check, "run_state gave nothing to await; it is an async method")
+    if not await touch(case, lambda: is_json_value(state)):
+        return failed(
+            check, f"run_state returned a {type_name(state)} that is not JSON"
+        )
+    return passed(check, "None, nothing to keep" if state is None else "a JSON value")
+
+
+async def _check_restore_run_state(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    """restore_run_state takes back what run_state returned and returns None, and run_state reads the same after."""
+    check = "restore_run_state_takes_its_own_state"
+    await _started(case, tool)
+    awaited, state = await _read_state(case, tool)
+    if not awaited or not await touch(case, lambda: is_json_value(state)):
+        return not_observed(
+            check, "the run_state_is_json row fails, so there is no state to take back"
+        )
+    restoring = await started_call(
+        case, lambda: tool.restore_run_state(cast(JsonValue, state))
+    )
+    if restoring is None:
+        return failed(
+            check, "restore_run_state gave nothing to await; it is an async method"
+        )
+    answer = await bound(case, restoring)
+    if answer is not None:
+        return failed(
+            check, f"restore_run_state answered {type_name(answer)}; it returns None"
+        )
+    _, again = await _read_state(case, tool)
+    if not await touch(case, lambda: _same_json(again, state)):
+        return failed(
+            check,
+            "run_state read another value after restore_run_state took back its own",
+        )
+    return passed(check)
+
+
+async def _check_input_required(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    """A call whose tool raises InputRequired pauses, and its re-call reads the answer and the state.
+
+    acall is shadowed on the instance, so the case's tool asks the suite's
+    question before its own body runs; the re-call, under a run resumed with
+    the answer, runs the tool's own acall on the example.
+    """
+    check = "input_required_pauses_and_the_re_call_reads_the_answer"
+    ended, seen = await _wrapped(case, tool, check)
+    if ended is not None:
+        return ended
+    name = await touch(case, lambda: _name_of(tool))
+    executor = await touch(case, lambda: _executor_of(case, tool))
+    action = Action(tool_name=name, tool_input=case.example_input, call_id=_PAUSED_CALL)
+    (first,) = await _suite_batch(case, executor, [[action]])
+    if not seen:
+        return not_observed(
+            check,
+            "the example_input call reached no acall; the returns_output_schema row says why",
+        )
+    problem = _pause_problem(first, name)
+    if problem:
+        return failed(check, problem)
+    resume = _recall(first)
+    if resume is None:
+        return failed(check, "the pause holds no one request to answer")
+    await _reset(case)
+    (again,) = await _suite_batch(case, executor, [[action]], resume=resume)
+    if len(seen) != 2:
+        return failed(
+            check, f"the resumed run called acall {len(seen) - 1} times, not once"
+        )
+    context = seen[-1]
+    answers = [response.answer for response in context.responses]
+    if answers != [_ANSWER] or context.state != _STATE:
+        return failed(
+            check,
+            "the re-call's context does not hold the answer and the state the pause held",
+        )
+    if again.error is not None:
+        return failed(
+            check, await _dispatch_failure(case, again.error, "example_input")
+        )
+    return passed(
+        check, "the call paused, and its re-call read the answer and ran the tool"
+    )
+
+
+def _executor_of(
+    case: ToolCase, tool: AbstractTool, *, held: bool = True
+) -> ToolExecutor:
+    """An executor holding only the tool, and the case's manager unless held is False."""
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    return ToolExecutor(registry, case.security_manager if held else None)
+
+
+async def _check_recall_budget(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    check = "a_re_call_is_neither_budget_checked_nor_charged"
+    pauses, spends = _external(asks=True), _external()
+    executor, manager = await touch(case, lambda: _budgeted(pauses, spends))
+    (first,) = await _suite_batch(case, executor, [[_text_call(pauses, _PAUSED_CALL)]])
+    resume = _recall(first)
+    if resume is None:
+        return failed(
+            check, _pause_problem(first, pauses.name) or "the pause holds no request"
+        )
+    spend, recall = await _suite_batch(
+        case,
+        executor,
+        [[_text_call(spends, _SPENDING_CALL)], [_text_call(pauses, _PAUSED_CALL)]],
+        resume=resume,
+    )
+    if not spend.succeeded:
+        return failed(
+            check,
+            f"the run's one EXTERNAL call failed: {exact_str(spend.observation)[:120]}",
+        )
+    if not recall.succeeded:
+        return failed(
+            check,
+            f"the re-call, made once the run's budget was spent, failed: {exact_str(recall.observation)[:120]}",
+        )
+    count = manager.get_external_tool_count()
+    if count != 1:
+        return failed(
+            check,
+            f"the run counted {count} EXTERNAL calls, not 1; the re-call was charged",
+        )
+    return passed(
+        check, "a re-call past a spent budget ran, and the count stayed at the budget"
+    )
+
+
+async def _check_spent_ceiling(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    check = "a_spent_budget_still_stops_a_new_call"
+    pauses, spends = _external(asks=True), _external()
+    executor, _ = await touch(case, lambda: _budgeted(pauses, spends))
+    (first,) = await _suite_batch(case, executor, [[_text_call(pauses, _PAUSED_CALL)]])
+    resume = _recall(first)
+    if resume is None:
+        return failed(
+            check, _pause_problem(first, pauses.name) or "the pause holds no request"
+        )
+    recall, spend, new = await _suite_batch(
+        case,
+        executor,
+        [
+            [_text_call(pauses, _PAUSED_CALL)],
+            [_text_call(spends, _SPENDING_CALL)],
+            [_text_call(spends, _NEW_CALL)],
+        ],
+        resume=resume,
+    )
+    if not recall.succeeded or not spend.succeeded:
+        return failed(check, "the re-call or the run's one EXTERNAL call failed")
+    error = new.error
+    if new.dispatched or _NEW_CALL in spends.calls:
+        return failed(check, "a new call past the spent budget reached its tool")
+    if error is None or not error.refused:
+        return failed(check, "a new call past the spent budget was not refused")
+    return passed(
+        check, "a new call past the spent budget was refused beside a re-call that ran"
+    )
+
+
+async def _check_answered_ask_budget(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    check = "an_asks_first_real_run_is_checked_and_charged"
+    for spent in (False, True):
+        spends = _external()
+        executor, manager = await touch(case, lambda spends=spends: _budgeted(spends))
+        (first,) = await _suite_batch(
+            case,
+            executor,
+            [[_text_call(spends, _PAUSED_CALL)]],
+            authorizers=[Asker("conformance-always-asks", "May the suite's call run?")],
+        )
+        resume = _answered(first)
+        if resume is None or first.dispatched:
+            return failed(
+                check, "an Ask nobody answered did not pause its call before it ran"
+            )
+        if manager.get_external_tool_count() != 0:
+            return failed(check, "a call an Ask paused before it ran was charged")
+        batches: List[List[Action]] = [[_text_call(spends, _PAUSED_CALL)]]
+        if spent:
+            batches.insert(0, [_text_call(spends, _SPENDING_CALL)])
+        results = await _suite_batch(case, executor, batches, resume=resume)
+        answered = results[-1]
+        if not spent:
+            if not answered.succeeded:
+                return failed(
+                    check,
+                    f"an answered Ask's first run failed: {exact_str(answered.observation)[:120]}",
+                )
+            if manager.get_external_tool_count() != 1:
+                return failed(check, "an answered Ask's first run was not charged")
+        elif answered.dispatched or _PAUSED_CALL in spends.calls:
+            return failed(
+                check,
+                "an answered Ask's first run past a spent budget reached its tool",
+            )
+    return passed(
+        check,
+        "an answered Ask's first run was charged, and refused past a spent budget",
+    )
+
+
+async def _check_delegated_input_required(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    check = "input_required_in_a_delegation_is_a_failed_call"
+    pauses = _external(asks=True)
+    delegate = Delegates(pauses)
+    executor = await touch(case, lambda: _executor_of(case, delegate, held=False))
+    (outer,) = await _suite_batch(
+        case, executor, [[_text_call(delegate, "conformance-delegation")]]
+    )
+    if not delegate.results:
+        return failed(
+            check,
+            "the delegating call never ran its worker: "
+            f"{exact_str(outer.observation)[:120]}",
+        )
+    (result,) = delegate.results
+    if result.pause is not None:
+        return failed(
+            check, "a worker's call paused; a delegation cannot wait for a person"
+        )
+    error = result.error
+    if result.succeeded or error is None:
+        return failed(check, "a worker's call that asked a question succeeded")
+    if error.kind is ToolInvocationError.Kind.PAUSED or error.retryable:
+        return failed(
+            check,
+            "a worker's call that asked a question did not settle as a failed call "
+            "to give up on",
+        )
+    if not outer.succeeded:
+        return failed(
+            check, "the worker's call failed, and the delegating call did not finish"
+        )
+    return passed(check, "the worker's call failed, typed, and did not pause")
+
+
 def _static(
     name: str, duty: str, check: Callable[[ToolCase, AbstractTool], ConformanceFinding]
 ) -> Check[ToolCase, AbstractTool]:
@@ -1867,6 +2330,33 @@ SUITE: Suite[ToolCase, AbstractTool] = Suite(
             "each_workspace_run_emits_one_event",
             "exec_isolation",
             _check_each_run_emits_one_event,
+        ),
+        _runs("run_state_is_json", "run_state", _check_run_state),
+        _runs(
+            "restore_run_state_takes_its_own_state",
+            "restore_run_state",
+            _check_restore_run_state,
+        ),
+        _runs(
+            "input_required_pauses_and_the_re_call_reads_the_answer",
+            "acall",
+            _check_input_required,
+        ),
+        _runs(
+            "input_required_in_a_delegation_is_a_failed_call",
+            "acall",
+            _check_delegated_input_required,
+        ),
+        _runs(
+            "a_re_call_is_neither_budget_checked_nor_charged",
+            "acall",
+            _check_recall_budget,
+        ),
+        _runs("a_spent_budget_still_stops_a_new_call", "acall", _check_spent_ceiling),
+        _runs(
+            "an_asks_first_real_run_is_checked_and_charged",
+            "acall",
+            _check_answered_ask_budget,
         ),
     ),
     subject_type=AbstractTool,

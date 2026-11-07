@@ -47,6 +47,7 @@ from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import (
     CapabilityAttenuationError,
     ConfigurationError,
+    InputRequired,
     ToolInputValidationError,
     ToolInvocationError,
 )
@@ -714,7 +715,8 @@ class WorkerAgentTool(AbstractTool):
         """Run the held worker on the subtask under child_manager; condense its answer.
 
         Raises:
-            ToolInvocationError: When the answer is not a non-empty str.
+            ToolInvocationError: When the answer is not a non-empty str, or
+                the worker lets an InputRequired out of arun.
         """
         # Ambient contextvar is the single source of truth for the delegation:
         # model/path/host guards read it even when the worker has no
@@ -732,7 +734,18 @@ class WorkerAgentTool(AbstractTool):
                 self.name,
                 subtask,
             )
-            answer = await self.worker.arun(subtask)
+            try:
+                answer = await self.worker.arun(subtask)
+            except InputRequired as asked:
+                # Caught here, or the manager's executor would read it as
+                # this tool's own pause: nobody can be asked through a
+                # delegation, so it is a failed call of the worker tool.
+                raise ToolInvocationError(
+                    f"Worker '{self.name}' asked for a person's input, and "
+                    f"nobody can be asked inside a delegation.",
+                    tool_name=self.name,
+                    retryable=False,
+                ) from asked
         if not exact_isinstance(answer, str):
             raise ToolInvocationError(
                 f"Worker '{self.name}' returned "
@@ -789,6 +802,8 @@ class WorkerAgentTool(AbstractTool):
         WorkerSummaryResult. The answer must be a non-empty str, since a
         delegation is one call: NeedsInput cannot cross it, and anything else
         or an empty/whitespace-only answer breaks the AbstractAgent contract.
+        An InputRequired the worker lets out of arun is a failed call too,
+        since nobody can be asked inside a delegation.
         Each raises ToolInvocationError so the delegation surfaces as a named
         failure rather than a blank observation the manager would reason
         against. A child bag outside the bag of the run delegating to it raises
