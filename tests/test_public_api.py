@@ -108,6 +108,12 @@ PROMOTED_NAMES = [
     "ContextContributedEvent",
     "ContextProviderError",
     "with_context",
+    "AbstractLongTermMemory",
+    "LongTermMemoryCase",
+    "VectorLongTermMemory",
+    "RecallContextProvider",
+    "RememberTool",
+    "RecallTool",
 ]
 
 

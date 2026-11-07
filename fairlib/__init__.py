@@ -297,6 +297,7 @@ _LAZY_LOAD_MAP = {
     "AbstractSessionStore": "fairlib.core.interfaces.session_store",
     "Compactor": "fairlib.core.interfaces.compactor",
     "ContextProvider": "fairlib.core.interfaces.context_provider",
+    "AbstractLongTermMemory": "fairlib.core.interfaces.long_term_memory",
     # Agent Primitives & Orchestrators
     "AbstractAgent": "fairlib.core.interfaces.agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
@@ -329,6 +330,8 @@ _LAZY_LOAD_MAP = {
     "WindowCompactor": "fairlib.modules.memory.compactors",
     "SummarizingCompactor": "fairlib.modules.memory.compactors",
     "FileContextProvider": "fairlib.modules.memory.file_context",
+    "VectorLongTermMemory": "fairlib.modules.memory.long_term",
+    "RecallContextProvider": "fairlib.modules.memory.long_term",
     "ChromaDBVectorStore": "fairlib.modules.memory.vector_chroma",
     "InMemoryVectorStore": "fairlib.modules.memory.vector_inmemory",
     "FaissVectorStore": "fairlib.modules.memory.vector_faiss",
@@ -403,6 +406,8 @@ _LAZY_LOAD_MAP = {
     "ShellResult": "fairlib.modules.action.tools.builtin_tools.shell_tool",
     # Autograder Tools
     "RAGQueryTool": "fairlib.modules.action.tools.rag_tool",
+    "RememberTool": "fairlib.modules.action.tools.memory_tools",
+    "RecallTool": "fairlib.modules.action.tools.memory_tools",
     "GradeEssayFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "GradeCodeFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "GradeResult": "fairlib.modules.action.tools.grading_tool",
@@ -455,6 +460,7 @@ _LAZY_LOAD_MAP = {
     "CommunicatorCase": "fairlib.conformance",
     "CompactorCase": "fairlib.conformance",
     "ContextProviderCase": "fairlib.conformance",
+    "LongTermMemoryCase": "fairlib.conformance",
     "StreamFilterCase": "fairlib.conformance",
     "PlannerCase": "fairlib.conformance",
     "CostLedgerCase": "fairlib.conformance",
@@ -751,6 +757,7 @@ __all__ = [
     "AbstractSessionStore",
     "Compactor",
     "ContextProvider",
+    "AbstractLongTermMemory",
     # Agent Primitives & Orchestrators
     "AbstractAgent",
     "SimpleAgent",
@@ -782,6 +789,8 @@ __all__ = [
     "WindowCompactor",
     "SummarizingCompactor",
     "FileContextProvider",
+    "VectorLongTermMemory",
+    "RecallContextProvider",
     "ChromaDBVectorStore",
     "InMemoryVectorStore",
     "FaissVectorStore",
@@ -851,6 +860,8 @@ __all__ = [
     "ShellResult",
     # Autograder Tools
     "RAGQueryTool",
+    "RememberTool",
+    "RecallTool",
     "GradeEssayFromRubricTool",
     "GradeCodeFromRubricTool",
     "GradeResult",
@@ -903,6 +914,7 @@ __all__ = [
     "CommunicatorCase",
     "CompactorCase",
     "ContextProviderCase",
+    "LongTermMemoryCase",
     "StreamFilterCase",
     "PlannerCase",
     "CostLedgerCase",
@@ -1074,6 +1086,7 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.session_store import AbstractSessionStore
     from fairlib.core.interfaces.compactor import Compactor
     from fairlib.core.interfaces.context_provider import ContextProvider
+    from fairlib.core.interfaces.long_term_memory import AbstractLongTermMemory
     from fairlib.core.interfaces.input_channel import InputChannel
     from fairlib.core.interfaces.durable_executor import AbstractDurableExecutor
     from fairlib.core.file_session_store import FileSessionStore
@@ -1158,6 +1171,10 @@ if TYPE_CHECKING:
     # Memory & RAG Components
     from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
     from fairlib.modules.memory.file_context import FileContextProvider
+    from fairlib.modules.memory.long_term import (
+        RecallContextProvider,
+        VectorLongTermMemory,
+    )
     from fairlib.modules.memory.embedder import SentenceTransformerEmbedder
     from fairlib.modules.memory.retriever import SimpleRetriever
     from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
@@ -1207,6 +1224,7 @@ if TYPE_CHECKING:
         GradeResult,
     )
     from fairlib.modules.action.tools.rag_tool import RAGQueryTool
+    from fairlib.modules.action.tools.memory_tools import RecallTool, RememberTool
 
     # Standard Tools (read-only agentic search)
     from fairlib.modules.action.tools.builtin_tools.read_file import (
@@ -1297,6 +1315,7 @@ if TYPE_CHECKING:
         CommunicatorCase,
         CompactorCase,
         ContextProviderCase,
+        LongTermMemoryCase,
         StreamFilterCase,
         PlannerCase,
         CostLedgerCase,

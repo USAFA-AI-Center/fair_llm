@@ -178,46 +178,42 @@ the FAISS path is preferred because it persists the index as files on
 disk, supports optional GPU acceleration, and integrates with
 cross-encoder re-ranking through \texttt{retriever\_rerank.py}.
 
-\subsection{Dynamic Memory: The MemorizationTool}\label{dynamic-memory-the-memorizationtool}
+\subsection{Dynamic Memory: Remember and Recall}\label{dynamic-memory-remember-and-recall}
 
 In a standard ReAct loop, an agent can only read from its long-term
-memory. It cannot decide to add new information to it based on the
-conversation. A more advanced agent should be able to learn from its
-interactions. This can be achieved by creating a MemorizationTool.
+memory. AbstractLongTermMemory (core/interfaces/long\_term\_memory.py)
+lets it keep what it learns across sessions through three calls:
+remember(message), recall(query, top\_k) and forget(metadata\_filter).
+VectorLongTermMemory keeps each remembered message as one document in
+any vector store, and three shipped components call it:
 
 \begin{itemize}
 \item
-  \textbf{The Tool's Function}: This custom tool would
-  take a string of text as input (a "fact" or piece of information) and
-  its use method would call the add\_documents method of the
-  vector store the agent's RAGQueryTool searches.
+  \textbf{RememberTool}: the model calls remember with one fact. The tool
+  stamps the run's id and taint on it, so memory.forget(\{"run\_id": ...\})
+  undoes what one run kept.
 \item
-  \textbf{Updating the Prompt}: The agent's intelligence
-  doesn't come from the tool alone, but from knowing
-  when to use it. You would need to update the Planner's
-  PromptBuilder to teach the agent this new skill. You would add a
-  ToolInstruction for the new MemorizationTool and, critically, add a
-  new Example demonstrating a workflow where the agent uses it.
+  \textbf{RecallTool}: the model looks facts up when it decides to.
+\item
+  \textbf{RecallContextProvider}: before every model request it recalls by
+  the request's text and adds what it finds, marked untrusted, so the
+  model reads it without asking.
 \end{itemize}
 
-Example Prompt Snippet
+The model learns the tools from the catalog fairlib generates from their
+schemas, so no prompt example is written by hand.
 
-\begin{lstlisting}[language={}]
-# --- Example: Learning a new fact ---
-
-user: My favorite color is blue. Please remember that.
-
-A:
-Thought: The user has given me a specific fact to remember for later. I
-should use the memorization_tool to commit this to my long-term knowledge base.
-
-Action:
-tool_name: memorization_tool
-tool_input: The user's favorite color is blue.
+\begin{lstlisting}[language=Python]
+memory = VectorLongTermMemory(InMemoryVectorStore(SentenceTransformerEmbedder()))
+registry.register_tool(RememberTool(memory))
+registry.register_tool(RecallTool(memory))
+agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry),
+                    context_providers=[RecallContextProvider(memory)])
 \end{lstlisting}
 
 This gives the agent \emph{\textbf{agency over its own memory}},
-allowing it to dynamically build its knowledge base over time.
+allowing it to build its knowledge over time. demos/memory/demo\_long\_term\_memory.py
+runs it against a real model.
 
 \subsection{Managed Forgetting: Pruning and Time-Based Decay}\label{managed-forgetting-pruning-and-time-based-decay}
 

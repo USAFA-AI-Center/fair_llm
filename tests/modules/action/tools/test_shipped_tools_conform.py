@@ -21,7 +21,7 @@ import pytest
 import fairlib.core.config as config_mod
 from fairlib.conformance import CheckStatus, ToolCase, check_conformance
 from fairlib.conformance._runner import Delegates, Echo
-from fairlib.conformance.partners import MinimalTool
+from fairlib.conformance.partners import MinimalLongTermMemory, MinimalTool
 from fairlib.conformance.workspaces import (
     _BoundedSuiteTool,
     _DumpableProbe,
@@ -84,6 +84,12 @@ from fairlib.modules.action.tools.grading_tool import (
     GradeCodeInput,
     GradeEssayFromRubricTool,
     GradeEssayInput,
+)
+from fairlib.modules.action.tools.memory_tools import (
+    RecallInput,
+    RecallTool,
+    RememberInput,
+    RememberTool,
 )
 from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
 from fairlib.modules.action.tools.run_python_tool import RunPythonInput, RunPythonTool
@@ -172,6 +178,15 @@ class FakeRetriever(AbstractRetriever):
                 {"source": "manual"},
             )
         ]
+
+
+class FakeMemory(MinimalLongTermMemory):
+    """Recalls one fact naming the query, and fails a recall of explode as a store would."""
+
+    async def recall(self, query: str, top_k: int = 5) -> Sequence[Message]:
+        if query == "explode":
+            raise ConnectionError("memory unreachable")
+        return [Message.user(f"The build server is ci-7 ({query}).")]
 
 
 class EchoWorker(AbstractAgent):
@@ -444,6 +459,19 @@ CASES: Dict[str, Callable] = {
     "grade_code": lambda tmp: _grade_code_case(tmp, remote=True),
     "grade_code_local": lambda tmp: _grade_code_case(tmp, remote=False),
     "rag_query": _rag_case,
+    "remember": lambda tmp: ToolCase(
+        make=lambda: RememberTool(MinimalLongTermMemory()),
+        example_input=RememberInput(text="The build server is ci-7."),
+        expected_fragment="Remembered",
+        failing_input=RememberInput(text=""),
+    ),
+    "recall": lambda tmp: ToolCase(
+        make=lambda: RecallTool(FakeMemory()),
+        example_input=RecallInput(query="build server"),
+        expected_fragment="ci-7",
+        failing_input=RecallInput(query="explode"),
+        parallel_inputs=tuple(RecallInput(query=text) for text in ("a", "b", "c")),
+    ),
     "worker_agent": lambda tmp: ToolCase(
         make=lambda: WorkerAgentTool(
             EchoWorker(), name="helper", description="Delegate a subtask to a helper."
@@ -549,6 +577,8 @@ ISOLATED_CHILD_CALLERS = {
 # What a sample cannot show: its observation can be too short to cut with a
 # marker.
 CANNOT_SHOW = {
+    # The remember tool says only that it kept the fact.
+    "remember": {"observation_backstop"},
     "sandbox_selftest": {"observation_backstop"},
     # The workspace suite's tool says only that it was called.
     "workspace_suite_bounded_tool": {"observation_backstop"},
@@ -668,6 +698,8 @@ _OUTPUT_TAINT = {
     "mcp_adapter": Taint.UNTRUSTED,
     "minimal_tool": Taint.UNTRUSTED,
     "rag_query": Taint.UNTRUSTED,
+    "recall": Taint.UNTRUSTED,
+    "remember": Taint.CLEAN,
     "read_file": Taint.UNTRUSTED,
     "replace_file": Taint.CLEAN,
     "run_python": Taint.UNTRUSTED,

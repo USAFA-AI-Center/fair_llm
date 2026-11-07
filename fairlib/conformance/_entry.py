@@ -57,6 +57,8 @@ from fairlib.conformance.input_channels import SUITE as _INPUT_CHANNELS
 from fairlib.conformance.input_channels import InputChannelCase
 from fairlib.conformance.job_stores import SUITE as _JOB_STORES
 from fairlib.conformance.job_stores import JobStoreCase
+from fairlib.conformance.long_term_memories import SUITE as _LONG_TERM_MEMORIES
+from fairlib.conformance.long_term_memories import LongTermMemoryCase
 from fairlib.conformance.model_adapters import SUITE as _MODEL_ADAPTERS
 from fairlib.conformance.model_adapters import ModelAdapterCase
 from fairlib.conformance.planners import SUITE as _PLANNERS
@@ -97,6 +99,7 @@ _SUITES: Dict[type, Suite] = {
     InputChannelCase: _INPUT_CHANNELS,
     InputScreenCase: _INPUT_SCREENS,
     JobStoreCase: _JOB_STORES,
+    LongTermMemoryCase: _LONG_TERM_MEMORIES,
     ModelAdapterCase: _MODEL_ADAPTERS,
     PerceptionCase: _PERCEPTIONS,
     PostToolHookCase: _POST_TOOL_HOOKS,

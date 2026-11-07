@@ -79,6 +79,7 @@ from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
 from fairlib.core.interfaces.durable_executor import AbstractDurableExecutor
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.input_channel import InputChannel
+from fairlib.core.interfaces.long_term_memory import AbstractLongTermMemory
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.orchestration import AbstractJobStore
@@ -269,6 +270,48 @@ class MinimalContextProvider(ContextProvider):
         self, view: TranscriptView, request: Optional[Message]
     ) -> Sequence[Message]:
         return (Message.user(self._text),)
+
+
+class MinimalLongTermMemory(AbstractLongTermMemory):
+    """Texts and their metadata in a list; recall ranks by the words a text shares with the query.
+
+    A text equal to the query comes first, and ties go newest first. It calls
+    no model, so it keeps bind_event_bus's default.
+    """
+
+    def __init__(self) -> None:
+        self._kept: List[Tuple[str, Dict[str, Any]]] = []
+
+    async def remember(self, message: Message) -> None:
+        metadata = checked_document_metadata(message.metadata)
+        if not message.text:
+            raise ConfigurationError(
+                "MinimalLongTermMemory keeps text; the message holds none."
+            )
+        self._kept.append((message.text, metadata))
+
+    async def recall(self, query: str, top_k: int = 5) -> Sequence[Message]:
+        if not query or top_k < 1:
+            return []
+        words = set(query.lower().split())
+        ranked = sorted(
+            reversed(self._kept),
+            key=lambda kept: (
+                kept[0] != query,
+                -len(words & set(kept[0].lower().split())),
+            ),
+        )
+        return [
+            Message.user(text, metadata=metadata) for text, metadata in ranked[:top_k]
+        ]
+
+    async def forget(self, metadata_filter: Mapping[str, Any]) -> int:
+        checked = checked_metadata_filter(metadata_filter, required=True)
+        kept = [
+            entry for entry in self._kept if not metadata_matches(entry[1], checked)
+        ]
+        removed, self._kept = len(self._kept) - len(kept), kept
+        return removed
 
 
 class MinimalDurableExecutor(AbstractDurableExecutor):
@@ -1376,6 +1419,7 @@ __all__ = [
     "MinimalEmbedder",
     "MinimalInputChannel",
     "MinimalJobStore",
+    "MinimalLongTermMemory",
     "MinimalNativePlanner",
     "MinimalPlanner",
     "MinimalRetriever",

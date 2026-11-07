@@ -40,6 +40,7 @@ from fairlib.conformance.durable_executors import DurableExecutorCase
 from fairlib.conformance.embedders import EmbedderCase
 from fairlib.conformance.input_channels import InputChannelCase
 from fairlib.conformance.job_stores import JobStoreCase
+from fairlib.conformance.long_term_memories import LongTermMemoryCase
 from fairlib.conformance.model_adapters import (
     ConcurrencyGate,
     ModelAdapterCase,
@@ -81,6 +82,7 @@ __all__ = [
     "PostToolHookCase",
     "PreModelHookCase",
     "JobStoreCase",
+    "LongTermMemoryCase",
     "ModelAdapterCase",
     "ModelScenario",
     "PlannerCase",

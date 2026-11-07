@@ -547,6 +547,17 @@ are opt-in: with no policy that reads it, taint changes nothing a run does.
   and counts them `UNTRUSTED` toward the step's taint, so a step that reads
   them is `UNTRUSTED` whatever the view reads. `SessionLog.compact` refuses
   a compaction that carries one.
+- **Memory that outlives a session.** A long-term memory keeps what a run
+  hands it, so text injected in one session can come back in every later
+  one. `RememberTool` stamps each fact it keeps with the call's `run_id`
+  and `taint`, and `memory.forget({"taint": "untrusted"})` or
+  `memory.forget({"run_id": ...})` removes what tainted runs, or one run,
+  kept. What is recalled is untrusted: `RecallTool`'s results and
+  `RecallContextProvider`'s messages are bounded, cleaned and counted
+  `UNTRUSTED`. A run with a `RecallContextProvider` that recalls anything is
+  therefore `UNTRUSTED` from its first step, and the `ReadOnlyWhenTainted`
+  example above refuses `RememberTool` in it: the tool is mutating and runs
+  in the agent's process.
 
 **What reaches a run a tool opens.** Three things reach a run a tool opens,
 such as a worker's, with no parameter: the per-run chain (the
