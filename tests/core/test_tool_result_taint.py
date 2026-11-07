@@ -331,30 +331,6 @@ def test_a_run_answered_below_its_level_after_the_backend_ran_reads_that_it_ran(
     assert not any(_BEFORE_ANY_CHILD in line for line in lines)
 
 
-class _OnlyBounded(_AnswersBelow):
-    """Declares the bounded level alone, so the driver refuses an isolated run itself."""
-
-    @property
-    def isolation(self) -> Isolation:
-        return Isolation(
-            levels=frozenset({IsolationLevel.BOUNDED}), fairlib_inside=True
-        )
-
-
-def test_an_exec_the_driver_refuses_before_its_backend_reads_that_no_child_ran(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    backend = _OnlyBounded(IsolationLevel.ISOLATED)
-    tool = _RunsACommand()
-    with caplog.at_level(logging.WARNING, logger="fairlib.core.tool_executor"):
-        [result] = _results(tool, [_call(tool.name)], manager=SecurityManager(backend))
-    assert backend.commands == []
-    assert not result.succeeded and result.error is not None
-    assert result.error.refused
-    lines = [r.getMessage() for r in caplog.records]
-    assert any(_BEFORE_ANY_CHILD in line for line in lines), lines
-
-
 class _RefusesInExec(_AnswersBelow):
     """Refuses every exec typed, as the contract lets a backend refuse, with nothing run."""
 

@@ -223,8 +223,11 @@ executor refuses a tool whose declarations can never work when the tool first be
 visible in a run, a tool a source adds at a later step included: one declaring both
 `isolation` and `exec_isolation` on any backend and with no manager, and, where
 `Isolation.fairlib_inside` is False, one declaring `reads_host`, `isolation` or
-`path_grants`. The refusal is `ConfigurationError`, raised to the caller, and no
-model reads it, a manager's model around a worker included. `LocalWorkspace`'s launcher proves its own confinement from the
+`path_grants`, and, under a manager, one needing a level its workspace does not
+declare (its `exec_isolation`, or the level the manager's `compute_bounds_for`
+answers). The refusal is `ConfigurationError` (`SandboxUnavailableError` for a
+level), raised to the caller, and no model reads it, a manager's model around a
+worker included. `LocalWorkspace`'s launcher proves its own confinement from the
 kernel after it confines itself and before anything runs, at `ISOLATED`, and a
 check that fails refuses the run. A backend that lies cannot be caught at run
 time, so what holds any backend to the isolated level is the workspace suite,

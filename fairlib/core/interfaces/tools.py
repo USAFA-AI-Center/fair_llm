@@ -109,8 +109,9 @@ class AbstractTool(ABC):
     # it again with validate_tool_input and returns the output_schema value;
     # the tool writes no sandbox code.
     # IsolationLevel.ISOLATED always runs in an isolated child, bounds or
-    # none, and where no manager reaches that level the dispatch raises
-    # SandboxUnavailableError, never in-process. The manager's capability
+    # none, never in-process. Where the manager's workspace reaches no level
+    # the run needs, the tool is refused with SandboxUnavailableError when it
+    # first becomes visible in a run. The manager's capability
     # bag travels to the child, where a manager built from it alone checks
     # the grants acall checks. At ISOLATED the child reaches the paths of
     # path_grants: with no bag the declaration alone, under a bag the
@@ -136,7 +137,9 @@ class AbstractTool(ABC):
     # IsolationLevel.ISOLATED declares each program it starts in executables and
     # every path it needs in path_grants, since it is granted nothing else, and
     # under a capability bag only what the bag also grants. Do not also declare
-    # isolation: a tool declaring both can never run its commands.
+    # isolation: a tool declaring both can never run its commands. Under a
+    # manager whose workspace does not reach this level, the tool is refused
+    # with SandboxUnavailableError when it first becomes visible in a run.
     exec_isolation: Optional[IsolationLevel] = None
     # Declare True when acall reads this host's files itself, as it can then run
     # only on a workspace whose Isolation.fairlib_inside is True. A tool declaring

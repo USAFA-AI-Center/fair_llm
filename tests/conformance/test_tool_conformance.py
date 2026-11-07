@@ -46,6 +46,7 @@ from fairlib.core.sandbox import (
     BoundedResult,
     ComputeBounds,
     ExecConfinement,
+    Isolation,
     IsolationLevel,
     JsonValue,
     RaisedInChild,
@@ -1616,13 +1617,6 @@ def _isolated_case(manager, **overrides) -> ToolCase:
     return ToolCase(**fields)
 
 
-class _BoundedOnlyManager(SecurityManager):
-    """A manager on a host whose kernel cannot confine: it reaches BOUNDED only."""
-
-    def available_levels(self) -> frozenset[IsolationLevel]:
-        return frozenset({IsolationLevel.BOUNDED})
-
-
 @_isolating_host_only
 def test_an_isolated_tool_conforms_through_its_child():
     report = _report_within(_isolated_case(SecurityManager(LocalWorkspace())), 600)
@@ -1656,14 +1650,44 @@ def test_an_untyped_failure_in_the_child_fails_the_typed_failure_check():
     assert "ConfigurationError" in _detail(report, "typed_failure")
 
 
-def test_an_isolated_tool_is_not_observed_under_a_manager_that_lacks_the_level():
-    report = _report_within(_isolated_case(_BoundedOnlyManager(LocalWorkspace())), 60)
-    assert not report.failures, report.render()
-    unobserved = {f.check for f in report.not_observed}
-    assert _BEHAVIOURAL_CHECKS <= unobserved, report.render()
+class _NoFairlibInside(MinimalWorkspace):
+    """A workspace that shares no filesystem with this host."""
+
+    @property
+    def isolation(self) -> Isolation:
+        return Isolation(
+            levels=frozenset({IsolationLevel.BOUNDED}), fairlib_inside=False
+        )
+
+
+class _ReadsHostEcho(EchoTool):
+    reads_host = True
+
+
+@pytest.mark.parametrize(
+    "case, status, words",
+    [
+        (
+            lambda: _isolated_case(SecurityManager(MinimalWorkspace())),
+            CheckStatus.NOT_OBSERVED,
+            ("isolated", "MinimalWorkspace"),
+        ),
+        (
+            lambda: _case(
+                _ReadsHostEcho(), security_manager=SecurityManager(_NoFairlibInside())
+            ),
+            CheckStatus.FAILED,
+            ("fairlib_inside=False",),
+        ),
+    ],
+    ids=["lacks_the_level", "shares_no_filesystem"],
+)
+def test_a_route_the_case_manager_refuses_reads_as_its_refusal(case, status, words):
+    """A level the manager lacks is not observed; a refused host share fails."""
+    report = _report_within(case(), 60)
     for check in _BEHAVIOURAL_CHECKS:
-        detail = _detail(report, check)
-        assert "isolated" in detail and "_BoundedOnlyManager" in detail, detail
+        assert _status(report, check) is status, report.render()
+        assert all(word in _detail(report, check) for word in words), report.render()
 
 
 def test_an_isolated_tool_with_no_manager_is_not_observed_naming_the_fix():
@@ -2102,9 +2126,7 @@ def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
         return BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
 
     monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", to_a_child)
-    report = _report_within(
-        _case(EchoTool(), security_manager=_BoundedOnlyManager(LocalWorkspace())), 60
-    )
+    report = _report_within(_case(EchoTool(), security_manager=None), 60)
     unobserved = {f.check for f in report.not_observed}
     assert _BEHAVIOURAL_CHECKS <= unobserved, report.render()
     assert "isolated" in _detail(report, "returns_output_schema")

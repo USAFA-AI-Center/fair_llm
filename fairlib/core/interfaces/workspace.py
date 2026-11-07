@@ -40,7 +40,9 @@ class AbstractWorkspace(abc.ABC):
         Implement it as a property that returns an Isolation. A class attribute
         also runs, but a type checker in standard mode refuses it. Where a level is
         missing you may say why in unavailable_reason, a short sentence a refusal
-        quotes on one line; leave it empty when every level is reached.
+        quotes on one line; leave it empty when every level is reached. A tool
+        needing a level not declared here is refused when it first becomes
+        visible in a run, so declare every level the backend reaches.
         """
 
     @abc.abstractmethod

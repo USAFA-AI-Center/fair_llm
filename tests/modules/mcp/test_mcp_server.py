@@ -752,20 +752,14 @@ class _ReachesNoLevel(AbstractWorkspace):
 
 
 @pytest.mark.asyncio
-async def test_an_isolated_tool_the_manager_cannot_run_in_a_child_is_refused() -> None:
+async def test_an_unreachable_level_stops_the_server_before_it_serves() -> None:
     tool = SafeCalculatorTool()
     tool.isolation = IsolationLevel.ISOLATED
     registry = ToolRegistry()
     registry.register_tool(tool)
     executor = ToolExecutor(registry, SecurityManager(_ReachesNoLevel()))
-    result = await _call(MCPServer(executor), "safe_calculator", {"expression": "1"})
-    assert result.isError is True
-    assert result.content[0].text == (
-        "Tool 'safe_calculator' must run in a separate process at the isolated "
-        "level, and none can be started for it here."
-    )
-    assert result.meta == {"fairlib/refused": True}
-    assert "The result of" not in result.content[0].text
+    with pytest.raises(SandboxUnavailableError, match="needs the isolated level"):
+        await asyncio.wait_for(MCPServer(executor).arun(), 5)
 
 
 def test_an_executor_with_no_security_manager_is_refused() -> None:

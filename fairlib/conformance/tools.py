@@ -87,6 +87,7 @@ from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.errors import (
     ConfigurationError,
     InputRequired,
+    SandboxUnavailableError,
     ToolInputValidationError,
     ToolInvocationError,
 )
@@ -134,7 +135,11 @@ from fairlib.core.tool_declarations import (
     validate_tool_input_schema,
     validate_tool_name,
 )
-from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
+from fairlib.core.tool_executor import (
+    OBSERVATION_TRUNCATION_MARKER,
+    ToolExecutor,
+    _check_wiring,
+)
 from fairlib.core.tool_input_schema import (
     input_json_schema,
     input_schema_keys,
@@ -263,7 +268,20 @@ def _route_now(tool: AbstractTool, manager: Optional[SecurityManager]) -> ToolRo
 
 
 async def _route(case: ToolCase, tool: AbstractTool) -> ToolRoute:
-    return await touch(case, lambda: _route_now(tool, case.security_manager))
+    """The case's route, as the rows that dispatch the tool read it.
+
+    A route the case's manager refuses for a level its workspace does not reach
+    is the route with no manager, the refusal its reason, so those rows are not
+    observed.
+    """
+    manager = case.security_manager
+    route = await touch(case, lambda: _route_now(tool, manager))
+    if manager is not None and route.kind is ToolRouteKind.REFUSED:
+        try:
+            await touch(case, lambda: _check_wiring(tool, _name_of(tool), manager))
+        except SandboxUnavailableError:
+            return ToolRoute(_route_now(tool, None).kind, route.reason)
+    return route
 
 
 def _unreached(route: ToolRoute) -> str:

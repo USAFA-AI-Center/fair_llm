@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any, Coroutine, List, Optional, Sequence
+from typing import Any, Callable, Coroutine, List, Optional, Sequence
 
 import pytest
 
@@ -53,7 +53,15 @@ from fairlib.core.types import (
     ToolOutput,
     ToolRunContext,
 )
+from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+    SafeCalculatorTool,
+)
+from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
+from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
+from fairlib.modules.action.tools.code_execution_tool import CodeExecutionTool
+from fairlib.modules.action.tools.run_python_tool import RunPythonTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
@@ -75,15 +83,19 @@ def _run(call: Coroutine[Any, Any, Any]) -> Any:
 class _Backend(AbstractWorkspace):
     """A backend that runs nothing and records what it was told, on a declaration it holds."""
 
-    def __init__(self, *, fairlib_inside: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        fairlib_inside: bool = True,
+        levels: Sequence[IsolationLevel] = (BOUNDED, ISOLATED),
+    ) -> None:
         self.fairlib_inside = fairlib_inside
+        self.levels = frozenset(levels)
         self.calls: list[dict[str, Any]] = []
 
     @property
     def isolation(self) -> Isolation:
-        return Isolation(
-            levels=frozenset({BOUNDED, ISOLATED}), fairlib_inside=self.fairlib_inside
-        )
+        return Isolation(levels=self.levels, fairlib_inside=self.fairlib_inside)
 
     async def exec(
         self,
@@ -175,6 +187,11 @@ class _DeclaresIsolation(_Plain):
     isolation = ISOLATED
 
 
+class _Bounded(_Plain):
+    name = "bounded_tool"
+    isolation = BOUNDED
+
+
 class _DeclaresGrants(_Plain):
     name = "granted_tool"
 
@@ -196,6 +213,22 @@ def _executor(
     for tool in tools:
         registry.register_tool(tool)
     return ToolExecutor(registry, manager)
+
+
+async def _enters(executor: ToolExecutor) -> None:
+    async with executor.run():
+        pass
+
+
+_SHIPPED = {
+    "read_file": ReadFileTool,
+    "write_file": WriteFileTool,
+    "shell": ShellTool,
+    "run_python": lambda root: RunPythonTool(root, wall_seconds=5.0),
+    "code_execution": lambda root: CodeExecutionTool(root, wall_seconds=5.0),
+    "advanced_calculus": lambda root: AdvancedCalculusTool(),
+    "safe_calculator": lambda root: SafeCalculatorTool(),
+}
 
 
 async def _dispatch(executor: ToolExecutor, name: str) -> str:
@@ -449,18 +482,18 @@ class TestTheWiringRefusal:
         assert tool.starts == []
 
     @pytest.mark.parametrize(
-        ("tool", "declaration"),
+        ("make", "declaration"),
         [
-            (_ReadsHost(), "reads_host"),
-            (_DeclaresIsolation(), "isolation"),
-            (_DeclaresGrants(PathGrants(read=("/usr/lib",))), "path_grants"),
+            (_ReadsHost, "reads_host"),
+            (_DeclaresIsolation, "isolation"),
+            (lambda: _DeclaresGrants(PathGrants(read=("/usr/lib",))), "path_grants"),
         ],
         ids=["reads_host", "isolation", "path_grants"],
     )
     def test_a_backend_without_fairlib_inside_refuses_a_host_declaration(
-        self, tool: _Plain, declaration: str
+        self, make: Callable[[], _Plain], declaration: str
     ) -> None:
-        tool.starts.clear()
+        tool = make()
         executor = _executor([tool], SecurityManager(_Backend(fairlib_inside=False)))
 
         async def enters() -> None:
@@ -476,20 +509,20 @@ class TestTheWiringRefusal:
         assert tool.starts == []
 
     @pytest.mark.parametrize(
-        "tool",
+        "make",
         [
-            _ReadsHost(),
-            _DeclaresIsolation(),
-            _DeclaresGrants(PathGrants(read=("/usr/lib",))),
-            _Execs(),
-            _Plain(),
+            _ReadsHost,
+            _DeclaresIsolation,
+            lambda: _DeclaresGrants(PathGrants(read=("/usr/lib",))),
+            _Execs,
+            _Plain,
         ],
         ids=["reads_host", "isolation", "path_grants", "exec_isolation", "plain"],
     )
     def test_a_backend_with_fairlib_inside_refuses_none_of_them(
-        self, tool: _Plain
+        self, make: Callable[[], _Plain]
     ) -> None:
-        tool.starts.clear()
+        tool = make()
         executor = _executor([tool], SecurityManager(_Backend()))
 
         async def enters() -> None:
@@ -500,14 +533,14 @@ class TestTheWiringRefusal:
         assert len(tool.starts) == 1
 
     @pytest.mark.parametrize(
-        "tool",
-        [_Execs(), _Plain(), _DeclaresGrants(PathGrants())],
+        "make",
+        [_Execs, _Plain, lambda: _DeclaresGrants(PathGrants())],
         ids=["exec_isolation", "plain", "empty path_grants"],
     )
     def test_without_fairlib_inside_a_tool_declaring_no_host_use_starts(
-        self, tool: _Plain
+        self, make: Callable[[], _Plain]
     ) -> None:
-        tool.starts.clear()
+        tool = make()
         executor = _executor([tool], SecurityManager(_Backend(fairlib_inside=False)))
 
         async def enters() -> None:
@@ -516,6 +549,72 @@ class TestTheWiringRefusal:
 
         _run(enters())
         assert len(tool.starts) == 1
+
+    @pytest.mark.parametrize(
+        ("make", "levels", "named", "required"),
+        [
+            (_Execs, [BOUNDED], False, ISOLATED),
+            (_DeclaresIsolation, [BOUNDED], False, ISOLATED),
+            (_Bounded, [], True, BOUNDED),
+            (_Bounded, [], False, None),
+            (_Plain, [], False, None),
+        ],
+        ids=["exec_isolation", "isolation", "named", "bounded in-process", "plain"],
+    )
+    def test_a_level_the_backend_does_not_declare_is_refused_at_entry(
+        self,
+        make: Callable[[], _Plain],
+        levels: List[IsolationLevel],
+        named: bool,
+        required: Optional[IsolationLevel],
+    ) -> None:
+        tool = make()
+        bounds = {tool.name: ComputeBounds(wall_seconds=5.0)} if named else None
+        manager = SecurityManager(_Backend(levels=levels), bounded_tools=bounds)
+        executor = _executor([tool], manager)
+        if required is None:
+            _run(_enters(executor))
+            assert len(tool.starts) == 1
+            return
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run(_enters(executor))
+        assert f"'{tool.name}' needs the {required.value} level" in str(caught.value)
+        assert caught.value.required is required
+        assert caught.value.available == frozenset(levels)
+        assert tool.starts == []
+
+    @pytest.mark.parametrize(
+        ("kind", "backend", "refusal"),
+        [
+            *[
+                (kind, _Backend(fairlib_inside=False), ConfigurationError)
+                for kind in (
+                    "read_file",
+                    "write_file",
+                    "shell",
+                    "run_python",
+                    "code_execution",
+                    "advanced_calculus",
+                )
+            ],
+            ("safe_calculator", _Backend(fairlib_inside=False, levels=()), None),
+            ("advanced_calculus", _Backend(levels=()), None),
+            *[
+                (kind, _Backend(levels=[BOUNDED]), SandboxUnavailableError)
+                for kind in ("shell", "run_python", "code_execution")
+            ],
+        ],
+    )
+    def test_a_shipped_tool_meets_its_backend_at_run_entry(
+        self, kind: str, backend: _Backend, refusal: Optional[type], tmp_path: Path
+    ) -> None:
+        executor = _executor([_SHIPPED[kind](tmp_path)], SecurityManager(backend))
+        if refusal is None:
+            _run(_enters(executor))
+            return
+        with pytest.raises(ConfigurationError) as caught:
+            _run(_enters(executor))
+        assert type(caught.value) is refusal
 
     def test_an_instance_cannot_hide_what_its_type_declares(self) -> None:
         tool = _ReadsHost()
@@ -687,13 +786,31 @@ class TestARealAgentMeetsTheRefusal:
             max_steps=8,
         )
 
-    def test_a_source_adding_a_rooted_tool_at_step_three(self, tmp_path: Path) -> None:
-        rooted = ReadFileTool(tmp_path)
+    @pytest.mark.parametrize(
+        ("kind", "backend", "refusal", "words"),
+        [
+            (
+                "read_file",
+                _Backend(fairlib_inside=False),
+                ConfigurationError,
+                "reads_host",
+            ),
+            ("shell", _Backend(levels=[BOUNDED]), SandboxUnavailableError, "isolated"),
+        ],
+        ids=["fairlib not inside", "level not declared"],
+    )
+    def test_a_source_adding_a_rooted_tool_at_step_three(
+        self,
+        kind: str,
+        backend: _Backend,
+        refusal: type,
+        words: str,
+        tmp_path: Path,
+    ) -> None:
+        rooted = _SHIPPED[kind](tmp_path)
         source = _AddsAtStep((rooted,), from_step=3)
         adapter = _Adapter([_calls("plain")] * 3 + [_final("never read")])
-        agent = self._agent(
-            source, adapter, SecurityManager(_Backend(fairlib_inside=False))
-        )
+        agent = self._agent(source, adapter, SecurityManager(backend))
         pre: List[ToolCallPreEvent] = []
         post: List[ToolCallPostEvent] = []
         agent.events.subscribe(ToolCallPreEvent, pre.append)
@@ -702,14 +819,14 @@ class TestARealAgentMeetsTheRefusal:
         with pytest.raises(ConfigurationError) as caught:
             _run(agent.arun("go"))
 
-        assert type(caught.value) is ConfigurationError
+        assert type(caught.value) is refusal
         assert rooted.name in str(caught.value)
-        assert "reads_host" in str(caught.value)
+        assert words in str(caught.value)
         # Three steps planned and dispatched; the fourth never reached the model.
         assert len(adapter.seen) == 3
         assert [event.tool_name for event in pre] == ["plain"] * 3
         assert all(event.tool_name == "plain" for event in post)
-        assert not any("fairlib_inside" in request for request in adapter.seen)
+        assert not any(words in request for request in adapter.seen)
         assert source.closed == 1
 
     def test_the_same_source_on_a_backend_with_fairlib_inside_runs_on(
@@ -720,21 +837,34 @@ class TestARealAgentMeetsTheRefusal:
         agent = self._agent(source, adapter, SecurityManager(_Backend()))
         assert _run(agent.arun("go")) == "finished"
 
-    def test_a_tool_declaring_both_ends_the_agents_run_before_a_model_call(
-        self,
+    @pytest.mark.parametrize(
+        ("tool", "manager", "refusal"),
+        [
+            (_DeclaresBoth(), None, ConfigurationError),
+            (
+                _Execs(),
+                SecurityManager(_Backend(levels=[BOUNDED])),
+                SandboxUnavailableError,
+            ),
+        ],
+        ids=["declaring both", "level not declared"],
+    )
+    def test_an_unwireable_tool_ends_the_agents_run_before_a_model_call(
+        self, tool: _Plain, manager: Optional[SecurityManager], refusal: type
     ) -> None:
         adapter = _Adapter([_final("never read")])
         registry = ToolRegistry()
-        registry.register_tool(_DeclaresBoth())
+        registry.register_tool(tool)
         llm = ChatModel(adapter)
         agent = SimpleAgent(
             llm=llm,
             planner=ReActPlanner(llm, registry),
-            tool_executor=ToolExecutor(registry),
+            tool_executor=ToolExecutor(registry, manager),
             max_steps=2,
         )
-        with pytest.raises(ConfigurationError, match="both_tool"):
+        with pytest.raises(ConfigurationError, match=tool.name) as caught:
             _run(agent.arun("go"))
+        assert type(caught.value) is refusal
         assert adapter.seen == []
 
 
@@ -789,10 +919,12 @@ class _RaisesOnALaterRead(_Backend):
 class TestADispatchIsHeldToItsDriver:
     """The wiring refusal stands at every dispatch, not only at a tool's first visibility."""
 
-    def _refused(self, result: Any) -> None:
+    def _refused(
+        self, result: Any, refusal: type = ConfigurationError, words: str = "reads_host"
+    ) -> None:
         assert result.succeeded is False
-        assert type(result.security_refusal) is ConfigurationError
-        assert "reads_host" in str(result.security_refusal)
+        assert type(result.security_refusal) is refusal
+        assert words in str(result.security_refusal)
 
     def test_a_body_that_catches_the_refresh_refusal_is_refused_at_dispatch(
         self,
@@ -815,13 +947,26 @@ class TestADispatchIsHeldToItsDriver:
         _run(body())
         assert tool.reached == 0
 
-    def test_a_tool_registered_after_entry_with_no_refresh_is_refused(self) -> None:
-        tool = _Reached()
+    @pytest.mark.parametrize(
+        ("make", "backend", "refusal", "words"),
+        [
+            (
+                _Reached,
+                _Backend(fairlib_inside=False),
+                ConfigurationError,
+                "reads_host",
+            ),
+            (_Execs, _Backend(levels=[BOUNDED]), SandboxUnavailableError, "isolated"),
+        ],
+        ids=["fairlib not inside", "level not declared"],
+    )
+    def test_a_tool_registered_after_entry_with_no_refresh_is_refused(
+        self, make: Callable[[], _Plain], backend: _Backend, refusal: type, words: str
+    ) -> None:
+        tool = make()
         registry = ToolRegistry()
         registry.register_tool(_Plain())
-        executor = ToolExecutor(
-            registry, SecurityManager(_Backend(fairlib_inside=False))
-        )
+        executor = ToolExecutor(registry, SecurityManager(backend))
 
         async def body() -> list[Any]:
             async with executor.run():
@@ -831,8 +976,8 @@ class TestADispatchIsHeldToItsDriver:
                 )
 
         refused, plain = _run(body())
-        self._refused(refused)
-        assert tool.reached == 0
+        self._refused(refused, refusal, words)
+        assert tool.starts == [] and backend.calls == []
         assert plain.succeeded is True
 
     def test_a_manager_swapped_in_a_run_holds_a_started_tool_to_its_workspace(

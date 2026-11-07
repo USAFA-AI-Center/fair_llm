@@ -224,7 +224,7 @@ class ManagedWorkspace:
             )
         return answer
 
-    def check_wiring(self) -> None:
+    def check_wiring(self, level: Optional[IsolationLevel] = None) -> None:
         """Refuse a tool whose declarations can never work on this driver's backend.
 
         Its executor calls this when the tool first becomes visible in a run, before
@@ -233,12 +233,14 @@ class ManagedWorkspace:
         with a backend or with none: its body runs in a child, where exec refuses. A
         backend declaring Isolation.fairlib_inside False shares no filesystem with
         this host, so a tool declaring reads_host, isolation or path_grants is refused
-        on it. A driver with no tool has nothing to refuse. It reads the tool's
-        declarations plainly, as registration has checked them
-        (validate_tool_declarations).
+        on it. level is the one the tool's runs need, None for none, and a backend
+        declaring no level that satisfies it refuses the tool. A driver with no tool
+        has nothing to refuse. It reads the tool's declarations plainly, as
+        registration has checked them (validate_tool_declarations).
 
         Raises:
             ConfigurationError: Naming the tool and the declaration.
+            SandboxUnavailableError: Naming the tool and the level it needs.
             SandboxWorkerError: The backend raised outside its contract.
         """
         tool = self._tool
@@ -251,7 +253,12 @@ class ManagedWorkspace:
                 "runs its body in a child, where exec refuses; declare the one it runs "
                 "under."
             )
-        if self._backend is None or self.isolation.fairlib_inside:
+        if self._backend is None:
+            return
+        declared = self.isolation
+        if level is not None:
+            self._refuse_an_undeclared_level(declared, level, f"tool {name!r}")
+        if declared.fairlib_inside:
             return
         for member in _HOST_DECLARATIONS:
             if _declares(tool, member):

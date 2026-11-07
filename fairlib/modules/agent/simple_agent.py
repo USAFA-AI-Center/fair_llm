@@ -79,6 +79,7 @@ from fairlib.core.events import (
 from fairlib.core.generation_options import (
     checked_generation_options,
     generation_options_scope,
+    option_name_labels,
 )
 from fairlib.core.interfaces.action_verifier import ActionVerifier
 from fairlib.core.interfaces.agent import AbstractAgent
@@ -385,8 +386,13 @@ def _check_stored_steps(
     _ = view.messages
 
 
-def _check_model_needs(planner: AbstractPlanner) -> None:
-    """Refuse a planner whose model_needs is not a ModelNeeds, or cannot be read."""
+def _check_model_needs(planner: AbstractPlanner, llm: ChatModel) -> None:
+    """Refuse a planner whose model_needs llm does not declare.
+
+    A model_needs that cannot be read or is not a ModelNeeds is refused too. A model
+    that has not yet stated tool_results is accepted here, and its first role "tool"
+    observation is refused.
+    """
     with _planner_read(planner, "model_needs"):
         needs = planner.model_needs
     if type(needs) is not ModelNeeds:
@@ -395,6 +401,21 @@ def _check_model_needs(planner: AbstractPlanner) -> None:
             f"ModelNeeds, got {type_name(needs)}. A planner declares what it "
             "requires of its model as model_needs; one that reads and writes "
             "text declares ModelNeeds()."
+        )
+    declared = llm.get_model_capabilities()
+    lacking = [
+        name
+        for name in ("tool_calling", "tool_results")
+        if getattr(needs, name) and getattr(declared, name) is False
+    ]
+    options = needs.generation_options - declared.generation_options
+    if options:
+        lacking.append(f"the options {option_name_labels(list(options))}")
+    if lacking:
+        raise ConfigurationError(
+            f"SimpleAgent planner {type_name(planner)}.model_needs asks for "
+            f"{' and '.join(lacking)}, which {type_name(llm)} does not declare; "
+            "use a model that declares them or a planner that needs less."
         )
 
 
@@ -772,7 +793,8 @@ class SimpleAgent(AbstractAgent):
         """Install a planner, at construction or later, under the construction checks.
 
         The planner's real type must be an AbstractPlanner, it must declare
-        model_needs as a ModelNeeds, must share the agent's llm and the
+        model_needs as a ModelNeeds that the agent's llm declares (one that has
+        not yet stated tool_results is accepted), must share that llm and the
         installed executor's registry, and a count it states must be an exact
         int of at least 1 and not above
         limits.agent.max_actions_per_turn_ceiling when that limit is set.
@@ -797,12 +819,13 @@ class SimpleAgent(AbstractAgent):
         """The count planner states and its per-turn ceiling here, after the checks.
 
         It changes nothing. Refuses with ConfigurationError a planner whose real
-        type is not an AbstractPlanner, whose model_needs is not a ModelNeeds,
-        whose llm is not the agent's, whose registry is not the installed
-        executor's, or whose count _planner_counts refuses.
+        type is not an AbstractPlanner, whose model_needs is not a ModelNeeds or
+        asks for what the agent's llm does not declare, whose llm is not the
+        agent's, whose registry is not the installed executor's, or whose count
+        _planner_counts refuses.
         """
         checked_planner(planner, "SimpleAgent")
-        _check_model_needs(planner)
+        _check_model_needs(planner, self.llm)
         require_shared_llm(planner, self.llm)
         # During construction no executor is installed yet; the
         # tool_executor setter then checks the pair.

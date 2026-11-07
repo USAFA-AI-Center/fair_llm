@@ -829,9 +829,9 @@ class ToolRoute:
     Attributes:
         kind: Where the dispatch runs.
         reason: Why nothing of the route can run here, empty when it can:
-            for REFUSED the refusal, and for CHILD or EXEC why the executor's
-            security manager does not reach the level the run is held to (none
-            is bound, or it reaches other levels on this host).
+            for REFUSED the refusal, and for CHILD or EXEC that no security
+            manager is bound to the executor to run it. A level the bound
+            manager's workspace does not reach is refused by the wiring check.
     """
 
     kind: ToolRouteKind

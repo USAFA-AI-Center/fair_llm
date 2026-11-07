@@ -473,7 +473,7 @@ class TestEnforcementThatCannotTravel:
     def test_a_network_tool_declared_bounded_is_refused(self, compute, tool) -> None:
         compute(wall_seconds=5.0)
         manager = _RecordingManager(_result())
-        with pytest.raises(ToolInvocationError, match="reaches the network"):
+        with pytest.raises(ConfigurationError, match="reaches the network"):
             _run(_executor(tool, manager), tool.name, "x")
         assert manager.requests == []
         assert tool.calls == []
@@ -553,7 +553,7 @@ class TestPolicyAndReachEdges:
                 return answer
 
         manager = _OddManager(_result())
-        with pytest.raises(ToolInvocationError, match="BoundedDispatch or None"):
+        with pytest.raises(ConfigurationError, match="BoundedDispatch or None"):
             _run(_executor(_Declared(), manager), "declared_tool", "x")
         assert manager.requests == []
 
@@ -660,13 +660,9 @@ class TestTheDispatchIsForwarded:
         self, spawned, isolation_unsupported
     ) -> None:
         manager = SecurityManager(isolation_unsupported.workspace())
-        with pytest.raises(ToolInvocationError, match="isolated") as info:
-            _run(
-                _executor(_IsolatedDeclared(), manager),
-                "isolated_tool",
-                "x",
-            )
-        assert type(info.value.__cause__).__name__ == "SandboxUnavailableError"
+        with pytest.raises(SandboxUnavailableError, match="isolated") as info:
+            _run(_executor(_IsolatedDeclared(), manager), "isolated_tool", "x")
+        assert info.value.available == manager.available_levels()
         assert spawned == []
 
     def test_an_isolated_tool_under_a_bare_executor_is_refused_typed(self) -> None:
@@ -784,18 +780,6 @@ class TestAvailableLevels:
         levels = SecurityManager(LocalWorkspace()).available_levels()
         assert IsolationLevel.BOUNDED in levels
         assert (IsolationLevel.ISOLATED in levels) is _HOST_SUPPORT.verified
-
-    @linux_only
-    def test_a_refusal_carries_the_same_set(
-        self, spawned, isolation_unsupported
-    ) -> None:
-        manager = SecurityManager(isolation_unsupported.workspace())
-        with pytest.raises(ToolInvocationError) as info:
-            _run(_executor(_IsolatedDeclared(), manager), "isolated_tool", "x")
-        cause = info.value.__cause__
-        assert type(cause) is SandboxUnavailableError
-        assert cause.available == manager.available_levels()
-        assert spawned == []
 
 
 @linux_only

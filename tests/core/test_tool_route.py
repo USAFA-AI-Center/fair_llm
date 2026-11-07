@@ -149,13 +149,6 @@ def test_an_isolated_tool_with_no_manager_routes_to_a_child_it_cannot_reach():
     assert tool.calls == 0
 
 
-def test_a_child_route_names_a_level_the_manager_does_not_reach():
-    executor = _executor(_Isolated(), SecurityManager(_Backend(frozenset({BOUNDED}))))
-    route = executor.route_for("echo")
-    assert route.kind is ToolRouteKind.CHILD
-    assert "isolated" in route.reason and "bounded" in route.reason
-
-
 def test_a_child_route_the_manager_reaches_has_no_reason():
     executor = _executor(
         _Isolated(), SecurityManager(_Backend(frozenset({BOUNDED, ISOLATED})))
@@ -186,31 +179,37 @@ def test_an_exec_tool_routes_through_the_driver_at_its_class_level():
     assert tool.calls == 1
 
 
-@pytest.mark.parametrize(
-    "manager, fragment",
-    [
-        (None, "no security manager"),
-        (SecurityManager(_Backend(frozenset({BOUNDED}))), "does not reach"),
-    ],
-)
-def test_an_exec_tool_whose_level_is_not_reached_says_why(manager, fragment):
+def test_an_exec_tool_with_no_manager_says_why():
     tool = _Exec()
-    executor = _executor(tool, manager)
+    executor = _executor(tool)
     route = executor.route_for("echo")
     assert route.kind is ToolRouteKind.EXEC
-    assert fragment in route.reason
+    assert "no security manager" in route.reason
     result = _dispatched(executor)
     assert not result.succeeded
     assert tool.calls == 1
 
 
-def test_a_tool_its_workspace_cannot_host_is_refused_by_the_wiring_check():
-    manager = SecurityManager(_Backend(frozenset({ISOLATED}), fairlib_inside=False))
-    tool = _ReadsHost()
-    executor = _executor(tool, manager)
+@pytest.mark.parametrize(
+    "tool, backend, words",
+    [
+        (
+            _ReadsHost(),
+            _Backend(frozenset({ISOLATED}), fairlib_inside=False),
+            "reads_host",
+        ),
+        (_Isolated(), _Backend(frozenset({BOUNDED})), "needs the isolated level"),
+        (_Exec(), _Backend(frozenset({BOUNDED})), "needs the isolated level"),
+    ],
+    ids=["fairlib not inside", "child level", "exec level"],
+)
+def test_a_tool_its_workspace_cannot_host_is_refused_by_the_wiring_check(
+    tool, backend, words
+):
+    executor = _executor(tool, SecurityManager(backend))
     route = executor.route_for("echo")
     assert route.kind is ToolRouteKind.REFUSED
-    assert "reads_host" in route.reason
+    assert words in route.reason
     with pytest.raises(ConfigurationError) as refused:
         _dispatched(executor)
     assert str(refused.value) == route.reason

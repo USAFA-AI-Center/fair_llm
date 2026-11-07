@@ -394,15 +394,38 @@ def _check_wiring(
 ) -> None:
     """Refuse tool when its declarations can never work on manager's workspace, or on none.
 
-    The refusal is marked as a security refusal at either moment that checks, so
+    The level held against the workspace is the tool's exec_isolation, else the
+    level manager's compute_bounds_for answers; with no manager none is held. The
+    refusal is marked as a security refusal at either moment that checks, so
     wherever it starts it ends the run with it around a worker too, and no model reads it.
     """
-    workspace = None if manager is None else manager.workspace
+    workspace, level = None, None
     try:
-        ManagedWorkspace(workspace, tool, tool_name=tool_name).check_wiring()
+        if manager is not None:
+            workspace, level = manager.workspace, exec_isolation_of(tool)
+            if level is None:
+                decided = _policy_of(tool, tool_name, manager)
+                level = None if decided is None else decided.required
+        ManagedWorkspace(workspace, tool, tool_name=tool_name).check_wiring(level)
     except ConfigurationError as exc:
         _mark_security_refusal(exc)
         raise
+
+
+def _policy_of(
+    tool: AbstractTool, tool_name: str, manager: SecurityManager
+) -> Optional[BoundedDispatch]:
+    """What manager's compute_bounds_for answers for tool.
+
+    An answer that is not a BoundedDispatch or None is a ConfigurationError.
+    """
+    decided = manager.compute_bounds_for(tool, tool_name=tool_name)
+    if decided is not None and type(decided) is not BoundedDispatch:
+        raise ConfigurationError(
+            f"{type(manager).__name__}.compute_bounds_for must return a "
+            f"BoundedDispatch or None, not a {type(decided).__name__}."
+        )
+    return decided
 
 
 def _chain_of(
@@ -654,48 +677,6 @@ def _child_without_a_manager(
         "never runs in-process.",
         required=dispatch.required,
         available=(),
-    )
-
-
-def _unreached_child(
-    tool_name: str, dispatch: BoundedDispatch, manager: Optional[SecurityManager]
-) -> str:
-    """Why a child run of the tool cannot start here, or empty when it can."""
-    if manager is None:
-        return exception_text(_child_without_a_manager(tool_name, dispatch))
-    return _unreached(
-        manager, dispatch.required, f"A dispatch of tool '{tool_name}' runs in a child"
-    )
-
-
-def _unreached_exec(
-    tool_name: str, level: IsolationLevel, manager: Optional[SecurityManager]
-) -> str:
-    """Why the commands of the tool cannot run here, or empty when they can."""
-    if manager is None:
-        return (
-            f"Tool '{tool_name}' runs its commands at the {level.value} level and "
-            "no security manager is bound to the executor, so no workspace runs "
-            "them. Bind one, for example ToolExecutor(registry, "
-            "SecurityManager(LocalWorkspace()))."
-        )
-    return _unreached(manager, level, f"The commands of tool '{tool_name}' run")
-
-
-def _unreached(manager: SecurityManager, level: IsolationLevel, subject: str) -> str:
-    """Why manager cannot hold a run at level on this host, or empty when it can."""
-    try:
-        levels = manager.available_levels()
-    except Exception as exc:
-        return (
-            f"{type_name(manager)}.available_levels was refused: {exception_text(exc)}"
-        )
-    if any(isolation_satisfies(reached, level) for reached in levels):
-        return ""
-    shown = ", ".join(sorted(reached.value for reached in levels)) or "no level"
-    return (
-        f"{subject} at the {level.value} level, which {type_name(manager)} does not "
-        f"reach on this host (it reaches {shown})."
     )
 
 
@@ -1694,12 +1675,7 @@ class ToolExecutor:
         """
         _hold_to_class(tool, tool_name, manager)
         if manager is not None:
-            decided = manager.compute_bounds_for(tool, tool_name=tool_name)
-            if decided is not None and type(decided) is not BoundedDispatch:
-                raise ConfigurationError(
-                    f"{type(manager).__name__}.compute_bounds_for must return a "
-                    f"BoundedDispatch or None, not a {type(decided).__name__}."
-                )
+            decided = _policy_of(tool, tool_name, manager)
             _hold_to_declaration(tool, tool_name, decided, manager)
             return decided
         return dispatch_bounds(tool, tool_name=tool_name)
@@ -1709,15 +1685,15 @@ class ToolExecutor:
 
         The answer reads, through the dispatch's own code, the effective
         security manager, the wiring check, the class rule and the dispatch
-        policy, and for a CHILD or EXEC route the levels that manager reaches.
-        REFUSED is the answer of the wiring check or the class rule, or a
-        refusal of the policy; a CHILD route with a reason is refused at
-        dispatch, and an EXEC route with a reason runs acall, each command it
-        starts refused. The checks a dispatch makes of its call (the
-        capability, the egress declaration, the input scan and the budget)
-        may still refuse a call of a route that answers otherwise. Nothing
-        runs and nothing is charged. A tool a source lists is found only
-        inside the run that read it.
+        policy. REFUSED is the answer of the wiring check, which refuses a
+        level the manager's workspace does not reach, or of the class rule, or
+        a refusal of the policy. With no manager bound, a CHILD route carries a
+        reason and is refused at dispatch, and an EXEC route carries a reason
+        and runs acall, each command it starts refused. The checks a dispatch
+        makes of its call (the capability, the egress declaration, the input
+        scan and the budget) may still refuse a call of a route that answers
+        otherwise. Nothing runs and nothing is charged. A tool a source lists
+        is found only inside the run that read it.
         """
         security = self._security_snapshot()
         if security.refusal is not None:
@@ -1732,11 +1708,20 @@ class ToolExecutor:
             return _refused(exc)
         if decided is not None:
             return ToolRoute(
-                ToolRouteKind.CHILD, _unreached_child(tool_name, decided, manager)
+                ToolRouteKind.CHILD,
+                ""
+                if manager is not None
+                else exception_text(_child_without_a_manager(tool_name, decided)),
             )
         if level is not None:
             return ToolRoute(
-                ToolRouteKind.EXEC, _unreached_exec(tool_name, level, manager)
+                ToolRouteKind.EXEC,
+                ""
+                if manager is not None
+                else f"Tool '{tool_name}' runs its commands at the {level.value} level "
+                "and no security manager is bound to the executor, so no workspace "
+                "runs them. Bind one, for example ToolExecutor(registry, "
+                "SecurityManager(LocalWorkspace())).",
             )
         return ToolRoute(ToolRouteKind.IN_PROCESS)
 

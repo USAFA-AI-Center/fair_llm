@@ -129,7 +129,8 @@ class AbstractPlanner(abc.ABC):
         return None
 
     # What the planner requires of its model; every planner declares it, and
-    # one that reads and writes plain text declares ModelNeeds().
+    # one that reads and writes plain text declares ModelNeeds(). An agent
+    # refuses a planner whose model does not declare what this asks for.
     model_needs: ModelNeeds
 
     @abc.abstractmethod

@@ -41,7 +41,7 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.lifecycle_hooks import LifecycleHooks, PostToolHookContext
 from fairlib.core.limits import type_name
 from fairlib.core.message import Action
-from fairlib.core.sandbox import BoundedResult, ComputeBounds, Isolation, IsolationLevel
+from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel
 from fairlib.core.security_context import (
     _mark_security_refusal,
     is_security_refusal,
@@ -1134,7 +1134,9 @@ class _CountsBounds(SecurityManager):
 
 
 @pytest.mark.parametrize("with_chain", [False, True], ids=["no-chain", "chain"])
-def test_a_dispatch_asks_its_manager_how_to_run_the_tool_once(with_chain: bool) -> None:
+def test_a_dispatch_asks_its_manager_at_entry_wiring_dispatch_wiring_and_route(
+    with_chain: bool,
+) -> None:
     manager = _CountsBounds()
     probe = _Probe()
     authorizers = [_allow("allow")] if with_chain else []
@@ -1142,7 +1144,9 @@ def test_a_dispatch_asks_its_manager_how_to_run_the_tool_once(with_chain: bool) 
         _executor(probe, manager=manager), [_call()], authorizers=authorizers
     )
     assert [result.succeeded for result in results] == [True]
-    assert manager.asked == 1
+    # Once by the wiring check at the run's entry, once by it at the dispatch, and
+    # once for the route the chain and the run share.
+    assert manager.asked == 3
 
 
 # What an authorizer is handed, what a held verdict answers, and where the route is read
@@ -1312,39 +1316,20 @@ class _RefusesBounds(SecurityManager):
 
 
 @pytest.mark.parametrize("with_chain", [False, True], ids=["no-chain", "chain"])
-def test_a_refused_dispatch_policy_reaches_no_authorizer_and_no_check(
+def test_a_refused_dispatch_policy_ends_the_run_before_any_authorizer_or_check(
     with_chain: bool,
 ) -> None:
     bus = AgentEventBus()
     seen = _recorded(bus, AuthorizationEvent)
     recorder = _allow("recorder")
     probe = _Probe()
-    [result] = _batch(
-        _executor(probe, manager=_RefusesBounds(), bus=bus),
-        [_call()],
-        authorizers=[recorder] if with_chain else [],
-    )
-    assert not result.succeeded and result.dispatched is False
-    assert "No bounds for 'probe'." in result.observation
-    assert seen == [] and recorder.requests == [] and probe.inputs == []
-
-
-class _ReachesBoundedOnly(LocalWorkspace):
-    """A workspace that holds no isolated child, so an isolated run is refused before one starts."""
-
-    @property
-    def isolation(self) -> Isolation:
-        return Isolation(
-            levels=frozenset({IsolationLevel.BOUNDED}), fairlib_inside=True
+    with pytest.raises(ConfigurationError, match="No bounds for 'probe'."):
+        _batch(
+            _executor(probe, manager=_RefusesBounds(), bus=bus),
+            [_call()],
+            authorizers=[recorder] if with_chain else [],
         )
-
-
-def test_a_child_run_refused_before_any_child_reached_no_tool() -> None:
-    manager = SecurityManager(_ReachesBoundedOnly())
-    [result] = _batch(_executor(_MustBeIsolated(), manager=manager), [_call()])
-    assert not result.succeeded
-    assert result.error is not None and result.error.refused
-    assert result.dispatched is False
+    assert seen == [] and recorder.requests == [] and probe.inputs == []
 
 
 class _AnswersWeaker(SecurityManager):
