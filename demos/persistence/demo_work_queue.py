@@ -11,7 +11,10 @@ Overview:
     worker-slow under a fresh lease token, runs one agent on it and
     completes it with the answer. When worker-slow comes back and renews
     its old lease, the queue raises LeaseLostError, and worker-slow
-    catches it and stops.
+    catches it and stops. Last, a second job runs on an agent whose
+    authorizer asks a person before each tool call: with nobody there, the
+    run pauses and the runner parks the job, the person's answer goes in
+    through queue.resume, and the next claim carries the run on.
 
 Teaches:
     - AbstractJobStore: add, get, list_jobs and swap, the four coroutines
@@ -40,13 +43,20 @@ Teaches:
         shortens the lease for this run
     - JobClaimedEvent, JobReclaimedEvent, JobRestartEvent and
         JobCompletedEvent: the queue emits them on the bus bound to it
+    - A job that waits for a person: when arun returns NeedsInput, run_one
+        parks the job WAITING with the requests on its record;
+        queue.resume(job_id, answers) puts it back in line, and the claim
+        after it runs arun(ResumeInput(answers)), charging no attempt
+    - JobParkedEvent and JobResumedEvent: the queue emits them on a park
+        and a resume
 
 You will see:
     The suite's report, every check passed. Then every queue event as it
     fires, worker-slow's claim and its expiry, worker-a's claim on attempt
     2 and the job's result (50), the finished record with both workers in
-    its lineage, worker-slow's LeaseLostError, and the store listed at the
-    end.
+    its lineage, worker-slow's LeaseLostError, then job-ask waiting on each
+    question the authorizer asked, finishing on attempt 1 once every answer
+    is in, and the store listed at the end.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -66,24 +76,33 @@ from typing import Dict, Optional, Sequence
 from fairlib import (
     AbstractJobStore,
     AgentEventBus,
+    Ask,
+    AuthorizationRequest,
+    Authorizer,
     ChatModel,
+    Decision,
     DuplicateJobError,
     FairlibEvent,
     FileSessionStore,
     HuggingFaceAdapter,
+    InputResponse,
     JobClaimedEvent,
     JobCompletedEvent,
     JobConflict,
     JobDeadLetterEvent,
+    JobParkedEvent,
     JobReclaimedEvent,
     JobRecord,
     JobRestartEvent,
+    JobResumedEvent,
     JobRunner,
     JobStatus,
     JobStoreCase,
     LeaseLostError,
+    LocalWorkspace,
     ReActPlanner,
     SafeCalculatorTool,
+    SecurityManager,
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
@@ -141,22 +160,30 @@ class InMemoryJobStore(AbstractJobStore):
         self.records[record.job_id] = record
 
 
+class AskFirst(Authorizer):
+    """Asks a person before every tool call."""
+
+    name = "ask-first"
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        return Ask(f"May {request.tool_name} run on {request.tool_input}?")
+
+
 def show_queue_event(event: FairlibEvent) -> None:
     """Print a queue event with its fields."""
     print(f"  queue: {event}")
 
 
-def build_agent() -> SimpleAgent:
-    """Assemble a calculator agent."""
-    llm = ChatModel(
-        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
-    )
+def build_agent(
+    llm: ChatModel, security: Optional[SecurityManager] = None
+) -> SimpleAgent:
+    """Assemble a calculator agent, its tool calls checked by security."""
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
+        tool_executor=ToolExecutor(registry, security),
         max_steps=6,
     )
 
@@ -181,11 +208,16 @@ async def main() -> None:
         JobRestartEvent,
         JobDeadLetterEvent,
         JobCompletedEvent,
+        JobParkedEvent,
+        JobResumedEvent,
     ):
         bus.subscribe(event_type, show_queue_event)
 
     print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
-    agent = build_agent()
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
+    )
+    agent = build_agent(llm)
 
     # The queue and the runner read limits.orchestration when they are
     # built; the overlay shortens the lease for this run.
@@ -229,6 +261,26 @@ async def main() -> None:
         except LeaseLostError as exc:
             print(f"  LeaseLostError for {exc.job_id}: {exc}")
             print("  worker-slow stops; the job is not its to finish.")
+
+        print("\njob-ask runs on an agent that asks a person before each call:")
+        # No input channel is set, so nobody answers at once and the run pauses.
+        security = SecurityManager(LocalWorkspace(), authorizers=[AskFirst()])
+        asking_agent = build_agent(llm, security)
+        await queue.enqueue({"goal": GOAL}, job_id="job-ask")
+        record = await runner.run_one(asking_agent)
+        while record is not None and record.status is JobStatus.WAITING:
+            for request in record.requests:
+                print(f"  job-ask waits on: {request.prompt}")
+            print("  The person says yes, and queue.resume puts the job back in line.")
+            answers = [
+                InputResponse(request.request_id, allowed=True)
+                for request in record.requests
+            ]
+            await queue.resume("job-ask", answers)
+            record = await runner.run_one(asking_agent)
+        if record is not None:
+            print("The record run_one returned:")
+            show_record(record)
 
         print("\nThe store, listed:")
         for record in await store.list_jobs():

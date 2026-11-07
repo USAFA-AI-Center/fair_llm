@@ -5,17 +5,23 @@ A runner claims a job, renews the lease while working, opens the job's
 SessionLog over an AbstractSessionStore keyed by job_id as the agent's log, and
 settles model spend through the agent's CostBudget. The answer a succeeded run
 returns is completed onto the job, so the finished JobRecord and
-JobCompletedEvent carry it.
+JobCompletedEvent carry it. A run that returns NeedsInput parks the job on its
+requests, and the claim after a resume gives the agent the answers.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
+from typing import Awaitable, Optional, Sequence, Union
 
 from fairlib.core.config import settings
-from fairlib.core.errors import ConfigurationError, FairlibError, LeaseLostError
+from fairlib.core.errors import (
+    ConfigurationError,
+    FairlibError,
+    LeaseLostError,
+    PauseRefused,
+)
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.limits import (
@@ -26,7 +32,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.session_log import SessionLog
-from fairlib.core.session_records import NeedsInput
+from fairlib.core.session_records import InputRequest, NeedsInput, ResumeInput
 from fairlib.core.types import JobRecord
 from fairlib.core.work_queue import WorkQueue
 
@@ -105,11 +111,22 @@ class JobRunner:
         answered, or with no user turn, the agent reads the goal as a plain
         arun does, so a retried job on a finished log plans again.
 
+        The claim after WorkQueue.resume runs arun(ResumeInput(responses))
+        with the record's answers in place of the goal. A run that returns
+        NeedsInput parks the job on its requests. A PauseRefused from that
+        claim parks it again on the requests it held, with the refusal as
+        last_error, so the person answers again and the job does not fail.
+        A crash after the answers were taken releases the job, and the next
+        claim continues the log, running the answered calls again under
+        their call ids. A crash between a resumed claim and the append of the
+        answers drops them, so the next claim parks the job again and the
+        person answers again.
+
         A succeeded run completes the job with the answer arun returned as
         the record's result; an arun that returns None completes it with no
-        result, and one that returns anything other than text or None,
-        NeedsInput included, completes it failed with a ConfigurationError
-        naming the type. A typed FairlibError completes it failed, a
+        result, and one that returns anything other than text, None or
+        NeedsInput completes it failed with a ConfigurationError naming the
+        type. A typed FairlibError completes it failed, a
         PositionConflict from a log another writer overtook included; an
         unexpected exception releases the job for another attempt; and a
         lease lost while the agent ran, or stale when the job is completed,
@@ -148,9 +165,11 @@ class JobRunner:
         goal_text = exact_str(goal)
 
         lease_lost = asyncio.Event()
-        work: Optional[asyncio.Task[str]] = None
+        work: Optional[asyncio.Task[Union[str, NeedsInput]]] = None
         renew_task: Optional[asyncio.Task[None]] = None
         answer: Optional[str] = None
+        parked: Sequence[InputRequest] = ()
+        refusal: Optional[str] = None
         settled_on_lease_loss = False
         try:
             work = asyncio.create_task(
@@ -161,10 +180,14 @@ class JobRunner:
                 self._renew_loop(job.job_id, token, work, lease_lost),
                 name=f"renew-{job.job_id}",
             )
-            answer = _answer_text(await work)
+            outcome = await work
             if lease_lost.is_set():
                 settled_on_lease_loss = True
                 return await self._queue.get(job.job_id)
+            if exact_isinstance(outcome, NeedsInput):
+                parked = outcome.requests
+            else:
+                answer = _answer_text(outcome)
         except asyncio.CancelledError:
             # The renew loop cancels work on a lost lease: return the record,
             # do not complete. A cancel of this task itself, a shutdown or a
@@ -181,28 +204,32 @@ class JobRunner:
         except LeaseLostError:
             raise
         except FairlibError as exc:
-            # Typed failure is a result: complete failed, do not retry.
-            try:
-                return await self._queue.complete(
+            error = f"{exception_type_name(exc)}: {exception_text(exc)}"
+            if not (job.resumed and exact_isinstance(exc, PauseRefused)):
+                # Typed failure is a result: complete failed, do not retry.
+                return await self._held(
                     job.job_id,
-                    succeeded=False,
-                    error=f"{exception_type_name(exc)}: {exception_text(exc)}",
-                    worker_id=self._worker_id,
-                    lease_token=token,
+                    self._queue.complete(
+                        job.job_id,
+                        succeeded=False,
+                        error=error,
+                        worker_id=self._worker_id,
+                        lease_token=token,
+                    ),
                 )
-            except LeaseLostError:
-                return await self._queue.get(job.job_id)
+            # A refused answer writes nothing, so the job waits on its requests.
+            parked, refusal = job.requests, error
         except Exception as exc:
             # Unexpected crash: release back to pending for another attempt.
-            try:
-                return await self._queue.release(
+            return await self._held(
+                job.job_id,
+                self._queue.release(
                     job.job_id,
                     worker_id=self._worker_id,
                     lease_token=token,
                     error=exception_text(exc),
-                )
-            except LeaseLostError:
-                return await self._queue.get(job.job_id)
+                ),
+            )
         finally:
             if work is not None and not settled_on_lease_loss and not work.done():
                 work.cancel()
@@ -219,20 +246,40 @@ class JobRunner:
                         exception_text(renew_exc),
                     )
 
-        try:
-            return await self._queue.complete(
+        if parked:
+            return await self._held(
+                job.job_id,
+                self._queue.park(
+                    job.job_id,
+                    worker_id=self._worker_id,
+                    lease_token=token,
+                    requests=parked,
+                    error=refusal,
+                ),
+            )
+        return await self._held(
+            job.job_id,
+            self._queue.complete(
                 job.job_id,
                 succeeded=True,
                 worker_id=self._worker_id,
                 lease_token=token,
                 result=answer,
-            )
+            ),
+        )
+
+    async def _held(
+        self, job_id: str, settle: Awaitable[JobRecord]
+    ) -> Optional[JobRecord]:
+        """The record settle returns, or the queue's record once the lease is lost."""
+        try:
+            return await settle
         except LeaseLostError:
-            return await self._queue.get(job.job_id)
+            return await self._queue.get(job_id)
 
     async def _run_agent(
         self, job: JobRecord, goal_text: str, agent: AbstractAgent
-    ) -> str:
+    ) -> Union[str, NeedsInput]:
         # The queue decides the backoff and writes it on the record: a retry's
         # restart backoff, 0.0 on the claim that follows a resume.
         backoff = job.restart_backoff_seconds or 0.0
@@ -241,15 +288,12 @@ class JobRunner:
 
         # The job's session is its log over the store: a retried job opens
         # the records its earlier attempt wrote, and the agent continues a last
-        # user turn with no final answer or plans the goal again.
+        # user turn with no final answer or plans the goal again, and the
+        # claim after a resume continues the paused run with its answers.
         agent.session_log = await SessionLog.open(self._sessions, job.job_id)
-        outcome = await agent.arun(goal_text, resume=True)
-        if isinstance(outcome, NeedsInput):
-            raise ConfigurationError(
-                f"{type_name(agent)}.arun returned NeedsInput for job "
-                f"'{job.job_id}', and this runner holds no job waiting on input."
-            )
-        return outcome
+        if job.resumed:
+            return await agent.arun(ResumeInput(job.responses))
+        return await agent.arun(goal_text, resume=True)
 
     async def _renew_loop(
         self,

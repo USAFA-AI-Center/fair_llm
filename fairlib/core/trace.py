@@ -65,7 +65,7 @@ from fairlib.core.persistence import (
     strict_json_data,
     write_text_atomic,
 )
-from fairlib.core.session_records import SESSION_RECORD_TYPES
+from fairlib.core.session_records import SESSION_RECORD_TYPES, NeedsInput
 from fairlib.core.tool_executor import current_run_id
 
 if TYPE_CHECKING:
@@ -189,8 +189,9 @@ class AgentRunTrace:
     run_id is the id of the run arun recorded, the one its agent's
     AgentRunStartEvent carried; None for a with block, or for an agent that
     publishes no start. status is how the run ended: "ok" for a run that
-    returned and "error" for one that raised. started_at and ended_at are
-    ISO 8601 text. output is the run's answer, or None when it failed;
+    returned its answer, "paused" for one that returned NeedsInput and
+    "error" for one that raised. started_at and ended_at are ISO 8601 text.
+    output is the run's answer, or None when it paused or failed;
     error_type and error_message name the failure, or are None. metadata is
     the caller's data stored with the trace.
 
@@ -532,12 +533,13 @@ class TraceRecorder:
         self,
         *,
         input_text: str,
-        output: Optional[str] = None,
+        output: Union[str, NeedsInput, None] = None,
         error: Optional[BaseException] = None,
     ) -> AgentRunTrace:
         """Stop recording, keep the trace on self.trace and return it."""
         self._unsubscribe()
-        status = "error" if error is not None else "ok"
+        paused = exact_isinstance(output, NeedsInput)
+        status = "error" if error is not None else "paused" if paused else "ok"
         before_first_step, steps = _group_steps(self._records)
         self.trace = AgentRunTrace(
             run_id=self._run_id,
@@ -545,7 +547,7 @@ class TraceRecorder:
             started_at=self.started_at,
             ended_at=_utc_now(),
             input=input_text,
-            output=output,
+            output=output if exact_isinstance(output, str) else None,
             error_type=exception_type_name(error) if error is not None else None,
             error_message=exception_text(error) if error is not None else None,
             events=tuple(self._records),
@@ -562,8 +564,8 @@ class TraceRecorder:
         *,
         metadata: Optional[Mapping[str, Any]] = None,
         **arun_kwargs: Any,
-    ) -> str:
-        """Run agent once, record the run and return its answer.
+    ) -> Union[str, NeedsInput]:
+        """Run agent once, record the run and return its answer or its NeedsInput.
 
         self.trace holds the run's trace on every path once the run has started,
         and a failure, the run's cancellation included (a caller's deadline), is
@@ -581,9 +583,8 @@ class TraceRecorder:
         Raises:
             ConfigurationError: Before arun runs, when the agent's events is not
                 this recorder's bus, its llm is not a ChatModel, or the
-                recorder has been used. When arun returns NeedsInput: a traced run
-                ends in an answer or a failure, so the pause is recorded as the
-                failure.
+                recorder has been used. When arun returns anything but text or
+                NeedsInput, recorded as the run's failure.
         """
         if agent.events is not self.bus:
             raise ConfigurationError(
@@ -604,10 +605,10 @@ class TraceRecorder:
                 llm.bind_event_bus(self.bus)
                 bound = llm
             output = await agent.arun(user_input, **arun_kwargs)
-            if not isinstance(output, str):
+            if not exact_isinstance(output, (str, NeedsInput)):
                 raise ConfigurationError(
                     f"{type_name(agent)}.arun returned {type_name(output)} in a traced "
-                    "run, which ends in an answer or a failure."
+                    "run, which ends in an answer, a pause or a failure."
                 )
         except BaseException as exc:
             self.finish(input_text=self._input or input_text, error=exc)

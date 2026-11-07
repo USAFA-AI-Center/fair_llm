@@ -94,6 +94,7 @@ def build(
     role: str = ROLE,
     context_providers: Sequence[ContextProvider] = (),
     security_manager: Optional[SecurityManager] = None,
+    max_actions_per_turn: int = 1,
 ) -> SimpleAgent:
     """The build the run used: an agent over one echo tool and a small window."""
 
@@ -112,7 +113,11 @@ def build(
     registry = ToolRegistry()
     registry.register_tool(_Echo())
     planner = ReActPlanner(
-        llm=llm, tool_registry=registry, stream=False, constrained_decoding=False
+        llm=llm,
+        tool_registry=registry,
+        stream=False,
+        constrained_decoding=False,
+        max_actions_per_turn=max_actions_per_turn,
     )
     return SimpleAgent(
         llm=llm,

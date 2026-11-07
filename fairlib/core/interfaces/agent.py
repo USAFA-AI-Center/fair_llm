@@ -79,11 +79,11 @@ class AbstractAgent(abc.ABC):
     ) -> Union[str, NeedsInput]:
         """Run one user turn and return its final answer, a non-empty str.
 
-        One that pauses returns NeedsInput and takes ResumeInput on a later arun,
-        storing that as it chooses; one that never pauses returns the str. One with a
-        session_log appends the user turn before its first model call; resume=True
-        continues the recorded turn and adds no user turn while the last one has no
-        final answer, and otherwise reads user_input, any object, as its user turn,
-        refusing one it cannot take with InvalidAgentInputError. A failure crossing
+        One that pauses returns NeedsInput, takes ResumeInput on a later arun, stored as it
+        chooses, and refuses answers it cannot take with PauseRefused, writing nothing; one
+        that never pauses returns the str. With a session_log it appends the user turn before
+        its first model call; resume=True continues the recorded turn, adding no user turn,
+        while the last one has no final answer, else it reads user_input, any object, as its
+        user turn, refusing one it cannot take with InvalidAgentInputError. A failure crossing
         this boundary is a FairlibError, cancellation propagates, added keywords are its own.
         """

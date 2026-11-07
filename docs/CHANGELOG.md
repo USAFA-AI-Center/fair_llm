@@ -169,8 +169,10 @@ project follows Semantic Versioning 2.0.0 as
 - `JobStatus.WAITING`, and `JobRecord.requests` (a tuple of `InputRequest`), `JobRecord.responses` (a tuple of `InputResponse`) and `JobRecord.resumed` (True on the pending record `resume` returns and on the record of the one claim after it). Requests and answers stay on the record through releases and reclaims until the job is parked again or finishes; a finished record holds neither.
 - `JobParkedEvent(job_id, worker_id, attempt, request_count)` and `JobResumedEvent(job_id, attempt, response_count)`, emitted by `park` and `resume` and exported from `fairlib`; they carry counts, never the questions or answers.
 - `JobRunner.run_one` waits the `restart_backoff_seconds` the claimed record carries before the agent runs, renewing the lease meanwhile; `WorkQueue.resume` writes 0.0 there, so a job claimed straight after `resume` runs at once.
+- `JobRunner.run_one` parks the job with `WorkQueue.park` on the requests of a `NeedsInput` its agent's `arun` returns, and the claim after `WorkQueue.resume` runs `arun(ResumeInput(record.responses))`, charging no attempt and sleeping no backoff. A `PauseRefused` from that claim parks the job again on the requests it held, with the refusal as `last_error`, so the person answers again and the job does not fail. A crash after the answers were taken releases the job, and the next claim's `arun(goal, resume=True)` runs the answered calls again under their call ids, at least once.
+- `WorkQueue.park(..., error=None)` writes `error` as the record's `last_error`, and refuses an `error` that is neither None nor a str with `ConfigurationError`, the claim left live.
 - `JobRunner.run_one` returns the record the queue holds when the runner cancels its own agent run on a lost lease, and raises `CancelledError` when `run_one` itself is cancelled, a shutdown or a caller's timeout landing after the lease loss included.
-- `demos/persistence/demo_work_queue.py` proves its `InMemoryJobStore` with `check_conformance(JobStoreCase(make=InMemoryJobStore))` and prints the report before its model run, then drives it with `WorkQueue` and `JobRunner`.
+- `demos/persistence/demo_work_queue.py` proves its `InMemoryJobStore` with `check_conformance(JobStoreCase(make=InMemoryJobStore))` and prints the report before its model run, then drives it with `WorkQueue` and `JobRunner`, and runs a second job on an agent whose authorizer asks before each tool call with no input channel: the runner parks it, the demo answers through `queue.resume`, and the next claim finishes it.
 - `SimpleAgent.session_log` is always a `SessionLog`, from construction. Setting it binds the agent's event bus to it at once, so a log a runner sets is the one the run appends to and reads, and every record appended is published on `agent.events`. Anything but a `SessionLog`, `None` included, is refused with `ConfigurationError` where it is set, and the agent keeps its log.
 - `SimpleAgent.transcript` is the `TranscriptView` of `session_log` rendered by the agent's `planner`, a new view on each read: `agent.transcript.messages` is the view, read with no model call.
 - The agent loop commits through `await session_log.append`: each step's records, its step, observations and any correction, in one append, a step naming one call id per call and each observation the id of its call. The observation text a turn commits is the text the loop holds after the post-tool hook and the verifier, never read back from `ToolCallPostEvent`; a failure while a turn is built appends none of it, so no step is stored without its observations.
@@ -1674,10 +1676,11 @@ project follows Semantic Versioning 2.0.0 as
   step. Migration: subclass `AbstractAgent` for `BaseAgent`, and set what the agent has as plain attributes.
 - **Breaking:** `AbstractAgent.arun` returns a `str` or a `NeedsInput` and takes a `ResumeInput`: an agent that pauses
   returns `NeedsInput` and takes `ResumeInput` on a later `arun`, and how it stores that is its own. `SimpleAgent.arun` returns
-  `NeedsInput` when a top-level call waits and takes a `ResumeInput` to resume it. A caller typed on `AbstractAgent` narrows. `TraceRecorder.arun` and `JobRunner.run_one` refuse a
-  `NeedsInput` with `ConfigurationError`, an evaluation records that as the task's failure, and `WorkerAgentTool` raises
-  `ToolInvocationError`. Migration: a function typed on `AbstractAgent` checks `isinstance(outcome, NeedsInput)` before it
-  reads an answer.
+  `NeedsInput` when a top-level call waits and takes a `ResumeInput` to resume it, refusing answers it cannot take with
+  `PauseRefused` and writing nothing. A caller typed on `AbstractAgent` narrows. `TraceRecorder.arun` returns the
+  `NeedsInput` with a trace whose status is "paused", `JobRunner.run_one` parks the job, an evaluation records a paused run
+  as the task's failure with `ConfigurationError`, and `WorkerAgentTool` raises `ToolInvocationError`. Migration: a
+  function typed on `AbstractAgent` checks `isinstance(outcome, NeedsInput)` before it reads an answer.
 - **Breaking:** `TraceRecorder` owns a run's trace, and fairlib writes nothing on an agent. `await recorder.arun(agent,
   user_input, *, metadata=None, **arun_kwargs)` runs any `AbstractAgent` on the recorder's bus, carries a declared `llm`'s
   events to that bus for the run and returns the answer. `recorder.trace` holds the run's trace on every path once the run
@@ -1922,8 +1925,8 @@ project follows Semantic Versioning 2.0.0 as
   earliest trip, or 0 to turn the guard off.
 - `DEFAULT_SHELL_EXECUTABLES` is exported from `fairlib`, so `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES,
   "git"))` works with a root import.
-- `AgentRunTrace.status` documents the values `TraceRecorder` writes: "ok" for a run that returned and "error" for one
-  that raised.
+- `AgentRunTrace.status` documents the values `TraceRecorder` writes: "ok" for a run that returned its answer, "paused",
+  with `output` None, for one that returned `NeedsInput`, and "error" for one that raised.
 - New demo: `demos/persistence/demo_work_queue.py` implements `AbstractJobStore` in memory and runs
   `JobRunner` over a `WorkQueue` on it with a real agent: one claim takes the job back from a worker whose lease expired,
   the run completes it with its answer as the result, and the stalled worker's renew raises `LeaseLostError`.

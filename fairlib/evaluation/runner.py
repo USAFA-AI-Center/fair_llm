@@ -815,9 +815,15 @@ async def _run_task(
                 handles.append(bus.subscribe(kind, counted.append))
             started = time.monotonic()
             try:
-                answer = await _within(
+                outcome = await _within(
                     recorder.arun(agent, task.prompt), task_timeout_seconds
                 )
+                if not exact_isinstance(outcome, str):
+                    raise ConfigurationError(
+                        f"{type_name(agent)}.arun returned NeedsInput: an "
+                        "evaluation run has no person to answer it."
+                    )
+                answer = outcome
             except Exception as exc:  # noqa: BLE001 - a failed task is a recorded result
                 error = exc
                 logger.warning(

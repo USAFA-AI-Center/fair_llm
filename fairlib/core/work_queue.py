@@ -357,17 +357,20 @@ class WorkQueue:
         worker_id: str,
         lease_token: str,
         requests: Sequence[InputRequest],
+        error: Optional[str] = None,
     ) -> JobRecord:
         """Make the live claim WAITING on requests, end its lease, return the record.
 
-        The record holds requests in order, no lease_token, no responses and
-        its attempt, and JobParkedEvent is emitted. From then on the old token
+        The record holds requests in order, no lease_token, no responses, its
+        attempt and error as last_error, such as why the answers it was given
+        were refused, and JobParkedEvent is emitted. From then on the old token
         is stale: renew, complete, release and park given it raise
         LeaseLostError. An empty requests, an item that is not an
-        InputRequest, and two requests sharing a request_id raise
-        ConfigurationError, changing nothing.
+        InputRequest, two requests sharing a request_id and an error that is
+        not text or None raise ConfigurationError, changing nothing.
         """
         worker = _text(worker_id, "worker_id")
+        error = _error_text(error)
         token = _text(lease_token, "lease_token")
         asked = _checked_items(requests, InputRequest, "park requests")
         # One answer names one request, so two requests may not share an id.
@@ -384,6 +387,7 @@ class WorkQueue:
                 job,
                 status=JobStatus.WAITING,
                 worker_id=None,
+                last_error=error,
                 lease_token=None,
                 lease_expires_at=None,
                 restart_reason=None,

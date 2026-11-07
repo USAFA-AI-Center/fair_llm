@@ -662,14 +662,14 @@ class TestTheRecorderRunsAnAgent:
         assert recorder.trace.input == "yes"
 
     @pytest.mark.asyncio
-    async def test_a_pause_is_refused_typed_with_its_trace_stored(self) -> None:
+    async def test_a_pause_is_returned_with_a_paused_trace(self) -> None:
         agent = _Pauses(AgentEventBus())
         recorder = TraceRecorder(agent.events)
-        with pytest.raises(ConfigurationError, match="NeedsInput"):
-            await recorder.arun(agent, "go")
-        assert recorder.trace is not None
-        assert recorder.trace.status == "error"
-        assert recorder.trace.output is None
+        assert isinstance(await recorder.arun(agent, "go"), NeedsInput)
+        trace = recorder.trace
+        assert trace is not None
+        assert (trace.status, trace.output, trace.error_type) == ("paused", None, None)
+        assert AgentRunTrace.from_dict(trace.to_dict()) == trace
 
     @pytest.mark.asyncio
     async def test_it_carries_the_models_events_to_the_agents_bus_for_the_run(
@@ -815,7 +815,7 @@ class TestSimpleAgentOnTheContract:
         assert isinstance(agent.role_description, str)
 
 
-class TestACallerRefusesAPause:
+class TestWhatACallerDoesWithAPause:
     @pytest.mark.asyncio
     async def test_a_worker_that_returns_it_is_a_failed_delegation(self) -> None:
         tool = WorkerAgentTool(_Pauses(), name="pauses", description="Pauses.")
@@ -824,15 +824,20 @@ class TestACallerRefusesAPause:
         assert refused.value.tool_name == "pauses"
 
     @pytest.mark.asyncio
-    async def test_the_work_runner_fails_the_job_typed(self, tmp_path: Path) -> None:
+    async def test_the_work_runner_parks_the_job_and_resumes_it(
+        self, tmp_path: Path
+    ) -> None:
         queue = WorkQueue(FileJobStore(tmp_path / "queue"))
         runner = JobRunner(queue, worker_id="w", sessions=MinimalSessionStore())
         await queue.enqueue({"goal": "Deploy the build"}, job_id="job")
+        parked = await runner.run_one(_Pauses())
+        assert parked is not None and parked.status is JobStatus.WAITING
+        (asked,) = parked.requests
+        assert asked.prompt == "Which region?"
+        await queue.resume("job", [InputResponse(asked.request_id, allowed=True)])
         finished = await runner.run_one(_Pauses())
-        assert finished is not None
-        assert finished.status is JobStatus.FAILED
-        assert "ConfigurationError" in (finished.last_error or "")
-        assert "waiting on input" in (finished.last_error or "")
+        assert finished is not None and finished.status is JobStatus.SUCCEEDED
+        assert (finished.result, finished.attempt) == ("answered", 1)
 
 
 def test_cancellation_propagates_through_a_traced_run() -> None:

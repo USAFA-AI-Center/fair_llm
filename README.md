@@ -354,10 +354,12 @@ no channel or no answer a top-level call pauses and a delegated one is
 denied. A paused `arun` returns `NeedsInput`, `session_log.pending` reads what
 waits, and `arun(ResumeInput(responses))`, in this process or a later one over
 the same session store, carries the run on; `session_log.abandon(reason)` ends
-it instead. A refused call reads to the model as "The call to tool 'x' was refused:
-<reason> It has no result, and the same call will be refused again.", and a
-call that ran and failed as "Error in tool 'x': ... The call did not work, and
-there is no result from it." See docs/SECURITY.md.
+it instead. `JobRunner` parks a queued job that pauses, and the claim after
+`WorkQueue.resume` carries it on with the answers. A refused call reads to the
+model as "The call to tool 'x' was refused: <reason> It has no result, and the
+same call will be refused again.", and a call that ran and failed as "Error in
+tool 'x': ... The call did not work, and there is no result from it." See
+docs/SECURITY.md.
 
 ### The input screen and taint
 
@@ -676,7 +678,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/persistence/demo_save_load_multi_agent.py`: Saves a manager and its calculator and calculus workers to one file with `save_multi_agent_config` and loads the team back with `load_multi_agent`, and reads the file back as a `MultiAgentConfigDocument` with `AgentFactory.read_document`.
   * `demos/persistence/demo_orchestration_layer.py`: A leased work queue survives its workers: `WorkQueue(FileJobStore(root))` with `bind_event_bus`, a job whose worker dies mid-run is reclaimed when the lease expires and resumed from the session store by `JobRunner`, a corrupt job file is quarantined by the store, a job that spends `max_attempts` is dead-lettered, and `CostBudget` totals the spend; caps set through `limits.orchestration` with `settings_overlay` (`FAIR_LLM_DEMO_MODEL`).
   * `demos/persistence/demo_session_crash_recovery.py`: An agent on a `SessionLog` opened over a `SqliteSessionStore` is cancelled mid-run, the way a host dies; a later process opens the same file, marks the session interrupted with `SessionRegistry.recover_interrupted`, reads its `status`, tags it with `annotate`, finds it with `search`, and continues it with a new agent over `SessionLog.open`.
-  * `demos/persistence/demo_work_queue.py`: Write your own job store by implementing `AbstractJobStore` (an in-memory dict, its four members coroutines, `swap` refusing a stale revision with `JobConflict`), prove it with `check_conformance(JobStoreCase(...))`, drive it with `WorkQueue` (the lease, the attempts and the restart backoff, its job events on the bus `bind_event_bus` attaches), run one job from it with `JobRunner.run_one`, and catch the `LeaseLostError` a stalled worker gets when its lease expired and another claim took the job (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/persistence/demo_work_queue.py`: Write your own job store by implementing `AbstractJobStore` (an in-memory dict, its four members coroutines, `swap` refusing a stale revision with `JobConflict`), prove it with `check_conformance(JobStoreCase(...))`, drive it with `WorkQueue` (the lease, the attempts and the restart backoff, its job events on the bus `bind_event_bus` attaches), run one job from it with `JobRunner.run_one`, catch the `LeaseLostError` a stalled worker gets when its lease expired and another claim took the job, and park a job whose authorizer asks a person, answering it through `queue.resume` (`FAIR_LLM_DEMO_MODEL`).
 
 ### multi_agent
 

@@ -11,8 +11,10 @@ from typing import Optional
 import pytest
 
 import fairlib
+from fairlib.conformance.partners import MinimalSessionStore
+from fairlib.core.authorization import Ask
 from fairlib.core.config import settings_overlay
-from fairlib.core.errors import ConfigurationError, LeaseLostError
+from fairlib.core.errors import ConfigurationError, LeaseLostError, PauseRefused
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     JobClaimedEvent,
@@ -21,16 +23,29 @@ from fairlib.core.events import (
     JobQuarantinedEvent,
     JobReclaimedEvent,
     JobResumedEvent,
+    ToolCallPostEvent,
 )
 from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_log import SessionLog
-from fairlib.core.session_records import Commit, InputRequest, InputResponse
+from fairlib.core.session_records import (
+    Answered,
+    Commit,
+    InputRequest,
+    InputResponse,
+    ResumeInput,
+)
 from fairlib.core.types import JobRecord, JobStatus
 from fairlib.core.work_queue import WorkQueue
+from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.orchestration import FileJobStore, JobRunner
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.conftest import CLOCK_START, Clock
+from tests.core.recorded_run import _Policy, build
+from tests.modules.agent.test_pause_proofs import _turn
+from tests.modules.planning.scripted_model import reply_model
 
 # A backoff no other sleep in a run uses, so a recorded sleep of this length
 # is the runner's restart backoff and nothing else.
@@ -57,22 +72,23 @@ def _yes(request: InputRequest) -> InputResponse:
 
 
 class _Answers(AbstractAgent):
-    """An agent with a log that answers at once, or crashes when told to.
+    """An agent with a log that answers at once, or raises the crash it is given.
 
     It writes through append, as a log the runner opens on a store is written,
     and reads the goal as a plain run does unless resume=True continues a
     last user turn with no final answer.
     """
 
-    def __init__(self, *, crash: bool = False) -> None:
+    def __init__(self, *, crash: Optional[Exception] = None) -> None:
         self.session_log = SessionLog()
         self.crash = crash
         self.calls = 0
 
-    async def arun(self, goal: str, *, resume: bool = False) -> str:
+    async def arun(self, goal: object, *, resume: bool = False) -> str:
         self.calls += 1
-        if self.crash:
-            raise RuntimeError("worker crashed")
+        goal = "Deploy the build" if isinstance(goal, ResumeInput) else goal
+        if self.crash is not None:
+            raise self.crash
         log = self.session_log
         if not (resume and log.last_request is not None and not log.turn.answered):
             await self.session_log.append([Commit("user", Message.user(goal))])
@@ -231,12 +247,26 @@ async def test_park_of_an_unknown_job_is_a_lost_lease(tmp_path: Path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "requests",
-    [[], (), [_ASK, "Deploy?"], [_yes(_ASK)], "Deploy?", None],
-    ids=["empty-list", "empty-tuple", "a-str-item", "a-response", "a-str", "none"],
+    "requests, error",
+    [
+        *(
+            (bad, None)
+            for bad in ([], (), [_ASK, "Deploy?"], [_yes(_ASK)], "Deploy?", None)
+        ),
+        ([_ASK], 5),
+    ],
+    ids=[
+        "empty-list",
+        "empty-tuple",
+        "a-str-item",
+        "a-response",
+        "a-str",
+        "none",
+        "an-error-not-text",
+    ],
 )
-async def test_park_refuses_requests_that_are_not_input_requests(
-    tmp_path: Path, requests
+async def test_park_refuses_requests_that_are_not_input_requests_or_error_text(
+    tmp_path: Path, requests, error
 ):
     bus, heard = _bus_with(JobParkedEvent)
     queue = _file_queue(tmp_path / "q", events=bus)
@@ -247,6 +277,7 @@ async def test_park_refuses_requests_that_are_not_input_requests(
             worker_id="w1",
             lease_token=job.lease_token or "",
             requests=requests,
+            error=error,
         )
     assert await queue.get("deploy") == job
     assert heard == []
@@ -618,10 +649,144 @@ async def test_the_runner_sleeps_the_backoff_again_once_a_resumed_job_crashed(
         )
     await _resumed_on_a_later_attempt(queue)
     slept = _record_backoff_sleeps(monkeypatch)
-    crashed = await asyncio.wait_for(runner.run_one(_Answers(crash=True)), 10)
+    crashed = await asyncio.wait_for(
+        runner.run_one(_Answers(crash=RuntimeError("worker crashed"))), 10
+    )
     assert crashed is not None and crashed.status is JobStatus.PENDING
     assert slept == []
     finished = await asyncio.wait_for(runner.run_one(_Answers()), 10)
     assert finished is not None and finished.status is JobStatus.SUCCEEDED
     assert finished.attempt == 3
     assert slept == [_BACKOFF]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_claim_refused_as_a_pause_fails_the_job(tmp_path: Path):
+    queue = _file_queue(tmp_path)
+    await queue.enqueue({"goal": "Deploy the build"}, job_id="deploy")
+    runner = JobRunner(queue, worker_id="w1", sessions=MinimalSessionStore())
+    failed = await asyncio.wait_for(
+        runner.run_one(_Answers(crash=PauseRefused("nothing waits"))), 10
+    )
+    assert failed is not None and failed.status is JobStatus.FAILED
+
+
+class _CrashesAfterAnswered(MinimalSessionStore):
+    """A store whose next append after the one holding Answered raises, as a worker dying there."""
+
+    armed = False
+
+    async def append(self, session_id, records, *, expected_position):
+        crash, self.armed = self.armed, any(type(r) is Answered for r in records)
+        if crash:
+            raise RuntimeError("the worker died")
+        await super().append(session_id, records, expected_position=expected_position)
+
+
+def _asking(*replies: str) -> tuple[SimpleAgent, list]:
+    """A real agent asked about every call, with no channel, and its post events."""
+    asks = _Policy("asks", [], lambda request: Ask("May echo run?"))
+    agent = build(
+        reply_model(*replies),
+        security_manager=SecurityManager(LocalWorkspace(), authorizers=[asks]),
+        max_actions_per_turn=2,
+    )
+    posts: list = []
+    agent.events.subscribe(ToolCallPostEvent, posts.append)
+    return agent, posts
+
+
+async def _runs(
+    queue: WorkQueue, sessions: MinimalSessionStore, *replies: str
+) -> tuple:
+    """Run one queued job; return an answering rerun, its posts and the record."""
+    runner = JobRunner(queue, worker_id="w1", sessions=sessions)
+    agent, posts = _asking(*replies)
+    await queue.enqueue({"goal": "Echo one"}, job_id="echo")
+    parked = await asyncio.wait_for(runner.run_one(agent), 10)
+
+    async def again(*responses: InputResponse) -> JobRecord:
+        if responses:
+            await queue.resume("echo", responses)
+        record = await asyncio.wait_for(runner.run_one(agent), 10)
+        assert record is not None
+        return record
+
+    return again, posts, parked
+
+
+# The planner reads two calls a turn, so every reply is a batch.
+_DONE = _turn(("final_answer", {"text": "done"}))
+_ONE = (_turn(("echo", {"input": "one"})), _DONE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed, ran", [(True, 1), (False, 0)])
+async def test_a_job_waiting_on_a_person_parks_and_its_resume_finishes_it(
+    tmp_path: Path, allowed: bool, ran: int
+):
+    bus, heard = _bus_with(JobParkedEvent)
+    sessions = MinimalSessionStore()
+    again, posts, parked = await _runs(_file_queue(tmp_path, bus), sessions, *_ONE)
+    assert parked.status is JobStatus.WAITING and parked.attempt == 1
+    assert parked.requests == (await SessionLog.open(sessions, "echo")).pending
+    assert [event.request_count for event in heard] == [1]
+    (asked,) = parked.requests
+    finished = await again(InputResponse(asked.request_id, allowed=allowed))
+    assert (finished.status, finished.result, finished.attempt) == (
+        JobStatus.SUCCEEDED,
+        "done",
+        1,
+    )
+    assert sum(post.succeeded for post in posts) == ran
+
+
+@pytest.mark.asyncio
+async def test_a_partial_answer_parks_the_job_again_on_what_remains(tmp_path: Path):
+    both = _turn(("echo", {"input": "one"}), ("echo", {"input": "two"}))
+    again, posts, parked = await _runs(
+        _file_queue(tmp_path), MinimalSessionStore(), both, _DONE
+    )
+    first, second = parked.requests
+    waiting = await again(_yes(first))
+    assert (waiting.status, waiting.requests) == (JobStatus.WAITING, (second,))
+    finished = await again(_yes(second))
+    assert (finished.status, finished.attempt) == (JobStatus.SUCCEEDED, 1)
+    assert sum(post.succeeded for post in posts) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_refused_answer_parks_the_job_again_saying_why(tmp_path: Path):
+    sessions = MinimalSessionStore()
+    again, _, parked = await _runs(_file_queue(tmp_path), sessions, *_ONE)
+    written = await sessions.read("echo")
+    (asked,) = parked.requests
+    waiting = await again(InputResponse(asked.request_id, True, {"input": 5}))
+    assert (waiting.status, waiting.requests, waiting.responses, waiting.attempt) == (
+        JobStatus.WAITING,
+        parked.requests,
+        (),
+        1,
+    )
+    assert "PauseRefused" in (waiting.last_error or "")
+    assert await sessions.read("echo") == written
+    finished = await again(_yes(asked))
+    assert finished.status is JobStatus.SUCCEEDED
+
+
+@pytest.mark.asyncio
+async def test_a_crash_after_the_answer_runs_the_call_again_under_its_id(
+    tmp_path: Path,
+):
+    sessions = _CrashesAfterAnswered()
+    with _caps(base_backoff_seconds=0):
+        queue = _file_queue(tmp_path)
+    again, posts, parked = await _runs(queue, sessions, *_ONE)
+    crashed = await again(_yes(parked.requests[0]))
+    assert crashed.status is JobStatus.PENDING
+    finished = await again()
+    assert (finished.status, finished.attempt) == (JobStatus.SUCCEEDED, 2)
+    assert sum(post.succeeded for post in posts) == 2
+    assert len({post.call_id for post in posts}) == 1
+    records = await sessions.read("echo")
+    assert sum(type(record) is Answered for record in records) == 1
