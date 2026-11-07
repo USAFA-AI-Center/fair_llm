@@ -3,13 +3,14 @@
 
 The text for a call whose result the model cannot use, the text for a call
 whose result the input screen withheld, the text for a context provider's
-message the input screen withheld, and the note for a call that repeats an
-earlier call of the task with the same result.
+message the input screen withheld, the note for a call that repeats an
+earlier call of the task with the same result, and the note naming the media
+a result carries.
 """
 
 from typing import Sequence
 
-from fairlib.core.message import quoted_tool_name
+from fairlib.core.message import MediaBlock, quoted_tool_name
 
 
 def synthetic_tool_observation(tool_name: str, reason: str) -> str:
@@ -90,4 +91,17 @@ def repeated_call_note(tool_names: Sequence[str]) -> str:
         f"Your call to {quoted_tool_name(name)} with this same input was "
         "already made earlier in this task, and it gave this same result."
         for name in tool_names
+    )
+
+
+def attached_media_note(media: Sequence[MediaBlock]) -> str:
+    """Return one line per media block for a result's text to end with.
+
+    Each line names the block's media type and size and says it follows this
+    text, so every reader of the observation's text knows media rides beside it.
+    """
+    return "".join(
+        f"\n[attached {block.media_type} ({len(block.data)} bytes),"
+        " shown after this text]"
+        for block in media
     )

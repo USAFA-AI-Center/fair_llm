@@ -40,7 +40,7 @@ from fairlib.core.tool_declarations import (
     is_verified_no_agent_side_egress,
 )
 from fairlib.core.tool_input_schema import UnlistedKeysInput
-from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
+from fairlib.core.types import MediaResult, SideEffect, ToolCallContext, ToolOutput
 from fairlib.modules.mcp.client.mcp_client import render_server_text
 
 if TYPE_CHECKING:
@@ -282,7 +282,7 @@ class MCPToolAdapter(AbstractTool):
     native tool.
     """
 
-    output_schema = TextResult
+    output_schema = MediaResult
     # An MCP tool runs on a remote server, so it is external from the agent's
     # point of view; the conservative class keeps it sequential and uncached.
     side_effect = SideEffect.EXTERNAL
@@ -361,6 +361,7 @@ class MCPToolAdapter(AbstractTool):
             ) from exc
         self.network_egress = _mcp_static_egress(mcp_client)
         self.reaches_network = not is_verified_no_agent_side_egress(self.network_egress)
+        self.output_media = frozenset(mcp_client.config.output_media)
 
     def _build_description(self, tool_definition: Dict[str, Any]) -> str:
         """Build the tool description shown in the catalog.
@@ -389,7 +390,7 @@ class MCPToolAdapter(AbstractTool):
     ) -> ToolOutput:
         """
         Call the MCP tool with the validated input model and return its result
-        as a TextResult.
+        as a MediaResult.
 
         The input model is turned back into the arguments dict the MCP server
         expects (a field the model left out is dropped, a null it wrote is
@@ -406,7 +407,8 @@ class MCPToolAdapter(AbstractTool):
         closed model with no fields, so the executor refuses any key before
         the call reaches acall.
         The server is then called and its result is returned as a
-        TextResult. The result is a data channel from the same untrusted
+        MediaResult, with the media its server's output_media declares. The
+        result is a data channel from the same untrusted
         server as the schema text, and so is the text of a failed call,
         the server's own isError text included: both are rendered by
         render_server_text, which keeps line structure but strips invisible
@@ -479,8 +481,9 @@ class MCPToolAdapter(AbstractTool):
                 retryable=policy.retryable,
                 retry_after=policy.retry_after,
             ) from e
-        text = result if isinstance(result, str) else str(result)
-        return TextResult(result=render_server_text(text))
+        return MediaResult(
+            result=render_server_text(result.result), blocks=result.blocks
+        )
 
     @property
     def raw_input_schema(self) -> Dict[str, Any]:

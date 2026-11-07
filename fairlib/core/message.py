@@ -913,25 +913,29 @@ def _usage_from(value: Any) -> Optional[Usage]:
     return None if value is None else Usage.from_dict(value)
 
 
-def _thinking_of(value: Any, what: str) -> Tuple[ThinkingBlock, ...]:
-    """Return a step's thinking as a tuple, refusing anything but ThinkingBlocks."""
+def _blocks_of(
+    value: Any, what: str, kind: type = ThinkingBlock, name: str = "thinking"
+) -> Tuple[Any, ...]:
+    """Return a value's blocks of one kind as a tuple, refusing anything else."""
     if not exact_isinstance(value, (list, tuple)):
         raise ConfigurationError(
-            f"{what}.thinking is {type_name(value)}; expected a tuple of ThinkingBlock."
+            f"{what}.{name} is {type_name(value)}; expected a tuple of {kind.__name__}."
         )
     blocks = tuple(value)
     for block in blocks:
-        if not exact_isinstance(block, ThinkingBlock):
+        if not exact_isinstance(block, kind):
             raise ConfigurationError(
-                f"{what}.thinking holds {type_name(block)}, not a ThinkingBlock."
+                f"{what}.{name} holds {type_name(block)}, not a {kind.__name__}."
             )
     return blocks
 
 
-def _thinking_from(value: Any, what: str) -> Tuple[ThinkingBlock, ...]:
+def _blocks_from(
+    value: Any, what: str, read: Any = ThinkingBlock.from_dict, name: str = "thinking"
+) -> Tuple[Any, ...]:
     if not exact_isinstance(value, (list, tuple)):
-        raise ConfigurationError(f"{what}: thinking is {type_name(value)}, not a list.")
-    return tuple(ThinkingBlock.from_dict(entry) for entry in value)
+        raise ConfigurationError(f"{what}: {name} is {type_name(value)}, not a list.")
+    return tuple(read(entry) for entry in value)
 
 
 @dataclass(frozen=True)
@@ -1034,10 +1038,22 @@ class Action:
 
 @dataclass(frozen=True)
 class Observation:
-    """The result of executing one tool: the tool's name and the text it gave back."""
+    """The result of one tool call: the tool's name, its text and its media.
+
+    media holds the MediaBlocks the tool's result carried, in order; the model
+    reads them after the observation's text, which names each one.
+
+    Raises:
+        ConfigurationError: When media is not a list or tuple of MediaBlock.
+    """
 
     tool_name: str
     tool_output: str
+    media: Tuple[MediaBlock, ...] = field(default=(), kw_only=True)
+
+    def __post_init__(self) -> None:
+        media = _blocks_of(self.media, "Observation", MediaBlock, "media")
+        object.__setattr__(self, "media", media)
 
     def to_dict(self) -> Dict[str, Any]:
         """Write the shape a stored observation holds; from_dict reads it back.
@@ -1048,6 +1064,7 @@ class Observation:
         return {
             "tool_name": _exact_text(self.tool_name, "Observation.tool_name"),
             "tool_output": _exact_text(self.tool_output, "Observation.tool_output"),
+            "media": [_block_to_dict(block) for block in self.media],
         }
 
     @classmethod
@@ -1056,13 +1073,15 @@ class Observation:
 
         Raises:
             ConfigurationError: When data is not an object, a key is missing,
-                or a value is not a str.
+                a text is not a str, or media is not a list of media blocks.
         """
         what = "Observation.from_dict: the observation"
         entry = _document(data, what)
+        media = _field(entry, "media", what)
         return cls(
             _exact_text(_field(entry, "tool_name", what), f"{what}'s tool_name"),
             _exact_text(_field(entry, "tool_output", what), f"{what}'s tool_output"),
+            media=_blocks_from(media, what, _block_from_dict, "media"),
         )
 
 
@@ -1089,7 +1108,7 @@ class FinalAnswer:
     thinking: Tuple[ThinkingBlock, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "thinking", _thinking_of(self.thinking, "FinalAnswer"))
+        object.__setattr__(self, "thinking", _blocks_of(self.thinking, "FinalAnswer"))
 
     def to_dict(self) -> Dict[str, Any]:
         """Write the shape a stored step holds, its type named; from_dict reads it back.
@@ -1117,7 +1136,7 @@ class FinalAnswer:
         return cls(
             _exact_text(_field(entry, "text", what), f"{what}'s text"),
             usage=_usage_from(_field(entry, "usage", what)),
-            thinking=_thinking_from(_field(entry, "thinking", what), what),
+            thinking=_blocks_from(_field(entry, "thinking", what), what),
         )
 
 
@@ -1154,9 +1173,7 @@ class ToolCallBatch:
             raise PlannerParseError(
                 "ToolCallBatch requires at least one action; got an empty batch."
             )
-        object.__setattr__(
-            self, "thinking", _thinking_of(self.thinking, "ToolCallBatch")
-        )
+        object.__setattr__(self, "thinking", _blocks_of(self.thinking, "ToolCallBatch"))
 
     def to_dict(self) -> Dict[str, Any]:
         """Write the shape a stored step holds, its type named; from_dict reads it back.
@@ -1201,7 +1218,7 @@ class ToolCallBatch:
             Thought.from_dict(_field(entry, "thought", what)),
             tuple(Action.from_dict(action) for action in actions),
             usage=_usage_from(_field(entry, "usage", what)),
-            thinking=_thinking_from(_field(entry, "thinking", what), what),
+            thinking=_blocks_from(_field(entry, "thinking", what), what),
         )
 
 

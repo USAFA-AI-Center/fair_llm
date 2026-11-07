@@ -355,6 +355,7 @@ _LAZY_LOAD_MAP = {
     "ToolCallResult": "fairlib.core.types",
     "ToolOutput": "fairlib.core.types",
     "TextResult": "fairlib.core.types",
+    "MediaResult": "fairlib.core.types",
     "WorkerSummaryResult": "fairlib.core.types",
     "StringInput": "fairlib.core.types",
     "CapabilityBag": "fairlib.core.capability_bag",
@@ -517,6 +518,7 @@ __all__ = [
     "SideEffect",
     "ToolOutput",
     "TextResult",
+    "MediaResult",
     "WorkerSummaryResult",
     "StringInput",
     "CapabilityBag",
@@ -1014,6 +1016,7 @@ if TYPE_CHECKING:
         ToolSourceContext,
         StringInput,
         TextResult,
+        MediaResult,
         ToolOutput,
         WorkerSummaryResult,
     )

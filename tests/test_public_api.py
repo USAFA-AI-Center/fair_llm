@@ -13,6 +13,7 @@ import fairlib
 
 PROMOTED_NAMES = [
     "TextResult",
+    "MediaResult",
     "WorkerSummaryResult",
     "ToolOutput",
     "StringInput",

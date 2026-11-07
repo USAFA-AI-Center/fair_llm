@@ -452,7 +452,10 @@ The one screen judges text at three sites:
   reads for a refused call" below, the result reads `succeeded` False with no
   output, and
   `ObservationWithheldEvent(step, tool_name, call_id, reason)` fires with the
-  screen's reason and never the text. The call is not a refusal: its tool
+  screen's reason and never the text. The screen judges text only: the media
+  blocks a result carries reach the model unscreened unless the text is
+  withheld, which withholds them too, and the call's taint still marks the
+  run. The call is not a refusal: its tool
   ran, and any change it made stands. A call that never reached its tool (a
   `Deny`, a refused input, an unknown tool) holds fairlib's or a policy's text
   and is not screened. The screen keeps text from the model, the hook, the

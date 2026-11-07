@@ -305,6 +305,12 @@ class MCPServerConfig(BaseModel):
     max_tools_per_server: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Tools registered from this server; the overflow is dropped with a warning. 0 = unlimited."""
 
+    output_media: frozenset[str] = frozenset()
+    """The media types, such as image/png, of this server's image and audio
+    results that reach the model as media; each needs a model whose
+    input_media names it. Any other non-text block reaches it as a line naming
+    its type and size. Empty, the default, declares none."""
+
     @model_validator(mode="after")
     def _fields_fit_the_transport(self) -> "MCPServerConfig":
         """Refuse a config whose fields do not fit its transport when it is built.

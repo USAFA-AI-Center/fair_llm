@@ -291,6 +291,7 @@ _DECLARATION_ROWS = (
     ("executables", "executables"),
     ("path_grants", "path_grants_well_formed"),
     ("output_taint", "output_taint"),
+    ("output_media", "output_media"),
 )
 
 
@@ -801,6 +802,16 @@ def _check_output_taint(case: ToolCase, tool: AbstractTool) -> ConformanceFindin
     return passed(check, f"{taint.value}: declared on its class")
 
 
+def _check_output_media(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
+    """output_media is a frozenset of non-empty str, as registration requires."""
+    check = "output_media"
+    refusal = declaration_refusal(tool, "output_media")
+    if refusal is not None:
+        return failed(check, exception_text(refusal))
+    declared = ", ".join(sorted(tool.output_media))
+    return passed(check, f"declares {declared}" if declared else "declares no media")
+
+
 def _check_path_grants(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
     """The host paths a tool declares are a PathGrants an isolated child may be given.
 
@@ -1065,13 +1076,14 @@ async def _check_returns_output_schema(
     )
 
 
-async def _check_result_taint(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
-    """A dispatch of the example reads the taint the tool's class declares.
+async def _example_result(
+    case: ToolCase, tool: AbstractTool, check: str
+) -> ConformanceFinding | Tuple[ToolRoute, ToolCallResult]:
+    """The route and the result of one dispatch of the example, or why there is none.
 
-    The executor reads the declaration in the agent's process on every route,
-    so a tool rebuilt in a child carries its class's value too.
+    A call that reached no tool is not observed: the returns_output_schema
+    row says why.
     """
-    check = "result_carries_output_taint"
     blocked = await _blocked(case, tool)
     if blocked:
         return not_observed(check, blocked)
@@ -1090,6 +1102,20 @@ async def _check_result_taint(case: ToolCase, tool: AbstractTool) -> Conformance
             "the example_input call reached no tool; the returns_output_schema "
             "row says why",
         )
+    return route, result
+
+
+async def _check_result_taint(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
+    """A dispatch of the example reads the taint the tool's class declares.
+
+    The executor reads the declaration in the agent's process on every route,
+    so a tool rebuilt in a child carries its class's value too.
+    """
+    check = "result_carries_output_taint"
+    found = await _example_result(case, tool, check)
+    if not isinstance(found, tuple):
+        return found
+    route, result = found
     declared = await touch(case, lambda: output_taint_of(tool))
     where = f"on the {route.kind.value} route"
     if result.taint is not declared:
@@ -1099,6 +1125,39 @@ async def _check_result_taint(case: ToolCase, tool: AbstractTool) -> Conformance
             f"its class declares {declared.value}",
         )
     return passed(check, f"a dispatched call reads {declared.value} {where}")
+
+
+async def _check_declared_media(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    """A dispatch of the example carries media of the types output_media declares only.
+
+    The executor refuses a result holding any other type as a failed call,
+    which the returns_output_schema row reports.
+    """
+    check = "declared_media"
+    found = await _example_result(case, tool, check)
+    if not isinstance(found, tuple):
+        return found
+    route, result = found
+    if result.output is None:
+        return not_observed(
+            check,
+            "the example_input call failed; the returns_output_schema row says why",
+        )
+    kinds = {block.media_type for block in result.media}
+    undeclared = kinds - await touch(case, lambda: tool.output_media)
+    if undeclared:
+        return failed(
+            check,
+            f"a result carries {', '.join(sorted(undeclared))} media, which "
+            "output_media does not declare",
+        )
+    return passed(
+        check,
+        f"the example's result carries {', '.join(sorted(kinds)) or 'no'} media "
+        f"on the {route.kind.value} route",
+    )
 
 
 async def _check_typed_failure(
@@ -2309,6 +2368,7 @@ SUITE: Suite[ToolCase, AbstractTool] = Suite(
         _static("executables", "executables", _check_executables),
         _static("path_grants_well_formed", "path_grants", _check_path_grants),
         _static("output_taint", "output_taint", _check_output_taint),
+        _static("output_media", "output_media", _check_output_media),
         _static(
             "child_construction", "bounded_construction", _check_child_construction
         ),
@@ -2325,6 +2385,7 @@ SUITE: Suite[ToolCase, AbstractTool] = Suite(
         _runs("acall_cooperates_with_the_loop", "acall", _check_cooperates_with_loop),
         _runs("observation_backstop", "acall", _check_observation_backstop),
         _runs("result_carries_output_taint", "output_taint", _check_result_taint),
+        _runs("declared_media", "output_media", _check_declared_media),
         _runs("context_holds_a_managed_workspace", "acall", _check_context_workspace),
         _runs(
             "each_workspace_run_emits_one_event",

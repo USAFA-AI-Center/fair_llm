@@ -6,6 +6,7 @@ discovery, and tool invocation.
 """
 
 import asyncio
+import base64
 import contextlib
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Tuple
 
@@ -18,7 +19,9 @@ from fairlib.core.limits import (
     exception_type_name,
 )
 from fairlib.core.mcp_specs import MCP_REFUSED_META_KEY
+from fairlib.core.message import MediaBlock
 from fairlib.core.text_hygiene import strip_invisible_text
+from fairlib.core.types import MediaResult
 
 if TYPE_CHECKING:
     from fairlib.core.config_schemas import MCPServerConfig
@@ -27,14 +30,14 @@ if TYPE_CHECKING:
 if TYPE_CHECKING:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
-    from mcp.types import TextContent
+    from mcp.types import AudioContent, ImageContent, TextContent
 
     MCP_INSTALLED = True
 else:
     try:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
-        from mcp.types import TextContent
+        from mcp.types import AudioContent, ImageContent, TextContent
 
         MCP_INSTALLED = True
     except ImportError:
@@ -42,7 +45,7 @@ else:
         ClientSession = None
         StdioServerParameters = None
         stdio_client = None
-        TextContent = None
+        AudioContent = ImageContent = TextContent = None
 
 # The SSE client is missing from older mcp releases.
 if TYPE_CHECKING:
@@ -163,6 +166,29 @@ def _root_cause(error: BaseException) -> BaseException:
 
 def _described(error: BaseException) -> str:
     return f"{exception_type_name(error)}: {exception_text(error)}"
+
+
+def _unshown(block: Any) -> str:
+    """Name an undeclared non-text block by type and size, never its payload."""
+    mime = getattr(block, "mimeType", None)
+    kind = (
+        f"{type(block).__name__} {bounded(mime, 80)}"
+        if type(mime) is str
+        else type(block).__name__
+    )
+    return f"[{kind}, {len(block.model_dump_json())} characters, not shown]"
+
+
+def _decoded(data: str, tool_name: str) -> bytes:
+    """The bytes of a media block's base64 data, refusing data that is not base64."""
+    try:
+        return base64.b64decode(data, validate=True)
+    except ValueError as exc:
+        raise ToolInvocationError(
+            f"Tool '{tool_name}' returned media whose data is not base64.",
+            tool_name=tool_name,
+            kind=ToolInvocationError.Kind.UNKNOWN,
+        ) from exc
 
 
 # The HTTP statuses by which a server refuses the credentials a request carries.
@@ -506,17 +532,21 @@ class MCPClient:
             for tool in response.tools
         ]
 
-    async def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
+    async def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> MediaResult:
         """
-        Call a tool on the server and return its content as one string, with
-        text parts joined by newlines.
+        Call a tool on the server and return its content as a MediaResult.
+
+        Its text joins the text parts by newlines. An image or audio block of
+        a media type the config's output_media declares is one of its blocks;
+        any other block is a line in the text naming its type and size.
 
         Args:
             tool_name: Name of the tool to call.
             arguments: Arguments to pass to the tool.
 
         Raises:
-            ToolInvocationError: With kind CONNECTION when not connected,
+            ToolInvocationError: With kind UNKNOWN when a declared media
+                block's data is not base64. With kind CONNECTION when not connected,
                 or when the connection ends during the call, a server that
                 stops accepting the credentials among the causes (not
                 retryable: the client is disconnected, and the same call
@@ -617,17 +647,25 @@ class MCPClient:
             ) from failure
         result = call.result()
 
+        blocks: List[MediaBlock] = []
         if hasattr(result, "content"):
             contents = result.content
             if isinstance(contents, list):
                 text_parts = []
+                declared = self.config.output_media
                 for c in contents:
                     # Only a text block declares text as a string; any
                     # other block may carry an extra field of that name.
                     if isinstance(c, TextContent):
                         text_parts.append(c.text)
+                    elif isinstance(c, (ImageContent, AudioContent)) and (
+                        c.mimeType in declared
+                    ):
+                        blocks.append(
+                            MediaBlock(c.mimeType, _decoded(c.data, tool_name))
+                        )
                     else:
-                        text_parts.append(str(c))
+                        text_parts.append(_unshown(c))
                 text = "\n".join(text_parts)
             else:
                 text = str(contents)
@@ -653,7 +691,7 @@ class MCPClient:
                     else ToolInvocationError.Kind.UNKNOWN
                 ),
             )
-        return text
+        return MediaResult(result=text, blocks=tuple(blocks))
 
     async def _ping_failure(self, session: "ClientSession") -> Optional[BaseException]:
         """None when the session answers a ping within _SHUTDOWN_SECONDS,

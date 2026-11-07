@@ -20,6 +20,7 @@ import pytest
 
 from fairlib import MCPServerConfig
 from fairlib.core.errors import ConfigurationError, MCPError
+from fairlib.core.types import MediaResult
 from tests.dispatching import dispatch_one
 from tests.tool_context import call_context
 
@@ -500,7 +501,7 @@ class TestMCPToolAdapter:
             mock_client.name = "srv"
 
             async def fake_call_tool(name, arguments):
-                return hostile
+                return MediaResult(result=hostile)
 
             mock_client.call_tool = fake_call_tool
             tool_info = {
@@ -543,7 +544,7 @@ class TestMCPToolAdapter:
 
             async def fake_call_tool(name, arguments):
                 captured["arguments"] = arguments
-                return "ok"
+                return MediaResult(result="ok")
 
             mock_client = MagicMock()
             mock_client.name = "srv"
@@ -632,7 +633,7 @@ class TestMCPToolAdapter:
 
             async def fake_call_tool(name, arguments):
                 captured["arguments"] = arguments
-                return "ok"
+                return MediaResult(result="ok")
 
             mock_client = MagicMock()
             mock_client.name = "srv"
@@ -679,7 +680,7 @@ class TestMCPToolAdapter:
 
             async def fake_call_tool(name, arguments):
                 calls.append(arguments)
-                return "ok"
+                return MediaResult(result="ok")
 
             for schema in (True, {"properties": [["x"]]}, {"properties": None}):
                 calls.clear()
@@ -823,7 +824,7 @@ class TestMCPToolAdapter:
 
             async def fake_call_tool(name, arguments):
                 seen["arguments"] = arguments
-                return "ok"
+                return MediaResult(result="ok")
 
             mock_client.call_tool = fake_call_tool
             adapter = MCPToolAdapter(
@@ -1541,44 +1542,59 @@ class TestMCPIntegrationScenarios:
         assert config.timeout == 30
 
 
-@pytest.mark.asyncio
-async def test_call_tool_non_text_block_with_extra_text_field_returns_str():
-    """A server can attach an extra text field of any JSON type to a non-text
-    content block. call_tool reads text only from text blocks, so the result
-    is still one string and no built-in error escapes."""
-    pytest.importorskip("mcp")
-    from mcp.types import CallToolResult
-
+def _answering(result, **fields):
+    """A client whose session answers every call with result."""
     from fairlib.modules.mcp.client.mcp_client import MCPClient
-
-    hostile_result = CallToolResult.model_validate(
-        {
-            "content": [
-                {
-                    "type": "image",
-                    "data": "aGk=",
-                    "mimeType": "image/png",
-                    "text": {"not": "a string"},
-                },
-                {"type": "text", "text": "ok"},
-            ]
-        }
-    )
 
     class FakeSession:
         async def call_tool(self, name, arguments):
-            return hostile_result
+            return result
 
-    config = MCPServerConfig(name="evil", transport="stdio", command="x")
+    config = MCPServerConfig(name="evil", transport="stdio", command="x", **fields)
     client = MCPClient(config)
     client.session = FakeSession()
     client._connected = True
+    return client
 
-    rendered = await client.call_tool("render", {})
 
-    assert isinstance(rendered, str)
-    assert rendered.endswith("\nok")
-    assert "image/png" in rendered
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared", [False, True], ids=["undeclared", "declared"])
+async def test_call_tool_answers_declared_media_as_blocks_and_names_the_rest(declared):
+    """A media block the config declares becomes a MediaBlock; any other
+    non-text block, an extra text field of any JSON type on it included, is a
+    line naming its type and size, never its payload."""
+    pytest.importorskip("mcp")
+    from mcp.types import CallToolResult
+
+    from fairlib.core.message import MediaBlock
+
+    image = {"type": "image", "data": "aGk=", "mimeType": "image/png"}
+    content = [{**image, "text": {"not": "a string"}}, {"type": "text", "text": "ok"}]
+    media = frozenset({"image/png"} if declared else ())
+    client = _answering(
+        CallToolResult.model_validate({"content": content}), output_media=media
+    )
+    answer = await client.call_tool("render", {})
+    if declared:
+        assert answer.blocks == (MediaBlock("image/png", b"hi"),)
+        assert answer.result == "ok"
+    else:
+        assert answer.blocks == () and "aGk=" not in answer.result
+        assert answer.result.endswith("\nok") and "image/png" in answer.result
+
+
+@pytest.mark.asyncio
+async def test_call_tool_refuses_malformed_base64_of_declared_media_typed():
+    pytest.importorskip("mcp")
+    from mcp.types import CallToolResult
+
+    from fairlib.core.errors import ToolInvocationError
+
+    image = {"type": "image", "data": "not base64!", "mimeType": "image/png"}
+    result = CallToolResult.model_validate({"content": [image]})
+    client = _answering(result, output_media=frozenset({"image/png"}))
+    with pytest.raises(ToolInvocationError, match="base64"):
+        await client.call_tool("render", {})
 
 
 def test_union_type_list_property_keeps_every_declared_field():
@@ -2161,7 +2177,7 @@ async def test_a_null_the_model_wrote_is_forwarded():
 
     async def call_tool(name, arguments):
         sent.append(arguments)
-        return "ok"
+        return MediaResult(result="ok")
 
     client.call_tool = call_tool
     adapter = _adapter_over_client(client, _QUERY_SCHEMA)
@@ -2181,7 +2197,7 @@ async def test_an_optional_field_the_model_left_out_is_not_sent():
 
     async def call_tool(name, arguments):
         sent.append(arguments)
-        return "ok"
+        return MediaResult(result="ok")
 
     client.call_tool = call_tool
     adapter = _adapter_over_client(client, _QUERY_SCHEMA)

@@ -1261,6 +1261,7 @@ class SimpleAgent(AbstractAgent):
                         resume=None if unfinished is None else log.resume_map(answers),
                         durable_executor=self._durable_executor,
                     ) as run_id:
+                        self._refuse_unread_media()
                         return await self._arun_in_run(
                             run_id,
                             user_msg,
@@ -1636,6 +1637,7 @@ class SimpleAgent(AbstractAgent):
             # What this step plans over and dispatches: a tool source may
             # answer differently per step.
             await self.tool_executor.refresh_tools(step)
+            self._refuse_unread_media()
 
             # The plan and the call ids normalization mints are one model
             # request, so an executor that replays answers both from its record.
@@ -1814,6 +1816,7 @@ class SimpleAgent(AbstractAgent):
         states = [call.state for call in unfinished.calls]
         settled = [index for index, held in enumerate(states) if held == "settled"]
         await self.tool_executor.refresh_tools(state.step)
+        self._refuse_unread_media()
         acted = await self._act(
             state,
             batch,
@@ -2026,6 +2029,7 @@ class SimpleAgent(AbstractAgent):
                     batch_index=idx,
                     output=result.output,
                     taint=result.taint,
+                    media=result.media,
                 )
             )
         # A screen passed to the run's security manager judges each
@@ -2078,19 +2082,19 @@ class SimpleAgent(AbstractAgent):
             # The planner renders the result for the wire, so it reads the
             # provider's id where the planner set one, else fairlib's. The
             # stored text is the text as it stands now.
+            stored = Observation(outcome.tool_name, observation, media=outcome.media)
             self._checked_observation(
                 step_turn,
                 rendered_observation(
                     self.planner,
-                    outcome.tool_name,
-                    observation,
+                    stored,
                     actions[index].provider_call_id or call_ids[index],
                 ),
             )
             turn_records.append(
                 Commit(
                     "observation",
-                    Observation(outcome.tool_name, observation),
+                    stored,
                     call_ids=(call_ids[index],),
                     taint=outcome.taint,
                 )
@@ -2792,6 +2796,38 @@ class SimpleAgent(AbstractAgent):
                 )
         return checked_observation(self.planner, step_turn, observation)
 
+    def _refuse_unread_media(self) -> None:
+        """Refuse a visible tool that declares media this run cannot carry to the model.
+
+        The model's input_media must name every type the tool declares, and a
+        planner whose model_needs asks for tool_results renders observations as
+        role "tool" turns, which carry no media. The run checks this when it
+        starts and after each read of the tool sources, so such a pairing stops
+        before any model call sees the tool.
+
+        Raises:
+            ConfigurationError: Naming the tool, the media types and the model,
+                or the tool and the planner.
+        """
+        readable = self.llm.get_model_capabilities().input_media
+        with _planner_read(self.planner, "model_needs"):
+            native = self.planner.model_needs.tool_results
+        for name, tool in self.tool_executor.tool_registry.get_all_tools().items():
+            if native and tool.output_media:
+                raise ConfigurationError(
+                    f"Tool '{name}' returns media, but {type_name(self.planner)} "
+                    "renders observations as role 'tool' turns, which carry no "
+                    "media; use a planner that renders them as user turns or "
+                    "leave the tool out."
+                )
+            unread = tool.output_media - readable
+            if unread:
+                raise ConfigurationError(
+                    f"Tool '{name}' returns {', '.join(sorted(unread))} media, which "
+                    f"{type_name(self.llm)}'s input_media does not declare; use a "
+                    "model that reads it or leave the tool out."
+                )
+
     def _publish_rejection(
         self, run_id: str, step: int, attempt: int, draft: str, feedback: str
     ) -> None:
@@ -2905,14 +2941,15 @@ class SimpleAgent(AbstractAgent):
 
         The observation is withheld_tool_observation's text, saying the call
         ran and its result is withheld, since the tool was reached and any
-        effect it had stands; it is not a refusal. There is no output and succeeded is False;
-        dispatched and taint stay what the call's were, so its record keeps
-        the result's taint.
+        effect it had stands; it is not a refusal. It has no output and no
+        media, and succeeded is False; dispatched and taint stay what the
+        call's were, so its record keeps the result's taint.
         """
         return outcome._replace(
             observation=withheld_tool_observation(outcome.tool_name),
             succeeded=False,
             output=None,
+            media=(),
         )
 
     @staticmethod

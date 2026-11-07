@@ -77,6 +77,7 @@ from tests.conformance._printing_tool import (
     PrintingEchoTool,
 )
 from tests.conformance.executor_breaches import never_delegated, scope_with
+from tests.media_tool import Snapshot
 
 
 class EchoTool(AbstractTool):
@@ -170,6 +171,7 @@ def test_static_only_case_leaves_behaviour_not_observed_and_not_proven():
         "parallel_safe_calls_do_not_cross",
         "on_run_start_per_run_id",
         "result_carries_output_taint",
+        "declared_media",
         "context_holds_a_managed_workspace",
         "each_workspace_run_emits_one_event",
         "input_required_pauses_and_the_re_call_reads_the_answer",
@@ -265,6 +267,10 @@ class _InstanceOutputTaint(EchoTool):
         self.output_taint = Taint.CLEAN
 
 
+class _SetOutputMedia(EchoTool):
+    output_media = {"image/png"}  # type: ignore[assignment]
+
+
 @pytest.mark.parametrize(
     "tool, check, fragment",
     [
@@ -284,6 +290,7 @@ class _InstanceOutputTaint(EchoTool):
         (_StringOutputTaint(), "output_taint", "a Taint member, got str"),
         (_PropertyOutputTaint(), "output_taint", "a Taint member, got property"),
         (_InstanceOutputTaint(), "output_taint", "this instance holds its own"),
+        (_SetOutputMedia(), "output_media", "frozenset of non-empty str, got set"),
     ],
 )
 def test_each_declaration_rule_has_a_check_that_fails(tool, check, fragment):
@@ -1571,6 +1578,7 @@ _BEHAVIOURAL_CHECKS = {
     "parallel_safe_calls_do_not_cross",
     "on_run_start_per_run_id",
     "result_carries_output_taint",
+    "declared_media",
     "context_holds_a_managed_workspace",
     "each_workspace_run_emits_one_event",
 }
@@ -2671,6 +2679,7 @@ def test_the_minimal_tool_conforms():
         (_StringOutputTaint(), "output_taint"),
         (_PropertyOutputTaint(), "output_taint"),
         (_InstanceOutputTaint(), "output_taint"),
+        (_SetOutputMedia(), "output_media"),
     ],
 )
 def test_a_declaration_row_refuses_what_registration_refuses_in_its_words(tool, check):
@@ -2695,6 +2704,7 @@ def test_a_declaration_row_refuses_what_registration_refuses_in_its_words(tool, 
         (_StringOutputTaint(), "output_taint", "registration refuses the tool"),
         (_PropertyOutputTaint(), "output_taint", "registration refuses the tool"),
         (_InstanceOutputTaint(), "output_taint", "registration refuses the tool"),
+        (_SetOutputMedia(), "output_media", "registration refuses the tool"),
         (_ReservedName(), "name", "registration refuses the tool"),
     ],
     ids=lambda value: type(value).__name__ if isinstance(value, AbstractTool) else "",
@@ -3681,3 +3691,40 @@ def test_a_broken_executor_seam_fails_exactly_its_pause_rows(monkeypatch, breach
     breach(monkeypatch)
     report = _report(_case(EchoTool()))
     assert _failed_checks(report) == rows, report.render()
+
+
+def _media_report(media_type: str = ""):
+    return _report(
+        _case(
+            Snapshot(),
+            example_input={"input": media_type},
+            expected_fragment="a chart",
+            failing_input=None,
+            parallel_inputs=(),
+        )
+    )
+
+
+def test_the_media_row_reads_the_declared_blocks_a_result_carries():
+    report = _media_report()
+    assert _status(report, "declared_media") is CheckStatus.PASSED, report.render()
+    assert "carries image/png media" in _detail(report, "declared_media")
+    assert "no media" in _detail(_report(_case(EchoTool())), "declared_media")
+
+
+def test_a_result_carrying_undeclared_media_fails_its_dispatch():
+    report = _media_report("image/jpeg")
+    assert _status(report, "returns_output_schema") is CheckStatus.FAILED
+    assert "output_media" in _detail(report, "returns_output_schema")
+    assert _status(report, "declared_media") is CheckStatus.NOT_OBSERVED
+
+
+def test_an_executor_that_lets_undeclared_media_through_fails_the_media_row(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        executor_module, "_declared_media", lambda tool, name, output: output.media()
+    )
+    report = _media_report("image/jpeg")
+    assert _status(report, "declared_media") is CheckStatus.FAILED, report.render()
+    assert "image/jpeg" in _detail(report, "declared_media")

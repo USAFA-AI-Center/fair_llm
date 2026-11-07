@@ -7,7 +7,7 @@ observation text.
 """
 
 import asyncio
-from typing import List, Optional
+from typing import Any, ClassVar, List, Optional
 
 import pytest
 from pydantic import BaseModel
@@ -16,11 +16,19 @@ from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import Action
+from fairlib.core.message import Action, MediaBlock
 from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
+from fairlib.core.tool_observations import attached_media_note
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, ToolCallContext, ToolCallResult, ToolOutput
+from fairlib.core.types import (
+    MediaResult,
+    SideEffect,
+    ToolCallContext,
+    ToolCallResult,
+    ToolOutput,
+)
 from tests.dispatching import dispatch_batch, dispatch_one
+from tests.media_tool import PNG, Snapshot
 
 
 class _CountInput(BaseModel):
@@ -199,3 +207,63 @@ def test_a_failed_result_carries_no_output():
     )
 
     assert result.output is None
+
+
+class _Answering(MediaResult):
+    """A result whose media() answers what the test sets, not its blocks."""
+
+    answer: ClassVar[object] = ()
+
+    def media(self) -> Any:
+        return _Answering.answer
+
+
+class _Odd(Snapshot):
+    name = "odd"
+
+    async def acall(self, tool_input, context) -> ToolOutput:
+        return _Answering(result="a chart")
+
+
+def _snapped(tool: AbstractTool, media_type: str = "") -> ToolCallResult:
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    (result,) = asyncio.run(
+        dispatch_batch(
+            ToolExecutor(registry), [Action(tool.name, {"input": media_type})]
+        )
+    )
+    return result
+
+
+def test_a_results_media_rides_beside_its_text_with_a_note_naming_each_block():
+    result = _snapped(Snapshot())
+    assert result.succeeded and result.media == (MediaBlock("image/png", PNG),)
+    assert result.observation == "a chart" + attached_media_note(result.media)
+    assert "image/png" in result.observation and str(len(PNG)) in result.observation
+
+
+@pytest.mark.parametrize(
+    "answer, fragment",
+    [([MediaBlock("image/png", PNG)], "list"), (("text",), "str")],
+)
+def test_a_media_answer_that_is_not_a_tuple_of_media_blocks_fails_the_call_typed(
+    monkeypatch, answer, fragment
+):
+    monkeypatch.setattr(_Answering, "answer", answer)
+    result = _snapped(_Odd())
+    assert not result.succeeded and result.media == ()
+    assert isinstance(result.error, ToolInvocationError)
+    assert fragment in result.observation
+
+
+def test_media_of_a_type_the_tool_does_not_declare_fails_the_call_typed():
+    result = _snapped(Snapshot(), "image/jpeg")
+    assert not result.succeeded and result.media == ()
+    assert "image/jpeg" in result.observation and "output_media" in result.observation
+
+
+def test_a_text_result_carries_no_media_and_no_note():
+    executor, _, _ = _wired()
+    (result,) = asyncio.run(dispatch_batch(executor, [Action("count", {"n": 2})]))
+    assert result.media == () and result.observation == "counted 2: 0,1"

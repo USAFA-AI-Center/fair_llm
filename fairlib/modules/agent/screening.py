@@ -2,10 +2,11 @@
 # fairlib/modules/agent/screening.py
 """Shared shapes for the post-dispatch screening of one tool call."""
 
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Tuple
 
 from fairlib.core.events import defensive_copy
 from fairlib.core.limits import bounded, exact_isinstance, limit
+from fairlib.core.message import MediaBlock
 from fairlib.core.types import Taint, ToolOutput
 
 __all__ = [
@@ -27,7 +28,8 @@ class ToolCallScreeningOutcome(NamedTuple):
     failed or never ran. call_id is fairlib's id for the call, the one the
     agent minted when the step entered its loop. taint is how far its
     observation can be trusted: the result's taint for a call the executor
-    settled, CLEAN for an input refused before dispatch.
+    settled, CLEAN for an input refused before dispatch. media is the result's
+    MediaBlocks, which the observation's text names.
     """
 
     tool_name: str
@@ -39,6 +41,7 @@ class ToolCallScreeningOutcome(NamedTuple):
     batch_index: Optional[int] = None
     output: Optional[ToolOutput] = None
     taint: Taint = Taint.UNTRUSTED
+    media: Tuple[MediaBlock, ...] = ()
 
 
 def feedback_cap() -> int:

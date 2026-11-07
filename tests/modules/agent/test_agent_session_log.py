@@ -7,7 +7,7 @@ from typing import List, Optional, Sequence, Union
 
 import pytest
 
-from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.conformance.partners import MinimalNativePlanner, ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     ConfigurationError,
@@ -76,7 +76,8 @@ from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInpu
 from fairlib.modules.memory.compactors import WindowCompactor
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.core.log_view import BLOCKS
-from tests.fake_adapter import FakeAdapter, fake_capabilities
+from tests.fake_adapter import FakeAdapter, fake_capabilities, media_bytes
+from tests.media_tool import PNG, Snapshot
 from tests.tool_context import call_context
 
 _Plan = Union[ToolCallBatch, FinalAnswer, FairlibError]
@@ -645,10 +646,12 @@ async def _approve(text: str) -> Verdict:
     return Verdict.approve()
 
 
-def _react_agent(replies: List[str], **capabilities) -> tuple:
+def _react_agent(
+    replies: List[str], tool: Optional[AbstractTool] = None, **capabilities
+) -> tuple:
     """A ReActPlanner agent over a FakeAdapter, and the adapter that records requests."""
     registry = ToolRegistry()
-    registry.register_tool(_EchoTool())
+    registry.register_tool(tool or _EchoTool())
     adapter = FakeAdapter(
         replies, capabilities=fake_capabilities(streaming=False, **capabilities)
     )
@@ -662,6 +665,56 @@ def _final_text(text: str) -> str:
     registry = ToolRegistry()
     planner = ReActPlanner(ChatModel(FakeAdapter()), registry, stream=False)
     return planner.render_step(FinalAnswer(text)).text
+
+
+def _snapshot_text() -> str:
+    """A ReAct reply that calls the snapshot tool."""
+    registry = ToolRegistry()
+    planner = ReActPlanner(ChatModel(FakeAdapter()), registry, stream=False)
+    call = Action("snapshot", {"input": ""})
+    return planner.render_step(ToolCallBatch(Thought("look"), (call,))).text
+
+
+class TestAToolResultsMedia:
+    @pytest.mark.asyncio
+    async def test_it_follows_its_observation_and_reads_back_from_the_log(self):
+        media = frozenset({"image/png"})
+        replies = [_snapshot_text(), _final_text("a chart")]
+        agent, adapter = _react_agent(replies, Snapshot(), input_media=media)
+        assert await agent.arun("chart?") == "a chart"
+        (turn,) = [m for m in adapter.requests[1].messages if media_bytes(m)]
+        assert media_bytes(turn) == (PNG,)
+        assert '<observation tool="snapshot">' in turn.text and "image/png" in turn.text
+        (commit,) = [c for c in _commits(agent.session_log) if c.kind == "observation"]
+        assert commit.content.media == (MediaBlock("image/png", PNG),)
+        later, again = _react_agent(
+            [_final_text("again")], Snapshot(), input_media=media
+        )
+        later.session_log = agent.session_log
+        assert await later.arun("and now?") == "again"
+        assert (PNG,) in [media_bytes(m) for m in again.requests[0].messages]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "native, refused",
+        [(False, "image/png"), (True, "renders observations as role 'tool' turns")],
+    )
+    async def test_a_pairing_that_cannot_carry_it_is_refused_before_any_model_call(
+        self, native, refused
+    ):
+        agent, adapter = _react_agent(
+            [_final_text("x")],
+            Snapshot(),
+            tool_calling=native,
+            tool_results=native,
+            input_media=frozenset({"image/png"} if native else ()),
+        )
+        if native:
+            registry = agent.tool_executor.tool_registry
+            agent.planner = MinimalNativePlanner(agent.llm, registry)
+        with pytest.raises(ConfigurationError, match=refused):
+            await agent.arun("chart?")
+        assert adapter.requests == []
 
 
 class TestTheUserTurnCommitsUpFront:

@@ -46,7 +46,7 @@ class AbstractTool(ABC):
     string and never returns one. ToolRegistry refuses a tool that does not
     hold name, description, input_schema, output_schema and side_effect, or
     that holds a reaches_network, isolation, exec_isolation, reads_host,
-    executables, path_grants or output_taint of another kind
+    executables, path_grants, output_taint or output_media of another kind
     (validate_tool_declarations),
     so fairlib reads each of them as declared. A class an agent document
     names is built as cls(), so it requires no argument.
@@ -151,6 +151,16 @@ class AbstractTool(ABC):
     # holds or a property computes, so every route a dispatch takes reads the
     # one declaration; a call that runs the tool carries it on its result.
     output_taint: Taint = Taint.UNTRUSTED
+    output_media: frozenset[str] = frozenset()
+    """The media types the blocks of this tool's results may have, such as image/png.
+
+    Declare every media type output.media() can return, as a frozenset of
+    non-empty str; the default, empty, declares none. The executor fails a
+    call whose result holds a block of a type not declared here, and an agent
+    refuses, before any model call, a tool that declares a type its model's
+    input_media does not name.
+    """
+
     executables: Tuple[str, ...] = ()
     """Host programs this tool's isolated child may execute beyond the interpreter.
 

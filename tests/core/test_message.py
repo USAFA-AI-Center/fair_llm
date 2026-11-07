@@ -1095,6 +1095,7 @@ class TestStepDocuments:
             Action,
             DoneReason,
             FinalAnswer,
+            MediaBlock,
             Observation,
             ThinkingBlock,
             Thought,
@@ -1122,6 +1123,7 @@ class TestStepDocuments:
             action,
             Action("clock", "now", call_id="c2"),
             Observation("search", "two hits"),
+            Observation("chart", "q3", media=(MediaBlock("image/png", b"\x89P\xff"),)),
             thinking[0],
             FinalAnswer("Done.", usage=usage, thinking=thinking),
             FinalAnswer("Plain."),
@@ -1233,6 +1235,15 @@ class TestStepDocuments:
             ("Action", {"tool_name": "x", "tool_input": {}, "call_id": "c"}),
             ("Observation", {"tool_name": "x"}),
             ("Observation", {"tool_name": "x", "tool_output": ["a"]}),
+            ("Observation", {"tool_name": "x", "tool_output": "a"}),
+            (
+                "Observation",
+                {
+                    "tool_name": "x",
+                    "tool_output": "a",
+                    "media": [{"type": "text", "text": "a"}],
+                },
+            ),
             ("ThinkingBlock", {"type": "text", "text": "a"}),
             ("ThinkingBlock", {"type": "thinking"}),
             ("ThinkingBlock", {"type": "thinking", "text": "a", "token": 1}),
@@ -1295,6 +1306,16 @@ class TestStepDocuments:
 
         with pytest.raises(ConfigurationError):
             getattr(message, name).from_dict(document)
+
+    def test_an_observations_media_is_a_tuple_of_media_blocks(self):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.message import MediaBlock, Observation
+
+        image = MediaBlock("image/png", b"\x89P")
+        assert Observation("x", "y", media=[image]).media == (image,)
+        assert Observation("x", "y").media == ()
+        with pytest.raises(ConfigurationError, match="media"):
+            Observation("x", "y", media=("text",))
 
     def test_thinking_is_a_tuple_of_thinking_blocks_on_both_steps(self):
         from fairlib.core.errors import ConfigurationError

@@ -11,6 +11,7 @@ server's clients, and a spent EXTERNAL call ceiling stays spent.
 """
 
 import asyncio
+import base64
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, cast
 
 from pydantic import AnyUrl, ValidationError
@@ -21,8 +22,10 @@ if TYPE_CHECKING:
     from mcp.server.lowlevel.helper_types import ReadResourceContents
     from mcp.server.stdio import stdio_server
     from mcp.types import (
+        AudioContent,
         CallToolResult,
         GetPromptResult,
+        ImageContent,
         Prompt,
         PromptArgument,
         PromptMessage,
@@ -38,8 +41,10 @@ else:
         from mcp.server.lowlevel.helper_types import ReadResourceContents
         from mcp.server.stdio import stdio_server
         from mcp.types import (
+            AudioContent,
             CallToolResult,
             GetPromptResult,
+            ImageContent,
             Prompt,
             PromptArgument,
             PromptMessage,
@@ -54,8 +59,10 @@ else:
         Server = None
         ReadResourceContents = None
         stdio_server = None
+        AudioContent = None
         CallToolResult = None
         GetPromptResult = None
+        ImageContent = None
         Prompt = None
         PromptArgument = None
         PromptMessage = None
@@ -65,7 +72,6 @@ else:
 
 from fairlib.core.errors import (
     AuthorizationDeniedError,
-    BudgetExceededError,
     ConfigurationError,
     FairlibError,
     ToolInvocationError,
@@ -85,10 +91,15 @@ from fairlib.core.mcp_specs import (
     MCPPromptSpec,
     MCPResourceSpec,
 )
+from fairlib.core.message import Action
 from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
 from fairlib.core.tool_input_schema import input_json_schema
+from fairlib.core.tool_observations import attached_media_note
 
 logger = get_logger(__name__)
+
+# The MCP content type each media type's top-level type is sent as.
+_WIRE = {"image": ImageContent, "audio": AudioContent}
 
 # A failed call's text returns to the client, which may have sent a large
 # input that the error message echoes, so it is cut to this many characters.
@@ -166,7 +177,8 @@ class MCPServer:
 
     The tools are listed from the executor's tool_registry and every call is
     dispatched through the executor, so the security manager it holds applies
-    to a call from an external client as it does to an agent's.
+    to a call from an external client as it does to an agent's. A result's
+    media blocks follow its text as image or audio content.
 
     Usage:
         registry = ToolRegistry()
@@ -204,7 +216,8 @@ class MCPServer:
                 security_manager is None, prompts
                 or resources is not a list or tuple of its spec type, two
                 prompts share a name, two resources share a URI once
-                normalized, or a resource URI does not parse.
+                normalized, a resource URI does not parse, or a tool declares
+                an output media type that is neither image nor audio.
         """
         if not MCP_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
@@ -220,6 +233,14 @@ class MCPServer:
             )
         self._executor = tool_executor
         self._registry = tool_executor.tool_registry
+        for tool_name, tool in self._registry.get_all_tools().items():
+            unsent = [t for t in tool.output_media if t.split("/")[0] not in _WIRE]
+            if unsent:
+                raise ConfigurationError(
+                    f"MCPServer refuses tool '{tool_name}': it declares "
+                    f"{', '.join(sorted(unsent))} media, and MCP content carries "
+                    "image and audio media only."
+                )
         self._name = name
         self._prompts = _prompts_by_name(_specs(prompts, "prompts", MCPPromptSpec))
         self._resources = _resources_by_uri(
@@ -257,6 +278,7 @@ class MCPServer:
         ) -> CallToolResult:
             """Run the tool through the executor, which validates the
             arguments, applies its security manager and renders the output.
+            The result's media blocks follow its text as image or audio content.
 
             A failure is returned as the protocol's tool error, a result
             with isError set, so the client reads it as a failed call
@@ -269,12 +291,27 @@ class MCPServer:
             handler's task inherits.
             """
             try:
-                result = await self._executor.aexecute(name, arguments)
+                (result,) = await self._executor.aexecute_batch(
+                    [Action(tool_name=name, tool_input=arguments)]
+                )
             except Exception as exc:
                 return _tool_error(*_failure_detail(name, exc))
+            if result.error is not None:
+                failure = result.security_refusal or result.error
+                return _tool_error(*_failure_detail(name, failure))
+            # The client names each block it receives, so the text goes without
+            # the executor's note naming them.
+            text = result.observation.removesuffix(attached_media_note(result.media))
+            media = [
+                _WIRE[(kind := block.media_type.split("/")[0])](
+                    type=kind,
+                    data=base64.b64encode(block.data).decode("ascii"),
+                    mimeType=block.media_type,
+                )
+                for block in result.media
+            ]
             return CallToolResult(
-                content=[TextContent(type="text", text=result)],
-                isError=False,
+                content=[TextContent(type="text", text=text), *media], isError=False
             )
 
     def _setup_prompt_handlers(self) -> None:
@@ -370,11 +407,11 @@ def _failure_detail(name: str, exc: Exception) -> Tuple[str, bool]:
     logged here and the client reads a fixed text. A paused call, one that
     waits for a person's input, is logged and read as a fixed text too,
     not refused: the server has nobody to ask and no way to resume it.
-    Any other ToolInvocationError is
-    shown as it is, refused when its kind is a refusal. A spent external
-    budget is shown as it is and refused; any other fairlib error is shown
-    as it is. Any other raise is a defect in the executor, logged once with
-    its traceback and shown as ToolInvocationError.wrap renders it.
+    Any other ToolInvocationError is shown as it is, refused when its kind
+    is a refusal, a spent external budget among them; any other fairlib
+    error is shown as it is. Any other raise is a defect in the executor,
+    logged once with its traceback and shown as ToolInvocationError.wrap
+    renders it.
     """
     quoted = bounded(name, MAX_QUOTED_KEY_CHARS)
     if exact_isinstance(exc, (ConfigurationError, AuthorizationDeniedError)):
@@ -398,8 +435,6 @@ def _failure_detail(name: str, exc: Exception) -> Tuple[str, bool]:
                 False,
             )
         return exception_text(exc), failure.refused
-    if exact_isinstance(exc, BudgetExceededError):
-        return exception_text(exc), True
     if exact_isinstance(exc, FairlibError):
         return exception_text(exc), False
     logger.error(

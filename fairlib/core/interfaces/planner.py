@@ -211,14 +211,14 @@ class AbstractPlanner(abc.ABC):
     def render_observation(
         self, tool_name: str, observation: str, call_id: str
     ) -> Message:
-        """Render one stored tool result as the turn that answers its call.
+        """Render one stored tool result's text as the turn that answers its call.
 
         fairlib calls it per call, in call order, when the result is committed and on
-        every read of the view, and writes the provenance itself; it is pure, as
-        render_step is. call_id is the Action's provider_call_id when not empty, else
-        the id fairlib minted. Return a role "user" Message (fairlib's block is
-        observation_text), or, only when the model declares tool_results and
-        render_step wrote the matching ToolCallBlock, Message.tool_result(call_id,
-        ...) as tool_turn_violation states.
+        every read of the view, writes the provenance and appends the result's media
+        blocks itself; it is pure, as render_step is. call_id is the Action's
+        provider_call_id when not empty, else the id fairlib minted. Return a role
+        "user" Message (fairlib's block is observation_text), or, only when the model
+        declares tool_results and render_step wrote the matching ToolCallBlock,
+        Message.tool_result(call_id, ...) as tool_turn_violation states.
         """
         ...

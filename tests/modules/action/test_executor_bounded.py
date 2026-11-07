@@ -17,9 +17,9 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ToolCallPostEvent
+from fairlib.core.events import BoundedRunEvent, ToolCallPostEvent
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import Action
+from fairlib.core.message import Action, MediaBlock
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
     Bound,
@@ -43,6 +43,7 @@ from fairlib.core.types import (
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from fairlib.modules.security.sandbox_selftest import SelftestTool
 from tests.dispatching import dispatch_batch, dispatch_one
+from tests.media_tool import PNG, Snapshot
 from tests.modules.conftest import _HOST_SUPPORT, linux_only, supported_host_only
 
 
@@ -414,6 +415,22 @@ class TestThroughTheRealChild:
             _run(executor, "sandbox_selftest_tool", "manager") == "manager bound: False"
         )
         del _Undeclared
+
+    def test_a_results_media_crosses_the_child_byte_exact(self, work_root) -> None:
+        manager = SecurityManager(
+            LocalWorkspace(),
+            bounded_tools={"snapshot": ComputeBounds(wall_seconds=10)},
+        )
+        bus = AgentEventBus()
+        runs: list[BoundedRunEvent] = []
+        bus.subscribe(BoundedRunEvent, runs.append)
+        registry = ToolRegistry()
+        registry.register_tool(Snapshot())
+        executor = ToolExecutor(registry, manager, events=bus)
+        call = Action(tool_name="snapshot", tool_input={"input": ""})
+        (result,) = asyncio.run(dispatch_batch(executor, [call]))
+        assert len(runs) == 1 and result.succeeded, result.observation
+        assert result.media == (MediaBlock("image/png", PNG),)
 
 
 class _IsolatedDeclared(_Declared):

@@ -18,10 +18,11 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import total_ordering
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     ModelWrapValidatorHandler,
     TypeAdapter,
@@ -41,6 +42,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.generation_options import CALL_OPTION_NAMES, option_name_labels
 from fairlib.core.limits import bounded, exact_isinstance, exact_str, type_name
+from fairlib.core.message import MediaBlock
 from fairlib.core.security_context import is_security_refusal
 
 if TYPE_CHECKING:
@@ -162,6 +164,14 @@ class ToolOutput(BaseModel):
         """Return the observation string the planner sees for this output."""
         return self.model_dump_json()
 
+    def media(self) -> Tuple[MediaBlock, ...]:
+        """Return the media blocks the model reads after the rendered text, in order.
+
+        Each block's media type must be one the tool's output_media declares;
+        the executor refuses any other answer as a failed call.
+        """
+        return ()
+
 
 class TextResult(ToolOutput):
     """The shared output schema for a tool whose result is plain text. Its
@@ -171,6 +181,22 @@ class TextResult(ToolOutput):
 
     def render(self) -> str:
         return self.result
+
+
+class MediaResult(TextResult):
+    """The shared output schema for a tool whose result is text and media blocks.
+
+    blocks reach the model after the text, each named in the observation. The
+    JSON form writes each block's bytes as base64, so the result crosses a
+    bounded child whole.
+    """
+
+    model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64")
+
+    blocks: Tuple[MediaBlock, ...] = ()
+
+    def media(self) -> Tuple[MediaBlock, ...]:
+        return self.blocks
 
 
 class WorkerSummaryResult(ToolOutput):
@@ -340,6 +366,9 @@ class ToolCallResult:
             earlier call in it paused: it met no check and no tool, so it is
             never dispatched and never paused. False, the default, for every
             call the batch started, refused or not.
+        media: The MediaBlocks output.media() returned, which the
+            observation's text names and the model reads after it; empty for
+            a failed call and for an output that returns none.
 
     A call refused for security settles like any failed call, with the
     refusal as its error's __cause__; security_refusal reads it. That is a
@@ -368,6 +397,7 @@ class ToolCallResult:
     taint: Taint = Taint.UNTRUSTED
     pause: Optional["CallPause"] = None
     not_dispatched: bool = False
+    media: Tuple[MediaBlock, ...] = ()
 
     def __post_init__(self) -> None:
         if not exact_isinstance(self.taint, Taint):

@@ -102,7 +102,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.managed_workspace import ManagedWorkspace
-from fairlib.core.message import Action
+from fairlib.core.message import Action, MediaBlock
 from fairlib.core.persistence import plain_containers
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.sandbox import (
@@ -145,7 +145,10 @@ from fairlib.core.tool_input_schema import (
     input_wire_dump,
     validate_tool_input,
 )
-from fairlib.core.tool_observations import synthetic_tool_observation
+from fairlib.core.tool_observations import (
+    attached_media_note,
+    synthetic_tool_observation,
+)
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
@@ -746,6 +749,34 @@ def _declared_output(tool: AbstractTool, tool_name: str, result: object) -> Tool
     return result
 
 
+def _declared_media(
+    tool: AbstractTool, tool_name: str, output: ToolOutput
+) -> Tuple[MediaBlock, ...]:
+    """Return output.media() when it holds only MediaBlocks the tool declares.
+
+    The answer is the tool's object, classified by its real type. Anything
+    else, and a block whose media type the tool's output_media does not
+    declare, raises ToolInvocationError naming the tool.
+    """
+    media = output.media()
+    for block in media if type(media) is tuple else (media,):
+        if type(block) is not MediaBlock:
+            problem = (
+                f"media() returned a {type_name(block)}, not a tuple of MediaBlock"
+            )
+        elif block.media_type not in tool.output_media:
+            problem = (
+                f"it returned {bounded(block.media_type, MAX_QUOTED_KEY_CHARS)} media, "
+                "which its output_media does not declare"
+            )
+        else:
+            continue
+        raise ToolInvocationError(
+            synthetic_tool_observation(tool_name, problem), tool_name=tool_name
+        )
+    return media
+
+
 def checked_tool_executor(value: object, owner: str) -> "ToolExecutor":
     """Return value when it is a ToolExecutor; a caller that reads an executor runs this first.
 
@@ -1316,14 +1347,15 @@ class ToolExecutor:
         state: _CallState,
         step: Optional[int],
         taint: Taint,
-    ) -> tuple[ToolOutput, str]:
+    ) -> tuple[ToolOutput, str, Tuple[MediaBlock, ...]]:
         """The single-call path: find, normalize, validate, route, decide, check, run, render.
 
-        Returns the ToolOutput the tool returned and the capped observation
-        rendered from it. Raises ToolInvocationError on any failure. The
-        batch path runs this inside _arun_one, which captures the typed
-        failure into a ToolCallResult instead of letting it cross the batch
-        boundary. state records what ran and whether the tool was reached.
+        Returns the ToolOutput the tool returned, the capped observation
+        rendered from it, and the media blocks it carries. Raises
+        ToolInvocationError on any failure. The batch path runs this inside
+        _arun_one, which captures the typed failure into a ToolCallResult
+        instead of letting it cross the batch boundary. state records what
+        ran and whether the tool was reached.
         """
         tool_name = action.tool_name
         tool_input = action.tool_input
@@ -1612,7 +1644,8 @@ class ToolExecutor:
                 tool_name=tool_name,
                 raw_output=type_name(result),
             )
-        return result, self._cap_observation(rendered)
+        media = _declared_media(tool, tool_name, result)
+        return result, self._cap_observation(rendered), media
 
     def _refuse_unknown_tool(self, tool_name: str, exc: ToolNotFoundError) -> NoReturn:
         """Raise the TOOL_NOT_FOUND refusal, listing the names the model can call.
@@ -1937,10 +1970,12 @@ class ToolExecutor:
             if _chain_of(security.manager, scope):
                 state.turn = scope.take_turn()
                 held_token = _HELD_TURNS.set((*_HELD_TURNS.get(), (scope, state.turn)))
-            output, observation = await self._run_to_output(
+            output, observation, media = await self._run_to_output(
                 action, security.manager, state, step, taint
             )
-            return self._settled(action, side_effect, state, observation, output=output)
+            return self._settled(
+                action, side_effect, state, observation, output=output, media=media
+            )
         except BudgetExceededError as exc:
             # The error's own text names the ceiling's scope for the
             # developer; the model reads that the run's budget is spent.
@@ -2008,6 +2043,7 @@ class ToolExecutor:
         output: Optional[ToolOutput] = None,
         error: Optional[ToolInvocationError] = None,
         pause: Optional[CallPause] = None,
+        media: Tuple[MediaBlock, ...] = (),
     ) -> ToolCallResult:
         """The result of one call: what it observed, what ran, and whether the tool was reached.
 
@@ -2016,6 +2052,8 @@ class ToolExecutor:
         person changed starts with a note saying so and naming the arguments
         it ran with. One of a re-call the manager's checks refused before the
         tool ran again starts with a note that the call ran and paused before.
+        One whose result carries media ends, past any cap, with a line naming
+        each block.
         """
         if state.rewritten:
             observation = _rewrite_note(state.tool_input, state.by_person) + observation
@@ -2023,6 +2061,7 @@ class ToolExecutor:
             observation = _RECALL_NOTE + observation
         if state.rewritten or error is not None:
             observation = self._cap_observation(observation)
+        observation += attached_media_note(media)
         return ToolCallResult(
             tool_name=action.tool_name,
             observation=observation,
@@ -2035,6 +2074,7 @@ class ToolExecutor:
             dispatched=state.dispatched,
             taint=state.output_taint if state.dispatched else Taint.CLEAN,
             pause=pause,
+            media=media,
         )
 
     def _not_dispatched(

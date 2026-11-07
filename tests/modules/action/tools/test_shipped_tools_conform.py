@@ -40,7 +40,7 @@ from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_declarations import output_taint_of
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import Document, SideEffect, StringInput, Taint
+from fairlib.core.types import Document, MediaResult, SideEffect, StringInput, Taint
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
     CalculusInput,
@@ -205,7 +205,7 @@ def _mcp_adapter() -> MCPToolAdapter:
     async def call_tool(name, arguments):
         if arguments.get("query") == "explode":
             raise ConnectionError("server gone")
-        return "mcp says hello to the conformance suite"
+        return MediaResult(result="mcp says hello to the conformance suite")
 
     client.call_tool = call_tool
     definition = {

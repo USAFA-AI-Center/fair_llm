@@ -399,12 +399,13 @@ def rendered_step(
 
 
 def rendered_observation(
-    planner: AbstractPlanner, tool_name: str, observation: str, call_id: str
+    planner: AbstractPlanner, observation: Observation, call_id: str
 ) -> Message:
-    """The turn planner renders one call's observation as, before its shape is checked.
+    """Render one call's observation through planner, media last, unchecked.
 
     The agent's commit and every read of a view render through this, and
-    checked_observation then checks and stamps the turn.
+    checked_observation then checks and stamps the turn. The observation's
+    MediaBlocks follow the blocks the planner returned.
 
     Raises:
         ConfigurationError: When render_observation returns anything but a
@@ -413,11 +414,16 @@ def rendered_observation(
         FairlibError: What render_observation raises of that family, as
             raised.
     """
-    return _rendered_turn(
+    turn = _rendered_turn(
         planner,
         "render_observation",
-        lambda: planner.render_observation(tool_name, observation, call_id),
+        lambda: planner.render_observation(
+            observation.tool_name, observation.tool_output, call_id
+        ),
     )
+    if not observation.media:
+        return turn
+    return replace(turn, content=(*turn.content, *observation.media))
 
 
 def checked_planner(value: object, owner: str) -> AbstractPlanner:
@@ -480,12 +486,10 @@ def _observation_turn(
     step_turn: Optional[Message],
 ) -> Message:
     """The turn planner renders an observation Commit as, checked and stamped."""
-    observation = cast(Observation, commit.content)
     call_id = commit.call_ids[0]
     rendered = rendered_observation(
         planner,
-        observation.tool_name,
-        observation.tool_output,
+        cast(Observation, commit.content),
         scope.wire_ids.get(call_id, call_id),
     )
     return checked_observation(planner, step_turn, rendered)

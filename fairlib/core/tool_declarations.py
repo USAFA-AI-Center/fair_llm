@@ -253,6 +253,10 @@ def _is_path_grants(value: object) -> bool:
     return value is None or type(value) is PathGrants
 
 
+def _is_media_types(value: object) -> bool:
+    return type(value) is frozenset and all(type(n) is str and n for n in value)
+
+
 # The members a tool is held to, in the order they are checked, what each must
 # be, and how that is told.
 _DECLARED: Dict[str, Tuple[str, Callable[[object], bool]]] = {
@@ -268,6 +272,7 @@ _DECLARED: Dict[str, Tuple[str, Callable[[object], bool]]] = {
     "executables": ("a tuple of bare program names", _is_program_names),
     "path_grants": ("a PathGrants or None", _is_path_grants),
     "output_taint": ("a Taint member", _is_taint),
+    "output_media": ("a frozenset of non-empty str", _is_media_types),
 }
 
 # The members only a tool's class declares: an instance holding its own, or a
@@ -384,11 +389,12 @@ def validate_tool_declarations(tool: object) -> None:
 
     Each of name, description, input_schema, output_schema, side_effect,
     reaches_network, isolation, exec_isolation, reads_host, executables,
-    path_grants and output_taint must be present and of its kind, so code
-    handed a checked tool reads these members directly. exec_isolation and
-    output_taint are held by the class, never by an instance or a property
-    (exec_isolation_of, output_taint_of). ToolRegistry runs this on every tool it holds, and
-    each public entry that takes a tool no registry checked runs it first.
+    path_grants, output_taint and output_media must be present and of its
+    kind, so code handed a checked tool reads these members directly.
+    exec_isolation and output_taint are held by the class, never by an
+    instance or a property (exec_isolation_of, output_taint_of). ToolRegistry
+    runs this on every tool it holds, and each public entry that takes a tool
+    no registry checked runs it first.
     The tool's own objects are classified by their real types. A member that
     neither the tool nor its type holds is reported as missing, and a read
     that raises, an AttributeError from inside a property included, is

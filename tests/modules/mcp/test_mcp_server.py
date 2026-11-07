@@ -32,6 +32,7 @@ from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.mcp_specs import MCPPromptArgument, MCPPromptSpec, MCPResourceSpec
+from fairlib.core.message import MediaBlock
 from fairlib.core.sandbox import (
     ComputeBounds,
     ExecConfinement,
@@ -43,13 +44,20 @@ from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_records import InputRequest
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolRunContext
+from fairlib.core.types import (
+    SideEffect,
+    TextResult,
+    ToolCallContext,
+    ToolCallResult,
+    ToolRunContext,
+)
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
 from fairlib.modules.mcp.server import mcp_server
 from fairlib.modules.mcp.server.mcp_server import MCPServer
 from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.media_tool import PNG, Snapshot
 
 
 @asynccontextmanager
@@ -157,13 +165,17 @@ async def test_error_text_is_bounded():
     assert text.endswith("...")
 
 
-async def _call_through_client(name: str, arguments: dict):
+async def _call_through_client(
+    name: str, arguments: dict, server: Optional[MCPServer] = None, **config: Any
+):
     """Call a fairlib server tool from a fairlib client over in-memory streams."""
     from fairlib import MCPServerConfig
     from fairlib.modules.mcp.client.mcp_client import MCPClient
 
-    client = MCPClient(MCPServerConfig(name="local", transport="stdio", command="x"))
-    async with _serving(_server()) as session:
+    client = MCPClient(
+        MCPServerConfig(name="local", transport="stdio", command="x", **config)
+    )
+    async with _serving(server or _server()) as session:
         client.session = session
         client._connected = True
         # The in-memory session wraps anything raised inside it in a task
@@ -176,7 +188,38 @@ async def _call_through_client(name: str, arguments: dict):
 
 @pytest.mark.asyncio
 async def test_client_reads_a_successful_result_as_text():
-    assert "5" in await _call_through_client("safe_calculator", {"expression": "2+3"})
+    answer = await _call_through_client("safe_calculator", {"expression": "2+3"})
+    assert "5" in answer.result and answer.blocks == ()
+
+
+def _snapshot(media_type: str) -> Snapshot:
+    """The snapshot tool declaring media_type as its one output media type."""
+    tool = Snapshot()
+    tool.output_media = frozenset({media_type})
+    return tool
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("media_type", ["image/png", "audio/wav"])
+async def test_a_tools_media_reaches_a_client_that_declares_it_byte_exact(
+    media_type: str,
+):
+    answer = await _call_through_client(
+        "snapshot",
+        {"input": media_type},
+        MCPServer(_executor(_snapshot(media_type))),
+        output_media=frozenset({media_type}),
+    )
+    assert answer.blocks == (MediaBlock(media_type, PNG),)
+    assert answer.result == "a chart"
+    server = MCPServer(_executor(_snapshot(media_type)))
+    wire = await _call(server, "snapshot", {"input": media_type})
+    assert wire.content[1].type == media_type.split("/")[0]
+
+
+def test_a_tool_declaring_media_neither_image_nor_audio_is_refused_when_built():
+    with pytest.raises(ConfigurationError, match="'snapshot'.*application/pdf"):
+        MCPServer(_executor(_snapshot("application/pdf")))
 
 
 @pytest.mark.asyncio
@@ -325,9 +368,19 @@ class _RecordingExecutor(ToolExecutor):
         super().__init__(registry, SecurityManager(LocalWorkspace()))
         self.calls: List[Tuple[str, object]] = []
 
-    async def aexecute(self, tool_name: str, tool_input: object) -> str:
-        self.calls.append((tool_name, tool_input))
-        return "answered by the adopter's executor"
+    async def aexecute_batch(self, actions: Any, **kwargs: Any) -> Any:
+        (action,) = actions
+        self.calls.append((action.tool_name, action.tool_input))
+        answer = "answered by the adopter's executor"
+        return [
+            ToolCallResult(
+                tool_name=action.tool_name,
+                observation=answer,
+                succeeded=True,
+                side_effect=SideEffect.READ_ONLY,
+                output=TextResult(result=answer),
+            )
+        ]
 
 
 def test_the_executor_is_a_required_argument() -> None:
@@ -444,7 +497,7 @@ async def test_the_external_ceiling_bounds_a_client_across_its_calls() -> None:
         ]
     assert [result.isError for result in results] == [False, False, True, True]
     assert tool.reached == 2
-    assert "ceiling" in results[2].content[0].text
+    assert "budget of 2 external tool calls is spent" in results[2].content[0].text
 
 
 @pytest.mark.asyncio
@@ -562,7 +615,7 @@ async def test_an_egress_refusal_reaches_the_client_as_a_tool_error() -> None:
 
 
 class _AnsweringExecutor(_RecordingExecutor):
-    """An executor whose aexecute answers with what behaviour does."""
+    """An executor whose aexecute_batch answers with what behaviour does."""
 
     def __init__(self, behaviour: Callable[[], object]) -> None:
         registry = ToolRegistry()
@@ -570,8 +623,8 @@ class _AnsweringExecutor(_RecordingExecutor):
         super().__init__(registry)
         self._behaviour = behaviour
 
-    async def aexecute(self, tool_name: str, tool_input: object) -> str:
-        return self._behaviour()  # type: ignore[return-value]
+    async def aexecute_batch(self, actions: Any, **kwargs: Any) -> Any:
+        return self._behaviour()
 
 
 class _UnrenderableError(Exception):

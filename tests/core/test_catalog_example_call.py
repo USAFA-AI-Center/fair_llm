@@ -26,6 +26,7 @@ from fairlib.core.prompts.schema_render import (
 )
 from fairlib.core.tool_input_schema import FinalAnswerInput, UnlistedKeysInput
 from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import MediaResult
 from fairlib.modules.planning.key_value_reply import key_value_example_call
 from fairlib.modules.planning.react_planner import _json_example_call
 from tests.core.test_prompt_builder import _SHIPPED_HINTS
@@ -254,7 +255,7 @@ def test_an_mcp_tool_entry_calls_the_name_it_is_registered_under() -> None:
 
     client = MagicMock()
     client.name = "server"
-    client.call_tool = AsyncMock(return_value="ok")
+    client.call_tool = AsyncMock(return_value=MediaResult(result="ok"))
     adapter = MCPToolAdapter(
         client,
         {

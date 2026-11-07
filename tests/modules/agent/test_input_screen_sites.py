@@ -77,6 +77,8 @@ from fairlib.core.types import (
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.fake_adapter import fake_capabilities
+from tests.media_tool import Snapshot
 
 PATIENCE = 5.0
 
@@ -451,6 +453,20 @@ def test_a_withheld_observation_says_the_call_ran_with_its_event_and_keeps_its_t
     ]
     assert REASON in caplog.text
     assert FLAG not in caplog.text
+
+
+def test_a_withheld_result_keeps_none_of_its_media() -> None:
+    screen = _Screen(lambda text: "a chart" in text)
+    agent = _agent(
+        Snapshot(), steps=[_turn("snapshot", {"input": ""})], manager=_manager(screen)
+    )
+    media = fake_capabilities(input_media=frozenset({"image/png"}))
+    agent.llm = ChatModel(ScriptedAdapter([], capabilities=media))
+    assert _run(agent) == "done"
+    (observation,) = _observations(agent)
+    assert observation.content == Observation(
+        "snapshot", WITHHELD.format(tool="snapshot")
+    )
 
 
 def test_an_approved_observation_is_committed_as_the_tool_gave_it() -> None:

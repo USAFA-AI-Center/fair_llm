@@ -532,7 +532,9 @@ async def test_the_client_lists_and_calls_tools_directly() -> None:
                 "echo",
                 "slow",
             ]
-            assert await client.call_tool("echo", {"text": "direct"}) == "echo: direct"
+            assert (
+                await client.call_tool("echo", {"text": "direct"})
+            ).result == "echo: direct"
 
 
 # 4. A wrong or missing token.
@@ -619,7 +621,9 @@ async def test_a_tool_slower_than_the_timeout_is_a_timeout_error() -> None:
                 await client.call_tool("slow", {"seconds": 5})
             assert info.value.kind is ToolInvocationError.Kind.TIMEOUT
             assert info.value.retryable
-            assert await client.call_tool("echo", {"text": "after"}) == "echo: after"
+            assert (
+                await client.call_tool("echo", {"text": "after"})
+            ).result == "echo: after"
 
 
 # 9. A 401 mid-session.
@@ -632,7 +636,9 @@ async def test_a_401_mid_session_is_a_connection_error_without_the_token(
     caplog.set_level(logging.DEBUG)
     async with _streamable_http_server() as served:
         async with MCPClient(_config(served.url, timeout=10)) as client:
-            assert await client.call_tool("echo", {"text": "first"}) == "echo: first"
+            assert (
+                await client.call_tool("echo", {"text": "first"})
+            ).result == "echo: first"
             served.gate.deny = True
             started = asyncio.get_running_loop().time()
             with pytest.raises(ToolInvocationError) as info:
@@ -668,7 +674,9 @@ async def test_sse_sends_the_token_and_the_headers_on_every_request() -> None:
             timeout=10,
         )
         async with MCPClient(config) as client:
-            assert await client.call_tool("echo", {"text": "sse"}) == "echo: sse"
+            assert (
+                await client.call_tool("echo", {"text": "sse"})
+            ).result == "echo: sse"
     assert len(served.gate.seen) >= 3
     assert all(
         r.headers.get("authorization") == f"Bearer {TOKEN}" for r in served.gate.seen
@@ -772,7 +780,9 @@ async def test_a_transport_that_dies_quietly_ends_the_call_as_a_connection_error
             assert _connection_tasks() == []
             served.gate.deny = False
             await client.connect()
-            assert await client.call_tool("echo", {"text": "again"}) == "echo: again"
+            assert (
+                await client.call_tool("echo", {"text": "again"})
+            ).result == "echo: again"
         assert _connection_tasks() == []
     assert "ping" in str(info.value)
     assert info.value.__cause__ is not None
