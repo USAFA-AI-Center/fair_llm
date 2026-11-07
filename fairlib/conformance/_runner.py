@@ -16,7 +16,8 @@ which cannot be caught and cannot be told from the caller's own.
 The authorizer, input channel and tool suites hold the executor with the
 same tool that gives its text back, an authorizer that asks and a tool that
 delegates to a worker run, kept here once, and the suites of components that
-name themselves or take a bus share those rows' bodies here.
+name themselves or take a bus share those rows' bodies here, as the
+agent suites share one traced run.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import math
 import random
 from dataclasses import dataclass
 from typing import (
+    Any,
     Awaitable,
     Callable,
     Generic,
@@ -65,6 +67,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.interfaces.tools import AbstractTool
@@ -82,6 +85,7 @@ from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_records import InputRequest
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.trace import TraceRecorder
 from fairlib.core.types import (
     SideEffect,
     Taint,
@@ -400,6 +404,26 @@ async def typed_refusal(
     if not exact_isinstance(exc, FairlibError):
         return failed(check, f"{who} raised {shown}, not a FairlibError")
     return passed(check, f"{who} raised {shown}")
+
+
+async def traced(
+    case: ConformanceCase,
+    agent: AbstractAgent,
+    turn: object,
+    kind: type,
+    seen: Callable[[Any], None],
+) -> object:
+    """One run of agent on turn through a TraceRecorder on its bus, under the bound.
+
+    seen is called with each event of kind the bus carries during the run.
+    """
+    bus = await touch(case, lambda: agent.events)
+    recorder = TraceRecorder(cast(AgentEventBus, bus))
+    handle = recorder.bus.subscribe(kind, seen)
+    try:
+        return await bound(case, recorder.arun(agent, turn))
+    finally:
+        recorder.bus.unsubscribe(handle)
 
 
 class _Binds(Protocol):

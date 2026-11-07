@@ -50,6 +50,7 @@ from fairlib.core.errors import (
     DocumentProcessingError,
     DuplicateJobError,
     JobConflict,
+    PauseRefused,
     PlannerParseError,
     PositionConflict,
     ResourceBoundExceededError,
@@ -59,6 +60,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    AgentStepEvent,
     FairlibEvent,
     Verdict,
 )
@@ -141,6 +143,8 @@ from fairlib.core.session_records import (
     InputRequest,
     InputResponse,
     LogRecord,
+    NeedsInput,
+    ResumeInput,
     Unavailable,
     record_from_dict,
 )
@@ -1271,14 +1275,34 @@ async def minimal_checker(context: CheckContext) -> CheckResult:
     return CheckResult(passed=bool(context.answer))
 
 
-class _MinimalAgent(AbstractAgent):
-    """One answer to every turn, on a bus of its own; it declares nothing else."""
+class MinimalAgent(AbstractAgent):
+    """One answer to every turn, and one AgentStepEvent per run on a bus of its own.
 
-    def __init__(self) -> None:
+    With pause_on set, a turn of that text pauses with one request, and a
+    ResumeInput answering exactly that request answers. It refuses any other
+    ResumeInput with PauseRefused, writing nothing, and declares nothing else.
+    """
+
+    def __init__(self, pause_on: Optional[str] = None) -> None:
         self.events = AgentEventBus()
+        self._pause_on = pause_on
+        self._asked: Optional[InputRequest] = None
 
-    async def arun(self, user_input: Any, *, resume: bool = False) -> str:
-        return "A minimal answer."
+    async def arun(
+        self, user_input: object, *, resume: bool = False
+    ) -> Union[str, NeedsInput]:
+        if exact_isinstance(user_input, ResumeInput):
+            answered = [r.request_id for r in cast(ResumeInput, user_input).responses]
+            if self._asked is None or answered != [self._asked.request_id]:
+                raise PauseRefused("These answers are to no request this agent asked.")
+            self._asked = None
+        elif normalize_user_input(user_input)[1] == self._pause_on:
+            self._asked = InputRequest(prompt="May it go on?")
+        step = AgentStepEvent(step=0, max_steps=1, history_length=1)
+        cast(AgentEventBus, self.events).emit(step)
+        return (
+            "A minimal answer." if self._asked is None else NeedsInput((self._asked,))
+        )
 
 
 async def minimal_agent_builder(task: TaskSpec, workspace: Path) -> AbstractAgent:
@@ -1287,7 +1311,7 @@ async def minimal_agent_builder(task: TaskSpec, workspace: Path) -> AbstractAgen
         raise ConfigurationError(
             f"minimal_agent_builder builds no tools; task {task.task_id} names some."
         )
-    return _MinimalAgent()
+    return MinimalAgent()
 
 
 async def minimal_pricing(usage: Usage) -> float:
@@ -1342,6 +1366,7 @@ async def minimal_text_extractor(path: str) -> Sequence[Document]:
 
 
 __all__ = [
+    "MinimalAgent",
     "MinimalAuthorizer",
     "MinimalCommunicator",
     "MinimalCompactor",

@@ -28,6 +28,7 @@ import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import (
+    Callable,
     FrozenSet,
     Iterable,
     Iterator,
@@ -48,7 +49,6 @@ from fairlib.core.errors import (
     CapabilityAttenuationError,
     ConfigurationError,
     InputRequired,
-    ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
@@ -209,8 +209,8 @@ class WorkerSubtaskInput(BaseModel):
 
     One required field: the subtask the manager delegates; the manager's
     model writes {"subtask": "..."}. Authors who need extra context fields
-    subclass this model, keep subtask a str, and override
-    WorkerAgentTool._compose_task to fold the extras into the task text.
+    subclass this model, keep subtask a str, and pass WorkerAgentTool a
+    compose_task that folds the extras into the task text.
     """
 
     subtask: str = Field(
@@ -290,6 +290,7 @@ class WorkerAgentTool(AbstractTool):
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
         parent_bag: Optional[CapabilityBag] = None,
         worker_bag: Optional[CapabilityBag] = None,
+        compose_task: Optional[Callable[[BaseModel], str]] = None,
     ) -> None:
         """Wrap a worker agent as a tool.
 
@@ -315,7 +316,7 @@ class WorkerAgentTool(AbstractTool):
             input_schema: The Pydantic input model. Defaults to
                 WorkerSubtaskInput. A replacement must keep subtask as a
                 str field; construction rejects anything else. Extra fields
-                reach the worker only through a _compose_task override.
+                reach the worker only through compose_task.
             network_egress: Optional static egress declaration override.
                 Delegation is in-process by default (reaches_network=False);
                 pass this only when the wrapped worker's network targets must
@@ -327,8 +328,17 @@ class WorkerAgentTool(AbstractTool):
                 parent_bag when both are set; defaults to intersecting the
                 parent with the worker's registered tool names. A worker fed
                 by a tool source has no default and must name its grants here.
+            compose_task: Called with each validated input to give the task
+                text the worker runs, a str; None forwards subtask. Anything
+                but a callable or None is refused with ConfigurationError.
         """
         checked(worker, AbstractAgent, "WorkerAgentTool")
+        if compose_task is not None and not callable(compose_task):
+            raise ConfigurationError(
+                f"WorkerAgentTool compose_task must be callable or None; got "
+                f"{type_name(compose_task)}."
+            )
+        self._composer = compose_task
         checked(side_effect, SideEffect, "WorkerAgentTool.side_effect")
         self._validate_input_schema(input_schema)
         self.worker = worker
@@ -377,35 +387,18 @@ class WorkerAgentTool(AbstractTool):
                 f"annotate 'subtask' as str; got {field.annotation!r}."
             )
         extra_fields = [f for f in input_schema.model_fields if f != "subtask"]
-        if extra_fields and type(self)._compose_task is WorkerAgentTool._compose_task:
+        if extra_fields and self._composer is None:
             # The rendered tool catalog advertises every schema field to
-            # the manager model; without a _compose_task override the model
-            # fills fields the delegation then silently drops.
+            # the manager model; without a compose_task the model fills
+            # fields the delegation then silently drops.
             logger.warning(
                 "Worker tool input schema %s declares extra field(s) %s but "
-                "_compose_task is not overridden: the model will be shown "
-                "and may fill those fields, and the delegation will discard "
-                "them. Override _compose_task to fold them into the task.",
+                "no compose_task is passed: the model will be shown and may "
+                "fill those fields, and the delegation will discard them. "
+                "Pass compose_task= to fold them into the task.",
                 input_schema.__name__,
                 ", ".join(extra_fields),
             )
-
-    def _compose_task(self, tool_input: BaseModel) -> str:
-        """The task text handed to the worker for this delegation.
-
-        The extension point for custom input schemas: a subclass folds its
-        extra context fields into the returned string here, and inherits
-        the delegation mechanics (lock, cycle check, contract checks)
-        unchanged. The default forwards the subtask field verbatim.
-        """
-        subtask = getattr(tool_input, "subtask", None)
-        if not isinstance(subtask, str):
-            raise ToolInputValidationError(
-                f"Worker tool '{self.name}' needs an input with a str subtask; "
-                f"got {type_name(tool_input)}.",
-                tool_name=self.name,
-            )
-        return subtask
 
     def _worker_executor(self) -> Optional[ToolExecutor]:
         """The worker's declared tool_executor, or None for a worker with none.
@@ -718,7 +711,17 @@ class WorkerAgentTool(AbstractTool):
         # worker's own log is given back before the binding is undone, and
         # acall's finally restores the worker executor's manager.
         with self._child_scope(child_manager), self._fresh_worker_log():
-            subtask = self._compose_task(tool_input)
+            subtask = (
+                getattr(tool_input, "subtask", None)
+                if self._composer is None
+                else self._composer(tool_input)
+            )
+            if not exact_isinstance(subtask, str):
+                raise ToolInvocationError(
+                    f"Worker tool '{self.name}' needs a str task; it got "
+                    f"{type_name(subtask)}.",
+                    tool_name=self.name,
+                )
             # The full subtask travels on the audited event channel
             # (ToolCallPreEvent); the log line is a trace.
             logger.info(

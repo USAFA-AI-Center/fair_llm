@@ -903,25 +903,9 @@ class _ReturningAgent(_FakeAgent):
 
 
 @pytest.mark.asyncio
-async def test_run_one_carries_a_none_answer_as_no_result(tmp_path: Path):
-    """An arun that returns None succeeds with no result, never the text None."""
-    bus = AgentEventBus()
-    completed = []
-    bus.subscribe(JobCompletedEvent, completed.append)
-    queue = _file_queue(tmp_path / "q", events=bus)
-    await queue.enqueue({"goal": "do work"}, job_id="none")
-    finished = await _runner(queue, tmp_path).run_one(_ReturningAgent(None))
-    assert finished is not None
-    assert finished.status is JobStatus.SUCCEEDED
-    assert finished.result is None
-    assert (await queue.get("none")).result is None
-    assert [event.result for event in completed] == [None]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("value", [{"answer": 15}, 15, ["ok"]])
+@pytest.mark.parametrize("value", [{"answer": 15}, 15, ["ok"], None, ""])
 async def test_run_one_fails_an_answer_that_is_not_text(tmp_path: Path, value):
-    """A non-text answer completes the job failed naming its type, not as a repr."""
+    """An answer that is not a non-empty str completes the job failed naming its type."""
     queue = _file_queue(tmp_path / "q")
     await queue.enqueue({"goal": "do work"}, job_id="odd")
     finished = await _runner(queue, tmp_path).run_one(_ReturningAgent(value))

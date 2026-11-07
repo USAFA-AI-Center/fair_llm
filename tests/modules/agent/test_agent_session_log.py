@@ -216,6 +216,33 @@ class TestTheAgentHoldsALog:
         assert [m.text for m in TranscriptView(log, worker.planner).messages] == ["old"]
         assert len(log.records) == 1
 
+    @pytest.mark.asyncio
+    async def test_while_a_run_is_in_flight_another_run_or_log_is_refused(self):
+        """A second arun and a new session_log are refused typed, with nothing written."""
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        class _Held(_ScriptPlanner):
+            async def aplan(self, *args, **kwargs) -> _Plan:
+                entered.set()
+                await release.wait()
+                return await super().aplan(*args, **kwargs)
+
+        agent = _agent()
+        agent.planner = _Held([FinalAnswer("done"), FinalAnswer("again")])
+        run = asyncio.create_task(agent.arun("go"))
+        await asyncio.wait_for(entered.wait(), 5)
+        log, records = agent.session_log, agent.session_log.records
+        try:
+            with pytest.raises(ConfigurationError, match="one run at a time"):
+                await asyncio.wait_for(agent.arun("again"), 5)
+            with pytest.raises(ConfigurationError, match="one run at a time"):
+                agent.session_log = SessionLog()
+        finally:
+            release.set()
+        assert agent.session_log is log and log.records == records
+        assert await asyncio.wait_for(run, 5) == "done"
+        assert await asyncio.wait_for(agent.arun("again"), 5) == "again"
+
     @pytest.mark.parametrize("value", [None, "log"])
     def test_a_log_that_is_not_a_session_log_is_refused_where_it_is_set(self, value):
         agent = _agent([])

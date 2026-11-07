@@ -3,12 +3,14 @@
 Write your own worker agent by subclassing AbstractAgent, then let a manager delegate to it.
 
 Overview:
-    The demo writes GlossaryWriter, an AbstractAgent of its own with no tools and
-    no planner: each run is one model call that answers the subtask in the
+    The demo writes GlossaryWriter, an AbstractAgent of its own with no tools
+    and no planner: each run is one model call that answers the subtask in the
     role the agent was given. The role is a plain attribute it declares, and
-    the same text is the description the manager reads for the worker. WorkerAgentTool wraps the worker as a tool, build_worker_manager
-    builds a manager over it, and the manager delegates a glossary task to
-    it.
+    the same text is the description the manager reads for the worker.
+    WorkerAgentTool wraps the worker as a tool whose input adds the reader the
+    entries are written for, and its compose_task folds that field into the
+    task text the worker runs. build_worker_manager builds a manager over it,
+    and the manager delegates a glossary task to it.
 
 Teaches:
     - AbstractAgent: subclass it and implement arun, its one abstract method,
@@ -20,15 +22,17 @@ Teaches:
     - ChatModel.ainvoke: the worker's one model call per run
     - WorkerAgentTool(worker, name=, description=): wraps any AbstractAgent as a
         tool a manager calls
+    - WorkerSubtaskInput, input_schema= and compose_task=: an input with a
+        field of your own, and the callable that turns it into the worker's task
     - build_worker_manager(llm, worker_tools): the manager, a plain
         SimpleAgent over the worker tools
     - ToolCallPostEvent: the observation each delegation hands the manager
 
 You will see:
-    The worker's role before and after it is set, then the manager's run:
-    each subtask the worker receives and the reply its one model call wrote,
-    the observation the manager's model reads for that delegation, and the
-    manager's final answer.
+    The worker's role before and after it is set, then the manager's run: each
+    task the worker receives, with its reader folded in, and the reply its one
+    model call wrote, the observation the manager's model reads for that
+    delegation, and the manager's final answer.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -42,6 +46,8 @@ Run:
 import asyncio
 import os
 
+from pydantic import Field
+
 from fairlib import (
     AbstractAgent,
     AgentEventBus,
@@ -50,6 +56,7 @@ from fairlib import (
     Message,
     ToolCallPostEvent,
     WorkerAgentTool,
+    WorkerSubtaskInput,
     build_worker_manager,
     normalize_user_input,
 )
@@ -81,6 +88,14 @@ class GlossaryWriter(AbstractAgent):
         return reply.text.strip()
 
 
+class GlossaryRequest(WorkerSubtaskInput):
+    """What the manager's model fills to delegate: the subtask and its reader."""
+
+    audience: str = Field(
+        default="a first-year cadet", description="Who the entries are written for."
+    )
+
+
 def print_observation(event: ToolCallPostEvent) -> None:
     print(f"  [manager reads] {event.tool_name}: {event.observation}")
 
@@ -102,7 +117,12 @@ async def main() -> None:
     # The worker's role is also what the manager's model reads about it in
     # the rendered tool catalog.
     glossary_tool = WorkerAgentTool(
-        writer, name="glossary_writer", description=writer.role_description
+        writer,
+        name="glossary_writer",
+        description=writer.role_description,
+        input_schema=GlossaryRequest,
+        # The worker runs on text: compose_task folds the reader into it.
+        compose_task=lambda request: f"{request.subtask} Write for {request.audience}.",
     )
 
     bus = AgentEventBus()

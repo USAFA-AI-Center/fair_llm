@@ -7,7 +7,7 @@ becomes a WorkerSummaryResult, the conservative EXTERNAL default and per-worker
 override, construction-time validation (worker type, side-effect type, and
 the input-schema invariants the delegation depends on: BaseModel subclass,
 subtask required and str, extra fields defaulted), the dropped-fields
-warning, the _compose_task extension point, same-worker
+warning, the compose_task keyword, same-worker
 serialization, delegation-cycle detection, the str return contract, and
 the executor boundary: a bare planner string normalizes into
 WorkerSubtaskInput, and a raising worker becomes a failed ToolCallResult
@@ -26,7 +26,6 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     ConfigurationError,
     InputRequired,
-    ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
@@ -144,9 +143,9 @@ def test_extra_defaulted_field_accepted_with_dropped_fields_warning(caplog):
     with caplog.at_level(logging.WARNING):
         tool = _tool(input_schema=_WithContext)
 
-    # The catalog advertises audience to the model but the default
-    # _compose_task drops it - the trap is called out at construction.
-    assert any("_compose_task" in record.message for record in caplog.records)
+    # The catalog advertises audience to the model but with no compose_task
+    # the delegation drops it - the trap is called out at construction.
+    assert any("compose_task=" in record.message for record in caplog.records)
     result = asyncio.run(
         tool.acall(
             _WithContext(subtask="summarize", audience="cadets"), call_context(tool)
@@ -155,23 +154,17 @@ def test_extra_defaulted_field_accepted_with_dropped_fields_warning(caplog):
     assert result.render() == "echo:summarize"
 
 
-def test_compose_task_override_folds_context_fields_without_warning(caplog):
+def test_compose_task_folds_context_fields_without_warning(caplog):
     class _WithContext(WorkerSubtaskInput):
         audience: str = Field(default="general")
 
-    class _ComposingTool(WorkerAgentTool):
-        def _compose_task(self, tool_input):
-            return f"{tool_input.subtask} for {tool_input.audience}"
-
     with caplog.at_level(logging.WARNING):
-        tool = _ComposingTool(
-            _EchoWorker(),
-            name="composer",
-            description="Composes context into the task.",
+        tool = _tool(
             input_schema=_WithContext,
+            compose_task=lambda request: f"{request.subtask} for {request.audience}",
         )
 
-    assert not any("_compose_task" in r.message for r in caplog.records)
+    assert not any("compose_task" in r.message for r in caplog.records)
     result = asyncio.run(
         tool.acall(
             _WithContext(subtask="summarize", audience="cadets"), call_context(tool)
@@ -1065,12 +1058,23 @@ class _NoSubtaskInput(BaseModel):
     note: str = "context only"
 
 
-def test_compose_task_refuses_an_input_without_a_str_subtask():
-    """The default task text comes from subtask; its absence is a typed failure."""
-    with pytest.raises(ToolInputValidationError) as raised:
-        _tool()._compose_task(_NoSubtaskInput())
+@pytest.mark.parametrize(
+    "compose_task, tool_input",
+    [(None, _NoSubtaskInput()), (lambda request: 7, WorkerSubtaskInput(subtask="x"))],
+)
+def test_a_task_text_that_is_not_a_str_is_a_typed_failure(compose_task, tool_input):
+    """The task is subtask, or what compose_task makes of the input; it must be a str."""
+    tool = _tool(compose_task=compose_task)
+    with pytest.raises(ToolInvocationError) as raised:
+        asyncio.run(tool.acall(tool_input, call_context(tool)))
 
     assert raised.value.tool_name == "echo_worker"
+
+
+@pytest.mark.parametrize("compose_task", ["text", 3])
+def test_a_compose_task_that_is_not_callable_is_refused(compose_task):
+    with pytest.raises(ConfigurationError, match="compose_task"):
+        _tool(compose_task=compose_task)
 
 
 def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type():

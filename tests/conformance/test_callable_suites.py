@@ -912,6 +912,7 @@ async def _builds_a_string(task: TaskSpec, workspace: Path) -> str:
         (_builds_a_string, "returns_the_contract_type"),
         (_refuses_raw, "failure_is_typed"),
         (_never_refuses, "failure_is_typed"),
+        (_never_refuses, "the_agent_has_a_bus_on_events"),
     ],
     ids=lambda value: getattr(value, "__name__", value),
 )

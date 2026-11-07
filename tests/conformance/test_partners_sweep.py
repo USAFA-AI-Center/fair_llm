@@ -32,8 +32,13 @@ _REACHES_PAST_THE_CONTRACT = {"getattr", "hasattr", "setattr", "type"}
 _CLASSIFIES = {"isinstance", "issubclass", "exact_isinstance"}
 
 # Concrete owners a suite may drive, and what the tool suite still reaches for.
-# This table only shrinks.
+# This table only shrinks; the one exception is a suite's last rows, which run
+# its subject through the real agent and worker tool.
 _SUITE_IMPORTS: Mapping[str, Set[str]] = {
+    "agents.py": {
+        "fairlib.modules.agent.simple_agent",
+        "fairlib.modules.agent.worker_tool",
+    },
     "tools.py": {
         "fairlib.core.tool_executor",
         "fairlib.core.tool_registry",

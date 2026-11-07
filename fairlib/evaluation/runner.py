@@ -490,7 +490,9 @@ def _task_result(
     )
     failed = sum(1 for e in posts if not e.succeeded)
     invocations = [e for e in events if isinstance(e, ModelInvocationEvent)]
-    steps = [e.step for e in events if isinstance(e, AgentStepEvent)]
+    steps = [
+        e.step for e in events if isinstance(e, AgentStepEvent) and type(e.step) is int
+    ]
     return TaskResult(
         task_id=task.task_id,
         success=verdict is not None and verdict.passed,

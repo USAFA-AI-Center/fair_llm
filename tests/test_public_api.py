@@ -79,6 +79,7 @@ PROMOTED_NAMES = [
     "ChunkerCase",
     "TextExtractorCase",
     "AgentBuilderCase",
+    "AgentCase",
     "AuthorizerCase",
     "InputChannelCase",
     "DurableExecutorCase",

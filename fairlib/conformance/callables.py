@@ -51,6 +51,7 @@ from fairlib.conformance._runner import (
     failure_words,
     members_cooperate,
     touch,
+    traced,
     typed_refusal,
 )
 from fairlib.core.errors import (
@@ -59,7 +60,7 @@ from fairlib.core.errors import (
     InvalidAgentInputError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import Verdict
+from fairlib.core.events import AgentStepEvent, Verdict
 from fairlib.core.grounding import (
     CitationKind,
     GroundedContext,
@@ -744,10 +745,7 @@ async def _new_agent_each_call(case: AgentBuilderCase, subject: _Subject) -> str
 
 
 async def _has_a_bus(case: AgentBuilderCase, subject: _Subject) -> str:
-    with _scratch() as scratch:
-        agent: Any = await answered(case, lambda: subject(case.task, scratch))
-
-    def judge() -> str:
+    def judge(agent: Any) -> str:
         if not exact_isinstance(agent, AbstractAgent):
             return f"it returned a {type_name(agent)}, not an AbstractAgent"
         bus = agent.events
@@ -755,7 +753,14 @@ async def _has_a_bus(case: AgentBuilderCase, subject: _Subject) -> str:
             return f"its events is a {type_name(bus)}, not an AgentEventBus"
         return ""
 
-    return await touch(case, judge)
+    steps: List[object] = []
+    with _scratch() as scratch:
+        agent: Any = await answered(case, lambda: subject(case.task, scratch))
+        problem = await touch(case, lambda: judge(agent))
+        if problem:
+            return problem
+        await traced(case, agent, case.task.prompt, AgentStepEvent, steps.append)
+    return "" if steps else "its run published no AgentStepEvent on events"
 
 
 AGENT_BUILDER_SUITE = callable_suite(

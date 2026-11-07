@@ -136,9 +136,8 @@ class _YieldingKeys(MinimalDurableExecutor):
         return await call()
 
 
-def test_two_runs_of_one_agent_in_flight_count_their_attempts_apart() -> None:
+def test_two_agents_in_flight_count_their_attempts_apart() -> None:
     keys = _YieldingKeys()
-    agent = _agent(4 * ["ANSWER\ndraft"], MinimalTool(), keys)
 
     async def rejects_the_draft(answer: str) -> Verdict:
         return Verdict.reject("Say more.") if answer == "draft" else Verdict.approve()
@@ -146,7 +145,9 @@ def test_two_runs_of_one_agent_in_flight_count_their_attempts_apart() -> None:
     async def both() -> Any:
         return await asyncio.gather(
             *(
-                agent.arun(goal, validator=rejects_the_draft, max_retries=1)
+                _agent(2 * ["ANSWER\ndraft"], MinimalTool(), keys).arun(
+                    goal, validator=rejects_the_draft, max_retries=1
+                )
                 for goal in ("one", "two")
             )
         )

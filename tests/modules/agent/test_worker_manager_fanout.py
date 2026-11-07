@@ -21,7 +21,7 @@ import json
 
 import pytest
 
-from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.conformance.partners import MinimalPlanner, ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
@@ -35,6 +35,7 @@ from fairlib.core.message import (
     Provenance,
     observation_text,
 )
+from fairlib.core.prompts import PromptBuilder
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect
@@ -333,12 +334,32 @@ def test_security_manager_forwarded_to_worker_executors():
     assert worker_sm._allowed_egress == security._allowed_egress
 
 
-def test_helper_owned_kwargs_rejected_with_typed_error():
-    # planner= and tool_executor= are constructed by the helper; forwarding
-    # them must fail with the framework's typed error, not a raw TypeError
-    # from an internal frame.
+def test_a_planner_passed_brings_its_registry_and_the_workers_join_it():
     llm = ChatModel(ScriptedAdapter([]))
-    with pytest.raises(ConfigurationError, match="planner"):
+    planner = MinimalPlanner(llm, ToolRegistry())
+    tool = _ro_tool("alpha")
+    manager = build_worker_manager(llm, [tool], planner=planner)
+    assert manager.planner is planner
+    assert planner.tool_registry.get_all_tools() == {"alpha": tool}
+
+
+@pytest.mark.parametrize(
+    "keyword", [{"prompt_builder": PromptBuilder()}, {"max_actions_per_turn": 2}]
+)
+def test_with_a_planner_the_shipped_planners_keywords_are_refused(keyword):
+    llm = ChatModel(ScriptedAdapter([]))
+    planner = MinimalPlanner(llm, ToolRegistry())
+    with pytest.raises(ConfigurationError, match="planner="):
+        build_worker_manager(llm, [_ro_tool("alpha")], planner=planner, **keyword)
+    assert planner.tool_registry.get_all_tools() == {}
+
+
+def test_helper_owned_kwargs_rejected_with_typed_error():
+    # tool_executor= is constructed by the helper and planner= must be a
+    # planner; either must fail with the framework's typed error, not a raw
+    # TypeError from an internal frame.
+    llm = ChatModel(ScriptedAdapter([]))
+    with pytest.raises(ConfigurationError, match="AbstractPlanner"):
         build_worker_manager(llm, [_ro_tool("alpha")], planner=object())
     with pytest.raises(ConfigurationError, match="tool_executor"):
         build_worker_manager(llm, [_ro_tool("alpha")], tool_executor=object())

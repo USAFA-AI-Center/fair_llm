@@ -952,6 +952,20 @@ def test_placeholder_copies_that_cannot_be_judged_are_recorded_as_none() -> None
     assert judged.placeholder_inputs == 0
 
 
+def test_a_step_event_whose_step_is_not_an_int_is_not_counted() -> None:
+    from fairlib.core.events import AgentStepEvent
+    from fairlib.evaluation import runner
+
+    events = [
+        AgentStepEvent(step=step, max_steps=5, history_length=1)
+        for step in ("9", True, 2.5, 1)
+    ]
+    result = runner._task_result(
+        task_by_id("T01"), events, "49", None, None, 0.1, tool_fields=None
+    )
+    assert result.steps == 2
+
+
 def test_a_tool_whose_schema_cannot_be_read_leaves_the_copies_unjudged(
     monkeypatch,
 ) -> None:
@@ -2145,7 +2159,7 @@ def test_the_grid_builder_conforms_and_a_shipped_checker_survives_the_workspace(
     None
 ):
     """A matrix row: what the grid ships, through the contracts' own suites."""
-    llm = scripted_chat_model([])
+    llm = scripted_chat_model([_json_call("final_answer", {"text": "49"})])
     builder = asyncio.run(
         check_conformance(
             AgentBuilderCase(

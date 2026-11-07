@@ -685,7 +685,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/multi_agent/demo_multi_agent_isolation.py`: Isolate a worker agent and narrow what it may do with a capability bag.
   * `demos/multi_agent/demo_worker_fanout.py`: A manager agent delegates independent subtasks to two worker agents at once.
   * `demos/multi_agent/demo_custom_communicator.py`: Write your own communicator by implementing `AbstractCommunicator`, prove it with `CommunicatorCase`, hand it to `build_worker_manager(communicator=)`, and read the worker summary back with `areceive_message`.
-  * `demos/multi_agent/demo_custom_worker_agent.py`: Write your own worker agent by subclassing `AbstractAgent` (a tool-free worker, one model call per delegation, its role set through `role_description`), then let a manager delegate to it through `WorkerAgentTool` and `build_worker_manager`.
+  * `demos/multi_agent/demo_custom_worker_agent.py`: Write your own worker agent by subclassing `AbstractAgent` (a tool-free worker, one model call per delegation, its role set through `role_description`), then let a manager delegate to it through `WorkerAgentTool`, whose `compose_task` folds a field of the tool's own input into the worker's task, and `build_worker_manager`.
   * `demos/multi_agent/demo_multi_agent_load_balancer.py`: Run several agents at once against one load-balanced model backend.
 
 ### mcp

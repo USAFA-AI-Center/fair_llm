@@ -21,10 +21,10 @@ if TYPE_CHECKING:
 class AbstractAgent(abc.ABC):
     """An agent: given one user turn, it returns the final answer.
 
-    arun is the one abstract member. The attributes declare what this agent has, and
-    each default says it has none. An implementation sets the ones it has as plain
-    attributes, on the class or in its constructor. A declared attribute holding a value
-    of another type is refused with ConfigurationError where fairlib reads it.
+    arun is the one abstract member, and fairlib never runs two of one agent's runs at
+    once, so it need not be reentrant. Each attribute declares what the agent has, its
+    default none; an implementation sets the ones it has as plain attributes. One holding
+    a value of another type is refused with ConfigurationError where fairlib reads it.
 
     A loop that dispatches tools through a ToolExecutor opens one run around its
     dispatches, resumed runs included, before the first model call (async with
@@ -40,7 +40,8 @@ class AbstractAgent(abc.ABC):
 
     None declares no events: tracing and evaluation refuse such an agent with
     ConfigurationError before it runs. A declared bus carries one AgentStepEvent
-    per step, or an evaluation reads the run as having taken none.
+    per step, or an evaluation reads the run as having taken none. Run start and
+    end events are optional: a trace of an agent that publishes none has run_id None.
     """
 
     tool_executor: Optional[ToolExecutor] = None
@@ -70,7 +71,11 @@ class AbstractAgent(abc.ABC):
     An implementation holds its session's log here, as a plain attribute that
     can be read and assigned. A session's id is the log's. A delegating tool
     assigns a fresh log for one delegation and the agent's own back after it,
-    so an implementation reads session_log when it runs.
+    so an implementation reads session_log when it runs. Its loop appends the
+    records session_log.entry_records gives for its turn, together, before its
+    first model call. A turn taken inside a tool call, as in a delegation, is no
+    less tainted than that call, so the loop passes the call's taint as
+    entry_records(taint=).
     """
 
     @abc.abstractmethod

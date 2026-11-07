@@ -4,7 +4,7 @@
 A conformance suite is a fixed set of named checks written against a
 fairlib contract, run over a concrete implementation, and reported as data.
 check_conformance is the one entry: an author declares a case for their
-implementation, such as VectorStoreCase, EmbedderCase or ToolCase, and
+implementation, such as AgentCase, VectorStoreCase or ToolCase, and
 awaits the report. fairlib runs each over everything it ships.
 """
 
@@ -15,6 +15,7 @@ from fairlib.conformance._report import (
     ConformanceReport,
 )
 from fairlib.conformance._runner import ConformanceCase
+from fairlib.conformance.agents import AgentCase
 from fairlib.conformance.authorizers import AuthorizerCase
 from fairlib.conformance.callables import (
     ActionVerifierCase,
@@ -57,6 +58,7 @@ from fairlib.conformance.workspaces import WorkspaceCase
 __all__ = [
     "ActionVerifierCase",
     "AgentBuilderCase",
+    "AgentCase",
     "AuthorizerCase",
     "CheckerCase",
     "CheckStatus",

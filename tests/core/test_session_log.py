@@ -1275,6 +1275,42 @@ class TestLastRequest:
         assert log.last_request == (None, False)
 
 
+class TestEntryRecords:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "ending, resume, kinds",
+        [
+            (
+                [_step("one"), Status(SessionStatus.COMPLETED)],
+                False,
+                ["Status", "user"],
+            ),
+            ([], False, ["Rewound", "Status", "user"]),
+            (
+                [_step("s", "c1"), _observation("c1")],
+                False,
+                ["Status", "correction", "user"],
+            ),
+            ([_step("s", "c1"), _observation("c1")], True, ["Status"]),
+        ],
+    )
+    async def test_a_run_starts_with_the_records_its_log_calls_for(
+        self, ending: List[Any], resume: bool, kinds: List[str]
+    ) -> None:
+        """The entry follows what the last request left, and writes nothing."""
+        log = SessionLog()
+        await log.append([_running(), _user("a"), *ending])
+        before = log.records
+        turn = Message.user("b")
+        records = log.entry_records(turn, resume=resume, taint=Taint.UNTRUSTED)
+        assert log.records == before
+        assert log.resume_continues_turn is (kinds != ["Status", "user"])
+        assert records[kinds.index("Status")] == _running()
+        assert [getattr(r, "kind", type(r).__name__) for r in records] == kinds
+        if kinds[-1] == "user":
+            assert records[-1] == Commit("user", turn, taint=Taint.UNTRUSTED)
+
+
 class TestStatus:
     @pytest.mark.asyncio
     async def test_an_empty_log_reads_idle(self) -> None:

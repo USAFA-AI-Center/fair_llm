@@ -26,12 +26,14 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.context_provider import ContextProvider
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.limits import type_name
+from fairlib.core.limits import checked, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.security_context import _bag_of
 from fairlib.core.security_manager import SecurityManager, checked_security_manager
+from fairlib.core.session_log import checked_planner
 from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -40,7 +42,7 @@ from fairlib.modules.planning.react_planner import ReActPlanner
 
 # Components the helper constructs itself; forwarding one via agent_kwargs
 # would otherwise surface as a raw TypeError from an internal frame.
-_HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor")
+_HELPER_OWNED_KWARGS = ("llm", "tool_executor")
 
 logger = get_logger(__name__)
 
@@ -323,6 +325,7 @@ def build_worker_manager(
     llm: ChatModel,
     worker_tools: Sequence[AbstractTool],
     *,
+    planner: Optional[AbstractPlanner] = None,
     prompt_builder: Optional[PromptBuilder] = None,
     events: Optional[AgentEventBus] = None,
     security_manager: Optional[SecurityManager] = None,
@@ -353,11 +356,10 @@ def build_worker_manager(
     holds. Pass events to plug in an existing bus; otherwise a fresh
     AgentEventBus is created.
 
-    The planner and executor are deliberately not injectable: a fan-out
-    manager requires a batch-capable planner, and an override parameter
-    would invite wiring one that silently never fans out. For a different
-    planner, construct SimpleAgent directly - the constructor's bus
-    consistency check protects the executor wiring either way.
+    The executor is the helper's own. A planner passed as planner= brings
+    the registry the worker tools are registered into, and its
+    max_actions_per_turn is the manager's per-turn ceiling; a planner that
+    states no count never fans out.
 
     Args:
         llm: The manager's model. Anything but a ChatModel is refused with
@@ -365,6 +367,11 @@ def build_worker_manager(
         worker_tools: The tools the manager delegates through, typically
             WorkerAgentTool instances. Ordinary tools may be mixed in; the
             registry rejects duplicate names.
+        planner: The manager's planner, in place of the ReActPlanner the
+            helper builds. Its tool_registry must be a ToolRegistry, and
+            anything but an AbstractPlanner is refused with
+            ConfigurationError, as is prompt_builder or max_actions_per_turn
+            passed with it.
         prompt_builder: Application prompt content for the manager planner
             (role, examples, workflow). fairlib ships no prompt content;
             the planner merges its mandatory format instructions either way.
@@ -436,6 +443,18 @@ def build_worker_manager(
             f"agent_kwargs; to supply custom components, construct "
             f"SimpleAgent directly."
         )
+    registry = ToolRegistry()
+    if planner is not None:
+        checked_planner(planner, "build_worker_manager")
+        if prompt_builder is not None or max_actions_per_turn is not None:
+            raise ConfigurationError(
+                "build_worker_manager takes prompt_builder and "
+                "max_actions_per_turn for the planner it builds; a planner "
+                "passed as planner= brings its own."
+            )
+        registry = checked(
+            planner.tool_registry, ToolRegistry, "build_worker_manager's planner"
+        )
     tools = list(worker_tools)
     if not tools:
         raise ConfigurationError(
@@ -485,14 +504,16 @@ def build_worker_manager(
     # An omitted count is the setting's, read when the manager is built.
     from fairlib.core.config import resolve_setting
 
-    count = resolve_setting(
-        max_actions_per_turn, "tool_dispatch", "max_actions_per_turn", required=True
-    )
-    registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
     bus = events if events is not None else AgentEventBus()
-    planner = ReActPlanner(llm, registry, prompt_builder, max_actions_per_turn=count)
+    if planner is None:
+        count = resolve_setting(
+            max_actions_per_turn, "tool_dispatch", "max_actions_per_turn", required=True
+        )
+        planner = ReActPlanner(
+            llm, registry, prompt_builder, max_actions_per_turn=count
+        )
     executor = ToolExecutor(registry, security_manager, events=bus)
     # The bus is bound before the workers' managers are derived, so every
     # derived manager starts with it and publishes where the team listens.

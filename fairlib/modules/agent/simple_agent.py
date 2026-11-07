@@ -138,7 +138,6 @@ from fairlib.core.session_records import (
     Pending,
     PendingCall,
     ResumeInput,
-    Rewound,
     RunState,
     Status,
     guard_digest,
@@ -174,12 +173,6 @@ _T = TypeVar("_T")
 # The rewrite's system message when neither role_description nor the
 # planner's role_definition names a role.
 _DEFAULT_REWRITE_ROLE = "A helpful AI assistant."
-
-# The correction a run commits before its user turn when the request before it
-# ended after a settled step with no final answer.
-_UNANSWERED_REQUEST_NOTE = (
-    "The previous request ended without an answer. The next message is a new request."
-)
 
 # The correction after a reply the planner refused; the planner's error message
 # follows it on the next line and closes the turn.
@@ -662,8 +655,9 @@ class SimpleAgent(AbstractAgent):
             if durable_executor is None
             else checked(durable_executor, AbstractDurableExecutor, "SimpleAgent")
         )
-        # How many model requests each step has made, by the id of each run in flight.
-        self._model_attempts: Dict[str, Dict[int, int]] = {}
+        # How many model requests each step of the run in flight has made.
+        self._model_attempts: Dict[int, int] = {}
+        self._in_flight = False
         self._context_providers = _checked_context_providers(context_providers)
         self.max_steps = max_steps
         self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -733,10 +727,19 @@ class SimpleAgent(AbstractAgent):
         """Take log as this agent's session; this agent's bus publishes its records.
 
         Raises:
-            ConfigurationError: When log is not a SessionLog; the agent keeps
-                its log.
+            ConfigurationError: When log is not a SessionLog, or while a run
+                is in flight; the agent keeps its log.
         """
+        self._refuse_in_flight()
         self._take_log(log)
+
+    def _refuse_in_flight(self) -> None:
+        """Refuse what would change the agent under the run in flight."""
+        if self._in_flight:
+            raise ConfigurationError(
+                "SimpleAgent runs one run at a time, and one is in flight; build "
+                "an agent for each run that runs at once."
+            )
 
     def _take_log(self, log: SessionLog) -> None:
         """Do what the session_log setter does, for it and for the constructor."""
@@ -1095,7 +1098,8 @@ class SimpleAgent(AbstractAgent):
                 child manager bound wider than the run's bag): the batch
                 settles, no retry is dispatched, and the refusal is raised
                 before any observation of it reaches the model or the session log.
-            ConfigurationError: when generation_options carries a name
+            ConfigurationError: while a run of this agent is in flight,
+                with nothing written; when generation_options carries a name
                 outside the provider-neutral vocabulary, raised at the
                 run's entry before any model call; when a security
                 manager's bag answer is refused (the read raises, answers
@@ -1176,8 +1180,10 @@ class SimpleAgent(AbstractAgent):
             # The model delivers its events to this agent's bus for the run only:
             # bound on entry, unbound on every exit, so an idle agent's bus hears
             # nothing from another agent's run on a shared model.
+            self._refuse_in_flight()
             self.llm.bind_event_bus(self.events)
             try:
+                self._in_flight = True
                 if self.compactor is not None:
                     self.compactor.bind_event_bus(self.events)
                 for _, provider in self._context_providers:
@@ -1232,7 +1238,7 @@ class SimpleAgent(AbstractAgent):
                 # screen passed to the run's security manager judges it here,
                 # before the run starts, so a refused turn starts no run,
                 # reaches no log and publishes no event.
-                if self._continues_recorded_turn(resume):
+                if resume and self.session_log.resume_continues_turn:
                     messages = self.transcript.messages
                     user_msg = messages[current_request_index(messages) or 0]
                 else:
@@ -1272,6 +1278,7 @@ class SimpleAgent(AbstractAgent):
                             resume_input=resume_input,
                         )
             finally:
+                self._in_flight = False
                 for _, provider in self._context_providers:
                     provider.bind_event_bus(None)
                 if self.compactor is not None:
@@ -1364,12 +1371,16 @@ class SimpleAgent(AbstractAgent):
 
         # A resume that continues the recorded turn plans it as a continuation,
         # so its first step does not send the request again.
-        request = None if self._continues_recorded_turn(resume) else user_msg
+        request = (
+            None if resume and self.session_log.resume_continues_turn else user_msg
+        )
         # The run starts with one append: what the last request left behind
         # settled, Status running and the user turn, or a resume's answers,
         # which every path then reads from the history. A typed end appends
         # Status failed on its own.
-        await self._commit([*self._entry_records(user_msg, resume=resume), *answers])
+        taint = self.tool_executor.effective_taint(Taint.CLEAN)
+        entry = self.session_log.entry_records(user_msg, resume=resume, taint=taint)
+        await self._commit([*entry, *answers])
         # The start names the records the view reads once the entry is in, so
         # those and every record published after it fold to each step's view.
         self.events.emit(
@@ -1410,49 +1421,10 @@ class SimpleAgent(AbstractAgent):
             error_type = exception_type_name(exc)
             raise
         finally:
-            self._model_attempts.pop(run_id, None)
+            self._model_attempts.clear()
             self.events.emit(
                 AgentRunEndEvent(run_id=run_id, status=status, error_type=error_type)
             )
-
-    def _continues_recorded_turn(self, resume: bool) -> bool:
-        """Whether a resume continues the log's last user turn: it has no final answer."""
-        log = self.session_log
-        return resume and log.last_request is not None and not log.turn.answered
-
-    def _entry_records(self, user_msg: Message, *, resume: bool) -> List[LogRecord]:
-        """The run's first records, appended together.
-
-        A bare user turn, one whose run committed nothing after it, is dropped by a
-        Rewound, and a request whose last step settled with no final answer is
-        followed by a correction saying so, so the next request is read as its
-        own. resume=True continues the recorded turn while the log's last user
-        turn has no final answer, and appends no user turn; on a log whose last
-        turn is answered, or with no user turn, it reads user_input as a plain
-        arun does, so a retried job on a finished log plans again.
-
-        The user turn is the caller's own, CLEAN, at the top level, and inside a
-        tool call it reads the taint that call was dispatched under. A
-        correction is fairlib's text, CLEAN.
-        """
-        if self._continues_recorded_turn(resume):
-            return [Status(SessionStatus.RUNNING)]
-        last_request = self.session_log.last_request
-        user_turn = Commit(
-            "user", user_msg, taint=self.tool_executor.effective_taint(Taint.CLEAN)
-        )
-        records: List[LogRecord] = []
-        rewind_to, unanswered = last_request or (None, False)
-        if rewind_to is not None:
-            records.append(Rewound(rewind_to))
-        records.append(Status(SessionStatus.RUNNING))
-        if unanswered:
-            note = Message.user(
-                _UNANSWERED_REQUEST_NOTE, provenance=Provenance.CORRECTION
-            )
-            records.append(Commit("correction", note, taint=Taint.CLEAN))
-        records.append(user_turn)
-        return records
 
     async def _run_turns(
         self,
@@ -2674,8 +2646,7 @@ class SimpleAgent(AbstractAgent):
         self, call: Callable[[], Awaitable[_T]], run_id: str, step: int
     ) -> _T:
         """One model request of step, through the durable executor when there is one."""
-        attempts = self._model_attempts.setdefault(run_id, {})
-        attempt = attempts[step] = attempts.get(step, 0) + 1
+        attempt = self._model_attempts[step] = self._model_attempts.get(step, 0) + 1
         if self._durable_executor is None:
             return await call()
         return await self._durable_executor.model_call(

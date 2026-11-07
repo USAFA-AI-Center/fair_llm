@@ -42,19 +42,18 @@ __all__ = ["JobRunner"]
 logger = logging.getLogger(__name__)
 
 
-def _answer_text(value: object) -> Optional[str]:
-    """The result a run's return value stands for: its text, or None for None.
+def _answer_text(value: object) -> str:
+    """The answer text a run's return value stands for, a non-empty str.
 
-    A value that is neither is refused rather than stored as its repr, so a
-    dict or a number never reaches the record as if it were the answer.
+    Anything else is refused rather than stored as its repr, so a None, a dict
+    or a number never reaches the record as if it were the answer.
     """
-    if value is None:
-        return None
-    if exact_isinstance(value, str):
+    if exact_isinstance(value, str) and exact_str(value):
         return exact_str(value)
+    got = "an empty str" if exact_isinstance(value, str) else f"a {type_name(value)}"
     raise ConfigurationError(
-        f"arun returned a {type_name(value)}, not the answer text or None; "
-        "the job has no result to record."
+        f"arun returned {got}, not a non-empty answer text; the job has no "
+        "result to record."
     )
 
 
@@ -113,18 +112,17 @@ class JobRunner:
         answers drops them, so the next claim parks the job again and the
         person answers again.
 
-        A succeeded run completes the job with the answer arun returned as
-        the record's result; an arun that returns None completes it with no
-        result, and one that returns anything other than text, None or
+        A succeeded run completes the job with the answer arun returned as the
+        record's result; one that returns anything other than a non-empty str or
         NeedsInput completes it failed with a ConfigurationError naming the
-        type. A typed FairlibError completes it failed, a
-        PositionConflict from a log another writer overtook included; an
-        unexpected exception releases the job for another attempt; and a
-        lease lost while the agent ran, or stale when the job is completed,
-        returns the record as the queue holds it. A cancel of run_one itself
-        raises CancelledError, after a lease loss too. Before the agent runs, the
-        runner waits the claimed record's restart_backoff_seconds, renewing
-        the lease meanwhile; the queue writes 0.0 there after a resume.
+        type. A typed FairlibError completes it failed, a PositionConflict from
+        a log another writer overtook included; an unexpected exception releases
+        the job for another attempt; and a lease lost while the agent ran, or
+        stale when the job is completed, returns the record as the queue holds
+        it. A cancel of run_one itself raises CancelledError, after a lease loss
+        too. Before the agent runs, the runner waits the claimed record's
+        restart_backoff_seconds, renewing the lease meanwhile; the queue writes
+        0.0 there after a resume.
         """
         job = await self._queue.claim(worker_id=self._worker_id)
         if job is None:

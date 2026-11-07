@@ -84,6 +84,12 @@ CallStateName = Literal[
     "settled", "paused", "answered", "not_dispatched", "may_have_started"
 ]
 
+# The correction a run commits before its user turn when the request before it
+# ended after a settled step with no final answer.
+_UNANSWERED_REQUEST_NOTE = (
+    "The previous request ended without an answer. The next message is a new request."
+)
+
 
 def _in_scope(records: Sequence[LogRecord]) -> Tuple[LogRecord, ...]:
     """Return the records the log stands on: Rewound and Reset move the scope.
@@ -1203,6 +1209,32 @@ class SessionLog:
         to resume.
         """
         return _last_request(self._records, self._boundaries)
+
+    @property
+    def resume_continues_turn(self) -> bool:
+        """True while the last user turn has no final answer, so a resume continues it."""
+        return self.last_request is not None and not self.turn.answered
+
+    def entry_records(
+        self, message: Message, *, resume: bool = False, taint: Taint = Taint.CLEAN
+    ) -> List[LogRecord]:
+        """The records a run appends together at its entry; nothing is written.
+
+        resume=True while the last user turn has no final answer continues that
+        turn: Status running alone. Otherwise a bare user turn is dropped by a
+        Rewound, Status running follows, then a CLEAN correction when the last
+        request ended without an answer, and message as the user turn under taint.
+        """
+        if resume and self.resume_continues_turn:
+            return [Status(SessionStatus.RUNNING)]
+        rewind_to, unanswered = self.last_request or (None, False)
+        note = Message.user(_UNANSWERED_REQUEST_NOTE, provenance=Provenance.CORRECTION)
+        return [
+            *([] if rewind_to is None else [Rewound(rewind_to)]),
+            Status(SessionStatus.RUNNING),
+            *([Commit("correction", note, taint=Taint.CLEAN)] if unanswered else []),
+            Commit("user", message, taint=taint),
+        ]
 
     def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
         """Publish every later record on events, in place of any bus bound before; None detaches."""

@@ -1160,7 +1160,9 @@ def _lockstep(prompts: Dict[str, List[str]]) -> ChatModel:
 
 
 @pytest.mark.asyncio
-async def test_one_agent_serving_two_concurrent_runs_keeps_their_tools_apart() -> None:
+async def test_two_agents_over_one_registry_running_at_once_keep_their_tools_apart() -> (
+    None
+):
     dispatched: Dict[str, str] = {}
     run_of: Dict[str, str] = {}
 
@@ -1183,10 +1185,12 @@ async def test_one_agent_serving_two_concurrent_runs_keeps_their_tools_apart() -
 
     prompts: Dict[str, List[str]] = {"a": [], "b": []}
     llm = _lockstep(prompts)
-    agent = _agent(llm, _registry(_Recording()))
+    registry = _registry(_Recording())
     await asyncio.gather(
-        asyncio.create_task(agent.arun("go"), name="a"),
-        asyncio.create_task(agent.arun("go"), name="b"),
+        *(
+            asyncio.create_task(_agent(llm, registry).arun("go"), name=name)
+            for name in "ab"
+        )
     )
     assert run_of["a"] != run_of["b"]
     assert dispatched == run_of
