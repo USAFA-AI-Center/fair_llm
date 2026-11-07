@@ -12,6 +12,7 @@ from dataclasses import fields as dataclass_fields
 from typing import (
     Any,
     AsyncIterator,
+    Awaitable,
     Callable,
     Dict,
     List,
@@ -85,6 +86,7 @@ from fairlib.core.events import (
     defensive_copy,
 )
 from fairlib.core.interfaces.authorizer import Authorizer
+from fairlib.core.interfaces.durable_executor import AbstractDurableExecutor
 from fairlib.core.interfaces.input_channel import InputChannel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
@@ -208,7 +210,8 @@ class _RunScope:
     call of it pauses. resume holds, per call id, the CallResume the run was
     given and the decision it records. request_ids are the ids of every
     request the run has made or been answered on, and recalled the call ids
-    whose re-call has met the manager's checks.
+    whose re-call has met the manager's checks. durable_executor runs each
+    tool's effect, and attempts counts the effects run under each call id.
     """
 
     run_id: str
@@ -221,6 +224,8 @@ class _RunScope:
     )
     request_ids: Set[str] = field(default_factory=set)
     recalled: Set[str] = field(default_factory=set)
+    durable_executor: Optional[AbstractDurableExecutor] = None
+    attempts: Dict[str, int] = field(default_factory=dict)
 
     def take_turn(self) -> _Turn:
         """The next place in the line, behind every call that took one before.
@@ -755,6 +760,22 @@ def checked_tool_executor(value: object, owner: str) -> "ToolExecutor":
     )
 
 
+def checked_durable_executor(
+    value: object, owner: str
+) -> Optional[AbstractDurableExecutor]:
+    """Return value when it is None or an AbstractDurableExecutor.
+
+    Raises:
+        ConfigurationError: When it is neither, naming owner and the type got.
+    """
+    if value is None or exact_isinstance(value, AbstractDurableExecutor):
+        return value
+    raise ConfigurationError(
+        f"{owner} durable_executor must be an AbstractDurableExecutor; "
+        f"got {type_name(value)}."
+    )
+
+
 class ToolExecutor:
     """
     Finds and runs the tools an agent decides to use.
@@ -977,6 +998,7 @@ class ToolExecutor:
         run_id: Optional[str] = None,
         authorizers: Sequence[Authorizer] = (),
         resume: Optional[Mapping[str, CallResume]] = None,
+        durable_executor: Optional[AbstractDurableExecutor] = None,
     ) -> AsyncIterator[str]:
         """One run of this executor, the scope every dispatch happens in; yields the run id.
 
@@ -1000,6 +1022,11 @@ class ToolExecutor:
         schema: one that does not is refused once the tool sources are read and
         each tool's on_run_start has run, before the body runs, so nothing of
         it is dispatched.
+
+        durable_executor runs the effect of each call of the run, after its
+        authorization, any question to a person and its budget check; None
+        awaits it directly. A run opened inside a dispatch takes none from the
+        run around it.
 
         A run opened inside a dispatch (a worker's) is delegated, so none of
         its calls pause: an Ask nobody can answer is a Deny, and a tool's
@@ -1034,8 +1061,8 @@ class ToolExecutor:
         Raises:
             CapabilityAttenuationError: When the executor's manager carries no
                 bag, or a bag wider than the enclosing scope's. Nothing starts.
-            ConfigurationError: When authorizers or resume is refused, reading a manager's
-                bag is refused, a tool source is refused (add_source, refresh_tools), or a tool's
+            ConfigurationError: When authorizers, resume or durable_executor is
+                refused, reading a manager's bag is refused, a tool source is refused (add_source, refresh_tools), or a tool's
                 declarations can never work (ManagedWorkspace.check_wiring). The
                 tools after it are not started, and the body does not run.
             SandboxWorkerError: When the backend raises outside its contract as
@@ -1047,6 +1074,7 @@ class ToolExecutor:
                 tools after it are not started, and the body does not run.
         """
         own = checked_authorizers(authorizers, "ToolExecutor.run")
+        checked_durable_executor(durable_executor, "ToolExecutor.run")
         resumed, request_ids = _checked_resume(resume)
         ambient = _AMBIENT.get()
         passed_down = () if ambient is None else ambient.authorizers
@@ -1065,6 +1093,7 @@ class ToolExecutor:
                 delegated=ambient is not None,
                 resume=resumed,
                 request_ids=request_ids,
+                durable_executor=durable_executor,
             )
             async with self._tool_registry.hold_sources(context):
                 await self._read_tools(context)
@@ -1076,6 +1105,25 @@ class ToolExecutor:
                     _ACTIVE_RUNS.reset(run_token)
         finally:
             reset_security_manager(security_token)
+
+    @staticmethod
+    async def _effect(
+        scope: _RunScope,
+        call_id: str,
+        tool_name: str,
+        call: Callable[[], Awaitable[ToolOutput]],
+    ) -> ToolOutput:
+        """A tool's effect, through the run's durable executor when it has one."""
+        attempt = scope.attempts[call_id] = scope.attempts.get(call_id, 0) + 1
+        if scope.durable_executor is None:
+            return await call()
+        return await scope.durable_executor.tool_call(
+            call,
+            run_id=scope.run_id,
+            call_id=call_id,
+            tool_name=tool_name,
+            attempt=attempt,
+        )
 
     def _refuse_unvalidated_rewrites(
         self, resumed: Mapping[str, Tuple[CallResume, Optional[_Recorded]]]
@@ -1449,9 +1497,11 @@ class ToolExecutor:
                 () if resumed is None else resumed.responses,
                 None if resumed is None else resumed.state,
             )
+            state.dispatched = True
             if dispatch is None:
-                state.dispatched = True
-                result = await tool.acall(model, context)
+                result = await self._effect(
+                    scope, state.call_id, tool_name, lambda: tool.acall(model, context)
+                )
             else:
                 # The manager decided this dispatch runs in a child and owns the
                 # mechanism: the tool is rebuilt in the child and its
@@ -1460,15 +1510,20 @@ class ToolExecutor:
                 # Only a refusal raised before any child started reached no
                 # tool; any other failure may have come after the tool ran.
                 # A child dispatch with no manager was refused above.
-                state.dispatched = True
+                bounded = cast(SecurityManager, manager)
                 try:
-                    result = await cast(SecurityManager, manager).arun_tool_bounded(
-                        tool,
-                        model,
-                        dispatch,
-                        context,
-                        tool_name=tool_name,
-                        events=self._events,
+                    result = await self._effect(
+                        scope,
+                        state.call_id,
+                        tool_name,
+                        lambda: bounded.arun_tool_bounded(
+                            tool,
+                            model,
+                            dispatch,
+                            context,
+                            tool_name=tool_name,
+                            events=self._events,
+                        ),
                     )
                 except FairlibError as exc:
                     if _raised_before_any_child(exc):

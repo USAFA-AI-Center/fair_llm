@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import (
     Any,
     AsyncIterator,
+    Awaitable,
+    Callable,
     Deque,
     Dict,
     List,
@@ -72,6 +74,7 @@ from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.context_provider import ContextProvider
 from fairlib.core.interfaces.cost_ledger import AbstractCostLedger
+from fairlib.core.interfaces.durable_executor import AbstractDurableExecutor
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.input_channel import InputChannel
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
@@ -262,6 +265,35 @@ class MinimalContextProvider(ContextProvider):
         self, view: TranscriptView, request: Optional[Message]
     ) -> Sequence[Message]:
         return (Message.user(self._text),)
+
+
+class MinimalDurableExecutor(AbstractDurableExecutor):
+    """Awaits every call as it comes and records nothing, so it does not replay."""
+
+    @property
+    def replays(self) -> bool:
+        return False
+
+    async def model_call(
+        self,
+        call: Callable[[], Awaitable[Any]],
+        *,
+        run_id: str,
+        step: int,
+        attempt: int,
+    ) -> Any:
+        return await call()
+
+    async def tool_call(
+        self,
+        call: Callable[[], Awaitable[Any]],
+        *,
+        run_id: str,
+        call_id: str,
+        tool_name: str,
+        attempt: int,
+    ) -> Any:
+        return await call()
 
 
 class MinimalCostLedger(AbstractCostLedger):
@@ -1315,6 +1347,7 @@ __all__ = [
     "MinimalCompactor",
     "MinimalContextProvider",
     "MinimalCostLedger",
+    "MinimalDurableExecutor",
     "MinimalEmbedder",
     "MinimalInputChannel",
     "MinimalJobStore",

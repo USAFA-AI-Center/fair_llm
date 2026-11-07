@@ -35,6 +35,7 @@ from fairlib.conformance.communicators import CommunicatorCase
 from fairlib.conformance.compactors import CompactorCase
 from fairlib.conformance.context_providers import ContextProviderCase
 from fairlib.conformance.cost_ledgers import CostLedgerCase
+from fairlib.conformance.durable_executors import DurableExecutorCase
 from fairlib.conformance.embedders import EmbedderCase
 from fairlib.conformance.input_channels import InputChannelCase
 from fairlib.conformance.job_stores import JobStoreCase
@@ -69,6 +70,7 @@ __all__ = [
     "ContextProviderCase",
     "CostLedgerCase",
     "CrossEncoderScorerCase",
+    "DurableExecutorCase",
     "EmbedderCase",
     "GroundedContextBuilderCase",
     "InputChannelCase",

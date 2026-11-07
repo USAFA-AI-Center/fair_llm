@@ -224,6 +224,7 @@ def _make_components():
         authorizers: object = None,
         run_id: Optional[str] = None,
         resume: object = None,
+        durable_executor: object = None,
     ) -> AsyncIterator[str]:
         yield MOCK_RUN_ID if run_id is None else run_id
 

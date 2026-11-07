@@ -172,6 +172,7 @@ _LAZY_LOAD_MAP = {
     # Tool-call authorization
     "Authorizer": "fairlib.core.interfaces.authorizer",
     "InputChannel": "fairlib.core.interfaces.input_channel",
+    "AbstractDurableExecutor": "fairlib.core.interfaces.durable_executor",
     "Allow": "fairlib.core.authorization",
     "Deny": "fairlib.core.authorization",
     "Ask": "fairlib.core.authorization",
@@ -447,6 +448,7 @@ _LAZY_LOAD_MAP = {
     "AgentBuilderCase": "fairlib.conformance",
     "AuthorizerCase": "fairlib.conformance",
     "InputChannelCase": "fairlib.conformance",
+    "DurableExecutorCase": "fairlib.conformance",
     "SourceLookupCase": "fairlib.conformance",
     "GroundedContextBuilderCase": "fairlib.conformance",
     "CommunicatorCase": "fairlib.conformance",
@@ -626,6 +628,7 @@ __all__ = [
     "ActionVerifier",
     "Authorizer",
     "InputChannel",
+    "AbstractDurableExecutor",
     "Allow",
     "Deny",
     "Ask",
@@ -892,6 +895,7 @@ __all__ = [
     "AgentBuilderCase",
     "AuthorizerCase",
     "InputChannelCase",
+    "DurableExecutorCase",
     "SourceLookupCase",
     "GroundedContextBuilderCase",
     "CommunicatorCase",
@@ -1069,6 +1073,7 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.compactor import Compactor
     from fairlib.core.interfaces.context_provider import ContextProvider
     from fairlib.core.interfaces.input_channel import InputChannel
+    from fairlib.core.interfaces.durable_executor import AbstractDurableExecutor
     from fairlib.core.file_session_store import FileSessionStore
     from fairlib.core.sqlite_session_store import SqliteSessionStore
     from fairlib.core.interfaces.action_verifier import ActionVerifier
@@ -1283,6 +1288,7 @@ if TYPE_CHECKING:
         AgentBuilderCase,
         AuthorizerCase,
         InputChannelCase,
+        DurableExecutorCase,
         SourceLookupCase,
         GroundedContextBuilderCase,
         CommunicatorCase,

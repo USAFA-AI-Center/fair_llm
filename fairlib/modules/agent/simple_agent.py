@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from typing import (
     Any,
     Awaitable,
+    Callable,
     Dict,
     Iterator,
     List,
@@ -84,6 +85,7 @@ from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.context_provider import ContextProvider
+from fairlib.core.interfaces.durable_executor import AbstractDurableExecutor
 from fairlib.core.interfaces.perception import Perception
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.validator import Validator
@@ -144,6 +146,7 @@ from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_executor import (
     ToolExecutor,
     authorizer_name,
+    checked_durable_executor,
     checked_tool_executor,
 )
 from fairlib.core.tool_observations import (
@@ -491,6 +494,7 @@ class SimpleAgent(AbstractAgent):
         session_log: Optional[SessionLog] = None,
         compactor: Optional[Compactor] = None,
         context_providers: Sequence[ContextProvider] = (),
+        durable_executor: Optional[AbstractDurableExecutor] = None,
     ):
         """Assemble the agent.
 
@@ -616,6 +620,11 @@ class SimpleAgent(AbstractAgent):
                 as ConfigurationError. Anything but a sequence of
                 ContextProviders with distinct ids is refused with
                 ConfigurationError.
+            durable_executor: Runs each model request of a step or a
+                validator rewrite and the effect of each tool call of this
+                agent's runs, never of a run it delegates to. None awaits each
+                directly. Anything but an AbstractDurableExecutor is refused
+                with ConfigurationError.
         """
         from fairlib.core.config import resolve_setting
 
@@ -654,6 +663,11 @@ class SimpleAgent(AbstractAgent):
                 f"SimpleAgent compactor must be a Compactor; got {type_name(compactor)}."
             )
         self.compactor: Optional[Compactor] = compactor
+        self._durable_executor = checked_durable_executor(
+            durable_executor, "SimpleAgent"
+        )
+        # How many model requests each step of the current run has made.
+        self._model_attempts: Dict[int, int] = {}
         self._context_providers = _checked_context_providers(context_providers)
         self.max_steps = max_steps
         self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -1259,7 +1273,9 @@ class SimpleAgent(AbstractAgent):
                         run_id=None if saved is None else saved.run_id,
                         authorizers=authorizers,
                         resume=None if unfinished is None else log.resume_map(answers),
+                        durable_executor=self._durable_executor,
                     ) as run_id:
+                        self._model_attempts = {}
                         return await self._arun_in_run(
                             run_id,
                             user_msg,
@@ -1669,10 +1685,9 @@ class SimpleAgent(AbstractAgent):
             # answer differently per step.
             await self.tool_executor.refresh_tools(step)
 
-            # A parse error is re-prompted within max_parse_attempts; a
-            # degraded model call propagates at once. A malformed plan shape
-            # takes the same re-prompt path as unparseable text.
-            try:
+            # The plan and the call ids normalization mints are one model
+            # request, so an executor that replays answers both from its record.
+            async def plan() -> Any:
                 plan_result = await self.planner.aplan(
                     planner_messages,
                     request,
@@ -1685,13 +1700,17 @@ class SimpleAgent(AbstractAgent):
                 self._refuse_length_cut_final_answer(plan_result)
                 # A final answer ends the turn as it is; any other plan is
                 # normalized to its thought and its batch of actions.
-                turn_outcome = (
-                    plan_result
-                    if isinstance(plan_result, FinalAnswer)
-                    else normalize_step(
-                        plan_result, max_actions_per_turn=self.max_actions_per_turn
-                    )
+                if isinstance(plan_result, FinalAnswer):
+                    return plan_result
+                return normalize_step(
+                    plan_result, max_actions_per_turn=self.max_actions_per_turn
                 )
+
+            # A parse error is re-prompted within max_parse_attempts; a
+            # degraded model call propagates at once. A malformed plan shape
+            # takes the same re-prompt path as unparseable text.
+            try:
+                turn_outcome = await self._model_call(plan, state.run_id, step)
                 state = dataclasses.replace(state, parse_failures=0)
             except DegradedResponse as exc:
                 self._emit_degraded_response(exc)
@@ -2648,7 +2667,8 @@ class SimpleAgent(AbstractAgent):
         rewrite_messages = coalesce_user_turns(
             [system_msg, *history, rejected_turn, feedback_msg]
         )
-        try:
+
+        async def rewrite() -> Tuple[str, Optional[Usage]]:
             if self._stream:
                 streamed = await consume_model_stream(
                     self.llm,
@@ -2657,14 +2677,29 @@ class SimpleAgent(AbstractAgent):
                     source=StreamSource.VALIDATOR_REWRITE,
                     generation_options=generation_options,
                 )
-                return streamed.text, streamed.usage, taint
+                return streamed.text, streamed.usage
             response_msg = await self.llm.ainvoke(
                 rewrite_messages, **dict(generation_options or {})
             )
+            return response_msg.text, reply_usage(response_msg)
+
+        try:
+            text, usage = await self._model_call(rewrite, run_id, step)
         except DegradedResponse as exc:
             self._emit_degraded_response(exc)
             raise
-        return response_msg.text, reply_usage(response_msg), taint
+        return text, usage, taint
+
+    async def _model_call(
+        self, call: Callable[[], Awaitable[_T]], run_id: str, step: int
+    ) -> _T:
+        """One model request of step, through the durable executor when there is one."""
+        attempt = self._model_attempts[step] = self._model_attempts.get(step, 0) + 1
+        if self._durable_executor is None:
+            return await call()
+        return await self._durable_executor.model_call(
+            call, run_id=run_id, step=step, attempt=attempt
+        )
 
     async def _contributions(
         self,

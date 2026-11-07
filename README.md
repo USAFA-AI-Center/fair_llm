@@ -749,6 +749,7 @@ fair_llm/
 |   |   |   |-- agent.py
 |   |   |   |-- chunking.py        (Chunker)
 |   |   |   |-- communicator.py
+|   |   |   |-- durable_executor.py (AbstractDurableExecutor)
 |   |   |   |-- embedder.py
 |   |   |   |-- evaluation.py      (AgentBuilder, Checker)
 |   |   |   |-- extraction.py      (TextExtractor)
