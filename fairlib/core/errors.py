@@ -1453,7 +1453,11 @@ class ActionVerificationError(FairlibError):
 
 
 class LifecycleHookError(FairlibError):
-    """Raised when the consumer-supplied lifecycle hook itself raises; the cause is on __cause__ and the run aborts.
+    """Raised when a lifecycle hook raises anything but a FairlibError, or answers what its point does not allow; a raise is on __cause__.
+
+    It ends the run; a FairlibError the hook raises ends it too, as raised. A
+    post-tool hook's fault ends it before the step commits, so the session log
+    holds no record of the step's calls, which took effect.
 
     Attributes:
         step: Agent loop step when the hook raised.

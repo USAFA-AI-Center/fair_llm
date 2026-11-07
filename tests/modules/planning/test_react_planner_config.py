@@ -17,11 +17,7 @@ import pytest
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import Verdict
-from fairlib.core.interfaces.lifecycle_hooks import (
-    AbstractLifecycleHooks,
-    HookResult,
-    PreModelHookContext,
-)
+from fairlib.core.lifecycle_hooks import HookVeto, LifecycleHooks, PreModelHookContext
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.modules.planning.scripted_model import (
@@ -373,13 +369,14 @@ def test_an_approved_rewrite_holding_a_lone_surrogate_is_returned_and_stored_esc
 def test_a_hook_block_holding_a_lone_surrogate_ends_the_run_and_is_stored_escaped(
     config,
 ):
-    class _Block(AbstractLifecycleHooks):
-        async def pre_model(self, context: PreModelHookContext) -> HookResult:
-            return HookResult.veto("Blocked x\ud800y")
+    async def block(context: PreModelHookContext) -> HookVeto:
+        return HookVeto("Blocked x\ud800y")
 
     adapter = reply_adapter("unused")
     agent = _agent(ChatModel(adapter), config)
-    answer = asyncio.run(agent.arun("go", lifecycle_hooks=_Block()))
+    answer = asyncio.run(
+        agent.arun("go", lifecycle_hooks=LifecycleHooks(pre_model=block))
+    )
     assert "Blocked x\ud800y" in answer
     assert adapter.requests == []
     stored = agent.transcript.messages[-1]

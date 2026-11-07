@@ -84,7 +84,7 @@ def test_an_enum_member_is_traced_as_its_value():
     from fairlib.core.message import DoneReason
     from fairlib.core.trace import _to_trace_payload
 
-    assert _to_trace_payload(LifecycleHookPoint.PRE_TOOL) == "pre_tool"
+    assert _to_trace_payload(LifecycleHookPoint.POST_TOOL) == "post_tool"
     assert _to_trace_payload({"reason": DoneReason.LENGTH}) == {"reason": "length"}
 
 

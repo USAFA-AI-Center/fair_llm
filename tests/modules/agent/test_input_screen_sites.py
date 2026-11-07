@@ -34,14 +34,9 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
-from fairlib.core.interfaces.lifecycle_hooks import (
-    CallableLifecycleHooks,
-    HookResult,
-    PostToolHookContext,
-    PreToolHookContext,
-)
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.lifecycle_hooks import LifecycleHooks, PostToolHookContext
 from fairlib.core.message import (
     Action,
     FinalAnswer,
@@ -475,9 +470,8 @@ def test_neither_the_post_tool_hook_nor_the_verifier_reads_withheld_text() -> No
     hook_seen: List[PostToolHookContext] = []
     verifier_seen: List[VerificationContext] = []
 
-    async def post_tool(context: PostToolHookContext) -> HookResult:
+    async def post_tool(context: PostToolHookContext) -> None:
         hook_seen.append(context)
-        return HookResult.proceed_default()
 
     async def verifier(context: VerificationContext) -> VerificationResult:
         verifier_seen.append(context)
@@ -488,7 +482,7 @@ def test_neither_the_post_tool_hook_nor_the_verifier_reads_withheld_text() -> No
         tool,
         steps=[_turn("flagging", {"input": "a"})],
         manager=_manager(_Screen()),
-        lifecycle_hooks=CallableLifecycleHooks(post_tool=post_tool),
+        lifecycle_hooks=LifecycleHooks(post_tool=post_tool),
         action_verifier=verifier,
     )
     assert _run(agent) == "done"
@@ -522,13 +516,8 @@ def test_an_observation_is_screened_only_by_a_passed_screen() -> None:
 
 
 def test_a_call_that_never_reached_its_tool_is_not_screened() -> None:
-    """A Deny's refusal, a pre-tool veto and an unknown tool hold fairlib's or a policy's text, so the screen never reads them."""
+    """A Deny's refusal and an unknown tool hold fairlib's or a policy's text, so the screen never reads them."""
     screen = _Screen()
-
-    async def pre_tool(context: PreToolHookContext) -> HookResult:
-        if context.tool_input == {"input": "vetoed"}:
-            return HookResult(proceed=False, reason=f"vetoed {FLAG}")
-        return HookResult.proceed_default()
 
     denies = _Policy(
         lambda request: (
@@ -542,21 +531,19 @@ def test_a_call_that_never_reached_its_tool_is_not_screened() -> None:
         probe,
         steps=[
             _turn("probe", {"input": "denied"}),
-            _turn("probe", {"input": "vetoed"}),
             _turn("missing", {"input": "x"}),
         ],
         manager=_manager(screen, authorizers=[denies]),
-        lifecycle_hooks=CallableLifecycleHooks(pre_tool=pre_tool),
     )
     withheld: List[ObservationWithheldEvent] = []
     agent.events.subscribe(ObservationWithheldEvent, withheld.append)
     assert _run(agent) == "done"
     assert probe.inputs == []
-    # The chain's Deny comes before the manager's tool-input scan, and a veto
-    # or an unknown tool before dispatch, so only the user turn is screened.
+    # The chain's Deny comes before the manager's tool-input scan, and an
+    # unknown tool before dispatch, so only the user turn is screened.
     assert screen.texts == ["go"]
     assert withheld == []
-    assert len(_observations(agent)) == 3
+    assert len(_observations(agent)) == 2
 
 
 @pytest.mark.parametrize(

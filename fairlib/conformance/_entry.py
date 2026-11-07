@@ -18,6 +18,8 @@ from fairlib.conformance.callables import (
 )
 from fairlib.conformance.callables import INPUT_SCREEN_SUITE as _INPUT_SCREENS
 from fairlib.conformance.callables import PERCEPTION_SUITE as _PERCEPTIONS
+from fairlib.conformance.callables import POST_TOOL_HOOK_SUITE as _POST_TOOL_HOOKS
+from fairlib.conformance.callables import PRE_MODEL_HOOK_SUITE as _PRE_MODEL_HOOKS
 from fairlib.conformance.callables import PRICING_SUITE as _PRICINGS
 from fairlib.conformance.callables import SOURCE_LOOKUP_SUITE as _SOURCE_LOOKUPS
 from fairlib.conformance.callables import TEXT_EXTRACTOR_SUITE as _TEXT_EXTRACTORS
@@ -30,6 +32,8 @@ from fairlib.conformance.callables import (
     GroundedContextBuilderCase,
     InputScreenCase,
     PerceptionCase,
+    PostToolHookCase,
+    PreModelHookCase,
     PricingCase,
     SourceLookupCase,
     TextExtractorCase,
@@ -89,6 +93,8 @@ _SUITES: Dict[type, Suite] = {
     JobStoreCase: _JOB_STORES,
     ModelAdapterCase: _MODEL_ADAPTERS,
     PerceptionCase: _PERCEPTIONS,
+    PostToolHookCase: _POST_TOOL_HOOKS,
+    PreModelHookCase: _PRE_MODEL_HOOKS,
     PlannerCase: _PLANNERS,
     PricingCase: _PRICINGS,
     RetrieverCase: _RETRIEVERS,

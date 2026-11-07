@@ -31,16 +31,8 @@ from fairlib.core.types import (
 from tests.dispatching import dispatch_batch, dispatch_one
 
 
-def test_a_call_that_never_ran_says_so_and_that_no_result_exists():
-    obs = synthetic_tool_observation("calc", "denied by policy", dispatched=False)
-    assert obs == (
-        "Tool 'calc' did not run: denied by policy. "
-        "There is no result from it; do not state or guess one."
-    )
-
-
 def test_a_dispatched_call_without_a_result_says_no_result_exists():
-    obs = synthetic_tool_observation("calc", "result withheld", dispatched=True)
+    obs = synthetic_tool_observation("calc", "result withheld")
     assert obs == (
         "Tool 'calc' gave no result: result withheld. "
         "There is no result from it; do not state or guess one."
@@ -48,10 +40,9 @@ def test_a_dispatched_call_without_a_result_says_no_result_exists():
 
 
 def test_the_observation_never_describes_history_plumbing():
-    for dispatched in (True, False):
-        obs = synthetic_tool_observation("calc", "why", dispatched=dispatched)
-        assert "pairing" not in obs
-        assert "synthetic" not in obs.lower()
+    obs = synthetic_tool_observation("calc", "why")
+    assert "pairing" not in obs
+    assert "synthetic" not in obs.lower()
 
 
 class _NoneRenderOutput(ToolOutput):

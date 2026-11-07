@@ -145,7 +145,6 @@ def _bridge_aexecute_to_batch(executor_mock):
                     synthetic_tool_observation(
                         call.tool_name,
                         "batch result missing observation",
-                        dispatched=True,
                     ),
                     tool_name=call.tool_name,
                 )

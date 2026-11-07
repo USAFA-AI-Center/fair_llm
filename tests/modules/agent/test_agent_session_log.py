@@ -26,14 +26,13 @@ from fairlib.core.events import (
     Verdict,
 )
 from fairlib.core.interfaces.compactor import Compactor
-from fairlib.core.interfaces.lifecycle_hooks import (
-    CallableLifecycleHooks,
-    HookResult,
-    PostToolHookContext,
-    PreToolHookContext,
-)
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.lifecycle_hooks import (
+    LifecycleHooks,
+    ObservationRewrite,
+    PostToolHookContext,
+)
 from fairlib.core.message import (
     Action,
     FinalAnswer,
@@ -363,17 +362,11 @@ def _two_calls(first_input=None) -> ToolCallBatch:
 class TestCallIdsAreFairlibs:
     @pytest.mark.asyncio
     async def test_every_reader_of_a_call_id_reads_the_minted_one(self):
-        pre: List[Optional[str]] = []
         post: List[Optional[str]] = []
         verified: List[Optional[str]] = []
 
-        async def on_pre(context: PreToolHookContext) -> HookResult:
-            pre.append(context.call_id)
-            return HookResult.proceed_default()
-
-        async def on_post(context: PostToolHookContext) -> HookResult:
+        async def on_post(context: PostToolHookContext) -> None:
             post.append(context.call_id)
-            return HookResult.proceed_default()
 
         async def verify(context: VerificationContext) -> VerificationResult:
             verified.append(context.call_id)
@@ -384,7 +377,7 @@ class TestCallIdsAreFairlibs:
         agent = _keyed_agent(
             planner,
             seen,
-            lifecycle_hooks=CallableLifecycleHooks(pre_tool=on_pre, post_tool=on_post),
+            lifecycle_hooks=LifecycleHooks(post_tool=on_post),
             action_verifier=verify,
         )
         heard: List[object] = []
@@ -398,10 +391,8 @@ class TestCallIdsAreFairlibs:
         assert len(set(ids)) == 2
         assert all(re.fullmatch("[0-9a-f]{32}", call_id) for call_id in ids)
         assert seen == ids
-        assert pre == ids and post == ids and verified == ids
+        assert post == ids and verified == ids
         assert [e.call_id for e in heard if e.call_id is not None] == [
-            ids[0],
-            ids[1],
             ids[0],
             ids[0],
             ids[1],
@@ -480,36 +471,16 @@ class TestCallIdsAreFairlibs:
         observation = next(c for c in commits if c.kind == "observation")
         assert "Its input is not JSON data." in observation.content.tool_output
 
-    @pytest.mark.asyncio
-    async def test_a_hook_override_that_is_not_json_settles_as_a_failed_call(self):
-        async def swap(context: PreToolHookContext) -> HookResult:
-            if context.tool_input == {"input": "a"}:
-                return HookResult.modify_tool_input(object(), reason="swap")
-            return HookResult.proceed_default()
-
-        seen: List[Optional[str]] = []
-        planner = _KeyedPlanner([_two_calls(), FinalAnswer("done")])
-        agent = _keyed_agent(
-            planner, seen, lifecycle_hooks=CallableLifecycleHooks(pre_tool=swap)
-        )
-        assert await agent.arun("go") == "done"
-        commits = _commits(agent.session_log)
-        step = next(c for c in commits if c.kind == "step" and c.call_ids)
-        assert seen == [step.call_ids[1]]
-        observations = [c for c in commits if c.kind == "observation"]
-        assert "not JSON" in observations[0].content.tool_output
-        assert "did not run" in observations[0].content.tool_output
-
 
 class TestFactsAreTakenAtCommit:
     @pytest.mark.asyncio
     async def test_the_observation_commit_holds_the_text_the_loop_holds(self):
-        async def rewrite(context: PostToolHookContext) -> HookResult:
-            return HookResult.modify_observation("rewritten", reason="r")
+        async def rewrite(context: PostToolHookContext) -> ObservationRewrite:
+            return ObservationRewrite("rewritten", reason="r")
 
         agent = _agent(
             [_call("a"), FinalAnswer("done")],
-            lifecycle_hooks=CallableLifecycleHooks(post_tool=rewrite),
+            lifecycle_hooks=LifecycleHooks(post_tool=rewrite),
         )
         posted: List[ToolCallPostEvent] = []
         agent.events.subscribe(ToolCallPostEvent, posted.append)
@@ -739,10 +710,6 @@ def _user_texts(adapter: FakeAdapter) -> List[str]:
     return [m.text for m in adapter.requests[0].messages if m.role == "user"]
 
 
-async def _rewrite(ctx) -> HookResult:
-    return HookResult.modify_request(f"{ctx.current_request} [audited]")
-
-
 class TestAPlannerSendsItsMessages:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("validator", [None, _approve], ids=["plain", "validator"])
@@ -763,30 +730,6 @@ class TestAPlannerSendsItsMessages:
         users = [m for m in adapter.requests[0].messages if m.role == "user"]
         assert [m.text for m in users] == ["What is this?"]
         assert [b for b in users[0].content if isinstance(b, MediaBlock)] == [image]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("validator", [None, _approve], ids=["plain", "validator"])
-    async def test_a_step_zero_rewrite_reaches_a_custom_planner_after_the_original(
-        self, validator
-    ):
-        agent, adapter = _rendering_agent(
-            [FinalAnswer("done")],
-            lifecycle_hooks=CallableLifecycleHooks(pre_model=_rewrite),
-        )
-        assert await agent.arun("compute", validator=validator) == "done"
-        assert _user_texts(adapter) == ["compute", "compute [audited]"]
-        assert agent.planner.requests == ["compute [audited]"]
-        assert [c.content.text for c in _commits(agent.session_log)][0] == "compute"
-
-    @pytest.mark.asyncio
-    async def test_a_step_zero_rewrite_reaches_the_shipped_planner_once_each(self):
-        agent, adapter = _react_agent([_final_text("done")])
-        hooks = CallableLifecycleHooks(pre_model=_rewrite)
-        assert await agent.arun("compute", lifecycle_hooks=hooks) == "done"
-        users = _user_texts(adapter)
-        assert len(users) == 1
-        assert users[0].count("compute") == 2
-        assert users[0].count("compute [audited]") == 1
 
 
 class TestTheAgentWritesStatus:

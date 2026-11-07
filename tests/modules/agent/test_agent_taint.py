@@ -17,11 +17,6 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import Verdict
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
-from fairlib.core.interfaces.lifecycle_hooks import (
-    CallableLifecycleHooks,
-    HookResult,
-    PreToolHookContext,
-)
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
@@ -121,16 +116,17 @@ class _NestedLoop(_Clean):
 
 
 class _Recorder(Authorizer):
-    """Allows every call and records each request."""
+    """Answers every call with decision, Allow when none is given, and records each request."""
 
     name = "recorder"
 
-    def __init__(self) -> None:
+    def __init__(self, decision: Decision = Allow()) -> None:
+        self.decision = decision
         self.requests: List[AuthorizationRequest] = []
 
     async def authorize(self, request: AuthorizationRequest) -> Decision:
         self.requests.append(request)
-        return Allow()
+        return self.decision
 
 
 class _ReadOnlyWhenTainted(Authorizer):
@@ -312,16 +308,12 @@ def test_a_parallel_batch_with_one_silent_tool_taints_the_next_step() -> None:
     ]
 
 
-def test_a_vetoed_call_and_a_correction_commit_clean() -> None:
-    async def veto(context: PreToolHookContext) -> HookResult:
-        return HookResult.veto("not now")
-
+def test_a_denied_call_and_a_correction_commit_clean() -> None:
     agent = _agent(
         _Silent(),
         steps=[PlannerParseError("unreadable", raw_output="?"), _turn(_say("a"))],
-        lifecycle_hooks=CallableLifecycleHooks(pre_tool=veto),
     )
-    assert _run(agent) == "done"
+    assert _run(agent, authorizers=[_Recorder(Deny("Not now."))]) == "done"
     assert _commits(agent) == [
         ("user", Taint.CLEAN),
         ("correction", Taint.CLEAN),

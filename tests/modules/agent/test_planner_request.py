@@ -16,13 +16,9 @@ import pytest
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
-from fairlib.core.interfaces.lifecycle_hooks import (
-    AbstractLifecycleHooks,
-    HookResult,
-    PreModelHookContext,
-)
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.lifecycle_hooks import LifecycleHooks, PreModelHookContext
 from fairlib.core.message import (
     Action,
     FinalAnswer,
@@ -121,26 +117,6 @@ def _agent(planner: AbstractPlanner, **options) -> SimpleAgent:
     )
 
 
-class _Rewrite(AbstractLifecycleHooks):
-    """Rewrites the first step's request."""
-
-    async def pre_model(self, context: PreModelHookContext) -> HookResult:
-        if context.current_request is None:
-            return HookResult.proceed_default()
-        return HookResult.modify_request(f"{context.current_request} [x]")
-
-
-class _Seen(AbstractLifecycleHooks):
-    """Records the request each pre-model hook call reads."""
-
-    def __init__(self) -> None:
-        self.requests: List[Optional[str]] = []
-
-    async def pre_model(self, context: PreModelHookContext) -> HookResult:
-        self.requests.append(context.current_request)
-        return HookResult.proceed_default()
-
-
 class TestTheRequestPerStep:
     @pytest.mark.asyncio
     async def test_the_first_step_gets_the_stored_user_turn_as_the_request(self):
@@ -207,13 +183,20 @@ class TestTheRequestPerStep:
     async def test_a_resume_continuing_a_recorded_turn_gives_the_hook_no_request(
         self,
     ):
-        hooks = _Seen()
-        agent = _agent(_RecordingPlanner([FinalAnswer("done")]), lifecycle_hooks=hooks)
+        requests: List[Optional[str]] = []
+
+        async def seen(context: PreModelHookContext) -> None:
+            requests.append(context.current_request)
+
+        agent = _agent(
+            _RecordingPlanner([FinalAnswer("done")]),
+            lifecycle_hooks=LifecycleHooks(pre_model=seen),
+        )
         await agent.session_log.append(
             [Status(SessionStatus.RUNNING), Commit("user", Message.user("first"))]
         )
         assert await agent.arun("go", resume=True) == "done"
-        assert hooks.requests == [None]
+        assert requests == [None]
 
     @pytest.mark.asyncio
     async def test_a_resume_on_an_answered_log_gets_the_new_request(self):
@@ -222,16 +205,6 @@ class TestTheRequestPerStep:
         await agent.arun("first")
         assert await agent.arun("again", resume=True) == "two"
         assert planner.calls[1]["request"].text == "again"
-
-    @pytest.mark.asyncio
-    async def test_a_rewritten_request_is_the_request_and_the_last_user_turn(self):
-        planner = _RecordingPlanner([_call("a"), FinalAnswer("done")])
-        agent = _agent(planner, lifecycle_hooks=_Rewrite())
-        assert await agent.arun("go") == "done"
-        first = planner.calls[0]
-        assert first["request"].text == "go [x]"
-        assert first["messages"][-1] is first["request"]
-        assert planner.calls[1]["request"] is None
 
     @pytest.mark.asyncio
     async def test_step_and_options_are_passed_by_keyword(self):

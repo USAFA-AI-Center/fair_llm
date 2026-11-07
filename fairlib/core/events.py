@@ -109,7 +109,6 @@ class LifecycleHookPoint(Enum):
     """Which lifecycle transition a hook ran on."""
 
     PRE_MODEL = "pre_model"
-    PRE_TOOL = "pre_tool"
     POST_TOOL = "post_tool"
 
 
@@ -280,11 +279,11 @@ class LifecycleHookEvent(FairlibEvent):
     Attributes:
         step: Agent loop step when the hook ran.
         hook_point: Which lifecycle transition was intercepted.
-        action: Whether the hook proceeded, modified, or vetoed.
+        action: Whether the hook let the step go on, rewrote the observation, or vetoed the step.
         reason: Optional explanation from the hook.
-        tool_name: Tool involved on pre_tool and post_tool hooks.
-        call_id: fairlib's id for the call on pre_tool and post_tool hooks;
-            None on pre_model hooks, which run on no call.
+        tool_name: Tool involved on post_tool hooks.
+        call_id: fairlib's id for the call on post_tool hooks; None on
+            pre_model hooks, which run on no call.
         batch_index: Index of the call within the turn's batch; None for pre-model hooks.
         original_value: Pre-hook value, truncated.
         modified_value: Replacement value when action is MODIFY, truncated.

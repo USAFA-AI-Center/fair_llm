@@ -68,6 +68,12 @@ from fairlib.core.grounding import (
     extract_citations,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.lifecycle_hooks import (
+    HookVeto,
+    ObservationRewrite,
+    PostToolHookContext,
+    PreModelHookContext,
+)
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
@@ -493,6 +499,48 @@ PERCEPTION_SUITE = callable_suite(
         returns=Message,
     ),
     (_sample_row("returns_a_user_turn", _PERCEPTION, "raw", _raw, _a_user_turn),),
+)
+
+
+# PreModelHook and PostToolHook
+
+
+@dataclass(frozen=True, kw_only=True)
+class PreModelHookCase(CallableCase):
+    """A PreModelHook to check, on a sample step. make takes no arguments."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class PostToolHookCase(CallableCase):
+    """A PostToolHook to check, on a sample settled call. make takes no arguments."""
+
+
+_SAMPLE_STEP = PreModelHookContext(
+    step=0, history=(Message.user("A sample request."),), current_request=None
+)
+_SAMPLE_CALL = PostToolHookContext(
+    step=0,
+    tool_name="sample_tool",
+    tool_input={},
+    observation=_SAMPLE_OBSERVATION,
+    succeeded=True,
+    output=TextResult(result=_SAMPLE_OBSERVATION),
+)
+
+PRE_MODEL_HOOK_SUITE = callable_suite(
+    CallableContract(
+        name="PreModelHook",
+        arguments=lambda case, scratch: (_SAMPLE_STEP,),
+        returns=(HookVeto, type(None)),
+    )
+)
+
+POST_TOOL_HOOK_SUITE = callable_suite(
+    CallableContract(
+        name="PostToolHook",
+        arguments=lambda case, scratch: (_SAMPLE_CALL,),
+        returns=(ObservationRewrite, type(None)),
+    )
 )
 
 
@@ -1390,6 +1438,8 @@ __all__ = [
     "GROUNDED_CONTEXT_BUILDER_SUITE",
     "INPUT_SCREEN_SUITE",
     "PERCEPTION_SUITE",
+    "POST_TOOL_HOOK_SUITE",
+    "PRE_MODEL_HOOK_SUITE",
     "PRICING_SUITE",
     "SOURCE_LOOKUP_SUITE",
     "TEXT_EXTRACTOR_SUITE",
@@ -1403,6 +1453,8 @@ __all__ = [
     "GroundedContextBuilderCase",
     "InputScreenCase",
     "PerceptionCase",
+    "PostToolHookCase",
+    "PreModelHookCase",
     "PricingCase",
     "SourceLookupCase",
     "TextExtractorCase",

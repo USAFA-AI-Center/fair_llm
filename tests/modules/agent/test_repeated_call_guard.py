@@ -24,14 +24,13 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import LoopGuardTrippedEvent
 from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.authorizer import Authorizer
-from fairlib.core.interfaces.lifecycle_hooks import (
-    CallableLifecycleHooks,
-    HookResult,
-    PostToolHookContext,
-    PreToolHookContext,
-)
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.lifecycle_hooks import (
+    LifecycleHooks,
+    ObservationRewrite,
+    PostToolHookContext,
+)
 from fairlib.core.message import (
     Action,
     FinalAnswer,
@@ -370,13 +369,11 @@ async def test_the_post_tool_hook_and_the_verifier_see_the_tool_text_unchanged()
     seen_by_hook: List[str] = []
     seen_by_verifier: List[str] = []
 
-    async def post_tool(context: PostToolHookContext) -> HookResult:
+    async def post_tool(context: PostToolHookContext) -> ObservationRewrite:
         seen_by_hook.append(context.observation)
         # A rewrite that differs on every call: the guard still compares the
         # tool's own text.
-        return HookResult.modify_observation(
-            f"{context.observation} (seen {len(seen_by_hook)})"
-        )
+        return ObservationRewrite(f"{context.observation} (seen {len(seen_by_hook)})")
 
     async def verifier(context: VerificationContext) -> VerificationResult:
         seen_by_verifier.append(context.observation)
@@ -384,7 +381,7 @@ async def test_the_post_tool_hook_and_the_verifier_see_the_tool_text_unchanged()
 
     agent = _agent(
         [_turn(A), _turn(A)],
-        lifecycle_hooks=CallableLifecycleHooks(post_tool=post_tool),
+        lifecycle_hooks=LifecycleHooks(post_tool=post_tool),
         action_verifier=verifier,
     )
     heard = _trips(agent)
@@ -517,22 +514,6 @@ async def test_a_call_whose_input_keys_come_in_another_order_is_the_same_input(
     assert [e.count for e in heard] == [2]
 
 
-@pytest.mark.asyncio
-async def test_a_vetoed_call_counts_like_any_refused_call():
-    async def pre_tool(context: PreToolHookContext) -> HookResult:
-        return HookResult.veto("not now")
-
-    agent = _agent(
-        [_turn(A), _turn(A)],
-        lifecycle_hooks=CallableLifecycleHooks(pre_tool=pre_tool),
-    )
-    heard = _trips(agent)
-    assert await agent.arun("go") == "done"
-    assert [(e.step, e.count) for e in heard] == [(1, 2)]
-    (note,) = _notes(list(agent.transcript.messages))
-    assert note.text == _sentence("lookup")
-
-
 # Every call the model asked for counts, read as the model asked for it
 
 
@@ -601,20 +582,6 @@ async def test_an_authorizers_rewrite_never_makes_two_different_calls_a_repeat()
     agent = _agent([_turn(A), _turn(B)])
     heard = _trips(agent)
     assert await agent.arun("go", authorizers=[_Rewrites()]) == "done"
-    assert heard == []
-
-
-@pytest.mark.asyncio
-async def test_a_pre_tool_rewrite_never_makes_two_different_calls_a_repeat():
-    async def pre_tool(context: PreToolHookContext) -> HookResult:
-        return HookResult.modify_tool_input({"input": "z"})
-
-    agent = _agent(
-        [_turn(A), _turn(B)],
-        lifecycle_hooks=CallableLifecycleHooks(pre_tool=pre_tool),
-    )
-    heard = _trips(agent)
-    assert await agent.arun("go") == "done"
     assert heard == []
 
 

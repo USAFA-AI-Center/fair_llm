@@ -1,173 +1,160 @@
 # <NOT_REVIEWED>
 # fairlib/modules/agent/hooks.py
-"""The three lifecycle hook points the SimpleAgent loop runs.
+"""The two lifecycle hook points the SimpleAgent loop runs.
 
-Each function builds the hook context, runs it through the LifecycleHookRunner
-(which owns invocation, error wrapping, and the audit event), and applies the
-HookResult to loop state: a veto becomes a final answer or a synthetic failed
-observation, an override replaces the request, tool input, or observation.
+Each function awaits the point's hook on the context it builds, ends the run
+with LifecycleHookError on a hook's fault, emits one LifecycleHookEvent, and
+applies the answer: a HookVeto becomes the run's final answer, and an
+ObservationRewrite replaces the observation.
 """
 
-import dataclasses
-from typing import List, Optional, Tuple
+from typing import Any, Awaitable, Callable, List, Optional
 
-from fairlib.core.errors import LifecycleHookError
-from fairlib.core.events import LifecycleHookPoint, defensive_copy
-from fairlib.core.interfaces.lifecycle_hooks import (
-    POST_TOOL_SPEC,
-    PRE_MODEL_SPEC,
-    PRE_TOOL_SPEC,
-    AbstractLifecycleHooks,
-    LifecycleHookRunner,
+from fairlib.core.errors import ConfigurationError, FairlibError, LifecycleHookError
+from fairlib.core.events import (
+    LifecycleHookAction,
+    LifecycleHookEvent,
+    LifecycleHookPoint,
+    defensive_copy,
+)
+from fairlib.core.interfaces.lifecycle_hooks import PostToolHook, PreModelHook
+from fairlib.core.lifecycle_hooks import (
+    HookVeto,
+    LifecycleHooks,
+    ObservationRewrite,
     PostToolHookContext,
     PreModelHookContext,
-    PreToolHookContext,
 )
-from fairlib.core.log import get_logger
-from fairlib.core.message import Action, FinalAnswer, Message
-from fairlib.core.tool_observations import synthetic_tool_observation
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
+from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.agent.screening import (
     ToolCallScreeningOutcome,
     bound_feedback,
     copied_output,
+    feedback_cap,
 )
-from fairlib.modules.agent.turn_normalize import tool_input_refusal
 
-logger = get_logger(__name__)
+__all__ = ["apply_post_tool_hook", "checked_hooks", "run_pre_model_hook"]
 
-__all__ = [
-    "apply_post_tool_hook",
-    "run_pre_model_hook",
-    "run_pre_tool_hook",
-    "warn_if_hooks_register_no_points",
-]
+_Emit = Callable[[LifecycleHookEvent], None]
 
 
-def warn_if_hooks_register_no_points(hooks: Optional[AbstractLifecycleHooks]) -> None:
-    """Warn when a hooks object registers no points, since it would never run.
+def checked_hooks(hooks: object) -> Optional[LifecycleHooks]:
+    """Return hooks when it is None or a LifecycleHooks, and refuse anything else."""
+    if hooks is None or type(hooks) is LifecycleHooks:
+        return hooks
+    raise ConfigurationError(
+        f"lifecycle_hooks must be a LifecycleHooks or None; got {type_name(hooks)}."
+    )
 
-    The usual cause is overriding an a-prefixed method name (apost_tool) when
-    the interface names are pre_model, pre_tool, and post_tool.
-    """
-    if hooks is None or hooks.registered_points():
-        return
-    logger.warning(
-        "Lifecycle hooks object %s registers no hook points, so it will "
-        "never be invoked. The hook method names are pre_model, pre_tool, "
-        "and post_tool (no 'a' prefix). Override those exact names, or "
-        "override registered_points() if the object dispatches dynamically.",
-        type(hooks).__name__,
+
+async def _answer(
+    hook: Callable[[Any], Awaitable[object]],
+    context: object,
+    allowed: type,
+    point: LifecycleHookPoint,
+    step: int,
+) -> object:
+    """Await the hook, and refuse a raise or an answer its point does not allow."""
+    try:
+        answer = await hook(context)
+    except FairlibError:
+        raise
+    except Exception as exc:
+        raise LifecycleHookError(
+            f"Lifecycle hook raised on step {step} at {point.value}: "
+            f"{exception_type_name(exc)}: {exception_text(exc)}.",
+            step=step,
+            hook_point=point.value,
+        ) from exc
+    if answer is not None and not exact_isinstance(answer, allowed):
+        raise LifecycleHookError(
+            f"Lifecycle hook returned a {type_name(answer)} on step {step} at "
+            f"{point.value}; expected a {allowed.__name__} or None.",
+            step=step,
+            hook_point=point.value,
+        )
+    return answer
+
+
+def _emit_event(
+    emit: _Emit,
+    point: LifecycleHookPoint,
+    answer: object,
+    *,
+    step: int,
+    original: Optional[str],
+    outcome: Optional[ToolCallScreeningOutcome] = None,
+) -> None:
+    cap = feedback_cap()
+    if exact_isinstance(answer, HookVeto):
+        action, reason, modified = LifecycleHookAction.VETO, answer.reason, ""
+    elif exact_isinstance(answer, ObservationRewrite):
+        action, reason, modified = (
+            LifecycleHookAction.MODIFY,
+            answer.reason,
+            answer.observation,
+        )
+    else:
+        action, reason, modified = LifecycleHookAction.PROCEED, "", ""
+    emit(
+        LifecycleHookEvent(
+            step=step,
+            hook_point=point,
+            action=action,
+            reason=bounded(reason, cap),
+            tool_name="" if outcome is None else outcome.tool_name,
+            call_id=None if outcome is None else outcome.call_id,
+            batch_index=None if outcome is None else outcome.batch_index,
+            original_value=bounded(original or "", cap),
+            modified_value=bounded(modified, cap),
+        )
     )
 
 
 async def run_pre_model_hook(
+    hook: Optional[PreModelHook],
     *,
-    lifecycle_hooks: Optional[AbstractLifecycleHooks],
-    hook_runner: LifecycleHookRunner,
-    active_points: "frozenset[LifecycleHookPoint]",
+    emit: _Emit,
     step: int,
     history: List[Message],
     current_request: Optional[str],
-) -> Tuple[Optional[str], Optional[FinalAnswer]]:
-    """Return (current_request, blocked_answer) after the pre-model hook."""
-    if lifecycle_hooks is None or LifecycleHookPoint.PRE_MODEL not in active_points:
-        return current_request, None
+) -> Optional[FinalAnswer]:
+    """Return the final answer a veto ends the run with, or None to go on."""
+    if hook is None:
+        return None
+    point = LifecycleHookPoint.PRE_MODEL
     context = PreModelHookContext(
-        step=step,
-        history=tuple(history),
-        current_request=current_request,
+        step=step, history=tuple(history), current_request=current_request
     )
-    result = await hook_runner.run(
-        lifecycle_hooks,
-        PRE_MODEL_SPEC,
-        context,
-        step=step,
-        original_source=current_request,
-    )
-    if not result.proceed:
-        blocked = bound_feedback(result.reason or "Blocked by lifecycle hook")
-        return current_request, FinalAnswer(text=blocked)
-    # An override applies only on a step carrying a real user request;
-    # current_request is None on continuation steps and the planner needs
-    # that signal verbatim.
-    if result.override_request is not None and current_request:
-        if not result.override_request.strip():
-            raise LifecycleHookError(
-                "pre_model hook returned an empty override_request; "
-                "override with real text or veto the step instead.",
-                step=step,
-                hook_point=PRE_MODEL_SPEC.point.value,
-            )
-        return result.override_request, None
-    return current_request, None
-
-
-async def run_pre_tool_hook(
-    *,
-    lifecycle_hooks: Optional[AbstractLifecycleHooks],
-    hook_runner: LifecycleHookRunner,
-    active_points: "frozenset[LifecycleHookPoint]",
-    step: int,
-    action: Action,
-    batch_index: Optional[int] = None,
-) -> Tuple[Action, Optional[str]]:
-    """Return (action, veto_observation) after the pre-tool hook.
-
-    An override whose input is not JSON data settles the call as a failed
-    call that never runs, as a refused planner input does.
-    """
-    if lifecycle_hooks is None or LifecycleHookPoint.PRE_TOOL not in active_points:
-        return action, None
-    context = PreToolHookContext(
-        step=step,
-        tool_name=action.tool_name,
-        tool_input=defensive_copy(action.tool_input),
-        call_id=action.call_id,
-    )
-    result = await hook_runner.run(
-        lifecycle_hooks,
-        PRE_TOOL_SPEC,
-        context,
-        step=step,
-        original_source=action.tool_input,
-        tool_name=action.tool_name,
-        call_id=action.call_id,
-        batch_index=batch_index,
-    )
-    if not result.proceed:
-        reason = bound_feedback(result.reason or "blocked by lifecycle hook")
-        return action, synthetic_tool_observation(
-            action.tool_name, reason, dispatched=False
-        )
-    if result.override_tool_input is not None:
-        refusal = tool_input_refusal(result.override_tool_input)
-        if refusal is not None:
-            return action, synthetic_tool_observation(
-                action.tool_name,
-                f"a lifecycle hook replaced its input, and {refusal}",
-                dispatched=False,
-            )
-        return dataclasses.replace(
-            action, tool_input=defensive_copy(result.override_tool_input)
-        ), None
-    return action, None
+    veto = await _answer(hook, context, HookVeto, point, step)
+    _emit_event(emit, point, veto, step=step, original=current_request)
+    if exact_isinstance(veto, HookVeto):
+        return FinalAnswer(text=bound_feedback(veto.reason))
+    return None
 
 
 async def apply_post_tool_hook(
+    hook: Optional[PostToolHook],
     *,
-    lifecycle_hooks: Optional[AbstractLifecycleHooks],
-    hook_runner: LifecycleHookRunner,
-    active_points: "frozenset[LifecycleHookPoint]",
+    emit: _Emit,
     step: int,
     outcome: ToolCallScreeningOutcome,
-    batch_index: Optional[int] = None,
 ) -> ToolCallScreeningOutcome:
-    """Return the outcome after the post-tool hook has vetoed or rewritten it.
+    """Return the outcome with its observation rewritten, or as it was.
 
-    A veto fails the outcome and clears its output.
+    A rewrite changes what the model reads; the output stays the value the
+    tool returned.
     """
-    if lifecycle_hooks is None or LifecycleHookPoint.POST_TOOL not in active_points:
+    if hook is None:
         return outcome
+    point = LifecycleHookPoint.POST_TOOL
     context = PostToolHookContext(
         step=step,
         tool_name=outcome.tool_name,
@@ -178,27 +165,10 @@ async def apply_post_tool_hook(
         dispatched=outcome.dispatched,
         output=copied_output(outcome.output),
     )
-    result = await hook_runner.run(
-        lifecycle_hooks,
-        POST_TOOL_SPEC,
-        context,
-        step=step,
-        original_source=outcome.observation,
-        tool_name=outcome.tool_name,
-        call_id=outcome.call_id,
-        batch_index=batch_index,
+    rewrite = await _answer(hook, context, ObservationRewrite, point, step)
+    _emit_event(
+        emit, point, rewrite, step=step, original=outcome.observation, outcome=outcome
     )
-    if not result.proceed:
-        reason = bound_feedback(result.reason or "blocked by lifecycle hook")
-        return outcome._replace(
-            observation=synthetic_tool_observation(
-                outcome.tool_name, reason, dispatched=outcome.dispatched
-            ),
-            succeeded=False,
-            output=None,
-        )
-    # A rewrite changes what the model reads; the output stays the value
-    # the tool returned.
-    if result.override_observation is not None:
-        return outcome._replace(observation=result.override_observation)
+    if exact_isinstance(rewrite, ObservationRewrite):
+        return outcome._replace(observation=rewrite.observation)
     return outcome

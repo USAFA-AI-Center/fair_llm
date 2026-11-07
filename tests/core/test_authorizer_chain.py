@@ -37,12 +37,8 @@ from fairlib.core.events import (
     ToolCallPreEvent,
 )
 from fairlib.core.interfaces.authorizer import Authorizer
-from fairlib.core.interfaces.lifecycle_hooks import (
-    CallableLifecycleHooks,
-    HookResult,
-    PostToolHookContext,
-)
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.lifecycle_hooks import LifecycleHooks, PostToolHookContext
 from fairlib.core.limits import type_name
 from fairlib.core.message import Action
 from fairlib.core.sandbox import BoundedResult, ComputeBounds, Isolation, IsolationLevel
@@ -404,7 +400,12 @@ def test_a_rewrite_is_validated_passed_on_and_named_in_the_observation() -> None
     assert rewriter.requests[0].tool_input == {"text": "asked"}
     assert result.succeeded and result.dispatched
     assert result.tool_input is changed
-    assert "changed" in result.observation and "arguments" in result.observation
+    assert result.observation == (
+        'An authorizer changed the arguments of this call to {"text": "changed"}. '
+        "What follows is the outcome of the call with those arguments; the change "
+        "is the authorizer's decision, not an error to fix with another call."
+        "\n\nchanged"
+    )
 
 
 def test_an_allow_with_the_same_arguments_is_no_rewrite() -> None:
@@ -952,9 +953,8 @@ def test_an_ask_and_a_run_ending_deny_each_emit_their_verdict() -> None:
 def test_the_post_tool_hook_reads_the_input_that_ran() -> None:
     seen: List[object] = []
 
-    async def post_tool(context: PostToolHookContext) -> HookResult:
+    async def post_tool(context: PostToolHookContext) -> None:
         seen.append(context.tool_input)
-        return HookResult.proceed_default()
 
     rewriter = _Policy("rewriter", lambda request: Allow(arguments={"text": "changed"}))
     executor = _executor(_Probe(), manager=_manager(authorizers=[rewriter]))
@@ -979,7 +979,7 @@ def test_the_post_tool_hook_reads_the_input_that_ran() -> None:
         model,
         planner,
         tool_executor=executor,
-        lifecycle_hooks=CallableLifecycleHooks(post_tool=post_tool),
+        lifecycle_hooks=LifecycleHooks(post_tool=post_tool),
     )
     answer = asyncio.run(asyncio.wait_for(agent.arun("go"), PATIENCE))
     assert answer == "done"
@@ -1408,20 +1408,28 @@ def test_an_input_that_cannot_cross_to_a_child_reached_no_tool() -> None:
     assert result.dispatched is False
 
 
-def test_the_post_tool_hook_reads_that_a_denied_call_reached_no_tool() -> None:
+@pytest.mark.parametrize(
+    ("authorizers", "tool_input"),
+    [
+        ([_Policy("denier", lambda request: Deny("Not now."))], {"text": "asked"}),
+        ([], {"words": "asked"}),
+    ],
+    ids=["denied", "input_refused"],
+)
+def test_the_post_tool_hook_reads_that_a_refused_call_reached_no_tool(
+    authorizers: List[Authorizer], tool_input: dict
+) -> None:
     seen: List[bool] = []
 
-    async def post_tool(context: PostToolHookContext) -> HookResult:
+    async def post_tool(context: PostToolHookContext) -> None:
         seen.append(context.dispatched)
-        return HookResult.proceed_default()
 
-    denier = _Policy("denier", lambda request: Deny("Not now."))
-    executor = _executor(_Probe(), manager=_manager(authorizers=[denier]))
+    executor = _executor(_Probe(), manager=_manager(authorizers=authorizers))
     model: ChatModel = reply_model(
         json.dumps(
             {
                 "thought": "use it",
-                "action": {"tool_name": "probe", "tool_input": {"text": "asked"}},
+                "action": {"tool_name": "probe", "tool_input": tool_input},
             }
         ),
         json.dumps(
@@ -1438,7 +1446,7 @@ def test_the_post_tool_hook_reads_that_a_denied_call_reached_no_tool() -> None:
         model,
         planner,
         tool_executor=executor,
-        lifecycle_hooks=CallableLifecycleHooks(post_tool=post_tool),
+        lifecycle_hooks=LifecycleHooks(post_tool=post_tool),
     )
     assert asyncio.run(asyncio.wait_for(agent.arun("go"), PATIENCE)) == "done"
     assert seen == [False]

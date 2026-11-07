@@ -58,7 +58,6 @@ from fairlib.core.events import (
     ContextContributedEvent,
     DegradedResponseEvent,
     DraftRejectedEvent,
-    LifecycleHookPoint,
     LoopGuardTrippedEvent,
     ObservationWithheldEvent,
     PlannerParseErrorEvent,
@@ -80,13 +79,10 @@ from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.context_provider import ContextProvider
-from fairlib.core.interfaces.lifecycle_hooks import (
-    AbstractLifecycleHooks,
-    LifecycleHookRunner,
-)
 from fairlib.core.interfaces.perception import Perception
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.validator import Validator
+from fairlib.core.lifecycle_hooks import LifecycleHooks
 from fairlib.core.limits import (
     bounded,
     exact_int,
@@ -142,11 +138,10 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelNeeds, SessionStatus, Taint, ToolCallResult
 from fairlib.modules.agent.hooks import (
     apply_post_tool_hook,
+    checked_hooks,
     run_pre_model_hook,
-    run_pre_tool_hook,
-    warn_if_hooks_register_no_points,
 )
-from fairlib.modules.agent.screening import ToolCallScreeningOutcome, feedback_cap
+from fairlib.modules.agent.screening import ToolCallScreeningOutcome
 from fairlib.modules.agent.tool_retry import retry_retryable_tool_failures
 from fairlib.modules.agent.turn_normalize import normalize_step, step_to_store
 from fairlib.modules.agent.verification import verify_observation
@@ -440,7 +435,7 @@ class SimpleAgent(AbstractAgent):
         max_tool_retries: Optional[int] = None,
         perception: Optional[Perception] = None,
         action_verifier: Optional[ActionVerifier] = None,
-        lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
+        lifecycle_hooks: Optional[LifecycleHooks] = None,
         stream: Optional[bool] = None,
         budget: Optional[CostBudget] = None,
         session_log: Optional[SessionLog] = None,
@@ -514,8 +509,7 @@ class SimpleAgent(AbstractAgent):
                 tool_dispatch.max_tool_retries. A value that is not an exact
                 non-negative int is refused with ConfigurationError. EXTERNAL and MUTATING
                 calls are never retried, and nothing before a later barrier
-                is either. Retries emit ToolCallRetryEvent and skip pre-tool
-                hooks.
+                is either. Retries emit ToolCallRetryEvent.
             perception: Turns what arun is given into the user turn, an async
                 callable from the input to a user Message. It runs before the
                 input screen and before anything is written, so what it
@@ -527,8 +521,10 @@ class SimpleAgent(AbstractAgent):
                 VerificationResult. Rejections
                 append feedback to the observation and emit
                 ActionVerificationEvent. Runs after the post-tool hook.
-            lifecycle_hooks: Intercept, rewrite, or veto at the pre-model,
-                pre-tool, and post-tool points. Runs before the verifier.
+            lifecycle_hooks: A LifecycleHooks record: a pre-model hook that
+                may veto a step, and a post-tool hook that may rewrite an
+                observation before the verifier reads it. Anything else is
+                refused with ConfigurationError.
             stream: Whether the validator rewrite consumes the model via
                 astream and emits ModelStream events; None reads
                 streaming.enabled. The planner streams its own calls. With
@@ -665,8 +661,7 @@ class SimpleAgent(AbstractAgent):
             )
         self._perception = perception
         self._action_verifier = action_verifier
-        warn_if_hooks_register_no_points(lifecycle_hooks)
-        self._lifecycle_hooks = lifecycle_hooks
+        self._lifecycle_hooks = checked_hooks(lifecycle_hooks)
 
     @property
     def session_log(self) -> SessionLog:
@@ -889,7 +884,7 @@ class SimpleAgent(AbstractAgent):
         resume: bool = False,
         validator: Optional[Validator] = None,
         action_verifier: Optional[ActionVerifier] = None,
-        lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
+        lifecycle_hooks: Optional[LifecycleHooks] = None,
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
         generation_options: Optional[Mapping[str, Any]] = None,
@@ -955,9 +950,9 @@ class SimpleAgent(AbstractAgent):
                 verifier. To skip verification for one call when a
                 ctor verifier is set, pass an always-approve callable
                 (e.g. lambda ctx: VerificationResult.approve()).
-            lifecycle_hooks: Optional lifecycle interceptors for this call.
-                Same type as the constructor argument. When None (the
-                default), falls back to hooks configured on the constructor.
+            lifecycle_hooks: Optional LifecycleHooks for this call, in place
+                of the constructor's. When None (the default), falls back to
+                the hooks configured on the constructor.
             max_retries: When validator is set, how many corrective
                 retries to attempt after the first rejection.
                 max_retries=0 means a single attempt with no retry on
@@ -1068,9 +1063,9 @@ class SimpleAgent(AbstractAgent):
                 verifier that raises a FairlibError subtype propagates
                 unwrapped (same carve-out as ValidatorError /
                 _safe_validate). Aborts the run without further steps.
-            LifecycleHookError: when the consumer-supplied lifecycle hook
-                itself raises a non-FairlibError exception, or returns a
-                malformed HookResult. A hook that raises a FairlibError
+            LifecycleHookError: when a lifecycle hook raises a
+                non-FairlibError exception, or answers what its point does not
+                allow. A hook that raises a FairlibError
                 subtype propagates unwrapped. A post-tool hook raising
                 aborts the run AFTER the turn's batch dispatched but
                 BEFORE the turn commits to the session log: side effects
@@ -1179,7 +1174,7 @@ class SimpleAgent(AbstractAgent):
         resume: bool = False,
         validator: Optional[Validator] = None,
         action_verifier: Optional[ActionVerifier] = None,
-        lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
+        lifecycle_hooks: Optional[LifecycleHooks] = None,
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
         generation_options: Optional[Mapping[str, Any]] = None,
@@ -1193,11 +1188,11 @@ class SimpleAgent(AbstractAgent):
         active_verifier = (
             action_verifier if action_verifier is not None else self._action_verifier
         )
-        active_hooks = lifecycle_hooks
-        if active_hooks is None:
-            active_hooks = self._lifecycle_hooks
-        else:
-            warn_if_hooks_register_no_points(active_hooks)
+        active_hooks = (
+            self._lifecycle_hooks
+            if lifecycle_hooks is None
+            else checked_hooks(lifecycle_hooks)
+        )
 
         # A resume that continues the recorded turn plans it as a continuation,
         # so its first step does not send the request again.
@@ -1295,7 +1290,7 @@ class SimpleAgent(AbstractAgent):
         *,
         validator: Optional[Validator],
         action_verifier: Optional[ActionVerifier],
-        lifecycle_hooks: Optional[AbstractLifecycleHooks],
+        lifecycle_hooks: Optional[LifecycleHooks],
         max_retries: int,
         similarity_threshold: float,
         generation_options: Optional[Mapping[str, Any]],
@@ -1401,7 +1396,7 @@ class SimpleAgent(AbstractAgent):
         commit_final_answer: bool,
         generation_options: Optional[Mapping[str, Any]] = None,
         action_verifier: Optional[ActionVerifier] = None,
-        lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
+        lifecycle_hooks: Optional[LifecycleHooks] = None,
     ) -> _TurnEnd:
         """Core ReAct loop. Used by both arun() entry paths internally.
 
@@ -1426,17 +1421,7 @@ class SimpleAgent(AbstractAgent):
         """
         request = initial_request
 
-        # The runner owns hook invocation and audit events; the agent builds
-        # contexts and applies results. Unregistered points are skipped.
-        hook_runner = LifecycleHookRunner(
-            emit=self.events.emit,
-            audit_max_len=feedback_cap(),
-        )
-        active_points: "frozenset[LifecycleHookPoint]" = (
-            lifecycle_hooks.registered_points()
-            if lifecycle_hooks is not None
-            else frozenset()
-        )
+        hooks = lifecycle_hooks or LifecycleHooks()
 
         _consecutive_parse_failures = 0
         # The run's generation options; the length-retry policy may raise
@@ -1475,14 +1460,12 @@ class SimpleAgent(AbstractAgent):
                 )
             )
 
-            request_before_hook = None if request is None else request.text
-            hook_text, blocked_answer = await run_pre_model_hook(
-                lifecycle_hooks=lifecycle_hooks,
-                hook_runner=hook_runner,
-                active_points=active_points,
+            blocked_answer = await run_pre_model_hook(
+                hooks.pre_model,
+                emit=self.events.emit,
                 step=step,
                 history=history,
-                current_request=request_before_hook,
+                current_request=None if request is None else request.text,
             )
             if blocked_answer is not None:
                 return await self._finalize_answer(
@@ -1504,14 +1487,6 @@ class SimpleAgent(AbstractAgent):
             if contributions:
                 view_taint = max(view_taint, Taint.UNTRUSTED)
                 planner_messages = with_context(history, contributions)
-            # A rewritten request is the last user turn the planner reads,
-            # after the stored one, and never reaches the log; the planner
-            # gets it as the step's request.
-            if hook_text is None:
-                request = None
-            elif hook_text != request_before_hook:
-                request = Message.user(hook_text)
-                planner_messages = [*planner_messages, request]
 
             # What this step plans over and dispatches: a tool source may
             # answer differently per step.
@@ -1646,11 +1621,8 @@ class SimpleAgent(AbstractAgent):
                 Commit("step", stored_step, call_ids=call_ids, taint=view_taint)
             ]
 
-            # Pre-tool hooks run over the whole turn before dispatch; a veto
-            # becomes a synthetic failed outcome without dispatch, as does a
-            # refused input, which no hook sees.
-            resolved_actions: List[Action] = []
-            veto_by_index: dict[int, str] = {
+            # A refused input becomes a failed outcome that never dispatches.
+            refused_by_index: dict[int, str] = {
                 idx: refusal.failure_text() for idx, refusal in refusals.items()
             }
             # A refused input publishes the tool events any input refused before
@@ -1662,42 +1634,27 @@ class SimpleAgent(AbstractAgent):
                     call_ids[idx],
                     stored_step.actions[idx],
                     refusal,
-                    veto_by_index[idx],
+                    refused_by_index[idx],
                     idx,
                     step,
                 )
-            for idx, act in enumerate(actions):
-                if idx in refusals:
-                    resolved_actions.append(act)
-                    continue
-                resolved, veto_observation = await run_pre_tool_hook(
-                    lifecycle_hooks=lifecycle_hooks,
-                    hook_runner=hook_runner,
-                    active_points=active_points,
-                    step=step,
-                    action=act,
-                    batch_index=idx,
-                )
-                resolved_actions.append(resolved)
-                if veto_observation is not None:
-                    veto_by_index[idx] = veto_observation
 
             dispatch_indices = [
-                idx for idx in range(len(resolved_actions)) if idx not in veto_by_index
+                idx for idx in range(len(actions)) if idx not in refused_by_index
             ]
-            dispatch_actions = [resolved_actions[idx] for idx in dispatch_indices]
+            dispatch_actions = [actions[idx] for idx in dispatch_indices]
 
             # The one dispatch path. The executor schedules the batch by side
             # effect, returns one result per action in order, and emits the
-            # per-call events; a vetoed call never reaches it, so call_indices
+            # per-call events; a refused input never reaches it, so call_indices
             # keeps the survivors' original turn positions on those events.
             results: List[ToolCallResult] = []
             if dispatch_actions:
                 results = await self.tool_executor.aexecute_batch(
                     dispatch_actions,
                     step=step,
-                    call_indices=(dispatch_indices if veto_by_index else None),
-                    original_batch_size=(len(actions) if veto_by_index else None),
+                    call_indices=(dispatch_indices if refused_by_index else None),
+                    original_batch_size=(len(actions) if refused_by_index else None),
                     taint=view_taint,
                 )
             self._raise_security_refusal(results)
@@ -1715,17 +1672,17 @@ class SimpleAgent(AbstractAgent):
                     taint=view_taint,
                 )
                 self._raise_security_refusal(results)
-            # One ToolCallScreeningOutcome per call in turn order: a vetoed
-            # call is a synthetic failure that never dispatched, and a missing
+            # One ToolCallScreeningOutcome per call in turn order: a refused
+            # input is a failure that never dispatched, and a missing
             # observation is a synthesized failure.
             dispatch_result_by_index = dict(zip(dispatch_indices, results))
             outcomes: List[ToolCallScreeningOutcome] = []
-            for idx, act in enumerate(resolved_actions):
-                if idx in veto_by_index:
+            for idx, act in enumerate(actions):
+                if idx in refused_by_index:
                     outcomes.append(
                         ToolCallScreeningOutcome(
                             tool_name=act.tool_name,
-                            observation=veto_by_index[idx],
+                            observation=refused_by_index[idx],
                             succeeded=False,
                             tool_input=act.tool_input,
                             call_id=call_ids[idx],
@@ -1741,7 +1698,6 @@ class SimpleAgent(AbstractAgent):
                         synthetic_tool_observation(
                             result.tool_name,
                             "batch result missing observation",
-                            dispatched=True,
                         ),
                         tool_name=result.tool_name,
                     )
@@ -1786,12 +1742,10 @@ class SimpleAgent(AbstractAgent):
             adjusted_outcomes: List[ToolCallScreeningOutcome] = []
             for index, outcome in enumerate(outcomes):
                 outcome = await apply_post_tool_hook(
-                    lifecycle_hooks=lifecycle_hooks,
-                    hook_runner=hook_runner,
-                    active_points=active_points,
+                    hooks.post_tool,
+                    emit=self.events.emit,
                     step=step,
                     outcome=outcome,
-                    batch_index=outcome.batch_index,
                 )
                 adjusted_outcomes.append(outcome)
                 if action_verifier is None:
@@ -1842,8 +1796,8 @@ class SimpleAgent(AbstractAgent):
             # earlier call of the run trips once it has been made threshold
             # times, and again at every later repeat, one event each. Every
             # call the model asked for counts, a refused one the same as one
-            # that ran, and each is read as the model asked for it: never a
-            # hook's or an authorizer's rewrite, and a refused input as the
+            # that ran, and each is read as the model asked for it: never
+            # an authorizer's rewrite, and a refused input as the
             # stand-in the stored step holds. The result is the observation
             # before the post-tool hook and the verifier, as ToolCallPostEvent
             # carries it. While the run goes on, the turn ends with one

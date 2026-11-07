@@ -299,9 +299,9 @@ def test_plain_data_writes_enum_members_as_values_keys_included():
     from fairlib.core.events import LifecycleHookPoint
     from fairlib.core.json_utils import plain_data
 
-    value = {LifecycleHookPoint.PRE_TOOL: [LifecycleHookPoint.PRE_MODEL]}
-    assert plain_data(value) == {"pre_tool": ["pre_model"]}
-    assert json.dumps(plain_data(value)) == '{"pre_tool": ["pre_model"]}'
+    value = {LifecycleHookPoint.POST_TOOL: [LifecycleHookPoint.PRE_MODEL]}
+    assert plain_data(value) == {"post_tool": ["pre_model"]}
+    assert json.dumps(plain_data(value)) == '{"post_tool": ["pre_model"]}'
 
 
 def test_plain_data_expands_dataclasses_and_read_only_mappings():
@@ -465,11 +465,11 @@ def test_plain_data_can_keep_a_dataclass_as_a_leaf():
 
     point = Point(1)
     kept = plain_data(
-        {"p": point, "r": LifecycleHookPoint.PRE_TOOL},
+        {"p": point, "r": LifecycleHookPoint.POST_TOOL},
         copy_leaves=False,
         expand_dataclasses=False,
     )
-    assert kept == {"p": point, "r": "pre_tool"}
+    assert kept == {"p": point, "r": "post_tool"}
     assert kept["p"] is point
 
 

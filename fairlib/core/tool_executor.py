@@ -448,13 +448,17 @@ def _channel_failed(refusal: FairlibError, arguments: Any) -> _Verdict:
 
 
 def _rewrite_note(arguments: object, by_person: bool = False) -> str:
-    """The sentence an observation starts with when an authorizer or a person changed the call's arguments."""
+    """The note an observation starts with when an authorizer or a person changed the call's arguments."""
     try:
         shown = json.dumps(arguments, ensure_ascii=False, default=type_name)
     except (TypeError, ValueError):
         shown = type_name(arguments)
-    who = "A person" if by_person else "An authorizer"
-    return f"{who} changed the arguments of this call to {shown}.\n\n"
+    article, who = ("A", "person") if by_person else ("An", "authorizer")
+    return (
+        f"{article} {who} changed the arguments of this call to {shown}. What "
+        "follows is the outcome of the call with those arguments; the change is "
+        f"the {who}'s decision, not an error to fix with another call.\n\n"
+    )
 
 
 def _field_of(refusal: BaseException, name: str) -> object:
@@ -1523,7 +1527,7 @@ class ToolExecutor:
                 else f"tool rendered a {type_name(rendered)}, not text"
             )
             raise ToolInvocationError(
-                synthetic_tool_observation(tool_name, problem, dispatched=True),
+                synthetic_tool_observation(tool_name, problem),
                 tool_name=tool_name,
                 raw_output=type_name(result),
             )
@@ -1698,10 +1702,10 @@ class ToolExecutor:
                 event; None means a direct drive outside any agent loop.
             call_indices: When given, must match len(calls) and supplies each
                 call's original index within the turn for the events'
-                call_index field, so a batch filtered by a lifecycle-hook veto
-                keeps its original positions.
+                call_index field, so a batch without its refused inputs keeps
+                its original positions.
             original_batch_size: The turn's true size on the
-                ToolBatchScheduledEvent, when some calls were vetoed before
+                ToolBatchScheduledEvent, when some inputs were refused before
                 dispatch or a partial retry reports fewer calls than the turn
                 started with.
             taint: How far the text the loop's context holds can be trusted.

@@ -448,8 +448,8 @@ The one screen judges text at three sites:
   `ObservationWithheldEvent(step, tool_name, call_id, reason)` fires with the
   screen's reason and never the text. The call is not a refusal: its tool
   ran, and any change it made stands. A call that never reached its tool (a
-  `Deny`, a veto, an unknown tool) holds fairlib's or a policy's text and is
-  not screened. The screen keeps text from the model, the hook, the
+  `Deny`, a refused input, an unknown tool) holds fairlib's or a policy's text
+  and is not screened. The screen keeps text from the model, the hook, the
   verifier and the session log, not from the developer's own trace:
   `ToolCallPostEvent` fires in dispatch, before the screen, and carries the
   tool's observation and output, so a run a `TraceRecorder` records holds a
@@ -514,8 +514,8 @@ are opt-in: with no policy that reads it, taint changes nothing a run does.
   `SimpleAgent` commits its user turn as `CLEAN` at the top level and,
   inside a tool call (a worker's run), as the taint that call was dispatched
   under; each step as the taint of the view it was planned from; each
-  observation as its result's taint (`CLEAN` for a call a hook vetoed or
-  whose input was refused); and each correction as `CLEAN`. A
+  observation as its result's taint (`CLEAN` for a call an authorizer
+  denied or whose input was refused); and each correction as `CLEAN`. A
   `Rewound` (`await session_log.rewind(position)`) returns the view to the
   scope it had at that position, and the view reads the taint of the records
   in that scope; the records it leaves behind stay in the log.

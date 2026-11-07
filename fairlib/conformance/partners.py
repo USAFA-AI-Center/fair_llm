@@ -83,6 +83,12 @@ from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.json_utils import plain_data
+from fairlib.core.lifecycle_hooks import (
+    HookVeto,
+    ObservationRewrite,
+    PostToolHookContext,
+    PreModelHookContext,
+)
 from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.message import (
     Action,
@@ -1216,6 +1222,18 @@ async def minimal_perception(raw: object) -> Message:
     return normalize_user_input(raw)[0]
 
 
+async def minimal_pre_model_hook(context: PreModelHookContext) -> Optional[HookVeto]:
+    """Lets every step go on."""
+    return None
+
+
+async def minimal_post_tool_hook(
+    context: PostToolHookContext,
+) -> Optional[ObservationRewrite]:
+    """Leaves every observation as it is."""
+    return None
+
+
 async def minimal_checker(context: CheckContext) -> CheckResult:
     """Passes a run that answered; it reads nothing in the workspace."""
     return CheckResult(passed=bool(context.answer))
@@ -1320,5 +1338,7 @@ __all__ = [
     "minimal_text_extractor",
     "minimal_input_screen",
     "minimal_perception",
+    "minimal_post_tool_hook",
+    "minimal_pre_model_hook",
     "minimal_validator",
 ]

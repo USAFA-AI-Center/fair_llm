@@ -13,12 +13,12 @@ from fairlib.core.events import (
     ActionVerificationEvent,
     UnverifiedCompletionEvent,
 )
-from fairlib.core.interfaces.lifecycle_hooks import (
-    CallableLifecycleHooks,
-    HookResult,
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.lifecycle_hooks import (
+    LifecycleHooks,
+    ObservationRewrite,
     PostToolHookContext,
 )
-from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     Action,
     FinalAnswer,
@@ -820,15 +820,15 @@ async def test_the_verifier_gets_a_copy_of_the_output(agent_components):
 
 
 @pytest.mark.asyncio
-async def test_a_post_tool_modify_changes_the_observation_the_verifier_sees_not_its_output(
+async def test_a_post_tool_rewrite_changes_the_observation_the_verifier_sees_not_its_output(
     agent_components,
 ):
     """A post-tool hook rewrites what the model reads; the verifier still
     reads the value the tool returned."""
     seen: List[VerificationContext] = []
 
-    async def relabel(_ctx: PostToolHookContext) -> HookResult:
-        return HookResult.modify_observation("rewritten", reason="hook")
+    async def relabel(_ctx: PostToolHookContext) -> ObservationRewrite:
+        return ObservationRewrite("rewritten", reason="hook")
 
     async def record(ctx: VerificationContext) -> VerificationResult:
         seen.append(ctx)
@@ -836,7 +836,7 @@ async def test_a_post_tool_modify_changes_the_observation_the_verifier_sees_not_
 
     agent, tool = _report_agent(
         agent_components,
-        lifecycle_hooks=CallableLifecycleHooks(post_tool=relabel),
+        lifecycle_hooks=LifecycleHooks(post_tool=relabel),
         action_verifier=record,
     )
 

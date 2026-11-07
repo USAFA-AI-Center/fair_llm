@@ -22,13 +22,13 @@ from fairlib.core.events import ContextContributedEvent, Verdict
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.context_provider import ContextProvider
-from fairlib.core.interfaces.lifecycle_hooks import (
-    CallableLifecycleHooks,
-    HookResult,
-    PreModelHookContext,
-)
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.lifecycle_hooks import (
+    HookVeto,
+    LifecycleHooks,
+    PreModelHookContext,
+)
 from fairlib.core.message import (
     Action,
     FinalAnswer,
@@ -348,32 +348,14 @@ def test_a_provider_is_asked_again_for_every_validator_rewrite():
 def test_a_pre_model_veto_sends_no_request_so_no_provider_is_asked():
     provider = _Provider()
 
-    async def veto(context: PreModelHookContext) -> HookResult:
-        return HookResult.veto("vetoed")
+    async def veto(context: PreModelHookContext) -> HookVeto:
+        return HookVeto("vetoed")
 
-    agent = _agent(provider, lifecycle_hooks=CallableLifecycleHooks(pre_model=veto))
+    agent = _agent(provider, lifecycle_hooks=LifecycleHooks(pre_model=veto))
     events = _contributed(agent)
     assert _run(agent, "q") == "vetoed"
     assert provider.calls == []
     assert events == []
-
-
-def test_a_pre_model_rewrite_follows_the_contribution_and_the_stored_request():
-    provider = _Provider()
-
-    async def rewrite(context: PreModelHookContext) -> HookResult:
-        if context.current_request is None:
-            return HookResult.proceed_default()
-        return HookResult.modify_request("the rewritten question")
-
-    agent = _agent(provider, lifecycle_hooks=CallableLifecycleHooks(pre_model=rewrite))
-    _run(agent, "q")
-    ((history, request),) = _reads(agent)
-    assert [m.text for m in history] == [CONTEXT, "q", "the rewritten question"]
-    assert request is not None and request.text == "the rewritten question"
-    # The provider read the stored request, never the rewrite.
-    ((_, asked),) = provider.calls
-    assert asked is not None and asked.text == "q"
 
 
 # Never stored, asked again on resume

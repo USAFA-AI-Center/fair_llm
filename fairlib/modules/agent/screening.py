@@ -19,15 +19,15 @@ __all__ = [
 class ToolCallScreeningOutcome(NamedTuple):
     """One tool call's outcome as the screening steps after dispatch consume it.
 
-    Batch dispatch yields a ToolCallResult per call and a lifecycle-hook veto
-    synthesizes one for a call that never ran; both convert to this shape so
-    the post-tool hook, verification, observation build, loop guard, tallies,
-    and the commit to the log are written once. output is the ToolOutput the call
-    returned when it succeeded, and None for a call that failed, never ran,
-    or a post-tool hook vetoed. call_id is fairlib's id for the call, the
-    one the agent minted when the step entered its loop. taint is how far its
-    observation can be trusted: the result's taint for a dispatched call,
-    CLEAN for one a hook vetoed.
+    Batch dispatch yields a ToolCallResult per call, and an input refused
+    before dispatch yields one for a call that never ran; both convert to this
+    shape so the post-tool hook, verification, observation build, loop guard,
+    tallies, and the commit to the log are written once. output is the
+    ToolOutput the call returned when it succeeded, and None for a call that
+    failed or never ran. call_id is fairlib's id for the call, the one the
+    agent minted when the step entered its loop. taint is how far its
+    observation can be trusted: the result's taint for a call the executor
+    settled, CLEAN for an input refused before dispatch.
     """
 
     tool_name: str

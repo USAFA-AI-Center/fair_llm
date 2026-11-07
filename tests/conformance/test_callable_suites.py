@@ -23,6 +23,8 @@ from fairlib.conformance import (
     GroundedContextBuilderCase,
     InputScreenCase,
     PerceptionCase,
+    PostToolHookCase,
+    PreModelHookCase,
     SourceLookupCase,
     TextExtractorCase,
     ValidatorCase,
@@ -37,6 +39,8 @@ from fairlib.conformance.partners import (
     minimal_grounded_context_builder,
     minimal_input_screen,
     minimal_perception,
+    minimal_post_tool_hook,
+    minimal_pre_model_hook,
     minimal_source_lookup,
     minimal_text_extractor,
     minimal_validator,
@@ -50,6 +54,7 @@ from fairlib.core.grounding import (
     SourceLookupStatus,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.lifecycle_hooks import HookVeto, ObservationRewrite
 from fairlib.core.message import Message, Provenance
 from fairlib.core.security_manager import default_input_screen
 from fairlib.core.types import (
@@ -121,6 +126,20 @@ async def _perception_report(subject: Any, **kwargs: Any) -> ConformanceReport:
     )
 
 
+async def _pre_model_report(subject: Any, **kwargs: Any) -> ConformanceReport:
+    kwargs.setdefault("never_fails", True)
+    return await check_conformance(
+        PreModelHookCase(make=lambda: subject, timeout_seconds=5.0, **kwargs)
+    )
+
+
+async def _post_tool_report(subject: Any, **kwargs: Any) -> ConformanceReport:
+    kwargs.setdefault("never_fails", True)
+    return await check_conformance(
+        PostToolHookCase(make=lambda: subject, timeout_seconds=5.0, **kwargs)
+    )
+
+
 async def _checker_report(subject: Any, **kwargs: Any) -> ConformanceReport:
     kwargs.setdefault("never_fails", True)
     kwargs.setdefault("timeout_seconds", 5.0)
@@ -189,6 +208,59 @@ async def test_the_minimal_perception_conforms() -> None:
     report = await _perception_report(minimal_perception)
     assert report.ok, report.render()
     assert report.interface == "Perception"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("report_for", "subject", "interface"),
+    [
+        (_pre_model_report, minimal_pre_model_hook, "PreModelHook"),
+        (_post_tool_report, minimal_post_tool_hook, "PostToolHook"),
+    ],
+)
+async def test_the_minimal_lifecycle_hooks_conform(
+    report_for: Any, subject: Any, interface: str
+) -> None:
+    report = await report_for(subject)
+    assert report.ok, report.render()
+    assert report.interface == interface
+
+
+async def _vetoes(_context: Any) -> HookVeto:
+    return HookVeto("the history is too long")
+
+
+async def _rewrites(_context: Any) -> ObservationRewrite:
+    return ObservationRewrite("[audited] the observation")
+
+
+async def _answers_a_str(_context: Any) -> str:
+    return "go on"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("report_for", "subject", "checks"),
+    [
+        (_pre_model_report, _vetoes, set()),
+        (_pre_model_report, _rewrites, {"returns_the_contract_type"}),
+        (_pre_model_report, _answers_a_str, {"returns_the_contract_type"}),
+        (_post_tool_report, _rewrites, set()),
+        (_post_tool_report, _vetoes, {"returns_the_contract_type"}),
+        (_post_tool_report, _answers_a_str, {"returns_the_contract_type"}),
+    ],
+    ids=lambda value: value.__name__ if callable(value) else None,
+)
+async def test_a_lifecycle_hook_fails_exactly_the_rows_its_answer_breaks(
+    report_for: Any, subject: Any, checks: set
+) -> None:
+    report = await report_for(subject)
+    failed = {
+        finding.check
+        for finding in report.findings
+        if finding.status is CheckStatus.FAILED
+    }
+    assert failed == checks, report.render()
 
 
 @pytest.mark.asyncio
@@ -277,6 +349,8 @@ async def test_never_fails_reads_the_failure_row_not_applicable() -> None:
         ValidatorCase,
         InputScreenCase,
         PerceptionCase,
+        PreModelHookCase,
+        PostToolHookCase,
         CheckerCase,
         AgentBuilderCase,
         GroundedContextBuilderCase,
@@ -286,6 +360,8 @@ async def test_never_fails_reads_the_failure_row_not_applicable() -> None:
         "validator",
         "input_screen",
         "perception",
+        "pre_model_hook",
+        "post_tool_hook",
         "checker",
         "agent_builder",
         "grounder",
@@ -928,6 +1004,8 @@ async def _raises_raw(*arguments: Any) -> Any:
         _validator_report,
         _screen_report,
         _perception_report,
+        _pre_model_report,
+        _post_tool_report,
         _checker_report,
         _lookup_report,
         _grounder_report,
@@ -937,6 +1015,8 @@ async def _raises_raw(*arguments: Any) -> Any:
         "validator",
         "input_screen",
         "perception",
+        "pre_model_hook",
+        "post_tool_hook",
         "checker",
         "source_lookup",
         "grounder",
