@@ -136,7 +136,8 @@ def _delegation_observation(manager: SimpleAgent) -> str:
     return "\n".join(str(message.text) for message in history)
 
 
-def test_load_multi_team_without_a_bag_runs_its_delegation(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_load_multi_team_without_a_bag_runs_its_delegation(tmp_path) -> None:
     """A loaded team with no configured bag delegates and the worker answers."""
     adapter = _ScriptedAdapter(
         [
@@ -146,9 +147,9 @@ def test_load_multi_team_without_a_bag_runs_its_delegation(tmp_path) -> None:
         ]
     )
     llm = ChatModel(adapter)
-    manager = AgentFactory(llm).load_multi(_team_document(tmp_path))
+    manager = await AgentFactory(llm).load_multi(_team_document(tmp_path))
 
-    answer = asyncio.run(manager.arun("What is 12 * 7?"))
+    answer = await manager.arun("What is 12 * 7?")
 
     assert answer == "The answer is 84."
     assert "84" in _delegation_observation(manager)
@@ -157,10 +158,11 @@ def test_load_multi_team_without_a_bag_runs_its_delegation(tmp_path) -> None:
     assert adapter.seen_bags == [None, None, None]
 
 
-def test_unconfigured_team_worker_executor_carries_no_bag(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_unconfigured_team_worker_executor_carries_no_bag(tmp_path) -> None:
     """With no bag anywhere, the propagated worker manager enforces none."""
     llm = _scripted_model([])
-    manager = AgentFactory(llm).load_multi(_team_document(tmp_path))
+    manager = await AgentFactory(llm).load_multi(_team_document(tmp_path))
     tool = manager.planner.tool_registry.get_by_name("Calculator")
     worker_manager = tool.worker.tool_executor.security_manager
 
@@ -508,15 +510,16 @@ def test_a_refused_build_leaves_every_caller_object_unchanged() -> None:
     assert first_worker.tool_executor.security_manager is None
 
 
-def _grants_team(tmp_path, llm, **grants: object) -> SimpleAgent:
+async def _grants_team(tmp_path, llm, **grants: object) -> SimpleAgent:
     import fairlib.core.config as config_mod
     from fairlib.core.config_schemas import GrantsSettings
 
     config_mod.settings.security.grants = GrantsSettings(**grants)
-    return AgentFactory(llm).load_multi(_team_document(tmp_path))
+    return await AgentFactory(llm).load_multi(_team_document(tmp_path))
 
 
-def test_a_factory_team_under_grants_runs_its_workers_under_that_bag(
+@pytest.mark.asyncio
+async def test_a_factory_team_under_grants_runs_its_workers_under_that_bag(
     tmp_path, restore_settings_singleton
 ) -> None:
     """security.grants is the team's bag; each worker runs under its attenuation."""
@@ -528,20 +531,21 @@ def test_a_factory_team_under_grants_runs_its_workers_under_that_bag(
         ]
     )
     llm = ChatModel(adapter)
-    manager = _grants_team(
+    manager = await _grants_team(
         tmp_path, llm, tools=["Calculator", "safe_calculator"], models=[MODEL_ID]
     )
     settings_bag = manager.tool_executor.security_manager.get_capability_bag()
     assert settings_bag is not None
 
-    assert asyncio.run(manager.arun("What is 12 * 7?")) == "The answer is 84."
+    assert (await manager.arun("What is 12 * 7?")) == "The answer is 84."
     manager_bag, worker_bag, final_bag = adapter.seen_bags
     assert manager_bag == settings_bag and final_bag == settings_bag
     assert worker_bag is not None and worker_bag.is_subset_of(settings_bag)
     assert worker_bag.tools == frozenset({"safe_calculator"})
 
 
-def test_grants_that_omit_a_worker_name_deny_its_delegation(
+@pytest.mark.asyncio
+async def test_grants_that_omit_a_worker_name_deny_its_delegation(
     tmp_path, restore_settings_singleton
 ) -> None:
     """The manager checks each worker's tool name against security.grants.tools."""
@@ -553,11 +557,13 @@ def test_grants_that_omit_a_worker_name_deny_its_delegation(
             _manager_final("Calculator was refused."),
         ]
     )
-    manager = _grants_team(tmp_path, llm, tools=["safe_calculator"], models=[MODEL_ID])
+    manager = await _grants_team(
+        tmp_path, llm, tools=["safe_calculator"], models=[MODEL_ID]
+    )
     posts: List[ToolCallPostEvent] = []
     manager.events.subscribe(ToolCallPostEvent, posts.append)
 
-    assert asyncio.run(manager.arun("What is 12 * 7?")) == "Calculator was refused."
+    assert (await manager.arun("What is 12 * 7?")) == "Calculator was refused."
     (post,) = posts
     assert post.error is not None
     cause = post.error.__cause__
@@ -565,7 +571,8 @@ def test_grants_that_omit_a_worker_name_deny_its_delegation(
     assert cause.resource == "Calculator"
 
 
-def test_a_nested_worker_document_runs_under_the_settings_bag(
+@pytest.mark.asyncio
+async def test_a_nested_worker_document_runs_under_the_settings_bag(
     tmp_path, restore_settings_singleton
 ) -> None:
     """A worker's own worker runs inside the settings grants, never wider."""
@@ -619,11 +626,11 @@ def test_a_nested_worker_document_runs_under_the_settings_bag(
     config_mod.settings.security.grants = GrantsSettings(
         tools=["Researcher", "Calculator", "safe_calculator"], models=[MODEL_ID]
     )
-    manager = AgentFactory(llm).load_multi(str(config))
+    manager = await AgentFactory(llm).load_multi(str(config))
     settings_bag = manager.tool_executor.security_manager.get_capability_bag()
     assert settings_bag is not None
 
-    assert asyncio.run(manager.arun("What is 12 * 7?")) == "84"
+    assert (await manager.arun("What is 12 * 7?")) == "84"
     assert "not granted" not in _delegation_observation(manager)
     assert len(adapter.seen_bags) == 5
     for bag in adapter.seen_bags:

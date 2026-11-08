@@ -51,7 +51,7 @@ def _validate_mandatory_instructions_list(value: Any) -> Any:
 _UNRECORDED_PLANNER_KEYWORDS = ("llm", "tool_registry", "max_actions_per_turn")
 
 
-def _validate_planner_keywords(
+def validate_planner_keywords(
     value: Dict[str, Union[StrictBool, StrictInt, StrictStr]],
 ) -> Dict[str, Union[StrictBool, StrictInt, StrictStr]]:
     """Require each planner keyword to be a parameter name load can pass back."""
@@ -290,7 +290,7 @@ class PromptCapture(BaseModel):
         cls, value: Dict[str, Union[StrictBool, StrictInt, StrictStr]]
     ) -> Dict[str, Union[StrictBool, StrictInt, StrictStr]]:
         """Require keyword names load can pass back."""
-        return _validate_planner_keywords(value)
+        return validate_planner_keywords(value)
 
     def to_prompts_section(self) -> PromptsSection:
         """Build the wire prompts section from this capture."""

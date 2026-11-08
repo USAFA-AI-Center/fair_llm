@@ -26,7 +26,8 @@ from fairlib.core.errors import (
     ToolGroupNotFoundError,
     ToolNotFoundError,
 )
-from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.interfaces.tool_source import ToolSource
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import (
     checked,
     exact_isinstance,

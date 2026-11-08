@@ -976,7 +976,7 @@ def test_security_refusal_reads_a_configuration_error_only_when_a_bag_read_raise
     None
 ):
     """A ConfigurationError cause is a refusal only when the typed bag reader raised it."""
-    from fairlib.core.security_context import _bag_of
+    from fairlib.core.security_context import bag_of
 
     def result(cause: BaseException) -> ToolCallResult:
         error = ToolInvocationError("failed", tool_name="t")
@@ -991,7 +991,7 @@ def test_security_refusal_reads_a_configuration_error_only_when_a_bag_read_raise
 
     assert result(ConfigurationError("a tool setting")).security_refusal is None
     with pytest.raises(ConfigurationError) as read:
-        _bag_of(_RaisingBagManager(LocalWorkspace()))
+        bag_of(_RaisingBagManager(LocalWorkspace()))
     assert result(read.value).security_refusal is read.value
     passed = _KeywordRefusal("store offline", store="primary")
 
@@ -1000,7 +1000,7 @@ def test_security_refusal_reads_a_configuration_error_only_when_a_bag_read_raise
             raise passed
 
     with pytest.raises(_KeywordRefusal):
-        _bag_of(_Passing(LocalWorkspace()))
+        bag_of(_Passing(LocalWorkspace()))
     assert result(passed).security_refusal is passed
 
 
@@ -1018,14 +1018,14 @@ def test_the_bag_reader_passes_a_configuration_error_and_a_memory_error_unchange
     raised: BaseException,
 ) -> None:
     """A manager's own ConfigurationError, a MemoryError and a BaseException leave the reader as raised."""
-    from fairlib.core.security_context import _bag_of
+    from fairlib.core.security_context import bag_of
 
     class _Raising(SecurityManager):
         def get_capability_bag(self) -> Any:
             raise raised
 
     with pytest.raises(BaseException) as caught:
-        _bag_of(_Raising(LocalWorkspace()))
+        bag_of(_Raising(LocalWorkspace()))
     assert caught.value is raised
 
 
@@ -1173,7 +1173,7 @@ def test_a_bag_reader_that_is_not_callable_is_refused_and_the_tool_never_runs(
     make: Any,
 ) -> None:
     """A present get_capability_bag that is not callable is refused, never read as no bag."""
-    from fairlib.core.security_context import _bag_of, is_security_refusal
+    from fairlib.core.security_context import bag_of, is_security_refusal
 
     echo = _Recorded("echo")
     llm = gated_script_model(
@@ -1185,7 +1185,7 @@ def test_a_bag_reader_that_is_not_callable_is_refused_and_the_tool_never_runs(
     assert "CapabilityBag" in str(info.value)
     assert echo.runs == []
     with pytest.raises(ConfigurationError) as read:
-        _bag_of(make())
+        bag_of(make())
     assert is_security_refusal(read.value)
 
 
@@ -1199,7 +1199,7 @@ def test_the_refusal_registry_holds_no_entry_once_its_refusals_are_gone() -> Non
     before = len(security_context._SECURITY_REFUSALS)
     for _ in range(200):
         try:
-            security_context._bag_of(_RaisingBagManager(LocalWorkspace()))
+            security_context.bag_of(_RaisingBagManager(LocalWorkspace()))
         except ConfigurationError:
             pass
     gc.collect()

@@ -12,13 +12,13 @@ from fairlib.core._model_gates import (
     checked_messages,
     refuse_undeclared_media,
 )
-from fairlib.core._model_options import checked_call_options, checked_persisted_options
 from fairlib.core._option_values import checked_option_shape
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.json_utils import plain_data
+from fairlib.core.model_options import checked_call_options, checked_persisted_options
 from fairlib.core.types import ModelCapabilities
 from tests.fake_adapter import FakeAdapter
 

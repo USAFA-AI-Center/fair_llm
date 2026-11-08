@@ -72,7 +72,6 @@ from typing import (
     cast,
 )
 
-from fairlib.core._safe_files import resolved_unless_looped
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -108,10 +107,11 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts.schema_render import example_placeholder
+from fairlib.core.safe_files import resolved_unless_looped
 from fairlib.core.tool_executor import checked_tool_executor
 from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
-from fairlib.core.types import CheckContext, CheckResult, TaskSpec, _plain_name
+from fairlib.core.types import CheckContext, CheckResult, TaskSpec, plain_name
 
 __all__ = [
     "MAX_RERUN_WAIT_SECONDS",
@@ -254,7 +254,7 @@ def _cell_name(value: object, what: str) -> str:
         ConfigurationError: When value is not a plain name, or is named like
             SUMMARY.md, DIFF.md or a plan_*.json file.
     """
-    name = _plain_name(value, what)
+    name = plain_name(value, what)
     if _REPORT_FILE_NAME.fullmatch(name):
         raise ConfigurationError(
             f"{what} {name!r} is the name of a report file (SUMMARY.md, DIFF.md, "
@@ -983,7 +983,7 @@ def _checked_tasks(tasks: object) -> Tuple[TaskSpec, ...]:
                 f"A cell's tasks must be a sequence of TaskSpec; item {index} is "
                 f"{type_name(task)}."
             )
-        task_id = _plain_name(task.task_id, "An evaluation task_id")
+        task_id = plain_name(task.task_id, "An evaluation task_id")
         if task_id in seen:
             raise ConfigurationError(
                 f"A cell's tasks name {task_id} twice; every task_id in a cell is "

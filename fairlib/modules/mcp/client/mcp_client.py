@@ -650,17 +650,18 @@ class MCPClient:
         blocks: List[MediaBlock] = []
         if hasattr(result, "content"):
             contents = result.content
-            if isinstance(contents, list):
+            if exact_isinstance(contents, list):
                 text_parts = []
                 declared = self.config.output_media
                 for c in contents:
                     # Only a text block declares text as a string; any
                     # other block may carry an extra field of that name.
-                    if isinstance(c, TextContent):
+                    if exact_isinstance(c, TextContent):
                         text_parts.append(c.text)
-                    elif isinstance(c, (ImageContent, AudioContent)) and (
-                        c.mimeType in declared
-                    ):
+                    elif (
+                        exact_isinstance(c, ImageContent)
+                        or exact_isinstance(c, AudioContent)
+                    ) and c.mimeType in declared:
                         blocks.append(
                             MediaBlock(c.mimeType, _decoded(c.data, tool_name))
                         )

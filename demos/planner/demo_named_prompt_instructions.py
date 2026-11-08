@@ -174,7 +174,7 @@ async def main() -> None:
     for text in capture.mandatory_instructions:
         print(f"    {text.splitlines()[0][:90]}")
     path = SCRATCH_DIR / "calculator.json"
-    save_agent_config(agent, str(path))
+    await save_agent_config(agent, str(path))
     config = json.loads(path.read_text(encoding="utf-8"))
     print(f"  config version: {config['version']}")
     for entry in config["prompts"]["content"]["format_instructions"]:
@@ -185,7 +185,7 @@ async def main() -> None:
             )
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     print("  edited only 'answer_style' in the file and loaded it back:")
-    load_prompts_into_agent(str(path), agent)
+    await load_prompts_into_agent(str(path), agent)
     await ask(agent, "What is 12 times 7?")
 
     print("\n3. An example written in another reply format")

@@ -31,7 +31,7 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import checked, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
-from fairlib.core.security_context import _bag_of
+from fairlib.core.security_context import bag_of
 from fairlib.core.security_manager import SecurityManager, checked_security_manager
 from fairlib.core.session_log import checked_planner
 from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
@@ -61,7 +61,7 @@ def _idle_worker_bag(
     anywhere in the team, and an empty bag would deny the worker's own
     model call on every delegation, so the clone carries no bag either.
     """
-    if _bag_of(security_manager) is not None:
+    if bag_of(security_manager) is not None:
         return CapabilityBag()
     if tool.parent_bag is not None:
         return CapabilityBag()
@@ -116,7 +116,7 @@ def _propagate_security_manager(
                 )
             elif existing.workspace is _host_workspace():
                 executor.security_manager = security_manager.with_capability_bag(
-                    _bag_of(existing)
+                    bag_of(existing)
                 )
             elif existing.workspace is not security_manager.workspace:
                 # The worker's own manager is kept on purpose, so this is
@@ -466,7 +466,7 @@ def build_worker_manager(
     # walk reads the tools and changes nothing.
     if security_manager is not None:
         checked_security_manager(security_manager, "build_worker_manager")
-    manager_bag = _bag_of(security_manager) if security_manager is not None else None
+    manager_bag = bag_of(security_manager) if security_manager is not None else None
     if manager_bag is not None:
         if capability_bag is None:
             raise ConfigurationError(

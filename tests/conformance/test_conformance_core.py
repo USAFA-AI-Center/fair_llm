@@ -5,16 +5,20 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import importlib
 import inspect
+import pkgutil
 import threading
 import time
+from collections import abc
 from dataclasses import FrozenInstanceError, dataclass, fields, replace
-from typing import Any, Awaitable, Callable, List, Set, Tuple
+from typing import Any, Awaitable, Callable, List, Set, Tuple, get_args, get_origin
 
 import pytest
 
 import fairlib
 import fairlib.conformance
+import fairlib.core.interfaces as interfaces
 from fairlib.conformance import (
     AuthorizerCase,
     CheckStatus,
@@ -579,6 +583,30 @@ def test_every_check_names_a_real_contract_member_as_its_duty(suite: Suite) -> N
         assert not member or member in _declared(contract), (
             f"{check.name}: {check.duty}"
         )
+
+
+@pytest.mark.parametrize("suite", entry._SUITES.values(), ids=lambda s: s.interface)
+def test_every_abstract_member_is_the_duty_of_a_check(suite: Suite) -> None:
+    contract = suite.subject_type or getattr(fairlib, suite.interface)
+    duties = {check.duty.partition(".")[2] for check in suite.checks}
+    assert set(getattr(contract, "__abstractmethods__", ())) - duties == set()
+
+
+def _interface_names() -> Set[str]:
+    """The classes and callable aliases the interface modules define."""
+    names = set()
+    for info in pkgutil.iter_modules(interfaces.__path__):
+        module = importlib.import_module(f"{interfaces.__name__}.{info.name}")
+        for name, value in vars(module).items():
+            if (inspect.isclass(value) and value.__module__ == module.__name__) or (
+                get_origin(value) is abc.Callable and get_args(value)
+            ):
+                names.add(name)
+    return names
+
+
+def test_every_interface_has_a_suite_case() -> None:
+    assert _interface_names() == {suite.interface for suite in entry._SUITES.values()}
 
 
 def test_the_workspace_suite_is_one_whose_duties_are_named() -> None:

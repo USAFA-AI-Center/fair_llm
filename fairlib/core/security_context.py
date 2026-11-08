@@ -39,7 +39,7 @@ _CURRENT_ISOLATION: ContextVar[Optional["IsolationLevel"]] = ContextVar(
 )
 
 
-# Every refusal _bag_of raised, every per-call copy a dispatch settled from one,
+# Every refusal bag_of raised, every per-call copy a dispatch settled from one,
 # and every wiring refusal the executor made, by identity while it lives: a call
 # that failed with one of them as its cause was refused for security, wherever
 # the read was.
@@ -155,10 +155,10 @@ def _hold_to_bound(
     """
     if bound is None or manager is bound:
         return
-    ceiling = _bag_of(bound)
+    ceiling = bag_of(bound)
     if ceiling is None:
         return
-    held = None if manager is None else _bag_of(manager)
+    held = None if manager is None else bag_of(manager)
     if held is not None and held.is_subset_of(ceiling):
         return
     from fairlib.core.capability_bag import attenuate
@@ -186,7 +186,7 @@ def _hold_to_bound(
     )
 
 
-def _bag_of(manager: "SecurityManager") -> Optional["CapabilityBag"]:
+def bag_of(manager: "SecurityManager") -> Optional["CapabilityBag"]:
     """The bag manager carries, or None for a manager that reports none.
 
     Every read of a manager's get_capability_bag in fairlib goes through
@@ -284,13 +284,13 @@ def enforce_model_capability_for_llm(llm: "ChatModel") -> None:
         CapabilityDeniedError: When the bag does not grant the model id, or
             the id cannot be resolved.
         ConfigurationError: When the bound manager's bag answer is refused
-            (see _bag_of); a security refusal, so the agent run making the
+            (see bag_of); a security refusal, so the agent run making the
             call ends with it.
     """
     manager = current_security_manager()
     if manager is None:
         return
-    bag = _bag_of(manager)
+    bag = bag_of(manager)
     if bag is None:
         return
     try:
@@ -318,6 +318,7 @@ def enforce_model_capability_for_llm(llm: "ChatModel") -> None:
 
 
 __all__ = [
+    "bag_of",
     "current_isolation",
     "current_security_manager",
     "enforce_model_capability_for_llm",

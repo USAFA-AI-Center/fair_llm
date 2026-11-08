@@ -60,7 +60,7 @@ from fairlib.core.limits import exception_text
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
 from fairlib.core.security_context import (
-    _bag_of,
+    bag_of,
     current_isolation,
     current_security_manager,
 )
@@ -998,7 +998,7 @@ def _bound_bag_view() -> dict[str, JsonValue]:
     }
     if manager is None:
         return view
-    bag = _bag_of(manager)
+    bag = bag_of(manager)
     if bag is not None:
         view["bag"] = bag_to_wire(bag)
     view["external_ceiling"] = manager.get_external_tool_ceiling()

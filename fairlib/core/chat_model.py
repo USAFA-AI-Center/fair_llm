@@ -41,13 +41,6 @@ from fairlib.core._model_gates import (
     enforce_model_capability,
     refuse_undeclared_media,
 )
-from fairlib.core._model_options import (
-    call_response_schema,
-    checked_call_options,
-    checked_persisted_options,
-    merged_option_layers,
-    options_under_neutral_names,
-)
 from fairlib.core._option_values import checked_option_shape
 from fairlib.core._resilience import GuardedCall, Resilience, checked_guard
 from fairlib.core.budget import current_cost_budget
@@ -99,6 +92,13 @@ from fairlib.core.model_invocation import (
     request_digest,
     resolve_model_identity,
     response_schema_digest,
+)
+from fairlib.core.model_options import (
+    call_response_schema,
+    checked_call_options,
+    checked_persisted_options,
+    merged_option_layers,
+    options_under_neutral_names,
 )
 from fairlib.core.tool_declarations import checked_egress_pairs
 from fairlib.core.types import ModelCapabilities, ModelDescription

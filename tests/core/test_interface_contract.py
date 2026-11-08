@@ -1,13 +1,10 @@
 # <NOT_REVIEWED>
-"""The interface directory holds contracts only, and its known violations only shrink.
+"""The interface directory holds contracts only, with no violation.
 
 The checker below parses source text with ast and imports nothing from fairlib.
 Each scope states what it may hold, and every other form is a violation. It
 checks the forms a contract is written in, so a call hidden inside an annotation,
 a type subscript or an f-string is left to review.
-tests/core/interface_contract_allowed.txt lists the violations still in the
-tree. A new violation fails, a listed line that no longer exists fails, and an
-unsorted or duplicated list fails.
 
 A second walk holds the import paths: a name is read through an interface module
 only when that module defines it or holds it from a sibling interface, so a value
@@ -16,10 +13,8 @@ type an interface merely imports for its signatures is read from its own home.
 
 import ast
 import re
-from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +22,6 @@ import pytest
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 INTERFACES = REPOSITORY / "fairlib" / "core" / "interfaces"
-ALLOWED = Path(__file__).with_name("interface_contract_allowed.txt")
 SOURCE_TREES = ("fairlib", "tests", "demos")
 INTERFACE_PACKAGE = "fairlib.core.interfaces"
 # An import written inside a string: source a test or a tool writes to a file.
@@ -35,9 +29,9 @@ _EMBEDDED_IMPORT = re.compile(
     r"from\s+fairlib\.core\.interfaces\.(\w+)\s+import\s+(\([^)]*\)|[^\n]*)"
 )
 
-# Plain sync members a contract keeps on purpose, because they are pure and do no
-# I/O. Each key is file::qualname and each value is a one-line reason. It stays
-# apart from the allowed list, which must end empty while this need not.
+# Plain sync members a contract keeps on purpose, because they do no I/O or are
+# a third party's own sync call. Each key is file::qualname and each value is a
+# one-line reason.
 SYNC_BY_CONTRACT: dict[str, str] = {
     "compactor.py::Compactor.bind_event_bus": (
         "No I/O by its docstring: it replaces the bus the compactor's model calls reach."
@@ -47,6 +41,9 @@ SYNC_BY_CONTRACT: dict[str, str] = {
     ),
     "long_term_memory.py::AbstractLongTermMemory.bind_event_bus": (
         "No I/O by its docstring: it replaces the bus the memory's own events reach."
+    ),
+    "memory.py::CrossEncoderScorer.predict": (
+        "A third-party scorer's own sync model call, which the retriever runs in a thread."
     ),
     "model_adapter.py::AbstractModelAdapter.control_token_texts": (
         "No I/O by its docstring: a declaration read before a request is built."
@@ -69,8 +66,14 @@ SYNC_BY_CONTRACT: dict[str, str] = {
     "model_adapter.py::AbstractModelAdapter.response_schema_refusal": (
         "No I/O by its docstring: an answer read before a request is built."
     ),
+    "planner.py::AbstractPlanner.apply_prompt_configuration": (
+        "No I/O by its docstring: it writes the planner's prompt configuration in memory."
+    ),
     "planner.py::AbstractPlanner.bind_event_bus": (
         "No I/O by its docstring: it replaces the bus the planner emits on."
+    ),
+    "planner.py::AbstractPlanner.capture_prompt_configuration": (
+        "No I/O by its docstring: it reads the planner's prompt configuration in memory."
     ),
     "planner.py::AbstractPlanner.render_observation": (
         "Pure by contract: a function of the result and the planner's configuration."
@@ -86,6 +89,9 @@ SYNC_BY_CONTRACT: dict[str, str] = {
     ),
     "streaming.py::AbstractStreamFilter.finish": (
         "No I/O by its docstring: it releases the text the filter held back."
+    ),
+    "tools.py::AbstractTool.bounded_construction": (
+        "No I/O by its docstring: the plain JSON a bounded child rebuilds the tool from."
     ),
 }
 
@@ -886,35 +892,6 @@ def violations_in(
     }
 
 
-def new_violation_failures(found: set[str], allowed: list[str]) -> list[str]:
-    """Describe each violation in the tree that the allowed list does not hold."""
-    return [
-        f"{line}\n    {RULES[line.rsplit('::', 1)[1]]} Fix it rather than list it."
-        for line in sorted(found - set(allowed))
-    ]
-
-
-def stale_line_failures(found: set[str], allowed: list[str]) -> list[str]:
-    """Describe each allowed line whose violation is gone from the tree."""
-    return [
-        f"{line}\n    This is no longer a violation. Delete this line in this change, "
-        "so the list shrinks."
-        for line in sorted(set(allowed) - found)
-    ]
-
-
-def ordering_failures(allowed: list[str]) -> list[str]:
-    """Describe each duplicated line and each line out of sorted order."""
-    repeated = [line for line, count in Counter(allowed).items() if count > 1]
-    failures = [f"{line}\n    This line is listed more than once." for line in repeated]
-    failures += [
-        f"{after}\n    This line sorts before the line above it, {before}."
-        for before, after in pairwise(allowed)
-        if after < before
-    ]
-    return failures
-
-
 def stale_sync_exemptions(
     sources: Mapping[str, str], sync_by_contract: Mapping[str, str]
 ) -> list[str]:
@@ -934,12 +911,6 @@ def read_interface_sources(directory: Path = INTERFACES) -> dict[str, str]:
         path.relative_to(directory).as_posix(): path.read_text("utf-8")
         for path in paths
     }
-
-
-def read_allowed_lines() -> list[str]:
-    """Return the allowed list in file order, without comments and blank lines."""
-    lines = ALLOWED.read_text("utf-8").splitlines()
-    return [line for line in lines if line.strip() and not line.startswith("#")]
 
 
 def trigger(
@@ -1888,51 +1859,11 @@ def test_a_sync_exemption_that_names_nothing_is_stale() -> None:
     assert stale_sync_exemptions({"sample.py": source}, exempt) == sorted(exempt)
 
 
-def test_a_planted_new_violation_and_stale_line_both_fail_the_comparison() -> None:
-    allowed = ["kept.py::A::concrete-class", "gone.py::B.m::working-body"]
-    found = {"kept.py::A::concrete-class", "fresh.py::LIMIT::module-binding"}
-
-    new = new_violation_failures(found, allowed)
-    assert len(new) == 1
-    assert "fresh.py::LIMIT::module-binding" in new[0]
-    assert RULES["module-binding"] in new[0]
-    assert "Fix it rather than list it" in new[0]
-
-    stale = stale_line_failures(found, allowed)
-    assert len(stale) == 1
-    assert "gone.py::B.m::working-body" in stale[0]
-    assert "Delete this line in this change" in stale[0]
-
-
-def test_a_matching_list_passes_the_comparison() -> None:
-    lines = ["a.py::A::concrete-class"]
-    assert new_violation_failures(set(lines), lines) == []
-    assert stale_line_failures(set(lines), lines) == []
-
-
-def test_an_unsorted_or_duplicated_list_fails() -> None:
-    assert ordering_failures(["a", "b"]) == []
-    assert ordering_failures(["b", "a"]) != []
-    assert ordering_failures(["a", "a"]) != []
-
-
-def test_every_current_violation_is_on_the_allowed_list() -> None:
-    failures = new_violation_failures(
-        violations_in(read_interface_sources()), read_allowed_lines()
+def test_no_interface_violates_a_rule() -> None:
+    found = sorted(violations_in(read_interface_sources()))
+    assert not found, "\n".join(
+        f"{line}\n    {RULES[line.rsplit('::', 1)[1]]}" for line in found
     )
-    assert not failures, "\n".join(failures)
-
-
-def test_every_allowed_line_still_names_a_violation() -> None:
-    failures = stale_line_failures(
-        violations_in(read_interface_sources()), read_allowed_lines()
-    )
-    assert not failures, "\n".join(failures)
-
-
-def test_the_allowed_list_is_sorted_without_duplicates() -> None:
-    failures = ordering_failures(read_allowed_lines())
-    assert not failures, "\n".join(failures)
 
 
 def test_every_sync_exemption_names_a_sync_member_with_a_one_line_reason() -> None:

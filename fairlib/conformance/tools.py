@@ -151,7 +151,7 @@ from fairlib.core.tool_declarations import (
 from fairlib.core.tool_executor import (
     OBSERVATION_TRUNCATION_MARKER,
     ToolExecutor,
-    _check_wiring,
+    check_wiring,
 )
 from fairlib.core.tool_input_schema import (
     input_json_schema,
@@ -291,7 +291,7 @@ async def _route(case: ToolCase, tool: AbstractTool) -> ToolRoute:
     route = await touch(case, lambda: _route_now(tool, manager))
     if manager is not None and route.kind is ToolRouteKind.REFUSED:
         try:
-            await touch(case, lambda: _check_wiring(tool, _name_of(tool), manager))
+            await touch(case, lambda: check_wiring(tool, _name_of(tool), manager))
         except SandboxUnavailableError:
             return ToolRoute(_route_now(tool, None).kind, route.reason)
     return route

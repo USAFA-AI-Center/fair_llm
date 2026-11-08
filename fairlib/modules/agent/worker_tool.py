@@ -42,7 +42,6 @@ from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
 
-from fairlib.core._loop_lock import LoopLock
 from fairlib.core.capability_bag import CapabilityBag, attenuate
 from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import (
@@ -66,6 +65,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
+from fairlib.core.loop_lock import LoopLock
 from fairlib.core.message import Message
 from fairlib.core.security_context import (
     current_security_manager,

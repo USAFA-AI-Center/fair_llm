@@ -2,7 +2,7 @@
 """The checks on a model option that read no adapter: its shape, and what it may hold.
 
 A stop value, a response_schema value and the credential scan of construction
-options. The option rule in _model_options applies them to what an adapter declares,
+options. The option rule in model_options applies them to what an adapter declares,
 and nothing here reaches the public surface.
 """
 

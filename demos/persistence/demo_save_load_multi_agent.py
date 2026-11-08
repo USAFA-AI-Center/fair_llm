@@ -116,11 +116,11 @@ async def main() -> None:
         prompt_builder=manager_prompts,
     )
 
-    save_multi_agent_config(manager, str(path))
+    await save_multi_agent_config(manager, str(path))
     print(f"Saved the team to {path}\n")
     # read_document gives an AgentConfigDocument for one agent's file and a
     # MultiAgentConfigDocument for a team's.
-    document = AgentFactory.read_document(str(path))
+    document = await AgentFactory.read_document(str(path))
     print(f"{path.name} reads as a {type(document).__name__}.")
     if isinstance(document, MultiAgentConfigDocument):
         print("manager.workers in the file:")
@@ -133,7 +133,7 @@ async def main() -> None:
 
     # A tool of your own is loaded through AgentFactory(llm, tool_classes=...),
     # which lists every class a file may build.
-    team = load_multi_agent(str(path), llm)
+    team = await load_multi_agent(str(path), llm)
     print(f"\nLoaded the team from {path.name}.")
     team.events.subscribe(ToolCallPostEvent, on_delegation)
 

@@ -17,10 +17,6 @@ from typing import Any, Dict, Mapping, Optional
 
 import pytest
 
-from fairlib.core._model_options import (
-    call_response_schema,
-    checked_call_options,
-)
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
@@ -34,6 +30,10 @@ from fairlib.core.generation_options import (
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.message import Message
 from fairlib.core.model_invocation import response_schema_digest
+from fairlib.core.model_options import (
+    call_response_schema,
+    checked_call_options,
+)
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 _SCHEMA: Dict[str, Any] = {

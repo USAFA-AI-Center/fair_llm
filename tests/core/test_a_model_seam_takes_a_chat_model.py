@@ -71,16 +71,16 @@ def _planner_for(value: object) -> ReActPlanner:
     return ReActPlanner(value if type(value) is ChatModel else _model())
 
 
-def _saved_agent(tmp_path: Path) -> str:
-    path = tmp_path / "agent.yaml"
-    save_agent_config(_agent(_model()), str(path))
-    return str(path)
+async def _reloaded_agent(llm: ChatModel, tmp_path: Path) -> SimpleAgent:
+    path = str(tmp_path / "agent.yaml")
+    await save_agent_config(_agent(_model()), path)
+    return await load_agent(path, llm)
 
 
-def _saved_team(tmp_path: Path) -> str:
-    path = tmp_path / "team.yaml"
-    save_multi_agent_config(build_worker_manager(_model(), _worker_tools()), str(path))
-    return str(path)
+async def _reloaded_team(llm: ChatModel, tmp_path: Path) -> SimpleAgent:
+    path = str(tmp_path / "team.yaml")
+    await save_multi_agent_config(build_worker_manager(_model(), _worker_tools()), path)
+    return await load_multi_agent(path, llm)
 
 
 def _set_planner_llm(value: object) -> None:
@@ -182,12 +182,12 @@ _SEAMS = {
     "load_agent": _Seam(
         "load_agent",
         lambda value, path: load_agent(_absent(path), value),  # type: ignore[arg-type]
-        lambda llm, path: load_agent(_saved_agent(path), llm),
+        _reloaded_agent,
     ),
     "load_multi_agent": _Seam(
         "load_multi_agent",
         lambda value, path: load_multi_agent(_absent(path), value),  # type: ignore[arg-type]
-        lambda llm, path: load_multi_agent(_saved_team(path), llm),
+        _reloaded_team,
     ),
     "TraceRecorder.arun": _Seam(
         "_HoldsModel.llm",

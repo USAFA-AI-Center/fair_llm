@@ -40,13 +40,14 @@ def test_a_planner_keeping_the_observation_block_calls_observation_text() -> Non
 
 def test_the_contract_states_that_a_parse_errors_message_is_the_correction() -> None:
     doc = " ".join(inspect.getdoc(AbstractPlanner).split())
-    assert "The message of a PlannerParseError is the correction the model reads" in doc
+    assert "PlannerParseError when a reply holds nothing usable, its message" in doc
+    assert "the correction the model reads" in doc
 
 
 def test_the_contract_states_which_tool_names_a_planner_must_handle() -> None:
     doc = " ".join(inspect.getdoc(AbstractPlanner).split())
-    assert "A planner handles every tool name the registry admits" in doc
-    assert "refuses one its format cannot write with ConfigurationError" in doc
+    assert "Handle every name validate_tool_name admits" in doc
+    assert "refuse one the format cannot write with ConfigurationError" in doc
 
 
 def test_the_contract_names_no_reply_format() -> None:
@@ -62,21 +63,18 @@ def test_a_planner_that_does_not_stream_supplies_no_filter() -> None:
 
 def test_the_contract_states_that_a_summary_turn_is_history() -> None:
     doc = " ".join(inspect.getdoc(AbstractPlanner).split())
-    assert (
-        "may be a compacted view: a turn of Provenance.SUMMARY, in either role" in doc
-    )
-    assert "reads it as history, never as one of its own steps" in doc
+    assert "Provenance.SUMMARY turn, in either role, as history, never as a step" in doc
 
 
 def test_the_contract_states_that_a_context_turn_joins_the_request() -> None:
     doc = " ".join(inspect.getdoc(AbstractPlanner).split())
-    assert "A user turn of Provenance.CONTEXT just before the request" in doc
+    assert "Join adjacent user turns with coalesce_user_turns" in doc
     assert (
-        "is part of the request's user turn, joined with it by "
-        "coalesce_user_turns, and never the request itself" in doc
+        "a Provenance.CONTEXT turn just before the request as part of the "
+        "request's turn, never the request itself" in doc
     )
 
 
 def test_the_contract_states_that_a_degraded_response_passes_through() -> None:
     doc = " ".join(inspect.getdoc(AbstractPlanner).split())
-    assert "A DegradedResponse the model raises passes through aplan unchanged" in doc
+    assert "lets a DegradedResponse through unchanged" in doc

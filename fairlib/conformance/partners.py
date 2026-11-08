@@ -90,7 +90,8 @@ from fairlib.core.interfaces.orchestration import AbstractJobStore
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
-from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.interfaces.tool_source import ToolSource
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.json_utils import plain_data
 from fairlib.core.lifecycle_hooks import (

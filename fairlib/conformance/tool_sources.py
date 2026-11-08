@@ -28,7 +28,8 @@ from fairlib.conformance._runner import (
 from fairlib.conformance._with_partners import missed, partners_row, runs_with_partners
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.events import AgentStepEvent
-from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.interfaces.tool_source import ToolSource
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.tool_executor import ToolExecutor

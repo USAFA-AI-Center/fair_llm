@@ -1,7 +1,7 @@
 # <NOT_REVIEWED>
 """The checks every model call passes before it reaches a provider, on its adapter.
 
-ChatModel runs them on each of its entries, with the option rule of _model_options
+ChatModel runs them on each of its entries, with the option rule of model_options
 and the control-token gate of _control_texts: the context-window warning, the
 capability gate, the message roles and tool turns, and the media. Each function takes
 the adapter whose declarations it reads, so a refusal names the class the adopter

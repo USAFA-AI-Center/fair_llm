@@ -61,7 +61,8 @@ from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.interfaces.orchestration import AbstractJobStore
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
-from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.interfaces.tool_source import ToolSource
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
 from fairlib.core.security_manager import SecurityManager

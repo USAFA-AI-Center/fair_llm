@@ -50,7 +50,8 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import AgentStepEvent, ModelRequestEvent
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
-from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.interfaces.tool_source import ToolSource
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import checked, exact_isinstance, exact_str, type_name
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_log import SessionLog

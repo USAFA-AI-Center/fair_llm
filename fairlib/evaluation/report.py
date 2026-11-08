@@ -47,11 +47,11 @@ from typing import (
     Tuple,
 )
 
-from fairlib.core._safe_files import open_under
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import bounded
-from fairlib.core.persistence import _read_capped, write_text_atomic
-from fairlib.core.types import _plain_name
+from fairlib.core.persistence import read_capped, write_text_atomic
+from fairlib.core.safe_files import open_under
+from fairlib.core.types import plain_name
 from fairlib.evaluation.runner import cell_directory
 
 __all__ = [
@@ -185,7 +185,7 @@ def _evidence_bytes(root: Path, path: Path, *, missing_ok: bool) -> Optional[byt
                 f"{path} is not a regular file; evidence is read only from "
                 f"regular files under {root}."
             )
-        return _read_capped(fd, str(path))
+        return read_capped(fd, str(path))
     finally:
         os.close(fd)
 
@@ -231,7 +231,7 @@ def _is_int(value: object) -> bool:
 
 def _is_plain(value: object) -> bool:
     try:
-        _plain_name(value, "A name")
+        plain_name(value, "A name")
     except ConfigurationError:
         return False
     return True

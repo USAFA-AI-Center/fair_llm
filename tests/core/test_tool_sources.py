@@ -18,7 +18,8 @@ from fairlib.core.errors import (
     ToolInvocationError,
     ToolNotFoundError,
 )
-from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.interfaces.tool_source import ToolSource
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
 from fairlib.core.model_events import ModelRequest
 from fairlib.core.tool_executor import ToolExecutor

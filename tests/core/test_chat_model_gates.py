@@ -38,7 +38,6 @@ from fairlib.core._model_gates import (
     checked_messages,
     refuse_undeclared_media,
 )
-from fairlib.core._model_options import checked_option_names, merged_option_layers
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -59,6 +58,7 @@ from fairlib.core.model_invocation import (
     request_digest,
     response_schema_digest,
 )
+from fairlib.core.model_options import checked_option_names, merged_option_layers
 from fairlib.core.security_context import security_manager_scope
 from fairlib.core.security_manager import SecurityManager
 from fairlib.modules.mal.local_llama_adapter import OllamaAdapter

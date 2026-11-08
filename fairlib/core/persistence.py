@@ -42,6 +42,7 @@ __all__ = [
     "fsync_directory",
     "is_storage_id",
     "json_document_text",
+    "read_capped",
     "read_json_document",
     "shown_file_names",
     "strict_json_data",
@@ -302,7 +303,7 @@ def read_json_document(path: str | Path, *, what: str) -> Any:
     target = Path(path)
     where = f"{what} {target}"
     with open(target, "rb") as handle:
-        raw = _read_capped(handle.fileno(), where)
+        raw = read_capped(handle.fileno(), where)
     return _parse_document(raw, where)
 
 
@@ -329,7 +330,7 @@ def _read_json_document_no_follow(
     where = f"{what} {target}"
     fd = _open_regular_no_follow(target, where, dir_fd=dir_fd)
     try:
-        raw = _read_capped(fd, where)
+        raw = read_capped(fd, where)
     finally:
         os.close(fd)
     return _parse_document(raw, where)
@@ -371,7 +372,7 @@ def _open_regular_no_follow(
     return fd
 
 
-def _read_capped(fd: int, where: str) -> bytes:
+def read_capped(fd: int, where: str) -> bytes:
     """Read fd to its end, refusing more than limits.persistence.max_document_bytes.
 
     With the cap set, at most one byte past it is read before the refusal;

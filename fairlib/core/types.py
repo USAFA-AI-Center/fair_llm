@@ -33,7 +33,6 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from fairlib.core._safe_files import read_regular
 from fairlib.core.errors import (
     CapabilityAttenuationError,
     ConfigurationError,
@@ -43,6 +42,7 @@ from fairlib.core.errors import (
 from fairlib.core.generation_options import CALL_OPTION_NAMES, option_name_labels
 from fairlib.core.limits import bounded, exact_isinstance, exact_str, type_name
 from fairlib.core.message import MediaBlock
+from fairlib.core.safe_files import read_regular
 from fairlib.core.security_context import is_security_refusal
 
 if TYPE_CHECKING:
@@ -247,7 +247,8 @@ class ToolCallContext:
     """What one call of a tool holds; the second argument of AbstractTool.acall.
 
     One is built per dispatch, so two calls at once hold two and share nothing.
-    Each field is required: a test that calls a tool directly builds one,
+    In a bounded child the two ids are the dispatch's. Each field is
+    required: a test that calls a tool directly builds one,
     ToolCallContext("t", "c", ManagedWorkspace(None, tool), None, Taint.UNKNOWN,
     (), None).
 
@@ -267,7 +268,9 @@ class ToolCallContext:
             tool runs a program through workspace, not through the manager's.
         taint: How far the text the run's context holds can be trusted, the
             stronger of what the loop passed and what an enclosing run holds;
-            UNKNOWN in a bounded child, which the taint does not cross.
+            UNKNOWN in a bounded child, which the taint does not cross. A tool
+            weighs it before acting on that text, and passes nothing on for a
+            loop it runs, which reads no weaker a taint.
         responses: On a re-call of a pause the tool raised InputRequired for,
             every answer to its own requests so far, in the order given;
             empty on any other call.
@@ -752,7 +755,7 @@ _PLAIN_NAME_CHARS = 128
 """The longest plain name: one path component, well inside every file system's limit."""
 
 
-def _plain_name(value: object, what: str) -> str:
+def plain_name(value: object, what: str) -> str:
     """value as an exact str when it is a plain name, refused otherwise.
 
     A plain name is 1 to 128 letters, digits, '.', '-' and '_', starting
@@ -896,7 +899,7 @@ class TaskSpec:
     def __post_init__(self) -> None:
         # Held as an exact str: it names evidence files and table rows.
         object.__setattr__(
-            self, "task_id", _plain_name(self.task_id, "An evaluation task_id")
+            self, "task_id", plain_name(self.task_id, "An evaluation task_id")
         )
         if not exact_isinstance(self.prompt, str):
             raise ConfigurationError(

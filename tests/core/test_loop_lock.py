@@ -6,7 +6,7 @@ import threading
 import time
 from typing import List
 
-from fairlib.core._loop_lock import LoopLock
+from fairlib.core.loop_lock import LoopLock
 
 
 async def _contended(lock: LoopLock, order: List[str]) -> None:

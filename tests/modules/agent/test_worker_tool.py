@@ -29,7 +29,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.tools import ToolSource
+from fairlib.core.interfaces.tool_source import ToolSource
 from fairlib.core.message import Action
 from fairlib.core.session_records import InputRequest
 from fairlib.core.tool_executor import ToolExecutor

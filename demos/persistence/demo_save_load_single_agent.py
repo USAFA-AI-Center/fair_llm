@@ -127,7 +127,7 @@ async def main() -> None:
     print(f"Answer: {await agent.arun(QUESTION)}")
 
     # The suffix picks the format: a .json path writes JSON.
-    save_agent_config(agent, str(path))
+    await save_agent_config(agent, str(path))
     print(f"\nSaved to {path}")
     with path.open(encoding="utf-8") as file:
         document = yaml.safe_load(file)
@@ -149,14 +149,14 @@ async def main() -> None:
     print(f"  role_definition: {WORDS_ROLE}")
 
     try:
-        load_agent(str(path), llm)
+        await load_agent(str(path), llm)
     except ConfigurationError as exc:
         print(f"\nload_agent refused the file: {exc}")
 
     # The file records each tool by its class name. The factory builds each
     # one from tool_classes, a map that replaces the shipped default.
     factory = AgentFactory(llm, tool_classes={"MultiplyTool": MultiplyTool})
-    loaded = factory.load(str(path))
+    loaded = await factory.load(str(path))
     loaded.events.subscribe(ToolCallPostEvent, on_tool_call)
     print(f"\nLoaded {path.name} as a new agent through AgentFactory.")
     exported = factory.export(loaded)

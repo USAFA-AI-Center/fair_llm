@@ -59,7 +59,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     JsonValue,
 )
-from fairlib.core.security_context import _bag_of
+from fairlib.core.security_context import bag_of
 from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.types import ToolCallContext, ToolOutput
 
@@ -709,7 +709,7 @@ class SecurityManager:
             self._workspace,
             tool,
             events=events if self._events is None else self._events,
-            capability_bag=_bag_of(self),
+            capability_bag=bag_of(self),
             compute_bounds=self._compute_bounds,
             bounded_tools=self._bounded_tools,
             tool_name=tool_name,
@@ -861,7 +861,7 @@ class SecurityManager:
                     f"answered, not a {type_name(dispatch)}."
                 )
             name = tool_name_of(tool, tool_name)
-            bag = _bag_of(self)
+            bag = bag_of(self)
             request = bounded_tool_request(
                 tool, tool_input, context, tool_name=name, capability_bag=bag
             )
@@ -892,7 +892,7 @@ class SecurityManager:
                 its get_capability_bag raises, or answers something other
                 than a CapabilityBag or None.
         """
-        bag = _bag_of(self)
+        bag = bag_of(self)
         if bag is None or bag.allows_tool(tool_name, required_capability):
             return
         raise CapabilityDeniedError(
@@ -912,7 +912,7 @@ class SecurityManager:
                 its get_capability_bag raises, or answers something other
                 than a CapabilityBag or None.
         """
-        bag = _bag_of(self)
+        bag = bag_of(self)
         if bag is None or bag.allows_path(path):
             return
         raise CapabilityDeniedError(
@@ -932,7 +932,7 @@ class SecurityManager:
                 its get_capability_bag raises, or answers something other
                 than a CapabilityBag or None.
         """
-        bag = _bag_of(self)
+        bag = bag_of(self)
         if bag is None or bag.allows_host(host, port):
             return
         raise CapabilityDeniedError(
@@ -952,7 +952,7 @@ class SecurityManager:
                 its get_capability_bag raises, or answers something other
                 than a CapabilityBag or None.
         """
-        bag = _bag_of(self)
+        bag = bag_of(self)
         if bag is None or bag.allows_model(model):
             return
         raise CapabilityDeniedError(

@@ -22,7 +22,8 @@ from fairlib.core.errors import (
     ToolLookupError,
     ToolNotFoundError,
 )
-from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.interfaces.tool_source import ToolSource
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel, PathGrants
 from fairlib.core.tool_declarations import (
     output_taint_of,

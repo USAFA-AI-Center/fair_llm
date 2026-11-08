@@ -27,7 +27,7 @@ from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import exact_isinstance, exception_text
-from fairlib.core.prompts.models import PromptsSection, _validate_planner_keywords
+from fairlib.core.prompts.models import PromptsSection, validate_planner_keywords
 from fairlib.core.version import __version__ as fairlib_version
 
 _SUPPORTED_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3", "1.4", "1.5"})
@@ -57,7 +57,7 @@ class _NoAliasSafeLoader(yaml.SafeLoader):
         return super().compose_node(parent, index)
 
 
-def _wrap_validation_error(
+def wrap_validation_error(
     exc: ValidationError, *, prefix: str = ""
 ) -> ConfigurationError:
     """Convert a Pydantic ValidationError into a ConfigurationError."""
@@ -493,7 +493,7 @@ class AgentSpec(BaseModel):
         cls, value: Dict[str, Union[StrictBool, StrictInt, StrictStr]]
     ) -> Dict[str, Union[StrictBool, StrictInt, StrictStr]]:
         """Require keyword names load can pass back."""
-        return _validate_planner_keywords(value)
+        return validate_planner_keywords(value)
 
 
 class ConfigMetadata(BaseModel):
@@ -657,7 +657,7 @@ def parse_agent_document(data: Dict[str, Any]) -> AgentConfigDocument:
     try:
         return AgentConfigDocument.model_validate(data)
     except ValidationError as exc:
-        raise _wrap_validation_error(exc, prefix="Invalid agent config: ") from exc
+        raise wrap_validation_error(exc, prefix="Invalid agent config: ") from exc
 
 
 def parse_multi_agent_document(data: Dict[str, Any]) -> MultiAgentConfigDocument:
@@ -665,9 +665,7 @@ def parse_multi_agent_document(data: Dict[str, Any]) -> MultiAgentConfigDocument
     try:
         return MultiAgentConfigDocument.model_validate(data)
     except ValidationError as exc:
-        raise _wrap_validation_error(
-            exc, prefix="Invalid multi-agent config: "
-        ) from exc
+        raise wrap_validation_error(exc, prefix="Invalid multi-agent config: ") from exc
 
 
 def _wrap_parse_error(exc: Exception, label: str, *, source: str) -> NoReturn:
@@ -777,4 +775,5 @@ __all__ = [
     "parse_config_file_text",
     "parse_multi_agent_document",
     "validate_config_version",
+    "wrap_validation_error",
 ]

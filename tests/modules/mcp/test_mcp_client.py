@@ -1597,6 +1597,30 @@ async def test_call_tool_refuses_malformed_base64_of_declared_media_typed():
         await client.call_tool("render", {})
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claimed", ["TextContent", "ImageContent", "AudioContent"])
+async def test_call_tool_reads_a_block_as_text_or_media_by_its_real_type_only(claimed):
+    """A block whose __class__ claims text or declared media content is named."""
+    mcp_types = pytest.importorskip("mcp.types")
+    from types import SimpleNamespace
+
+    class Impostor:
+        __class__ = property(lambda self: getattr(mcp_types, claimed))  # type: ignore[assignment]
+        text = {"not": "a string"}
+        mimeType = "image/png"
+        data = "aGk="
+
+        def model_dump_json(self) -> str:
+            return "{}"
+
+    ok = mcp_types.TextContent(type="text", text="ok")
+    content = SimpleNamespace(content=[Impostor(), ok])
+    client = _answering(content, output_media=frozenset({"image/png"}))
+    answer = await client.call_tool("render", {})
+    named = "[Impostor image/png, 2 characters, not shown]\nok"
+    assert (answer.result, answer.blocks) == (named, ())
+
+
 def test_union_type_list_property_keeps_every_declared_field():
     """A property whose type is a JSON-schema list of types is an unknown
     type, so it falls back to Any and the other declared fields keep their

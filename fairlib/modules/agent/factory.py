@@ -12,6 +12,7 @@ section.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
@@ -32,13 +33,13 @@ from fairlib.core.agent_config import (
     ResolvedSettings,
     StreamingRecord,
     ToolDispatchRecord,
-    _wrap_validation_error,
     new_snapshot_id,
     new_snapshot_metadata,
     parse_agent_document,
     parse_config_file_text,
     parse_multi_agent_document,
     validate_config_version,
+    wrap_validation_error,
 )
 from fairlib.core.budget import CostBudget
 from fairlib.core.chat_model import ChatModel, checked_chat_model
@@ -58,7 +59,7 @@ from fairlib.core.log import get_logger
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent, PromptsSection
-from fairlib.core.security_context import _bag_of
+from fairlib.core.security_context import bag_of
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -314,11 +315,13 @@ class AgentFactory:
         )
 
     @classmethod
-    def read_document(cls, path: str) -> AgentConfigDocument | MultiAgentConfigDocument:
-        """Parse and validate a config file once."""
+    async def read_document(
+        cls, path: str
+    ) -> AgentConfigDocument | MultiAgentConfigDocument:
+        """Parse and validate a config file once, read off the event loop."""
         filepath = Path(path)
         try:
-            text = filepath.read_text(encoding="utf-8")
+            text = await asyncio.to_thread(filepath.read_text, encoding="utf-8")
         except FileNotFoundError:
             raise
         except UnicodeDecodeError as exc:
@@ -406,28 +409,32 @@ class AgentFactory:
         except RecursionError as exc:
             raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
 
-    def save(
+    async def save(
         self,
         agent: SimpleAgent,
         path: str,
         *,
         output_format: str | None = None,
     ) -> AgentConfigDocument:
-        """Save an agent config to JSON or YAML."""
+        """Save an agent config to JSON or YAML, written off the event loop."""
         doc = self.export(agent)
-        self._write_document(doc, path, output_format=output_format)
+        await asyncio.to_thread(
+            self._write_document, doc, path, output_format=output_format
+        )
         return doc
 
-    def save_multi(
+    async def save_multi(
         self,
         manager: SimpleAgent,
         path: str,
         *,
         output_format: str | None = None,
     ) -> MultiAgentConfigDocument:
-        """Save a multi-agent config to JSON or YAML."""
+        """Save a multi-agent config to JSON or YAML, written off the event loop."""
         doc = self.export_multi(manager)
-        self._write_document(doc, path, output_format=output_format)
+        await asyncio.to_thread(
+            self._write_document, doc, path, output_format=output_format
+        )
         return doc
 
     def _require_llm(self) -> ChatModel:
@@ -438,18 +445,18 @@ class AgentFactory:
             )
         return self.llm
 
-    def load(self, path: str) -> SimpleAgent:
+    async def load(self, path: str) -> SimpleAgent:
         """Load a single-agent config file."""
-        doc = self.read_document(path)
+        doc = await self.read_document(path)
         if isinstance(doc, MultiAgentConfigDocument):
             raise ConfigurationError(
                 "Config file has type 'multi_agent'; use load_multi() instead of load()."
             )
         return self.from_document(doc)
 
-    def load_multi(self, path: str) -> SimpleAgent:
+    async def load_multi(self, path: str) -> SimpleAgent:
         """Load a multi-agent config file."""
-        doc = self.read_document(path)
+        doc = await self.read_document(path)
         if not isinstance(doc, MultiAgentConfigDocument):
             raise ConfigurationError(
                 "Config file is not a multi-agent document; use load() instead."
@@ -518,20 +525,20 @@ class AgentFactory:
             # The settings bag, when security.grants sets one, is the bag the
             # workers attenuate under; the manager's executor checks each
             # worker's tool name against it on every delegation.
-            capability_bag=_bag_of(worker_security),
+            capability_bag=bag_of(worker_security),
             budget=worker_budget,
             max_actions_per_turn=manager_spec.max_actions_per_turn,
         )
         _apply_planner_switches(manager.planner, doc.manager.prompts.content)
         return manager
 
-    def load_prompts_into(self, agent: SimpleAgent, path: str) -> None:
+    async def load_prompts_into(self, agent: SimpleAgent, path: str) -> None:
         """Hot-reload prompt content from a config file into a running agent.
 
         The agent's role_description reads the planner's role, so a
         role_definition the file gives is the agent's role from then on.
         """
-        doc = self.read_document(path)
+        doc = await self.read_document(path)
         if isinstance(doc, MultiAgentConfigDocument):
             raise ConfigurationError(
                 "Config file has type 'multi_agent'; hot-reload manager prompts "
@@ -636,7 +643,7 @@ class AgentFactory:
                 workers=workers,
             )
         except ValidationError as exc:
-            raise _wrap_validation_error(
+            raise wrap_validation_error(
                 exc, prefix="Invalid agent config export: "
             ) from exc
 
@@ -675,7 +682,7 @@ class AgentFactory:
             worker = self._build_from_document(
                 worker_doc,
                 budget=budget,
-                security=security.with_capability_bag(_bag_of(security)),
+                security=security.with_capability_bag(bag_of(security)),
             )
             tool_registry.register_tool(
                 self._wrap_worker_tool(worker_name, worker, worker_doc)
@@ -861,7 +868,7 @@ class AgentFactory:
         return "json"
 
 
-def save_agent_config(
+async def save_agent_config(
     agent: SimpleAgent,
     path: str,
     *,
@@ -872,10 +879,10 @@ def save_agent_config(
     AgentFactory.export gives the document itself, and
     AgentFactory.read_document reads a saved file back.
     """
-    AgentFactory().save(agent, path, output_format=output_format)
+    await AgentFactory().save(agent, path, output_format=output_format)
 
 
-def save_multi_agent_config(
+async def save_multi_agent_config(
     manager: SimpleAgent,
     path: str,
     *,
@@ -886,22 +893,24 @@ def save_multi_agent_config(
     AgentFactory.export_multi gives the document itself, and
     AgentFactory.read_document reads a saved file back.
     """
-    AgentFactory().save_multi(manager, path, output_format=output_format)
+    await AgentFactory().save_multi(manager, path, output_format=output_format)
 
 
-def load_agent(path: str, llm: ChatModel) -> SimpleAgent:
+async def load_agent(path: str, llm: ChatModel) -> SimpleAgent:
     """Load an agent configuration and return a fully constructed agent."""
-    return AgentFactory(checked_chat_model(llm, "load_agent")).load(path)
+    return await AgentFactory(checked_chat_model(llm, "load_agent")).load(path)
 
 
-def load_prompts_into_agent(path: str, agent: SimpleAgent) -> None:
+async def load_prompts_into_agent(path: str, agent: SimpleAgent) -> None:
     """Load prompts from a config file into an existing agent."""
-    AgentFactory().load_prompts_into(agent, path)
+    await AgentFactory().load_prompts_into(agent, path)
 
 
-def load_multi_agent(path: str, llm: ChatModel) -> SimpleAgent:
+async def load_multi_agent(path: str, llm: ChatModel) -> SimpleAgent:
     """Load a multi-agent configuration and return a fan-out manager."""
-    return AgentFactory(checked_chat_model(llm, "load_multi_agent")).load_multi(path)
+    return await AgentFactory(checked_chat_model(llm, "load_multi_agent")).load_multi(
+        path
+    )
 
 
 __all__ = [

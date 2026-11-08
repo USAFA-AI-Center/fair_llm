@@ -7,12 +7,13 @@ The tools of MCP servers, as a ToolSource that feeds a registry.
 import asyncio
 from typing import Dict, List, Sequence
 
-from fairlib.core._loop_lock import LoopLock
 from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError, MCPError
-from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.interfaces.tool_source import ToolSource
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
+from fairlib.core.loop_lock import LoopLock
 from fairlib.core.tool_declarations import (
     validate_tool_input_schema,
     validate_tool_name,

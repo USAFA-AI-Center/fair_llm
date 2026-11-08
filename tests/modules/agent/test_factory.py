@@ -44,7 +44,8 @@ def test_empty_spec_builds_empty_registry() -> None:
     assert _build_tool_registry({}).get_all_tools() == {}
 
 
-def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
     """A prompts section that omits role_definition builds an agent with NO
     role - not the planner's shipped default. Replace semantics, where they
     actually bite: hand-written partial configs."""
@@ -60,14 +61,15 @@ def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
         )
     )
 
-    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
+    agent = await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     builder = agent.planner.prompt_builder
     assert builder.role_definition is None
     assert len(builder.examples) == 1  # the configured content did land
 
 
-def test_load_agent_full_config_applies_role(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_load_agent_full_config_applies_role(tmp_path) -> None:
     config = tmp_path / "agent.json"
     config.write_text(
         json.dumps(
@@ -80,13 +82,14 @@ def test_load_agent_full_config_applies_role(tmp_path) -> None:
         )
     )
 
-    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
+    agent = await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     assert agent.planner.prompt_builder.role_definition.text == "Configured role."
     assert agent.role_description == "Configured role."
 
 
-def test_a_role_change_after_a_load_reaches_role_description(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_a_role_change_after_a_load_reaches_role_description(tmp_path) -> None:
     from fairlib.core.prompts import RoleDefinition
 
     config = tmp_path / "agent.json"
@@ -100,14 +103,15 @@ def test_a_role_change_after_a_load_reaches_role_description(tmp_path) -> None:
             }
         )
     )
-    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
+    agent = await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     agent.planner.prompt_builder.role_definition = RoleDefinition("Changed role.")
 
     assert agent.role_description == "Changed role."
 
 
-def test_a_manager_role_change_after_a_load_reaches_role_description(
+@pytest.mark.asyncio
+async def test_a_manager_role_change_after_a_load_reaches_role_description(
     tmp_path,
 ) -> None:
     from fairlib.core.prompts import RoleDefinition
@@ -129,7 +133,7 @@ def test_a_manager_role_change_after_a_load_reaches_role_description(
             }
         )
     )
-    manager = load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
+    manager = await load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
     assert manager.role_description == "Coordinates the team."
 
     manager.planner.prompt_builder.role_definition = RoleDefinition("Leads.")
@@ -137,7 +141,8 @@ def test_a_manager_role_change_after_a_load_reaches_role_description(
     assert manager.role_description == "Leads."
 
 
-def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
     """The worker path (AgentFactory.load / load_multi_agent) obeys the same replace
     contract as load_agent: a role-less worker prompts section clears the
     shipped default role."""
@@ -159,7 +164,7 @@ def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
         )
     )
 
-    manager = load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
+    manager = await load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     # The orchestrator is a plain SimpleAgent whose tools wrap the workers.
     researcher_tool = manager.planner.tool_registry.get_by_name("Researcher")
@@ -170,7 +175,8 @@ def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
     assert manager.max_steps == 5
 
 
-def test_multi_agent_config_round_trips_through_export_multi(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_multi_agent_config_round_trips_through_export_multi(tmp_path) -> None:
     """export_multi recovers each worker from its WorkerAgentTool wrapper,
     preserving the multi_agent config schema."""
     config = tmp_path / "team.json"
@@ -191,7 +197,7 @@ def test_multi_agent_config_round_trips_through_export_multi(tmp_path) -> None:
         )
     )
 
-    manager = load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
+    manager = await load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
     extracted = AgentFactory().export_multi(manager).model_dump(mode="json")
 
     assert extracted["type"] == "multi_agent"
@@ -221,7 +227,8 @@ def test_unknown_planner_type_raises_typed_error(tmp_path) -> None:
         )
 
 
-def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> None:
     """Hot-reload contract: prompts loaded AFTER the agent has planned must
     appear in the next built prompt. The planner prepares every call from its
     builder, so the next plan sees the new content."""
@@ -253,13 +260,14 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
             }
         )
     )
-    load_prompts_into_agent(str(config), agent)
+    await load_prompts_into_agent(str(config), agent)
 
     prompt = planner._prepare_and_build_messages(history, "go")[0].text
     assert "Hot-reloaded optimizer role." in prompt
 
 
-def test_load_agent_rejects_non_int_max_steps(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_load_agent_rejects_non_int_max_steps(tmp_path) -> None:
     """A quoted number in a hand-edited config is a typed ConfigurationError
     at load time, not a raw TypeError from range() inside the agent loop."""
     import pytest
@@ -279,10 +287,11 @@ def test_load_agent_rejects_non_int_max_steps(tmp_path) -> None:
     )
 
     with pytest.raises(ConfigurationError):
-        load_agent(str(config), ChatModel(ScriptedAdapter([])))
+        await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
 
-def test_load_agent_rejects_out_of_range_max_steps(
+@pytest.mark.asyncio
+async def test_load_agent_rejects_out_of_range_max_steps(
     tmp_path, restore_settings_singleton
 ) -> None:
     import pytest
@@ -305,10 +314,11 @@ def test_load_agent_rejects_out_of_range_max_steps(
             )
         )
         with pytest.raises(ConfigurationError):
-            load_agent(str(config), ChatModel(ScriptedAdapter([])))
+            await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
 
-def test_load_agent_accepts_large_max_steps(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_load_agent_accepts_large_max_steps(tmp_path) -> None:
     config = tmp_path / "agent.json"
     config.write_text(
         json.dumps(
@@ -320,11 +330,12 @@ def test_load_agent_accepts_large_max_steps(tmp_path) -> None:
             }
         )
     )
-    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
+    agent = await load_agent(str(config), ChatModel(ScriptedAdapter([])))
     assert agent.max_steps == 999_999_999
 
 
-def test_load_agent_rejects_unknown_planner_type(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_load_agent_rejects_unknown_planner_type(tmp_path) -> None:
     """The unknown-planner_type raise covers the file load path too, not
     only the multi-agent worker path."""
     import pytest
@@ -344,7 +355,7 @@ def test_load_agent_rejects_unknown_planner_type(tmp_path) -> None:
     )
 
     with pytest.raises(ConfigurationError):
-        load_agent(str(config), ChatModel(ScriptedAdapter([])))
+        await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
 
 # The planner record a document carries.
@@ -364,7 +375,8 @@ def test_a_removed_planner_name_is_refused_naming_the_supported_values(name) -> 
         AgentFactory(ChatModel(ScriptedAdapter([]))).from_document(document)
 
 
-def test_a_document_with_no_planner_record_builds_the_default_planner(
+@pytest.mark.asyncio
+async def test_a_document_with_no_planner_record_builds_the_default_planner(
     tmp_path,
 ) -> None:
     from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
@@ -374,7 +386,7 @@ def test_a_document_with_no_planner_record_builds_the_default_planner(
         json.dumps({"version": "1.3", "type": "agent", "agent": {"tools": []}})
     )
 
-    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
+    agent = await load_agent(str(config), ChatModel(ScriptedAdapter([])))
     assert type(agent.planner) is ReActPlanner
     assert agent.planner.reply_format is ReplyFormat.JSON_ACTION
     assert agent.planner.max_actions_per_turn == 1
@@ -396,8 +408,9 @@ def test_a_planner_record_reads_the_planner_keywords() -> None:
     assert dumped["planner_keywords"] == keywords
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("value", ["keyvalue", 1], ids=["unknown", "int"])
-def test_a_reply_format_keyword_react_planner_cannot_read_is_refused_at_load(
+async def test_a_reply_format_keyword_react_planner_cannot_read_is_refused_at_load(
     tmp_path, value
 ) -> None:
     config = tmp_path / "agent.json"
@@ -405,7 +418,7 @@ def test_a_reply_format_keyword_react_planner_cannot_read_is_refused_at_load(
     config.write_text(json.dumps({"version": "1.4", "type": "agent", "agent": agent}))
 
     with pytest.raises(ConfigurationError, match="'key_value' or 'json_action'"):
-        load_agent(str(config), ChatModel(ScriptedAdapter([])))
+        await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
 
 @pytest.mark.parametrize(
@@ -480,7 +493,8 @@ def _worker(tool):
     )
 
 
-def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
+@pytest.mark.asyncio
+async def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
     tmp_path,
 ) -> None:
     from fairlib.modules.action.tools.advanced_calculus_tool import (
@@ -507,9 +521,9 @@ def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
         ],
     )
     path = tmp_path / "team.yaml"
-    save_multi_agent_config(manager, str(path))
+    await save_multi_agent_config(manager, str(path))
 
-    team = load_multi_agent(str(path), ChatModel(ScriptedAdapter([])))
+    team = await load_multi_agent(str(path), ChatModel(ScriptedAdapter([])))
 
     registry = team.planner.tool_registry
     calculator = registry.get_by_name("Calculator").worker
@@ -522,7 +536,10 @@ def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
     ] == [AdvancedCalculusTool]
 
 
-def test_load_agent_builds_the_calculus_tool_with_the_default_map(tmp_path) -> None:
+@pytest.mark.asyncio
+async def test_load_agent_builds_the_calculus_tool_with_the_default_map(
+    tmp_path,
+) -> None:
     from fairlib.modules.action.tools.advanced_calculus_tool import (
         AdvancedCalculusTool,
     )
@@ -539,7 +556,7 @@ def test_load_agent_builds_the_calculus_tool_with_the_default_map(tmp_path) -> N
         )
     )
 
-    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
+    agent = await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     tools = agent.tool_executor.tool_registry.get_all_tools()
     assert [type(tool) for tool in tools.values()] == [AdvancedCalculusTool]

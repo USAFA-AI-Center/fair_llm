@@ -19,7 +19,8 @@ from fairlib.conformance import (
 )
 from fairlib.conformance.partners import MinimalToolSource
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.interfaces.tool_source import ToolSource
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.types import (
     SideEffect,
     TextResult,

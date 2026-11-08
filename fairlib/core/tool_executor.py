@@ -343,7 +343,7 @@ class _SecuritySnapshot:
     """The effective security manager of a dispatch, or the refusal deciding it raised.
 
     The refusal is a CapabilityAttenuationError, or the ConfigurationError
-    of a manager whose bag answer was refused (see _bag_of). Each call
+    of a manager whose bag answer was refused (see bag_of). Each call
     raises its own refusal (fresh_refusal), so no instance is shared between
     the calls of a batch.
     """
@@ -389,7 +389,7 @@ class _SecuritySnapshot:
         return fresh
 
 
-def _check_wiring(
+def check_wiring(
     tool: AbstractTool, tool_name: str, manager: Optional[SecurityManager]
 ) -> None:
     """Refuse tool when its declarations can never work on manager's workspace, or on none.
@@ -828,6 +828,13 @@ class ToolExecutor:
     bare text, field=value text, a markdown fence, text before or after the
     object, a JSON string literal, or any other JSON value.
 
+    Before a dispatch it applies input validation, the capability bag's tool
+    grant, the external-tool budget, the security manager's input scan and the
+    egress check of the declared network_egress targets, then runs the tool as
+    its isolation or its limits.compute.tools entry asks, and turns an untyped
+    exception from acall into ToolInvocationError. A test that awaits acall
+    directly sees raw exceptions and none of these checks.
+
     Every refusal is a ToolInputValidationError raised before dispatch, with
     the schema hint. The hint and the catalog name each field by its wire
     key, the one key the schema validates it by (its alias, or its name). A
@@ -1184,7 +1191,7 @@ class ToolExecutor:
             # runs at once under one id start it once.
             if id(tool) in self._started_under(run_id):
                 continue
-            _check_wiring(tool, tool_name, manager)
+            check_wiring(tool, tool_name, manager)
             await self._start(run_id, tool_name, tool)
 
     def _started_under(self, run_id: str) -> Dict[int, AbstractTool]:
@@ -1355,7 +1362,7 @@ class ToolExecutor:
         # tool could never run as declared and no grant can change that, so it comes
         # before the input, the capability check, the budget and the charge, and a
         # refused call reaches no tool and charges nothing.
-        _check_wiring(tool, tool_name, manager)
+        check_wiring(tool, tool_name, manager)
         state.output_taint = output_taint_of(tool)
         # A tool registered since the run's last read starts at its first dispatch.
         await self._start(self._current_run_id(), tool_name, tool)
@@ -1701,7 +1708,7 @@ class ToolExecutor:
         manager = security.manager
         try:
             tool = self.tool_registry.get_by_name(tool_name)
-            _check_wiring(tool, tool_name, manager)
+            check_wiring(tool, tool_name, manager)
             decided = self._dispatch_for(tool, tool_name, manager)
             level = exec_isolation_of(tool)
         except Exception as exc:

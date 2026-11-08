@@ -31,19 +31,15 @@ _MODULES = "fairlib.modules"
 _REACHES_PAST_THE_CONTRACT = {"getattr", "hasattr", "setattr", "type"}
 _CLASSIFIES = {"isinstance", "issubclass", "exact_isinstance"}
 
-# Concrete owners a suite may drive, and what the tool suite still reaches for.
-# This table only shrinks; the one exception is the driver of every suite's
-# last row, which runs its subject through the real agent and its owners.
+# The fairlib.modules owners a conformance module may import. The one entry is
+# the driver of every suite's last row, which runs its subject through the
+# real agent and its owners.
 _SUITE_IMPORTS: Mapping[str, Set[str]] = {
     "_with_partners.py": {
         "fairlib.modules.agent.simple_agent",
         "fairlib.modules.agent.worker_manager",
         "fairlib.modules.agent.worker_tool",
         "fairlib.modules.orchestration.job_runner",
-    },
-    "tools.py": {
-        "fairlib.core.tool_executor",
-        "fairlib.core.tool_registry",
     },
 }
 

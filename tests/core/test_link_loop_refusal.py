@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from fairlib.core._safe_files import resolved_unless_looped
+from fairlib.core.safe_files import resolved_unless_looped
 
 
 def _two_links(root: Path) -> str:

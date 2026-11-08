@@ -309,17 +309,21 @@ def _saved_tree(tmp_path: Path) -> Path:
     return config
 
 
-def test_a_loaded_agent_runs_on_the_workspace_the_factory_was_given(
+@pytest.mark.asyncio
+async def test_a_loaded_agent_runs_on_the_workspace_the_factory_was_given(
     tmp_path: Path,
 ) -> None:
-    agent = AgentFactory(_model(), workspace=_Declares()).load(_saved_tree(tmp_path))
+    agent = await AgentFactory(_model(), workspace=_Declares()).load(
+        _saved_tree(tmp_path)
+    )
     assert agent.tool_executor.security_manager.available_levels() == frozenset()
 
 
-def test_a_loaded_agent_runs_on_this_host_when_the_factory_is_given_none(
+@pytest.mark.asyncio
+async def test_a_loaded_agent_runs_on_this_host_when_the_factory_is_given_none(
     tmp_path: Path,
 ) -> None:
-    agent = AgentFactory(_model()).load(_saved_tree(tmp_path))
+    agent = await AgentFactory(_model()).load(_saved_tree(tmp_path))
     assert agent.tool_executor.security_manager.available_levels() == (
         LocalWorkspace().isolation.levels
     )
@@ -351,20 +355,22 @@ def _worker_named(agent: SimpleAgent, name: str) -> SimpleAgent:
     return agent.tool_executor.tool_registry.get_by_name(name).worker
 
 
-def test_every_level_of_a_nested_factory_tree_runs_on_the_factorys_workspace(
+@pytest.mark.asyncio
+async def test_every_level_of_a_nested_factory_tree_runs_on_the_factorys_workspace(
     tmp_path: Path,
 ) -> None:
     config = tmp_path / "tree.json"
     config.write_text(json.dumps(_agent_doc(Mid=_agent_doc(Leaf=_agent_doc()))))
     backend = _Declares()
-    top = AgentFactory(_model(), workspace=backend).load(config)
+    top = await AgentFactory(_model(), workspace=backend).load(config)
     mid = _worker_named(top, "Mid")
     leaf = _worker_named(mid, "Leaf")
     for agent in (top, mid, leaf):
         assert agent.tool_executor.security_manager.workspace is backend
 
 
-def test_every_level_of_a_loaded_team_runs_on_the_factorys_workspace(
+@pytest.mark.asyncio
+async def test_every_level_of_a_loaded_team_runs_on_the_factorys_workspace(
     tmp_path: Path,
 ) -> None:
     config = tmp_path / "team.json"
@@ -381,7 +387,7 @@ def test_every_level_of_a_loaded_team_runs_on_the_factorys_workspace(
         )
     )
     backend = _Declares()
-    team = AgentFactory(_model(), workspace=backend).load_multi(config)
+    team = await AgentFactory(_model(), workspace=backend).load_multi(config)
     mid = _worker_named(team, "Mid")
     leaf = _worker_named(mid, "Leaf")
     for agent in (team, mid, leaf):
@@ -610,7 +616,8 @@ def test_a_nested_team_built_a_second_time_says_nothing_of_keeping(
         assert agent.tool_executor.security_manager.workspace is backend
 
 
-def test_a_loaded_team_says_nothing_of_keeping(
+@pytest.mark.asyncio
+async def test_a_loaded_team_says_nothing_of_keeping(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     config = tmp_path / "team.json"
@@ -627,7 +634,7 @@ def test_a_loaded_team_says_nothing_of_keeping(
         )
     )
     with caplog.at_level(logging.INFO, logger="fairlib.modules.agent.worker_manager"):
-        AgentFactory(_model(), workspace=_Declares()).load_multi(config)
+        await AgentFactory(_model(), workspace=_Declares()).load_multi(config)
     assert not any(_KEEPS in line for line in _worker_logs(caplog))
 
 

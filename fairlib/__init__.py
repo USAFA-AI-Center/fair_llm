@@ -273,7 +273,7 @@ _LAZY_LOAD_MAP = {
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
-    "ToolSource": "fairlib.core.interfaces.tools",
+    "ToolSource": "fairlib.core.interfaces.tool_source",
     "ToolCallContext": "fairlib.core.types",
     "ToolRunContext": "fairlib.core.types",
     "ToolSourceContext": "fairlib.core.types",
@@ -1008,7 +1008,8 @@ if TYPE_CHECKING:
     from fairlib.core.types import ModelCapabilities, ModelDescription, ModelNeeds
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
-    from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+    from fairlib.core.interfaces.tool_source import ToolSource
+    from fairlib.core.interfaces.tools import AbstractTool
     from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
     from fairlib.core.types import (
         ToolCallContext,

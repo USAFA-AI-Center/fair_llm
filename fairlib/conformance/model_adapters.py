@@ -76,10 +76,6 @@ from fairlib.conformance._runner import (
     touch,
     typed_refusal,
 )
-from fairlib.core._model_options import (
-    provider_option_aliases,
-    provider_option_names,
-)
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     AdapterError,
@@ -114,6 +110,10 @@ from fairlib.core.model_events import (
     UsageDelta,
 )
 from fairlib.core.model_invocation import failure_usage
+from fairlib.core.model_options import (
+    provider_option_aliases,
+    provider_option_names,
+)
 from fairlib.core.tool_declarations import checked_egress_pairs
 from fairlib.core.types import ModelCapabilities, ModelDescription
 
