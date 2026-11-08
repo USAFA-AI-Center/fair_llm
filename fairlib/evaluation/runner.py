@@ -13,7 +13,7 @@ variants run one after another, never as concurrent cells. Each task runs throug
 a TraceRecorder of its own, and the run trace is the one record of what
 happened: calls.jsonl groups the trace's event records by model call. A
 ModelRequestEvent record opens a call and carries the role sequence and,
-when the adapter captures it, the rendered prompt; the ModelInvocationEvent
+when its ChatModel captures it, the rendered prompt; the ModelInvocationEvent
 record with the same request_digest completes it; the AgentStepEvent that
 starts a step opens the next call's events, and the planner and tool events
 after a reply belong to the call that produced it. Every count in a task row

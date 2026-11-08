@@ -16,7 +16,7 @@ Teaches:
         provider
     - ModelRequestEvent: per model call, the roles sent, the digest of the
         action schema it carried, and the rendered prompt
-    - capture_rendered_prompt=True: makes a local model publish the rendered
+    - capture_rendered_prompt=True: makes a model publish the rendered
         prompt
     - control_token_texts: the control-token texts a local model declares
     - ChatTemplateFallbackEvent: a local model whose tokenizer has no chat

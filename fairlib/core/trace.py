@@ -435,8 +435,8 @@ class TraceRecorder:
     and what is delivered outside every run, which cannot be attributed. It
     leaves out what another caller's run delivers to the bus, such as the
     calls of a neighbour on a shared model. A with block keeps everything.
-    A ModelRequestEvent carries the rendered prompt text only when its adapter
-    was constructed with capture_rendered_prompt=True; that adapter flag is
+    A ModelRequestEvent carries the rendered prompt text only when its ChatModel
+    was constructed with capture_rendered_prompt=True; that ChatModel flag is
     the one opt-in for prompt text, in the trace as on the bus.
 
     Raises:
