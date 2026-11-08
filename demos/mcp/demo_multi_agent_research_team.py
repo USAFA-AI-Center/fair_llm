@@ -22,17 +22,18 @@ Teaches:
 You will see:
     Each turn's scheduler groups, each delegation's subtask and result, the
     final report, and the manager's observations. A PARALLEL group holding the
-    price search and the fee calculation is the point.
+    price search and the fee calculation is the point. A scripted run the team
+    does not finish ends the demo with its error and exit status 1.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,mcp]"
-    - Hardware: a GPU with about 30 GB
+    - Hardware: two GPUs, about 60 GB in total
     - Services: the Brave Search MCP server at http://localhost:8080/sse (set
         BRAVE_MCP_SSE_URL for another address), started with:
         docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
           --name brave-search-mcp shoofio/brave-search-mcp-sse:latest
     - Keys: a Brave Search API key, given to the server as BRAVE_API_KEY
-    - Model: qwen25-14b
+    - Model: qwen3-coder-30b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/mcp/demo_multi_agent_research_team.py
@@ -70,6 +71,7 @@ from fairlib import (
 )
 
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 QUERY = (
     "I have $5,000 to invest. Find the current price of Bitcoin, and "
@@ -295,18 +297,19 @@ def build_research_team(
 # =================================================================
 async def run_scripted_question(
     manager: SimpleAgent, reporter: DelegationReporter
-) -> None:
-    """Ask the team the scripted question and show how it was answered.
+) -> bool:
+    """Ask the team the scripted question and return whether it finished.
 
     The price search and the fee calculation are independent of each other,
     so the manager can delegate both in one turn and the executor runs them
     in parallel. The number of Bitcoin needs the price and the summary needs
-    every figure, so those should delegated in later turns.
+    every figure, so those should be delegated in later turns.
     """
     print_section("SCRIPTED QUESTION")
     print(f"\n  Query: {QUERY}")
     print("-" * 70)
 
+    finished = True
     try:
         result = await manager.arun(QUERY)
         print("\n" + "=" * 70)
@@ -315,6 +318,7 @@ async def run_scripted_question(
         print(result)
     except FairlibError as exc:
         print(f"\n  The team did not finish: {type(exc).__name__}: {exc}")
+        finished = False
 
     print("\n  Delegations this run (from the event bus):")
     for line in reporter.log:
@@ -324,6 +328,7 @@ async def run_scripted_question(
     for message in manager.transcript.messages:
         if message.provenance is Provenance.OBSERVATION:
             print(f"    {message.text[:140]}")
+    return finished
 
 
 async def run_interactive(manager: SimpleAgent) -> None:
@@ -380,12 +385,16 @@ async def main() -> int:
             for name in brave.get_tools_by_server("brave-search"):
                 print(f"    - {name}")
 
+            # One model plays every seat. The manager's longest turn is a
+            # writer delegation carrying every figure, or the final report,
+            # so the budget holds both with room to spare.
             llm = ChatModel(
-                HuggingFaceAdapter("qwen25-14b", do_sample=False),
-                options={"max_tokens": 512},
+                HuggingFaceAdapter(MODEL_NAME, do_sample=False),
+                options={"max_tokens": 2048},
             )
             manager, reporter = build_research_team(llm, brave)
-            await run_scripted_question(manager, reporter)
+            if not await run_scripted_question(manager, reporter):
+                return 1
             await run_interactive(manager)
             print("\n  Closing the MCP connection...")
     except MCPError as exc:
