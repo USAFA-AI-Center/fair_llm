@@ -621,7 +621,7 @@ class SecurityManager:
             return
         normalized = (host.lower(), port)
         if normalized not in self._allowed_egress:
-            logger.warning(
+            logger.info(
                 "Network egress denied: %s:%d is not on the configured allowlist.",
                 host,
                 port,

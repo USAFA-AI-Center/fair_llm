@@ -402,6 +402,15 @@ class TestAWholeReply:
         assert result.role == "assistant"
         assert result.text == "Sure thing!"
 
+    def test_every_call_reaches_the_pipeline_as_its_first(self):
+        """The pipeline warns of a sequential loop once its call_count passes ten."""
+        adapter, mocks = _make_adapter()
+        model = ChatModel(adapter)
+        for _ in range(11):
+            _bounded(model.ainvoke([Message.user("hi")]))
+        # A MagicMock counts its calls in call_count, as the pipeline does.
+        assert mocks["generator"].call_count == 1
+
     def test_ainvoke_passes_return_full_text_false(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].return_value = [{"generated_text": "reply"}]

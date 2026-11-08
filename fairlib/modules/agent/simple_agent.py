@@ -1753,7 +1753,7 @@ class SimpleAgent(AbstractAgent):
                 )
                 if retry_budget_remaining:
                     if truncated:
-                        logger.warning(
+                        logger.info(
                             "Planner turn was cut off by the output budget "
                             "(attempt %d). Retrying%s.",
                             failures,
@@ -1767,9 +1767,8 @@ class SimpleAgent(AbstractAgent):
                             _TRUNCATED_CORRECTION, provenance=Provenance.CORRECTION
                         )
                     else:
-                        logger.warning(
-                            "Planner returned empty/unparseable response "
-                            "(attempt %d). Retrying.",
+                        logger.info(
+                            "Planner reply did not parse (attempt %d). Retrying.",
                             failures,
                         )
                         # The parse error's message is the planner's own
@@ -1791,7 +1790,7 @@ class SimpleAgent(AbstractAgent):
                     )
                     request = None
                     continue
-                logger.error(
+                logger.info(
                     "Planner failed %d consecutive times. Propagating "
                     "PlannerParseError to caller.",
                     failures,
@@ -1843,7 +1842,7 @@ class SimpleAgent(AbstractAgent):
             self.max_steps,
             partial_history=list(self.transcript.messages),
         )
-        logger.warning(str(exc))
+        logger.info(str(exc))
         raise exc
 
     async def _resume_pass(
@@ -2241,7 +2240,7 @@ class SimpleAgent(AbstractAgent):
                 step=step,
                 partial_history=list(self.transcript.messages),
             )
-            logger.warning(str(exc))
+            logger.info(str(exc))
             raise exc
         return state
 
@@ -2454,7 +2453,7 @@ class SimpleAgent(AbstractAgent):
         usage = answer.usage
         if usage is None or usage.done_reason is not DoneReason.LENGTH:
             return
-        logger.warning(
+        logger.info(
             "The final answer was cut off by the output budget and is returned "
             "as written; set limits.agent.length_retry_max_tokens_step to "
             "re-plan it."
@@ -2826,7 +2825,7 @@ class SimpleAgent(AbstractAgent):
                 screened.append(message)
                 continue
             hit = exact_str(verdict.feedback)
-            logger.warning(
+            logger.info(
                 "The input screen refused a message from context provider '%s' "
                 "at step %d, so the model reads that it is withheld: %s",
                 provider_id,
@@ -2970,7 +2969,7 @@ class SimpleAgent(AbstractAgent):
         verdict = await self.tool_executor.screen_text(text)
         if verdict is None or verdict.approved:
             return
-        logger.warning(
+        logger.info(
             "The input screen refused the request, so no run starts: %s",
             exact_str(verdict.feedback),
         )
@@ -2993,7 +2992,7 @@ class SimpleAgent(AbstractAgent):
         if verdict is None or verdict.approved:
             return outcome
         reason = exact_str(verdict.feedback)
-        logger.warning(
+        logger.info(
             "The input screen refused the result of tool '%s' at step %d, so "
             "the model reads that the result is withheld: %s",
             outcome.tool_name,

@@ -286,7 +286,7 @@ class RAGQueryTool(AbstractTool):
             results = await self.retriever.aretrieve(query=query, top_k=self.top_k)
         except Exception as exc:
             failure = ToolInvocationError.wrap(self.name, exc)
-            logger.warning(
+            logger.info(
                 "RAG retrieval failed (%s): %s: %s",
                 failure.kind.value,
                 exception_type_name(exc),

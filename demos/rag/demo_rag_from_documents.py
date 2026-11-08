@@ -36,7 +36,6 @@ Run:
 """
 
 import asyncio
-import logging
 import os
 import re
 import sys
@@ -69,12 +68,6 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
 )
-
-logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s")
-# INFO for this demo and fairlib only: every other library stays at WARNING.
-logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
-logging.getLogger("fairlib").setLevel(logging.INFO)
 
 # The 14B is the default: the 7B tends to answer from the README title and
 # name three of the four principles even with the principles passage in its
@@ -200,7 +193,7 @@ async def demo_chroma_rag_agent() -> None:
     """Part 2: full Chroma-backed RAG agent with real HuggingFace inference."""
     print("\n=== Part 2: Chroma-backed RAG agent (real inference) ===")
 
-    logger.info("Initializing RAG components...")
+    print("Initializing RAG components...")
     try:
         llm = ChatModel(
             HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
@@ -214,14 +207,14 @@ async def demo_chroma_rag_agent() -> None:
         )
         retriever = SimpleRetriever(vector_store)
     except Exception as exc:
-        logger.critical(f"Failed to initialize RAG components: {exc}", exc_info=True)
+        print(f"Failed to initialize RAG components: {exc}")
         return
 
     # The repository's own README.md, found from this file's location so the
     # demo reads the same document from any working directory.
     readme_path = Path(__file__).resolve().parents[2] / "README.md"
     if not readme_path.exists():
-        logger.error(f"{readme_path} not found; this demo answers from that file.")
+        print(f"{readme_path} not found; this demo answers from that file.")
         return
 
     doc_proc = DocumentProcessor({"files_directory": str(readme_path.parent)})
@@ -229,12 +222,12 @@ async def demo_chroma_rag_agent() -> None:
     # is one chunk carrying its source label, so every one of them is ingested.
     documents = await doc_proc.process_file(str(readme_path))
     if not documents:
-        logger.error("DocumentProcessor returned no documents from README.md.")
+        print("DocumentProcessor returned no documents from README.md.")
         return
 
     print(f"README.md split into {len(documents)} chunks; ingesting all of them.")
     await vector_store.aadd_documents(documents)
-    logger.info("README.md chunks ingested into the Chroma vector store.")
+    print("README.md chunks ingested into the Chroma vector store.")
 
     rag_tool = RAGQueryTool(retriever, top_k=TOP_K)
     tool_registry = ToolRegistry()
@@ -259,7 +252,7 @@ async def demo_chroma_rag_agent() -> None:
     )
     rag_agent = SimpleAgent(llm, planner, tool_executor=executor)
     rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
-    logger.info("RAG agent created.")
+    print("RAG agent created.")
 
     questions = [
         "What are the core principles of the FAIR-LLM framework?",
@@ -276,7 +269,7 @@ async def demo_chroma_rag_agent() -> None:
             response = await rag_agent.arun(question)
             print(f"Agent: {response}")
         except Exception as exc:
-            logger.error("Agent run failed for %r: %s", question, exc, exc_info=True)
+            print(f"Agent run failed for {question!r}: {exc}")
             print("Agent: I encountered an error and could not process your request.")
 
 

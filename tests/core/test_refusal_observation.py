@@ -169,21 +169,23 @@ def test_a_deny_with_no_reason_reads_as_a_refusal() -> None:
     assert result.observation == f"The call to tool 'open_ticket' was refused. {END}"
 
 
-def test_a_rewrite_that_does_not_validate_reads_as_a_refusal_and_keeps_its_detail_for_the_developer() -> (
-    None
-):
+def test_a_rewrite_that_does_not_validate_reads_as_a_refusal_and_keeps_its_detail_for_the_developer(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     bus = AgentEventBus()
     events: List[AuthorizationEvent] = []
     bus.subscribe(AuthorizationEvent, events.append)
     call = Action(tool_name="open_ticket", tool_input={"text": "hi"}, call_id="c1")
     tool = _Tool()
-    (result,) = _results(
-        [tool],
-        [call],
-        _manager(),
-        [_Policy("rewriter", Allow(arguments={"text": 5}))],
-        bus,
-    )
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
+        (result,) = _results(
+            [tool],
+            [call],
+            _manager(),
+            [_Policy("rewriter", Allow(arguments={"text": 5}))],
+            bus,
+        )
+    assert [r.levelno for r in caplog.records] == [logging.INFO]
     assert result.observation == refused(
         "open_ticket",
         "A policy changed its arguments to ones the tool does not accept.",
@@ -267,9 +269,12 @@ def test_an_undeclared_network_tool_reads_as_a_refusal_with_no_declaration_names
     assert "network_egress" not in result.observation
 
 
-@pytest.mark.parametrize("declared", [[], [("rates.example.com", 70000)]])
+@pytest.mark.parametrize(
+    "declared, level",
+    [([], logging.INFO), ([("rates.example.com", 70000)], logging.WARNING)],
+)
 def test_a_declaration_that_cannot_be_checked_reads_as_a_refusal_and_logs_the_fix(
-    declared: list, caplog: pytest.LogCaptureFixture
+    declared: list, level: int, caplog: pytest.LogCaptureFixture
 ) -> None:
     tool = _Tool("fetch", network_egress=[("rates.example.com", 443)])
     registry = ToolRegistry()
@@ -287,7 +292,7 @@ def test_a_declaration_that_cannot_be_checked_reads_as_a_refusal_and_logs_the_fi
             )
         return found
 
-    with caplog.at_level(logging.WARNING, logger="fairlib.core.tool_executor"):
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         result = asyncio.run(asyncio.wait_for(drive(), PATIENCE))
     assert result.observation == refused(
         "fetch",
@@ -295,7 +300,9 @@ def test_a_declaration_that_cannot_be_checked_reads_as_a_refusal_and_logs_the_fi
         "network access is not allowed.",
     )
     assert "VERIFIED_NO_AGENT_SIDE_EGRESS" not in result.observation
-    assert "network_egress" in caplog.text
+    assert [
+        r.levelno for r in caplog.records if "network_egress" in r.getMessage()
+    ] == [level]
 
 
 def test_an_unknown_tool_reads_as_a_refusal_listing_the_tools() -> None:
@@ -332,7 +339,7 @@ def test_a_dispatch_the_sandbox_refused_before_any_child_reads_as_a_refusal(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     tool = _Tool("bounded", isolation=IsolationLevel.ISOLATED)
-    with caplog.at_level(logging.WARNING, logger="fairlib.core.tool_executor"):
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         result = _one(tool, None)
     assert result.observation == refused(
         "bounded",

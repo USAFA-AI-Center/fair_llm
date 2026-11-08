@@ -606,7 +606,7 @@ async def _screen_allows(manager: SecurityManager, text: str, tool_name: str) ->
         return False
     if verdict.approved:
         return True
-    logger.warning(
+    logger.info(
         "The input screen refused the input of tool '%s': %s",
         tool_name,
         exact_str(verdict.feedback),
@@ -642,13 +642,13 @@ def _unavailable(
     the cause.
     """
     if not dispatched or _raised_before_any_child(refusal):
-        logger.warning(
+        logger.info(
             "Tool '%s' was refused before any child ran: %s",
             tool_name,
             exception_text(refusal),
         )
         return ToolInvocationError.wrap(tool_name, refusal)
-    logger.warning(
+    logger.info(
         "Tool '%s' may have run in a child whose run was refused after the backend "
         "was asked to run it: %s",
         tool_name,
@@ -2706,7 +2706,7 @@ class ToolExecutor:
                 reason = (
                     f"its rewritten arguments do not validate: {exception_text(exc)}"
                 )
-                logger.warning(
+                logger.info(
                     "Authorizer '%s' rewrote the arguments of tool '%s' to ones "
                     "that do not validate, so the call is refused: %s",
                     name,
@@ -2882,7 +2882,7 @@ class ToolExecutor:
         if egress is None:
             requires_declared = manager.requires_declared_egress()
             if requires_declared and reaches_network:
-                logger.warning(
+                logger.info(
                     "Network egress denied: tool '%s' reaches the network but "
                     "declares no network_egress while egress policy is restrictive.",
                     tool.name,
@@ -2899,7 +2899,7 @@ class ToolExecutor:
                 )
             return
         if isinstance(egress, (list, tuple)) and len(egress) == 0:
-            logger.warning(
+            logger.info(
                 "Network egress denied: tool '%s' declares empty network_egress; "
                 "use VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP.",
                 tool.name,
@@ -2928,7 +2928,7 @@ class ToolExecutor:
             try:
                 manager.check_egress(host, port)
             except CapabilityDeniedError as exc:
-                logger.warning(
+                logger.info(
                     "Capability denied network host for tool '%s': %s",
                     tool.name,
                     exc.resource,
@@ -2955,16 +2955,16 @@ class ToolExecutor:
                     raise
                 # Malformed declared host (e.g. unclosed brackets) must not
                 # escape as kind=UNKNOWN; match the declaration-shape wrap.
-                logger.warning(
+                logger.info(
                     "Malformed network_egress host for tool '%s': %s",
                     tool.name,
-                    exc,
+                    exception_text(exc),
                 )
                 self._emit_egress_denied(
                     tool,
                     host=host if isinstance(host, str) else None,
                     port=port if isinstance(port, int) else None,
-                    reason=str(exc),
+                    reason=exception_text(exc),
                 )
                 raise ToolInvocationError(
                     _unchecked_declaration(tool.name),
@@ -2987,7 +2987,7 @@ class ToolExecutor:
                         port=exc.port,
                         tool_name=tool.name,
                     )
-                logger.warning(
+                logger.info(
                     "Network egress denied for tool '%s': %s:%d",
                     tool.name,
                     host,

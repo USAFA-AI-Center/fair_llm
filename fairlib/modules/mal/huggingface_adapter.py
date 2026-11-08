@@ -1221,6 +1221,9 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         call_args["generation_config"] = GenerationConfig(
             **prepared["generation"], max_length=None
         )
+        # Each call is one chat request, so the pipeline's count of calls, which
+        # warns of a sequential loop past ten, starts again at every call.
+        self.generator.call_count = 0
         result = self.generator(prepared["prompt"], **call_args)
         # A stop string ends the reply before it: generation stops just after the
         # string, so the text is cut at its start.

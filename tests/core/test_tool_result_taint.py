@@ -317,7 +317,7 @@ def test_a_run_answered_below_its_level_after_the_backend_ran_reads_that_it_ran(
     tool: AbstractTool, caplog: pytest.LogCaptureFixture
 ) -> None:
     backend = _AnswersBelow(IsolationLevel.BOUNDED)
-    with caplog.at_level(logging.WARNING, logger="fairlib.core.tool_executor"):
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         [result] = _results(tool, [_call(tool.name)], manager=SecurityManager(backend))
     assert len(backend.commands) == 1
     assert not result.succeeded and result.dispatched
@@ -350,7 +350,7 @@ def test_a_backends_typed_refusal_reads_that_no_child_ran(
     tool: AbstractTool, dispatched: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     backend = _RefusesInExec(IsolationLevel.ISOLATED)
-    with caplog.at_level(logging.WARNING, logger="fairlib.core.tool_executor"):
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         [result] = _results(tool, [_call(tool.name)], manager=SecurityManager(backend))
     assert len(backend.commands) == 1
     assert not result.succeeded and result.error is not None

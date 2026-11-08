@@ -158,7 +158,7 @@ async def _generate_grade(
             response = await llm.ainvoke(messages)
         except Exception as exc:
             failure = ToolInvocationError.wrap(tool.name, exc)
-            logger.warning(
+            logger.info(
                 f"{tool.name}: the grading call failed "
                 f"({failure.kind.value}): {exception_type_name(exc)}: "
                 f"{exception_text(exc)}",

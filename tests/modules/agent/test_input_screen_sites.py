@@ -182,7 +182,10 @@ class _Policy(Authorizer):
 
 
 class _StepsPlanner(AbstractPlanner):
-    """Plays the given steps in order, then a final answer, counting its calls."""
+    """Plays the given steps in order, then a final answer, counting its calls.
+
+    A step that is an exception is raised.
+    """
 
     model_needs = ModelNeeds()
 
@@ -197,7 +200,10 @@ class _StepsPlanner(AbstractPlanner):
         self.calls += 1
         if not self._steps:
             self._steps = [*self._script, FinalAnswer(text=self._answer)]
-        return self._steps.pop(0)
+        step = self._steps.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        return step
 
     async def aplan(self, history, request, *, step, generation_options):
         self.requests.append(request)
@@ -281,7 +287,7 @@ def test_a_refused_user_turn_starts_no_run_and_writes_nothing(caplog) -> None:
         probe, steps=[_turn("probe", {"input": "a"})], manager=_manager(screen)
     )
     seen = _events(agent)
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         with pytest.raises(InvalidAgentInputError) as info:
             _run(agent, f"do the {FLAG} thing")
     assert screen.texts == [f"do the {FLAG} thing"]
@@ -434,7 +440,7 @@ def test_a_withheld_observation_says_the_call_ran_with_its_event_and_keeps_its_t
     )
     withheld: List[ObservationWithheldEvent] = []
     agent.events.subscribe(ObservationWithheldEvent, withheld.append)
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         assert _run(agent) == "done"
     assert tool.inputs == ["a"]
     assert screen.texts == ["go", '{"input":"a"}', f"the {FLAG} text"]

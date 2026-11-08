@@ -30,7 +30,6 @@ Run:
 """
 
 import asyncio
-import logging
 import re
 import shutil
 from pathlib import Path
@@ -55,11 +54,6 @@ from fairlib import (
     ToolRegistry,
 )
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-)
-logger = logging.getLogger("demo_faiss_rag_from_documents")
-
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
     """Print each knowledge-base search: the query and the markers it returned.
@@ -78,7 +72,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
 async def main():
     """Set up and run the FAISS + ReRank RAG agent demonstration."""
 
-    logger.info(
+    print(
         "Initializing FAISS RAG components with DocumentProcessor + Cross-Encoder re-ranking..."
     )
 
@@ -102,7 +96,7 @@ async def main():
         )
         embedder = SentenceTransformerEmbedder(model_name=embed_model)
     except Exception as e:
-        logger.critical(f"Failed to initialize LLM or embedder: {e}", exc_info=True)
+        print(f"Failed to initialize LLM or embedder: {e}")
         return
 
     vector_store = FaissVectorStore(
@@ -127,7 +121,7 @@ async def main():
     # location, so the demo reads the same document from any working directory.
     readme_path = Path(__file__).resolve().parents[2] / "README.md"
     if not readme_path.exists():
-        logger.error(f"{readme_path} not found; this demo answers from that file.")
+        print(f"{readme_path} not found; this demo answers from that file.")
         return
 
     doc_proc = DocumentProcessor({"files_directory": str(readme_path.parent)})
@@ -136,14 +130,14 @@ async def main():
     # chunk carrying its source label.
     documents = await doc_proc.process_file(str(readme_path))
     if not documents:
-        logger.error("DocumentProcessor returned no documents from README.md.")
+        print("DocumentProcessor returned no documents from README.md.")
         return
 
-    logger.info(
+    print(
         f"README.md processed into {len(documents)} Document chunks. Ingesting into FAISS..."
     )
     await vector_store.aadd_documents(documents)
-    logger.info("README.md chunks ingested into the FAISS vector store.")
+    print("README.md chunks ingested into the FAISS vector store.")
 
     # Build the ReACT Agent
     # top_k passages per search: a README heading and its bullet list often
@@ -171,7 +165,7 @@ async def main():
     )
     rag_agent = SimpleAgent(llm, planner, tool_executor=executor)
     rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
-    logger.info("RAG Agent created with re-ranked retriever.")
+    print("RAG Agent created with re-ranked retriever.")
 
     questions = [
         "What are the core principles of the FAIR-LLM framework?",
@@ -185,7 +179,7 @@ async def main():
             resp = await rag_agent.arun(q)
             print(f"Agent: {resp}")
         except Exception as e:
-            logger.error(f"Agent error for question '{q}': {e}", exc_info=True)
+            print(f"Agent error for question '{q}': {e}")
             print("Agent: I encountered an error and couldn't process your request.")
 
     # aadd_documents persisted the store: the directory holds the FAISS index
@@ -198,9 +192,9 @@ async def main():
     try:
         if index_dir.exists() and index_dir.is_dir():
             shutil.rmtree(index_dir)
-            logger.info(f"Cleaned up FAISS store directory: {index_dir}")
+            print(f"Cleaned up FAISS store directory: {index_dir}")
     except Exception as e:
-        logger.warning(f"Could not remove FAISS store directory {index_dir}: {e}")
+        print(f"Could not remove FAISS store directory {index_dir}: {e}")
 
 
 if __name__ == "__main__":

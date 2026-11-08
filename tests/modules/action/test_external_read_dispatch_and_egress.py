@@ -318,7 +318,7 @@ def test_malformed_network_egress_raises_at_registration() -> None:
         registry.register_tool(_MalformedEgressTool())
 
 
-def test_malformed_declared_egress_host_is_egress_denied_with_event() -> None:
+def test_malformed_declared_egress_host_is_egress_denied_with_event(caplog) -> None:
     """ConfigurationError from allows_host must not surface as kind UNKNOWN."""
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import NetworkEgressDeniedEvent
@@ -352,8 +352,10 @@ def test_malformed_declared_egress_host_is_egress_denied_with_event() -> None:
         ),
     )
     ex = ToolExecutor(registry, security_manager=mgr, events=bus)
-    with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(dispatch_one(ex, "ok_then_malformed_host", {"host": "x"}))
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
+        with pytest.raises(ToolInvocationError) as ei:
+            asyncio.run(dispatch_one(ex, "ok_then_malformed_host", {"host": "x"}))
+    assert [r.levelno for r in caplog.records] == [logging.INFO]
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
     assert seen, "expected NetworkEgressDeniedEvent"
     assert seen[0].tool_name == "ok_then_malformed_host"
