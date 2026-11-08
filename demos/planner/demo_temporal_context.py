@@ -76,7 +76,8 @@ def build_agent(llm: ChatModel, temporal_context: Optional[bool]) -> SimpleAgent
     """Build a tool-free agent whose prompt builder carries the given time switch."""
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition(
-        "You are a helpful assistant. Answer in one or two sentences."
+        "You are a helpful assistant. Answer in one or two sentences. "
+        "If you do not know a fact, say that you do not know it."
     )
     builder.temporal_context = temporal_context
     planner = ReActPlanner(llm, prompt_builder=builder)
