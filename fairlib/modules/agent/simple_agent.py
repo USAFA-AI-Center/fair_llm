@@ -148,6 +148,7 @@ from fairlib.core.tool_executor import (
     ToolExecutor,
     authorizer_name,
     checked_tool_executor,
+    current_run_id,
 )
 from fairlib.core.tool_observations import (
     repeated_call_note,
@@ -638,17 +639,15 @@ class SimpleAgent(AbstractAgent):
         """
         from fairlib.core.config import resolve_setting
 
-        # A bare adapter is refused here, with how to wrap it, not at its first call.
-        llm = checked_chat_model(llm, "SimpleAgent")
         max_steps = _checked_count(max_steps, "max_steps", 1)
         # The contract declares each of these four as optional, as plain
-        # attributes; this agent always has them, and holds three behind
-        # properties whose setters check what they are given.
+        # attributes; this agent always has them, behind properties whose
+        # setters check what they are given.
         # The events setter refuses a non-bus here, before anything binds.
         self.events = (  # pyright: ignore[reportIncompatibleVariableOverride]
             events if events is not None else AgentEventBus()
         )
-        self.llm: ChatModel = llm  # pyright: ignore[reportIncompatibleVariableOverride]
+        self.llm = llm  # pyright: ignore[reportIncompatibleVariableOverride]
         # The planner's count is checked against the operator's limit, so the
         # limit is resolved before the first planner.
         self._max_actions_per_turn_limit = exact_int(
@@ -679,6 +678,7 @@ class SimpleAgent(AbstractAgent):
         # How many model requests each step of the run in flight has made.
         self._model_attempts: Dict[int, int] = {}
         self._in_flight = False
+        self._checkpoints = False
         self._context_providers = _checked_context_providers(context_providers)
         self.max_steps = max_steps
         self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -812,6 +812,29 @@ class SimpleAgent(AbstractAgent):
         self._planner = planner
         self._planner_count = stated
         self._max_actions_per_turn = ceiling
+
+    @property
+    def llm(self) -> ChatModel:
+        """The model this agent's steps and validator rewrites run on."""
+        return self._llm
+
+    @llm.setter
+    def llm(self, llm: ChatModel) -> None:
+        """Install a model, at construction or later, under the planner's checks.
+
+        A bare adapter is refused with how to wrap it. The model must declare
+        the installed planner's model_needs and be the planner's llm when it
+        holds one; each is refused with ConfigurationError before anything
+        changes, so a refused assignment keeps the current model.
+        """
+        llm = checked_chat_model(llm, "SimpleAgent")
+        # During construction no planner is installed yet; _checked_planner
+        # then checks the pair.
+        planner = getattr(self, "_planner", None)
+        if planner is not None:
+            _check_model_needs(planner, llm)
+            require_shared_llm(planner, llm)
+        self._llm = llm
 
     def _checked_planner(
         self, planner: AbstractPlanner
@@ -1017,15 +1040,17 @@ class SimpleAgent(AbstractAgent):
                 person's input, it returns that NeedsInput again with no model
                 call and nothing written. Otherwise the last step's unsettled
                 calls run first, without a model call or a second
-                AgentStepEvent, and the loop goes on at the next step. A run
-                its pause saved goes on from that state: its run id, its
-                counters, max_retries, similarity_threshold and its generation
-                options, each saved tool state given back to its tool and the
-                EXTERNAL count to the executor's manager;
-                AuthorizerChainChangedEvent fires when the chain's names
-                differ from the saved ones, and ToolRunStateIgnoredEvent for a
-                saved state whose tool is not registered. With no saved state
-                the counters start again, as a new run.
+                AgentStepEvent, and the loop goes on at the next step. A
+                top-level run saves its state with each tool step it commits and
+                at a pause, and a resume after a pause or a crash goes on from
+                the latest: its run id, its counters, max_retries,
+                similarity_threshold and its generation options, each saved
+                tool state given back to its tool and the EXTERNAL count to
+                the executor's manager; AuthorizerChainChangedEvent fires when
+                the chain's names differ from the saved ones, and
+                ToolRunStateIgnoredEvent for a saved state whose tool is not
+                registered. A turn whose run ended failed with every call
+                settled, or that saved none, is continued by a new run.
             validator: Optional async callable receiving the final
                 answer string and returning a Verdict. Pure pass/fail
                 oracle on the response; extra context is the consumer's
@@ -1132,8 +1157,9 @@ class SimpleAgent(AbstractAgent):
                 any dispatch or tool read of the run, raised as a refusal
                 of a call is; when the executor's own manager holds
                 begin_run as something not callable, or reading it raises,
-                raised before any model call; when a pause cannot be saved,
-                a generation option or a tool's run_state not being JSON:
+                raised before any model call; when the run's state cannot be
+                saved at a pause or a committed tool step, a generation option or
+                a tool's run_state not being JSON:
                 the step and its settled calls' observations are appended
                 with no Pending, then Status failed, and a call that had not
                 settled reads as may have started. A tool's run_state that
@@ -1252,7 +1278,15 @@ class SimpleAgent(AbstractAgent):
                     if held is not None
                 )
                 unfinished = fold if resume and fold.unfinished else None
-                saved = None if unfinished is None else unfinished.run_state
+                # A resume goes on from the state its run last saved, at a
+                # pause or a settled tool step, unless that run ended failed.
+                continues = resume and log.resume_continues_turn
+                failed = log.status is SessionStatus.FAILED
+                saved = (
+                    fold.run_state
+                    if unfinished is not None or (continues and not failed)
+                    else None
+                )
                 if saved is not None:
                     _check_resumed(saved, callables, generation_options)
                 # A resume that continues an unanswered turn reads no input:
@@ -1272,7 +1306,9 @@ class SimpleAgent(AbstractAgent):
                 # The executor owns the run's duties: its id, the security
                 # binding, begin_run, the tool sources and every tool's
                 # on_run_start. A resumed run keeps its id and runs under the
-                # options it paused with.
+                # options it paused with. Only a run no other run holds saves
+                # its state at each settled tool step, as only such a run pauses.
+                self._checkpoints = current_run_id() is None
                 with generation_options_scope(
                     None
                     if saved is None
@@ -1298,6 +1334,7 @@ class SimpleAgent(AbstractAgent):
                             authorizers=authorizers,
                             callables=callables,
                             unfinished=unfinished,
+                            saved=saved,
                             answers=answers,
                             resume_input=resume_input,
                         )
@@ -1353,6 +1390,7 @@ class SimpleAgent(AbstractAgent):
         authorizers: Sequence[Authorizer] = (),
         callables: Tuple[str, ...] = (),
         unfinished: Optional[TurnFold] = None,
+        saved: Optional[RunState] = None,
         answers: Tuple[Answered, ...] = (),
         resume_input: Optional[ResumeInput] = None,
     ) -> Union[str, NeedsInput]:
@@ -1363,7 +1401,6 @@ class SimpleAgent(AbstractAgent):
         manager = current_security_manager()
         chain = (*(() if manager is None else manager.authorizers), *authorizers)
         names = tuple(authorizer_name(authorizer) for authorizer in chain)
-        saved = None if unfinished is None else unfinished.run_state
         if saved is None:
             # The validator's keywords are read only with a validator.
             checked = validator is not None
@@ -1381,7 +1418,7 @@ class SimpleAgent(AbstractAgent):
                 authorizers=names,
             )
         else:
-            # A resumed run goes on from what its pause saved.
+            # A resumed run goes on from what it saved.
             await self._restore(saved, names)
             state = dataclasses.replace(saved, callables=callables, authorizers=names)
         active_verifier = (
@@ -1862,7 +1899,7 @@ class SimpleAgent(AbstractAgent):
         return dataclasses.replace(acted, step=state.step + 1)
 
     async def _restore(self, saved: RunState, names: Tuple[str, ...]) -> None:
-        """Give the resumed run what its pause saved, and say what changed since.
+        """Give the resumed run what it last saved, and say what changed since.
 
         The EXTERNAL count goes back to the executor's own manager, each saved
         tool state to its tool, and a name the registry no longer holds emits
@@ -2191,8 +2228,11 @@ class SimpleAgent(AbstractAgent):
                 )
             )
 
-        # Commit the whole turn.
-        await self._commit(turn_records)
+        # Commit the whole turn, with the state the next step starts from.
+        if self._checkpoints:
+            await self._saved(turn_records, dataclasses.replace(state, step=step + 1))
+        else:
+            await self._commit(turn_records)
         if stop_run:
             # The repeated call ran and its turn is committed, with no
             # note. The trip's LoopGuardTrippedEvent has already fired.
@@ -2215,12 +2255,8 @@ class SimpleAgent(AbstractAgent):
 
         The append holds the step and its settled calls' observations, an
         Answered for each answer a channel gave on a call still paused, and the
-        Pending: the run's state, with the EXTERNAL count of the executor's own
-        manager and each tool's run_state, and per unsettled call its decision,
-        requests and state, or nothing for a call the batch did not start.
-        What stops the Pending being built, a value of the run's state that is
-        not JSON or a run_state that raises, appends the step and its
-        observations alone, so settled work is kept, and the run ends typed.
+        Pending _saved writes, with per unsettled call its decision, requests
+        and state, or nothing for a call the batch did not start.
         """
         answered: List[LogRecord] = []
         calls: List[PendingCall] = []
@@ -2233,6 +2269,23 @@ class SimpleAgent(AbstractAgent):
                 PendingCall(call_id, pause.decision, pause.requests, pause.state)
             )
             answered.extend(Answered(response) for _, response in pause.answered)
+        await self._saved(records, state, calls, answered)
+        return NeedsInput(self.session_log.pending)
+
+    async def _saved(
+        self,
+        records: Sequence[LogRecord],
+        state: RunState,
+        calls: Sequence[PendingCall] = (),
+        between: Sequence[LogRecord] = (),
+    ) -> None:
+        """Append records, between and a Pending of calls holding the run's state, together.
+
+        The state carries the EXTERNAL count of the executor's own manager and
+        each tool's run_state. What stops the Pending being built, a value of
+        the run's state that is not JSON or a run_state that raises, appends
+        records alone, so settled work is kept, and the run ends typed.
+        """
         manager = self.tool_executor.security_manager
         try:
             tool_state: Dict[str, Any] = {}
@@ -2251,8 +2304,7 @@ class SimpleAgent(AbstractAgent):
         except FairlibError:
             await self._commit(records)
             raise
-        await self._commit([*records, *answered, pending])
-        return NeedsInput(self.session_log.pending)
+        await self._commit([*records, *between, pending])
 
     async def _finalize_answer(
         self,

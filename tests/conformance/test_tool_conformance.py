@@ -3613,19 +3613,23 @@ def test_a_tool_that_keeps_its_state_and_takes_it_back_conforms():
     )
 
 
+_SAVED = {"run_state_is_json", "runs_with_partners"}
+
+
 @pytest.mark.parametrize(
-    ("tool", "row"),
+    ("tool", "rows"),
     [
-        (_KeepsBytes(), "run_state_is_json"),
-        (_SyncRunState(), "run_state_is_json"),
-        (_RestoreAnswers(), "restore_run_state_takes_its_own_state"),
-        (_ForgetsOnRestore(), "restore_run_state_takes_its_own_state"),
+        (_KeepsBytes(), _SAVED),
+        (_SyncRunState(), _SAVED),
+        (_RestoreAnswers(), {"restore_run_state_takes_its_own_state"}),
+        (_ForgetsOnRestore(), {"restore_run_state_takes_its_own_state"}),
     ],
     ids=["bytes", "sync", "restore_answers", "forgets_on_restore"],
 )
-def test_a_run_state_breach_fails_its_row_alone(tool, row):
+def test_a_run_state_breach_fails_its_rows(tool, rows):
+    """A run_state breach fails the agent run too, which saves the state at each settled tool step."""
     report = _report(_case(tool))
-    assert _failed_checks(report) == {row}, report.render()
+    assert _failed_checks(report) == rows, report.render()
 
 
 def test_a_run_state_that_is_not_json_leaves_the_restore_row_not_observed():

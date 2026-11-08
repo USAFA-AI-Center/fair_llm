@@ -65,6 +65,7 @@ from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
     FairlibError,
+    MaxStepsExceeded,
 )
 from fairlib.core.events import (
     AgentRunEndEvent,
@@ -693,13 +694,7 @@ RAG_ROWS = [
         [row for row in ROWS if row[5] == "asker"],
     )
 ]
-DATA_CELLS += [
-    (row, path, "minimal")
-    for row in RAG_ROWS
-    for path in DATA_PATHS
-    # A RAG tool resumed after a crash numbers its sources from the first again.
-    if path != "crash_then_resume"
-]
+DATA_CELLS += [(row, path, "minimal") for row in RAG_ROWS for path in DATA_PATHS]
 # The shipped stores take each (path, planner) pair once, the i-th path on a
 # row of the planner picked by i, the store alternating so that every path and
 # every planner meets both stores.
@@ -756,6 +751,93 @@ def test_every_data_path_reads_as_the_session_it_interrupts(
     taken = len(sent_i[0]) - (path == "crash_in_call")
     assert [_wire(r) for r in sent[0][taken:]] == [_wire(r) for r in sent_i[1]] != []
     _same_session(row, path, agent, agent_i)
+
+
+BOUNDS = {
+    "max_steps": (("call", "a"), ("call", "b"), ("answer",)),
+    "repeated_call": (("call", "a"), ("call", "a"), ("answer",)),
+}
+
+
+@pytest.mark.parametrize("bound", BOUNDS)
+@pytest.mark.parametrize("planner", ("json", "kv", "text", "native"))
+def test_a_crash_resume_keeps_the_run_s_bounds_and_its_id(
+    planner: str, bound: str
+) -> None:
+    """Resumed on its reopened log after a crash, a run keeps its step count, its loop guard and its run id, as run whole.
+
+    Under max_steps 2 the third step is refused; a call repeated with its
+    result trips the guard once. A turn whose run ended failed is continued by
+    a new run.
+    """
+    row = next(
+        r
+        for r in ROWS
+        if r[0] == planner and r[2] != "openai" and r[4] in ("tool", "source")
+        if r[5] != "asker"
+    )
+    script = BOUNDS[bound]
+
+    async def run(parts: Sequence[Tuple[Any, Optional[int]]]) -> Tuple[Any, int, int]:
+        store = MinimalSessionStore()
+        events: List[Any] = []
+        outcome: Any = None
+        for n, (steps, crash_after) in enumerate(parts):
+            model = _model(row[2], _replies(row, steps), [], crash_after)
+            agent = _agent(row, model, await SessionLog.open(store, "s"))
+            if bound == "max_steps":
+                agent.max_steps = 2
+            agent.events.subscribe_all(events.append)
+            try:
+                outcome = await asyncio.wait_for(agent.arun("One.", resume=n > 0), 10)
+            except asyncio.CancelledError:
+                pass
+            except FairlibError as exc:
+                outcome = type(exc)
+        trips = sum(type(e) is LoopGuardTrippedEvent for e in events)
+        ids = {e.run_id for e in events if type(e) is AgentRunStartEvent}
+        return outcome, trips, len(ids)
+
+    whole = asyncio.run(run([(script, None)]))
+    expected = {"max_steps": MaxStepsExceeded, "repeated_call": ANSWER}[bound]
+    assert whole == (expected, int(bound == "repeated_call"), 1)
+    assert asyncio.run(run([(script[:1], 1), (script[1:], None)])) == whole
+    if bound == "max_steps":
+        # A run that ended failed is not resumed: a new run continues its turn.
+        assert asyncio.run(run([(script[:2], None), (script[2:], None)])) == (
+            ANSWER,
+            0,
+            2,
+        )
+
+
+def test_only_a_top_level_run_saves_its_state() -> None:
+    """A SimpleAgent worker's tool step commits with no Pending; its parent's tool step commits with one."""
+    row = ("kv", "none", "least", "once", "tool", "open", "none")
+    worker = _agent(row, _model("least", _replies(row, ONE), []))
+    heard: List[str] = []
+    worker.events.subscribe_all(lambda event: heard.append(type(event).__name__))
+    parent_row = (*row[:4], "worker", *row[5:])
+    parent = _agent(
+        parent_row,
+        _model("least", _replies(parent_row, ONE), []),
+        built=WorkerAgentTool(worker, name="worker", description="Works."),
+    )
+    assert asyncio.run(asyncio.wait_for(parent.arun("Go."), 10)) == ANSWER
+    assert "Commit" in heard and "Pending" not in heard
+    kinds = [type(record).__name__ for record in parent.session_log.records]
+    assert kinds.count("Pending") == 1
+
+
+def test_a_model_assigned_to_the_agent_is_held_to_its_planner() -> None:
+    """A native planner's agent refuses an assigned model declaring no tool turns and keeps its own, calling neither."""
+    row = ("native", "none", "rich", *REFUSED[0][3:])
+    requests: List[Any] = []
+    model = _model("rich", _replies(row, ONE), requests)
+    agent = _agent(row, model)
+    with pytest.raises(ConfigurationError, match="model_needs"):
+        agent.llm = _model("least", _replies(row, ONE), requests)
+    assert agent.llm is model and requests == []
 
 
 RUNNER_CELLS = [

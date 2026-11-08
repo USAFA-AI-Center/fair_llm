@@ -283,7 +283,7 @@ def _check_in_step_entry(entry: Mapping[str, object]) -> None:
 
 @dataclass(frozen=True)
 class RunState:
-    """A run's counters, frozen, so a pause saves them and a resume continues them.
+    """A run's counters, frozen, so each settled tool step and a pause save them and a resume continues them.
 
     Each field but generation_options is JSON by construction: digests and
     numbers, never a raw input or observation. Each field's type is checked here,
@@ -1135,9 +1135,11 @@ class Status(_RecordStamp, FairlibEvent):
 
 @dataclass(frozen=True)
 class Pending(_RecordStamp, FairlibEvent):
-    """A run stopped to wait: its counters and what each unsettled call needs.
+    """A run's counters as of a settled tool step or a pause, and what each unsettled call needs.
 
-    The view skips it, and the fold reads it to say what waits. A value that is
+    A top-level run writes one with each tool step it commits, naming no call,
+    and one when it stops to wait, naming each call that has not settled. The
+    view skips it, and the fold reads it to say what waits. A value that is
     not JSON stops one being built, generation_options included, so a run that
     cannot be saved never reads as saved.
 

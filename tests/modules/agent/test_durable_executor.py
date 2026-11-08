@@ -31,6 +31,7 @@ from fairlib.core.events import Verdict
 from fairlib.core.interfaces.durable_executor import AbstractDurableExecutor
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.session_records import Pending
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import StringInput, ToolCallContext, ToolOutput
@@ -80,8 +81,13 @@ async def _first_draft_rejected(answer: str) -> Verdict:
 
 
 def _records(agent: SimpleAgent) -> List[Any]:
-    """The agent's log records, apart from the id each fresh log mints."""
-    return [replace(record, session_id="") for record in agent.session_log.records]
+    """The agent's log records, apart from the ids each fresh log and run mint."""
+    return [
+        replace(record, session_id="", run_state=replace(record.run_state, run_id="r"))
+        if isinstance(record, Pending)
+        else replace(record, session_id="")
+        for record in agent.session_log.records
+    ]
 
 
 def _run(agent: SimpleAgent) -> Any:

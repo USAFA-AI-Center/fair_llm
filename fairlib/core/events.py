@@ -823,13 +823,13 @@ class AuthorizationEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class AuthorizerChainChangedEvent(FairlibEvent):
-    """Fired when a resumed run's authorizer names differ from those its pause saved.
+    """Fired when a resumed run's authorizer names differ from those its run last saved.
 
     Only names are compared. A call decided before the pause keeps its
     recorded decision, so a policy added since does not judge it.
 
     Attributes:
-        saved: The names of the chain in force when the run paused.
+        saved: The names of the chain in force when the run last saved its state.
         current: The names of the chain the resumed run holds.
     """
 

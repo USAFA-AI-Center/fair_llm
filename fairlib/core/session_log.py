@@ -768,10 +768,10 @@ class CallState:
 
 @dataclass(frozen=True)
 class TurnFold:
-    """The last step in scope, the state of each of its calls, and the run its pause saved.
+    """The last step in scope, the state of each of its calls, and the run state saved after it.
 
-    run_state is the RunState of the latest Pending after the step, None with
-    none.
+    run_state is the RunState of the latest Pending after the step, written
+    when a tool step settled or the run paused, None with none.
     """
 
     step: Optional[Commit] = None

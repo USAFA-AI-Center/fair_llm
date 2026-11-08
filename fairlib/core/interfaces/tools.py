@@ -231,13 +231,17 @@ class AbstractTool(ABC):
     async def run_state(self) -> JsonValue:
         """Return this tool's per-run state as JSON; the default returns None.
 
-        It is awaited when a top-level run pauses, and restore_run_state with
-        what it returned when the run resumes.
+        It is awaited after each tool step a top-level run commits and when the
+        run pauses, so what it returns is the state as of that step.
         """
         return None
 
     async def restore_run_state(self, state: JsonValue) -> None:
-        """Take back a state this tool's run_state returned; the default ignores it."""
+        """Take back a state this tool's run_state returned; the default ignores it.
+
+        It is awaited when a run resumes, after a pause or a crash, with the
+        latest state saved, once on_run_start has run for the run's id.
+        """
         return None
 
     @abstractmethod

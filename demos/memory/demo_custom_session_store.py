@@ -21,7 +21,8 @@ Teaches:
     - SessionStoreCase and check_conformance: the suite that proves a store,
         a crash in the middle of an append included
     - SessionLog.open and SimpleAgent(session_log=): an agent on a log over
-        the store, which writes the store first on every append
+        the store, which writes the store first on every append, a completed
+        tool step saving the run's state in a Pending beside it
     - position, rewind and reset: hold a place in the log, return the view
         to it, and empty the view, with every record kept in the file
 
@@ -61,6 +62,7 @@ from fairlib import (
     HuggingFaceAdapter,
     LogRecord,
     Observation,
+    Pending,
     PositionConflict,
     ReActPlanner,
     Rewound,
@@ -264,6 +266,10 @@ def show_file(path: Path) -> None:
             detail = record.status.value
         elif isinstance(record, Rewound):
             detail = f"to position {record.to_position}"
+        elif isinstance(record, Pending) and record.calls:
+            detail = "waits on " + ", ".join(c.call_id for c in record.calls)
+        elif isinstance(record, Pending):
+            detail = f"saves the run's state, next step {record.run_state.step}"
         else:
             detail = ""
         print(f"  {record.position:>2} {type(record).__name__} {detail}")

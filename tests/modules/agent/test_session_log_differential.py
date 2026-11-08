@@ -158,7 +158,7 @@ SUMMARIZED_PAST = 10
 REFUSED = "EXC ConfigurationError"
 OBSERVATION_OPEN = "<observation"
 OBSERVATION_CLOSE = "</observation>"
-RECORD_EVENTS = frozenset({"Commit", "Range", "Reset", "Rewound", "Status"})
+RECORD_EVENTS = frozenset({"Commit", "Pending", "Range", "Reset", "Rewound", "Status"})
 RUN_EVENTS = frozenset(
     {
         "AgentRunStartEvent",

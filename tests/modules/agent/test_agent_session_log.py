@@ -275,9 +275,14 @@ class TestTheLoopCommitsRecords:
             "observation",
             "step",
         ]
-        # The user turn ends the run's first append, and the final answer
-        # shares its append with Status completed.
-        assert [commit.boundary for commit in commits] == [True, False, True, False]
+        # The user turn ends the run's first append, the step's ends with the
+        # Pending holding the run's state, and the final answer shares its
+        # append with Status completed.
+        assert _appends(agent.session_log) == [
+            ["running", "user"],
+            ["step", "observation", "Pending"],
+            ["step", "completed"],
+        ]
         step, observation = commits[1], commits[2]
         assert len(step.call_ids) == 1 and step.call_ids[0]
         assert observation.call_ids == step.call_ids
@@ -548,7 +553,10 @@ class TestFactsAreTakenAtCommit:
             await agent.arun("go")
         commits = _commits(agent.session_log)
         assert [c.kind for c in commits] == ["user", "step", "observation"]
-        assert commits[-1].boundary
+        assert _appends(agent.session_log)[1:] == [
+            ["step", "observation", "Pending"],
+            ["failed"],
+        ]
 
     @pytest.mark.asyncio
     async def test_a_step_its_observations_and_its_note_are_one_append(self):
@@ -560,7 +568,12 @@ class TestFactsAreTakenAtCommit:
         records = list(agent.session_log.records)
         second = [r for r in records if isinstance(r, Commit)][3:6]
         assert [c.kind for c in second] == ["step", "observation", "correction"]
-        assert [c.boundary for c in second] == [False, False, True]
+        assert _appends(agent.session_log)[2] == [
+            "step",
+            "observation",
+            "correction",
+            "Pending",
+        ]
 
 
 class _RaisesAtCommit(_ScriptPlanner):
@@ -833,7 +846,7 @@ class TestTheAgentWritesStatus:
         await agent.arun("go")
         assert _appends(agent.session_log) == [
             ["running", "user"],
-            ["step", "observation"],
+            ["step", "observation", "Pending"],
             ["step", "completed"],
         ]
 
@@ -877,7 +890,7 @@ class TestTheAgentWritesStatus:
             ["running", "user"],
             ["step"],
             ["running"],
-            ["observation"],
+            ["observation", "Pending"],
             ["step", "completed"],
         ]
         assert agent.planner.read[0][0] == "first"

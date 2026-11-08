@@ -276,7 +276,7 @@ def test_a_resume_input_runs_the_answered_call_and_the_run_goes_on() -> None:
     assert (probe.inputs, writer.inputs, agent.planner.calls) == (["a"], ["b"], 2)
     assert appends == [
         ["Status", "Answered"],
-        ["Commit"],
+        ["Commit", "Pending"],
         ["Commit", "Status"],
     ]
     (start,) = started
