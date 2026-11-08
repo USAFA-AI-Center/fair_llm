@@ -35,7 +35,7 @@ from fairlib.core.events import (
     ToolCallPreEvent,
 )
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
+from fairlib.core.message import FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import action_json_schema
 from fairlib.core.tool_registry import ToolRegistry
@@ -287,7 +287,7 @@ def test_text_after_the_final_answer_object_is_refused(kind, path):
 def test_strict_reads_the_final_answer_from_its_text_object(kind):
     reply = _strict_reply(kind, "final_answer", {"text": "Multi\nline"})
     step = _plan(_planner(kind, ChatModel(reply_adapter(reply))))
-    assert step == FinalAnswer(text="Multi\nline")
+    assert step == FinalAnswer(text="Multi\nline", thought=Thought(text="t"))
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -356,7 +356,7 @@ def test_strict_refuses_a_null_tool_input_even_for_a_tool_with_no_fields(kind):
 def test_a_key_value_body_that_is_one_text_object_is_its_text():
     reply = _kv_reply("final_answer", '{"text": "Paris.\\nThe capital."}')
     step = _plan(_planner("key_value", ChatModel(reply_adapter(reply))))
-    assert step == FinalAnswer(text="Paris.\nThe capital.")
+    assert step == FinalAnswer(text="Paris.\nThe capital.", thought=Thought(text="t"))
 
 
 @pytest.mark.parametrize("kind", KINDS)

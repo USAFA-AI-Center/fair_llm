@@ -1095,7 +1095,8 @@ class FinalAnswer:
     the reply text the model returned that the answer was parsed from, when
     the planner had one; it plays no part in equality or repr, and to_dict
     does not write it. thinking holds the model's reasoning blocks of that
-    reply, tokens kept, in order.
+    reply, tokens kept, in order. thought is the reasoning the model wrote
+    before the answer, when the planner read one.
 
     Raises:
         ConfigurationError: When thinking is not a list or tuple of
@@ -1106,6 +1107,7 @@ class FinalAnswer:
     usage: Optional[Usage] = None
     raw_text: Optional[str] = field(default=None, repr=False, compare=False)
     thinking: Tuple[ThinkingBlock, ...] = field(default=(), kw_only=True)
+    thought: Optional[Thought] = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "thinking", _blocks_of(self.thinking, "FinalAnswer"))
@@ -1114,13 +1116,20 @@ class FinalAnswer:
         """Write the shape a stored step holds, its type named; from_dict reads it back.
 
         Raises:
-            ConfigurationError: When text is not a str or usage is not a Usage.
+            ConfigurationError: When text is not a str, usage is not a Usage,
+                or thought is not a Thought.
         """
+        thought = self.thought
+        if thought is not None and not exact_isinstance(thought, Thought):
+            raise ConfigurationError(
+                f"FinalAnswer.thought is {type_name(thought)}, not a Thought."
+            )
         return {
             "type": "FinalAnswer",
             "text": _exact_text(self.text, "FinalAnswer.text"),
             "usage": _usage_document(self.usage, "FinalAnswer"),
             "thinking": [block.to_dict() for block in self.thinking],
+            "thought": None if thought is None else thought.to_dict(),
         }
 
     @classmethod
@@ -1133,10 +1142,12 @@ class FinalAnswer:
         """
         what = "FinalAnswer.from_dict: the document"
         entry = _typed_document(data, "FinalAnswer")
+        thought = _field(entry, "thought", what)
         return cls(
             _exact_text(_field(entry, "text", what), f"{what}'s text"),
             usage=_usage_from(_field(entry, "usage", what)),
             thinking=_blocks_from(_field(entry, "thinking", what), what),
+            thought=None if thought is None else Thought.from_dict(thought),
         )
 
 

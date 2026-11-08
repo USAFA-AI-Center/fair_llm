@@ -195,7 +195,7 @@ def test_a_removed_planner_keyword_is_a_type_error(keyword):
             thought=Thought(text="look"),
             actions=(Action(tool_name="tool_00", tool_input={"query": "q"}),),
         ),
-        FinalAnswer(text="Paris.\nSecond line."),
+        FinalAnswer(text="Paris.\nSecond line.", thought=Thought(text="done")),
     ],
     ids=["tool_step", "final_answer"],
 )
@@ -300,18 +300,27 @@ def test_a_tool_batch_at_the_planners_count_is_stored_whole(config):
     )
 
 
-# The FinalAnswer arm: a text that is not a str is refused; any str is
-# stored as json.dumps writes it, a lone surrogate as its escape.
+# The FinalAnswer arm: a text or thought text that is not a str is refused;
+# any str is stored as json.dumps writes it, a lone surrogate as its escape.
 
 
 @pytest.mark.parametrize("config", list(CONFIGS))
 @pytest.mark.parametrize("path", ["text", "constrained"])
-def test_a_final_answer_whose_text_is_not_a_str_is_refused(config, path):
+@pytest.mark.parametrize(
+    "step, what",
+    [
+        (FinalAnswer(text=123), "text"),  # type: ignore[arg-type]
+        (FinalAnswer(text="x", thought=Thought(text=123)), "thought"),  # type: ignore[arg-type]
+    ],
+)
+def test_a_final_answer_whose_text_or_thought_is_not_a_str_is_refused(
+    config, path, step, what
+):
     planner = _planner(config, path)
     with pytest.raises(ConfigurationError) as info:
-        planner.render_step(FinalAnswer(text=123))  # type: ignore[arg-type]
+        planner.render_step(step)
     assert type(info.value) is ConfigurationError
-    assert "final_answer" in str(info.value)
+    assert f"final_answer step's {what} is int" in str(info.value)
 
 
 @pytest.mark.parametrize("config", list(CONFIGS))

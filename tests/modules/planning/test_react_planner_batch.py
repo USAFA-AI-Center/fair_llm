@@ -90,7 +90,7 @@ def test_missing_thought_raises():
             thought=Thought(text="two"),
             actions=(Action("a", {"q": "x"}), Action("b", {"q": "y"})),
         ),
-        FinalAnswer(text="the answer"),
+        FinalAnswer(text="the answer", thought=Thought(text="done")),
     ],
 )
 def test_render_step_round_trips(step):

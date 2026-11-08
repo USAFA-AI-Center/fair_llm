@@ -1189,7 +1189,7 @@ class ReActPlanner(AbstractPlanner):
             read = self._json_action(data[key], text, ReplyFormat.JSON_ACTION)
             # The reads are this planner's own values, so isinstance narrows them.
             if isinstance(read, str):
-                return FinalAnswer(text=read)
+                return FinalAnswer(text=read, thought=Thought(text=thought))
             return ToolCallBatch(thought=Thought(text=thought), actions=(read,))
         elements = data[key]
         ceiling = self._max_actions_per_turn
@@ -1209,7 +1209,7 @@ class ReActPlanner(AbstractPlanner):
                     "cannot be batched with tool calls.",
                     text,
                 )
-            return FinalAnswer(text=answers[0])
+            return FinalAnswer(text=answers[0], thought=Thought(text=thought))
         actions = tuple(read for read in reads if isinstance(read, Action))
         return ToolCallBatch(thought=Thought(text=thought), actions=actions)
 
@@ -1340,10 +1340,10 @@ class ReActPlanner(AbstractPlanner):
             response_text,
             ReplyFormat.KEY_VALUE,
         )
-        if isinstance(read, str):
-            return FinalAnswer(text=read)
         thought = match.thought.strip()
         self._refuse_unencodable(thought, "the Thought", response_text)
+        if isinstance(read, str):
+            return FinalAnswer(text=read, thought=Thought(text=thought))
         return ToolCallBatch(thought=Thought(text=thought), actions=(read,))
 
     @staticmethod
@@ -1433,21 +1433,21 @@ class ReActPlanner(AbstractPlanner):
         form, and so is every turn when a call would be constrained, the
         shape that call's schema forces. The thought is stored as given.
 
-        A final answer is stored as its {"text": "..."} input
-        (final_answer_tool_input) written by json.dumps, so it reparses to
-        the same text; a text holding a lone surrogate is stored as its
-        escape, which the reader refuses, and the run that approved it
-        still returns it. A tool batch's tool_input is checked as JSON data
-        (strict_json_data) before it is written, and no value is converted
-        to text.
+        A final answer is stored under its thought, an empty one when it has
+        none, with its {"text": "..."} input (final_answer_tool_input)
+        written by json.dumps, so it reparses to the same text; a text
+        holding a lone surrogate is stored as its escape, which the reader
+        refuses, and the run that approved it still returns it. A tool
+        batch's tool_input is checked as JSON data (strict_json_data) before
+        it is written, and no value is converted to text.
 
         Raises:
-            ConfigurationError: When a FinalAnswer's text is not a str, a
-                tool batch holds more actions than max_actions_per_turn, or
-                a tool batch's thought text is not a str or its tool_input
-                is not JSON data (a value JSON cannot write, a non-finite
-                float, a key that is not a str, a lone surrogate), naming
-                the tool and the key path.
+            ConfigurationError: When a FinalAnswer's text or thought text is
+                not a str, a tool batch holds more actions than
+                max_actions_per_turn, or a tool batch's thought text is not
+                a str or its tool_input is not JSON data (a value JSON cannot
+                write, a non-finite float, a key that is not a str, a lone
+                surrogate), naming the tool and the key path.
         """
         planner_name = type(self).__name__
         key_value = (
@@ -1455,53 +1455,47 @@ class ReActPlanner(AbstractPlanner):
             and not self._call_path().constrained
         )
         if isinstance(step, FinalAnswer):
-            text = step.text
-            if not isinstance(text, str):
+            thought = "" if step.thought is None else step.thought.text
+            for what, value in (("text", step.text), ("thought", thought)):
+                if not isinstance(value, str):
+                    raise ConfigurationError(
+                        f"{planner_name}: the final_answer step's {what} is "
+                        f"{type_name(value)}, not a str, so the turn cannot be "
+                        "stored."
+                    )
+            final_input = final_answer_tool_input(exact_str(step.text))
+            stored: List[Dict[str, Any]] = [
+                {"tool_name": FINAL_ANSWER_TOOL, "tool_input": final_input}
+            ]
+        else:
+            count = self._max_actions_per_turn
+            if len(step.actions) > count:
                 raise ConfigurationError(
-                    f"{planner_name}: the final_answer step's text is "
-                    f"{type_name(text)}, not a str, so the turn cannot be stored."
+                    f"{planner_name}: the turn holds {len(step.actions)} tool "
+                    f"calls and this planner's max_actions_per_turn is {count}, "
+                    "so the turn cannot be stored."
                 )
-            final_input = final_answer_tool_input(exact_str(text))
-            if key_value:
-                return Message.assistant(
-                    key_value_turn_text(
-                        "(final answer)", FINAL_ANSWER_TOOL, json.dumps(final_input)
-                    ),
-                    usage=step.usage,
+            names = ", ".join(_quoted_name(action.tool_name) for action in step.actions)
+            thought = step.thought.text
+            if not isinstance(thought, str):
+                raise ConfigurationError(
+                    f"{planner_name}: the thought of the turn calling {names} is "
+                    f"{type_name(thought)}, not a str, so the turn cannot be stored."
                 )
-            return self._dump_turn(
-                "(final answer)",
-                [{"tool_name": FINAL_ANSWER_TOOL, "tool_input": final_input}],
-                step.usage,
-            )
-        count = self._max_actions_per_turn
-        if len(step.actions) > count:
-            raise ConfigurationError(
-                f"{planner_name}: the turn holds {len(step.actions)} tool calls "
-                f"and this planner's max_actions_per_turn is {count}, so the "
-                "turn cannot be stored."
-            )
-        actions = step.actions
-        names = ", ".join(_quoted_name(action.tool_name) for action in actions)
-        thought = step.thought.text
-        if not isinstance(thought, str):
-            raise ConfigurationError(
-                f"{planner_name}: the thought of the turn calling {names} is "
-                f"{type_name(thought)}, not a str, so the turn cannot be stored."
-            )
+            stored = []
+            for action in step.actions:
+                try:
+                    tool_input = strict_json_data(
+                        action.tool_input,
+                        what=f"the tool_input of {_quoted_name(action.tool_name)}",
+                    )
+                except ConfigurationError as exc:
+                    raise ConfigurationError(
+                        f"{planner_name}: the turn cannot be stored: "
+                        f"{exception_text(exc)}"
+                    ) from exc
+                stored.append({"tool_name": action.tool_name, "tool_input": tool_input})
         thought = exact_str(thought)
-        stored = []
-        for action in actions:
-            try:
-                tool_input = strict_json_data(
-                    action.tool_input,
-                    what=f"the tool_input of {_quoted_name(action.tool_name)}",
-                )
-            except ConfigurationError as exc:
-                raise ConfigurationError(
-                    f"{planner_name}: the turn cannot be stored: {exception_text(exc)}"
-                ) from exc
-            stored.append({"tool_name": action.tool_name, "tool_input": tool_input})
         first = stored[0]
         if (
             key_value

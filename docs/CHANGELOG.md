@@ -1253,6 +1253,7 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- **Breaking:** `FinalAnswer` gains a keyword-only `thought` (the `Thought` the model wrote before its answer); the step document holds it under `thought`, and `from_dict` refuses a document without the key, so a session written by an earlier build is recorded again. `ReActPlanner` sets it, and `render_step` stores a final answer under it, or under an empty thought when it has none.
 - A log record that repeats a handled outcome a typed event or a typed error already reports is at INFO, so a program with no logging set up prints none of them: an egress or capability denial, an empty `network_egress` declaration or a malformed host in one, an authorizer rewrite whose arguments do not validate, an input-screen refusal of a tool input, a user turn, a tool result or a context message, a dispatch the sandbox refused, a planner parse retry (its text reads "Planner reply did not parse"), the parse error that ends a run, `MaxStepsExceeded`, `LoopGuardStoppedError`, a final answer cut off by the output budget, a RAG retrieval failure and a grading call failure. A fault nothing else reports stays at WARNING.
 - `HuggingFaceAdapter` starts its pipeline's call count again at every call, so transformers does not warn that the pipelines are used sequentially.
 - `demos/rag/demo_faiss_rag_from_readme.py` and `demos/rag/demo_rag_from_documents.py` print their progress instead of configuring INFO logging.

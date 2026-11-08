@@ -1127,6 +1127,7 @@ class TestStepDocuments:
             thinking[0],
             FinalAnswer("Done.", usage=usage, thinking=thinking),
             FinalAnswer("Plain."),
+            FinalAnswer("Said.", thought=Thought("I have it.")),
             ToolCallBatch(
                 Thought("Two calls."),
                 (action, Action("clock", "now", call_id="c2")),
@@ -1180,6 +1181,16 @@ class TestStepDocuments:
         assert ThinkingBlock.from_dict({"type": "thinking", "text": "why"}) == (
             ThinkingBlock("why")
         )
+
+    @pytest.mark.parametrize("thought", ["t", {"text": "t"}, Message.user("t")])
+    def test_a_final_answer_thought_that_is_not_a_thought_is_refused_when_written(
+        self, thought
+    ):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.message import FinalAnswer
+
+        with pytest.raises(ConfigurationError, match="FinalAnswer.thought"):
+            FinalAnswer("a", thought=thought).to_dict()
 
     def test_a_frozen_tool_input_writes_as_plain_json(self):
         from types import MappingProxyType
@@ -1247,31 +1258,27 @@ class TestStepDocuments:
             ("ThinkingBlock", {"type": "text", "text": "a"}),
             ("ThinkingBlock", {"type": "thinking"}),
             ("ThinkingBlock", {"type": "thinking", "text": "a", "token": 1}),
-            ("FinalAnswer", {"type": "FinalAnswer", "usage": None, "thinking": []}),
+            (
+                "FinalAnswer",
+                {"type": "FinalAnswer", "text": "a", "usage": None, "thinking": []},
+            ),
+            *(
+                ("FinalAnswer", {"type": "FinalAnswer", "thought": None, **fields})
+                for fields in (
+                    {"usage": None, "thinking": []},
+                    {"text": 5, "usage": None, "thinking": []},
+                    {"text": "a", "usage": "u", "thinking": []},
+                    {"text": "a", "usage": None, "thinking": "x"},
+                    {
+                        "text": "a",
+                        "usage": None,
+                        "thinking": [{"type": "text", "text": "a"}],
+                    },
+                )
+            ),
             (
                 "FinalAnswer",
                 {"type": "ToolCallBatch", "text": "a", "usage": None, "thinking": []},
-            ),
-            (
-                "FinalAnswer",
-                {"type": "FinalAnswer", "text": 5, "usage": None, "thinking": []},
-            ),
-            (
-                "FinalAnswer",
-                {"type": "FinalAnswer", "text": "a", "usage": "u", "thinking": []},
-            ),
-            (
-                "FinalAnswer",
-                {"type": "FinalAnswer", "text": "a", "usage": None, "thinking": "x"},
-            ),
-            (
-                "FinalAnswer",
-                {
-                    "type": "FinalAnswer",
-                    "text": "a",
-                    "usage": None,
-                    "thinking": [{"type": "text", "text": "a"}],
-                },
             ),
             (
                 "ToolCallBatch",

@@ -24,7 +24,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError, ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import FINAL_ANSWER_TOOL, FinalAnswer, Message, ToolCallBatch
+from fairlib.core.message import (
+    FINAL_ANSWER_TOOL,
+    FinalAnswer,
+    Message,
+    Thought,
+    ToolCallBatch,
+)
 from fairlib.core.prompts import render_schema_example, render_schema_hint
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import FinalAnswerInput
@@ -231,7 +237,7 @@ def test_a_reply_copied_from_the_example_call_parses(config, path, tool):
         reply = '{"thought": "t", "action": ' + lines[0] + "}"
     step = _plan(_planner(config, path, reply))
     if tool == FINAL_ANSWER_TOOL:
-        assert step == FinalAnswer(text="[text]")
+        assert step == FinalAnswer(text="[text]", thought=Thought(text="t"))
         return
     assert isinstance(step, ToolCallBatch)
     (action,) = step.actions

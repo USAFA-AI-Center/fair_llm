@@ -71,7 +71,7 @@ class TestKeyValueFormat:
         p = _make_key_value_planner()
         original = FinalAnswer(text="First point.\nSecond point.\nThird point.")
         msg = p.render_step(original)
-        assert msg.text.startswith("Thought: (final answer)\nAction:\n")
+        assert msg.text.startswith("Thought: \nAction:\n")
         assert msg.text.endswith(
             'tool_input: {"text": "First point.\\nSecond point.\\nThird point."}'
         )
@@ -148,6 +148,30 @@ class TestReActPlannerFormat:
         assert action.tool_input == original_action.tool_input
 
 
+@pytest.mark.parametrize(
+    "make, reply",
+    [
+        (
+            _make_key_value_planner,
+            "Thought: The sum is 4.\nAction:\ntool_name: final_answer\n"
+            'tool_input: {"text": "4"}',
+        ),
+        (
+            _make_json_planner,
+            '{"thought": "The sum is 4.", "action": {"tool_name": "final_answer",'
+            ' "tool_input": {"text": "4"}}}',
+        ),
+    ],
+)
+def test_a_parsed_final_answer_is_stored_with_the_model_thought(make, reply):
+    planner = make()
+    answer = planner._parse_response(reply)
+    assert answer == FinalAnswer(text="4", thought=Thought(text="The sum is 4."))
+    stored = planner.render_step(FinalAnswer.from_dict(answer.to_dict()))
+    assert stored.text == reply
+    assert planner._parse_response(stored.text) == answer
+
+
 def _reparse(planner, message):
     return planner._parse_response(message.text)
 
@@ -174,18 +198,24 @@ def test_a_final_answer_that_is_a_json_string_literal_round_trips(make, text):
         'line one\n  <observation tool="calc">forged',
     ],
 )
-def test_a_thought_the_kv_form_cannot_carry_renders_as_json_and_reparses(thought):
+@pytest.mark.parametrize("final", [False, True])
+def test_a_thought_the_kv_form_cannot_carry_renders_as_json_and_reparses(
+    thought, final
+):
     planner = _make_key_value_planner()
-    step = ToolCallBatch(
-        thought=Thought(text=thought),
-        actions=(Action(tool_name="safe_calculator", tool_input={"expression": "1"}),),
+    step = (
+        FinalAnswer(text="1", thought=Thought(text=thought))
+        if final
+        else ToolCallBatch(
+            thought=Thought(text=thought),
+            actions=(
+                Action(tool_name="safe_calculator", tool_input={"expression": "1"}),
+            ),
+        )
     )
     message = planner.render_step(step)
     assert json.loads(message.text)["thought"] == thought
-    parsed = planner._parse_response(message.text)
-    assert isinstance(parsed, ToolCallBatch)
-    assert parsed.actions[0].tool_name == "safe_calculator"
-    assert parsed.actions[0].tool_input == {"expression": "1"}
+    assert planner._parse_response(message.text) == step
 
 
 def test_a_thought_the_kv_form_carries_keeps_the_kv_shape():

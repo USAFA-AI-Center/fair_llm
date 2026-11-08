@@ -11,6 +11,10 @@ says. The ninth scenario, a rewind and two agents opened on the log over a store
 was recorded later, from the agent that reads the session log through the view,
 so no kind names a parent difference for it.
 
+The recording stores every final answer under the thought (final answer), and
+the agent under the model's own thought or an empty one, so every cell runs
+with a FinalAnswer built without a thought holding that one.
+
 The parent committed the plain path's user turn after step 0 and the validator
 path's before it; the agent commits it before step 0 on both. In the user turn
 at step zero kind, each turn's first planner input ends with its user turn and
@@ -1666,6 +1670,15 @@ CHECKS: Dict[str, Callable[[Cell, Dict[str, Any], Dict[str, Any], Any], None]] =
     "role gate and unanswered request": check_role_gate_and_unanswered_request,
     "resume continuation": check_resume_continuation,
 }
+
+
+@pytest.fixture(autouse=True)
+def _final_answers_stored_as_recorded():
+    """The recording stores every final answer under the thought (final answer)."""
+    with patch.dict(
+        FinalAnswer.__init__.__kwdefaults__, thought=Thought("(final answer)")
+    ):
+        yield
 
 
 @functools.lru_cache(maxsize=1)
