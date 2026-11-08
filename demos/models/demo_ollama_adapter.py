@@ -40,7 +40,8 @@ async def main() -> None:
         OllamaAdapter(
             model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k"),
             host="http://localhost:11434",
-        )
+        ),
+        options={"temperature": 0.0},
     )
 
     messages = [

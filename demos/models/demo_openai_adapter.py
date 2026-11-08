@@ -38,7 +38,8 @@ from fairlib import ChatModel, Message, OpenAIAdapter
 
 async def main() -> None:
     llm = ChatModel(
-        OpenAIAdapter(model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "gpt-4o"))
+        OpenAIAdapter(model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "gpt-4o")),
+        options={"temperature": 0.0},
     )
 
     messages = [

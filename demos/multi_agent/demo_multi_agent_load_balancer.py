@@ -114,7 +114,7 @@ async def main():
     # Initialize the load balancer adapter
     print("\nConnecting to vllm_load_manager...")
     adapter = LoadBalancerAdapter(MANAGER_IP, MODEL, port=MANAGER_PORT)
-    llm = ChatModel(adapter, timeout=900)
+    llm = ChatModel(adapter, options={"temperature": 0.0}, timeout=900)
 
     # Show cluster status
     print("\nCluster Status:")

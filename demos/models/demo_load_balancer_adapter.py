@@ -46,7 +46,8 @@ async def main() -> None:
             os.environ.get("FAIR_LLM_LB_HOST", "localhost"),
             os.environ.get("FAIR_LLM_LB_MODEL", "mistralai/Mistral-7B-Instruct-v0.3"),
             port=int(os.environ.get("FAIR_LLM_LB_PORT", "8123")),
-        )
+        ),
+        options={"temperature": 0.0},
     )
 
     messages = [

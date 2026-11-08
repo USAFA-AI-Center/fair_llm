@@ -134,7 +134,10 @@ def build_models() -> List[Tuple[str, ChatModel]]:
     return [
         (
             "vision model via Ollama",
-            ChatModel(OllamaAdapter(model_name=VISION_MODEL, vision=True)),
+            ChatModel(
+                OllamaAdapter(model_name=VISION_MODEL, vision=True),
+                options={"temperature": 0.0},
+            ),
         ),
         (
             "text model via transformers",
@@ -145,7 +148,11 @@ def build_models() -> List[Tuple[str, ChatModel]]:
         ),
         (
             "hosted model via Gemini",
-            ChatModel(GeminiAdapter(model_name=GEMINI_MODEL), timeout=60),
+            ChatModel(
+                GeminiAdapter(model_name=GEMINI_MODEL),
+                options={"temperature": 0.0},
+                timeout=60,
+            ),
         ),
     ]
 

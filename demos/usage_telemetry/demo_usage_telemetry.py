@@ -51,7 +51,9 @@ def show(usage: Optional[Usage]) -> None:
 async def main() -> None:
     print(f"Model: {MODEL_NAME} via Ollama\n")
 
-    model = ChatModel(OllamaAdapter(model_name=MODEL_NAME))
+    model = ChatModel(
+        OllamaAdapter(model_name=MODEL_NAME), options={"temperature": 0.0}
+    )
 
     print("A normal call - the reply carries what it cost and why it stopped:")
     reply = await model.ainvoke([Message.user("Name three primary colors.")])

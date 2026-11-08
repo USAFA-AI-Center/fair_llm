@@ -41,7 +41,8 @@ async def main() -> None:
     llm = ChatModel(
         GeminiAdapter(
             model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "gemini-3.6-flash")
-        )
+        ),
+        options={"temperature": 0.0},
     )
 
     messages = [

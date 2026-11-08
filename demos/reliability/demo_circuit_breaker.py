@@ -183,7 +183,9 @@ async def main() -> None:
             }
         ):
             llm = ChatModel(
-                OllamaAdapter(model_name=MODEL_NAME, host=proxy.url), timeout=300
+                OllamaAdapter(model_name=MODEL_NAME, host=proxy.url),
+                options={"temperature": 0.0},
+                timeout=300,
             )
         agent = build_agent(llm)
 

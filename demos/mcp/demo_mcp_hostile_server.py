@@ -214,8 +214,8 @@ async def show_pass(title: str, hardened: bool, llm: ChatModel) -> None:
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
     llm = ChatModel(
-        HuggingFaceAdapter(MODEL_NAME),
-        options={"max_tokens": 256, "temperature": 0.1},
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False),
+        options={"max_tokens": 256},
         capture_rendered_prompt=True,
     )
 

@@ -61,7 +61,7 @@ async def main():
     # An agent is composed of several key parts, which we instantiate here.
 
     # a) The "Brain": The Language Model
-    llm = ChatModel(HuggingFaceAdapter("qwen25-7b"))
+    llm = ChatModel(HuggingFaceAdapter("qwen25-7b", do_sample=False))
 
     # b) The "Toolbelt": The Tool Registry and Tools
     # The registry holds all the tools the agent can use.

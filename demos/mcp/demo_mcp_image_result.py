@@ -85,7 +85,10 @@ async def main() -> None:
     registry = ToolRegistry()
     registry.add_source(source)
     async with source:
-        vision = ChatModel(OllamaAdapter(model_name=MODEL_NAME, vision=True))
+        vision = ChatModel(
+            OllamaAdapter(model_name=MODEL_NAME, vision=True),
+            options={"temperature": 0.0},
+        )
         agent = build_agent(vision, registry)
         agent.events.subscribe(ToolCallPostEvent, on_tool_call)
         print(f"Request: {REQUEST}")

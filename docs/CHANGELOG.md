@@ -1253,6 +1253,7 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- Every demo that generates decodes greedily: a `HuggingFaceAdapter` is built with `do_sample=False`, and an Ollama, OpenAI, Gemini or load balancer model carries `options={"temperature": 0.0}` (in `demos/models/demo_model_manager.py`, every Ollama and Gemini row reads `temperature: 0.0`). `demos/models/demo_anthropic_adapter.py` sends no sampling option.
 - **Breaking:** `ToolSource` lives in `fairlib.core.interfaces.tool_source`, and `fairlib.core.interfaces.tools` holds `AbstractTool` alone. Migration: `from fairlib.core.interfaces.tools import ToolSource` is `from fairlib.core.interfaces.tool_source import ToolSource`, or `from fairlib import ToolSource`.
 - **Breaking:** `AgentFactory`'s file methods are async and read or write the file off the event loop: `read_document`, `save`, `save_multi`, `load`, `load_multi` and `load_prompts_into`, and the root functions `save_agent_config`, `save_multi_agent_config`, `load_agent`, `load_multi_agent` and `load_prompts_into_agent`. `export`, `export_multi`, `from_document` and `from_multi_document` do no I/O and stay sync. Migration: `await` each call, or `asyncio.run(...)` from sync code.
 - **Breaking:** the core helpers another package imports are public names of their modules, none exported from `fairlib`: the modules `fairlib.core.model_options`, `fairlib.core.safe_files` and `fairlib.core.loop_lock`, and the functions `tool_executor.check_wiring`, `prompts.models.validate_planner_keywords`, `persistence.read_capped`, `types.plain_name`, `agent_config.wrap_validation_error` and `security_context.bag_of`. `tests/core/test_privileged_access.py` holds fairlib's own code to its scope rule: a private name, or any name of a private module, is imported or read only inside the package that holds it; a check against a shipped type sits only in a composition root; a contract member is read by name only in the files it names. Migration: drop the leading underscore from an import of any of these names.
@@ -2096,7 +2097,7 @@ project follows Semantic Versioning 2.0.0 as
   answer, every failure built through public constructors; it replaces `demos/reliability/demo_hard_timeout.py`.
 - Every demo passes a HuggingFace model's output budget and greedy decoding as
   `HuggingFaceAdapter(model, options={"max_tokens": N, "do_sample": False})`, the form `routes.yml` uses, in place of
-  `max_new_tokens=N`; the demos that sample on purpose keep their `temperature` and pass only `max_tokens`.
+  `max_new_tokens=N`.
 - `demos/models/demo_vision_message.py` teaches a vision message to a real model and the typed refusal of an image
   sent to a model without vision; `demos/conformance/demo_chat_model_conformance.py` names its tokenizer and pipeline
   hooks as the case-owned recording the suite asks for.

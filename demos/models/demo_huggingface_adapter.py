@@ -38,7 +38,8 @@ from fairlib import ChatModel, HuggingFaceAdapter, Message
 async def main() -> None:
     llm = ChatModel(
         HuggingFaceAdapter(
-            model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+            model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b"),
+            do_sample=False,
         )
     )
 

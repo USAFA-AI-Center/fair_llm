@@ -279,7 +279,7 @@ def build_agent(llm: ChatModel, case: Path) -> SimpleAgent:
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter...")
     llm = ChatModel(
-        HuggingFaceAdapter(MODEL_NAME), options={"max_tokens": 1024, "temperature": 0.2}
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 1024}
     )
 
     with tempfile.TemporaryDirectory() as tmp:

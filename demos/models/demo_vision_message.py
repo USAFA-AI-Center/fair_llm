@@ -85,7 +85,10 @@ async def ask(model: ChatModel, question: str) -> str:
 async def main() -> None:
     print(f"Model: {MODEL_NAME} via Ollama\n")
 
-    vision = ChatModel(OllamaAdapter(model_name=MODEL_NAME, vision=True))
+    vision = ChatModel(
+        OllamaAdapter(model_name=MODEL_NAME, vision=True),
+        options={"temperature": 0.0},
+    )
     print("We hand the model a small image as raw bytes on the Message and")
     print("just ask about it. The calling code never builds a provider")
     print("payload, and get_model_capabilities() reports input_media =", end=" ")

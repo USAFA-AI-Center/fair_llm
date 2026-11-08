@@ -154,7 +154,7 @@ async def main() -> int:
         print_tools_by_source(registry, brave)
 
         print("\nLoading LLM (Qwen2.5-7B)...")
-        llm = ChatModel(HuggingFaceAdapter("qwen25-7b"))
+        llm = ChatModel(HuggingFaceAdapter("qwen25-7b", do_sample=False))
 
         bus = AgentEventBus()
         bus.subscribe(ToolCallPostEvent, on_tool_call)

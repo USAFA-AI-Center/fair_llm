@@ -69,14 +69,14 @@ ROLES = ("tutor", "student", "judge")
 TUTOR_ROW = f"""  tutor:
     provider: ollama
     model_name: "{OLLAMA_MODEL}"
-    temperature: 0.4
+    temperature: 0.0
     max_tokens: 200
 """
 
 OLLAMA_STUDENT_ROW = f"""  student:
     provider: ollama
     model_name: "{OLLAMA_MODEL}"
-    temperature: 0.9
+    temperature: 0.0
     max_tokens: 120
 """
 

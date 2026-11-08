@@ -302,7 +302,9 @@ async def main() -> None:
 
     adapter = OllamaHTTPAdapter(MODEL_NAME, control_texts)
     model = ChatModel(
-        adapter, options={"max_tokens": 256}, timeout=REQUEST_TIMEOUT_SECONDS
+        adapter,
+        options={"max_tokens": 256, "temperature": 0.0},
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
