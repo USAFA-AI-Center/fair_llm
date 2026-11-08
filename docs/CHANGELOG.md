@@ -4068,6 +4068,8 @@ project follows Semantic Versioning 2.0.0 as
   `PYTEST_WORKERS` workers (default `auto`) and then, in a serial pass that appends to the same coverage and checks
   the floor, the tests marked `serial` (the day-ledger contention tests, which bound lock waits in wall-clock seconds
   on an idle CPU). Every test id is the same under any hash seed, so the workers collect one suite.
+- The coverage floor is 93%: `COV_FAIL_UNDER` in the `Makefile`, checked by `make qa` and by the Tests workflow's
+  `unit-tests` job.
 - **Breaking:** a feature whose optional package is not installed raises `MissingExtraError` (an `ImportError`
   subclass) naming the fair-llm extra that installs it: constructing `OpenAIAdapter`, `AnthropicAdapter`,
   `GeminiAdapter` or `MCPServer`, or calling `MCPToolSource.add_server`, names `fair-llm[openai]`, `[anthropic]`,

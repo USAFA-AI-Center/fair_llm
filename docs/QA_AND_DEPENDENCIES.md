@@ -9,7 +9,7 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 |--------|--------------|----------------|
 | `make qa-fast` | `git diff --check $(BASE_SHA)`, `ruff check`, `ruff format --check` | Tests / `unit-tests` (inside `make qa`) |
 | `make qa-types` | pyright (standard mode) on `fairlib/` against `scripts/pyright-baseline.txt` (see Type gate) | Tests / `unit-tests` (inside `make qa`) |
-| `make qa` | `qa-fast` + `qa-types` + `pip check` + pytest with `--cov-fail-under=85` | Tests / `unit-tests` |
+| `make qa` | `qa-fast` + `qa-types` + `pip check` + pytest with `--cov-fail-under=93` | Tests / `unit-tests` |
 | `make install-security-cli` | Pinned checksummed gitleaks + actionlint into `.tools/bin` | Security / `gitleaks-and-actionlint` |
 | `make qa-gitleaks` | `gitleaks detect --redact` (history scan when `BASE_SHA` set; the whole git history with `GITLEAKS_FULL_HISTORY=1`, which a manual `workflow_dispatch` security run uses) | Security / `gitleaks-and-actionlint` |
 | `make qa-actionlint` | `actionlint` on `.github/workflows` | Security / `gitleaks-and-actionlint` |
@@ -142,7 +142,7 @@ signatures no caller can use. A new faiss call adds its signature to the stub.
 ## Coverage floor
 
 `make qa` fails when line coverage of `fairlib` under the full unit suite is
-below **85%** (`COV_FAIL_UNDER` in the `Makefile`). Do not lower the floor or
+below **93%** (`COV_FAIL_UNDER` in the `Makefile`). Do not lower the floor or
 add coverage omit rules to obtain green.
 
 ## Updating dependencies

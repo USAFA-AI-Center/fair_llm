@@ -13,7 +13,7 @@ UV = $(PYTHON) -m uv
 # Resolve inside recipes (not $(shell) at parse time) so
 # `make install-security-cli qa-gitleaks` works in one invocation.
 TOOLS_BIN := $(abspath .tools/bin)
-COV_FAIL_UNDER ?= 85
+COV_FAIL_UNDER ?= 93
 # Worker count of the parallel pass of make qa (pytest-xdist -n).
 PYTEST_WORKERS ?= auto
 # Whitespace/conflict check against this commit (CI: PR base). Empty = bare

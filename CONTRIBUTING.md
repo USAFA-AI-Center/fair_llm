@@ -209,7 +209,7 @@ request; CI runs the same recipes from the [Makefile](Makefile):
 ```bash
 make qa-fast          # ruff check, ruff format --check, whitespace
 make qa-types         # pyright against the committed baseline
-make qa               # the two above, pip check, the suite in parallel, coverage >= 85%
+make qa               # the two above, pip check, the suite in parallel, coverage >= 93%
 make qa-integrity     # uv.lock matches pyproject.toml
 make package-smoke    # build, install and check the wheel and the sdist
 make qa-security      # gitleaks, actionlint and pip-audit (make install-security-cli first)
