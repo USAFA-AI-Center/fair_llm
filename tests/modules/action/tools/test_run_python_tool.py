@@ -390,7 +390,8 @@ def test_files_past_the_request_cap_are_refused_naming_the_one_that_overflows(
     (case / "zbig.bin").write_bytes(b"x" * 2000)
     error = _refused(case)
     assert "'zbig.bin'" in str(error)
-    assert "limits.compute.request_bytes" in str(error)
+    assert "at most 1000 bytes together." in str(error)
+    assert "limits." not in str(error)
 
 
 def test_a_file_the_capability_bag_does_not_grant_is_refused(case, tmp_path):

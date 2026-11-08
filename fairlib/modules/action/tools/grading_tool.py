@@ -245,7 +245,7 @@ class _RubricGradingTool(RootedContentTool):
             if cap is not None and len(data) > cap:
                 raise ToolInvocationError(
                     f"File '{candidate}' is larger than the {cap} bytes a file "
-                    "read may hold (limits.files.max_read_bytes).",
+                    "read may hold.",
                     tool_name=self.name,
                     retryable=False,
                 )

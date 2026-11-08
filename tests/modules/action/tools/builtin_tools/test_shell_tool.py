@@ -404,10 +404,14 @@ def test_the_default_timeout_applies_when_a_call_passes_none(
 
 def test_the_timeout_ceiling_reads_settings(restore_settings_singleton):
     config_mod.settings.limits.shell.max_timeout_seconds = 2
-    with pytest.raises(ToolInvocationError, match="exceeds limits.shell.max_timeout"):
-        shell_mod._effective_timeout(5, "shell")
-    with pytest.raises(ToolInvocationError, match="No timeout was requested"):
-        shell_mod._effective_timeout(None, "shell")
+    for requested, text in (
+        (5, "Timeout 5 exceeds the ceiling of 2 seconds."),
+        (None, "No timeout was requested, but the ceiling of 2 seconds"),
+    ):
+        with pytest.raises(ToolInvocationError) as caught:
+            shell_mod._effective_timeout(requested, "shell")
+        assert text in str(caught.value)
+        assert "limits." not in str(caught.value)
     assert shell_mod._effective_timeout(2, "shell") == 2
 
 

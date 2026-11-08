@@ -351,14 +351,8 @@ class ReplyPump:
     def over_cap(self) -> str:
         """The words for a reply over this pump's cap."""
         if self._at_ceiling:
-            return (
-                f"the reply is over the protocol's ceiling of {self._cap} bytes, "
-                "which holds whatever limits.compute.reply_bytes says"
-            )
-        return (
-            f"the reply is over the cap of {self._cap} bytes "
-            "(limits.compute.reply_bytes)"
-        )
+            return f"the reply is over the protocol's ceiling of {self._cap} bytes"
+        return f"the reply is over the cap of {self._cap} bytes"
 
 
 _LOAD_FAILURE_TYPE_NAMES: frozenset[str] = frozenset(

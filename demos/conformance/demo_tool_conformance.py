@@ -110,12 +110,13 @@ class UnitConverterTool(AbstractTool):
             raise ToolInvocationError(
                 f"Unknown unit {exc.args[0]!r}; use one of m, km, mi, ft, nmi.",
                 tool_name=self.name,
+                kind=ToolInvocationError.Kind.VALIDATION,
             ) from exc
         _CONVERSION_LOG.append(f"{tool_input.from_unit}->{tool_input.to_unit}")
         return TextResult(
             result=(
                 f"{tool_input.value} {tool_input.from_unit} is {converted:.4f} "
-                f"{tool_input.to_unit} ({meters:.1f} m; factors from the SI table)"
+                f"{tool_input.to_unit} ({meters:.1f} m)"
             )
         )
 
@@ -181,8 +182,7 @@ def build_agent() -> SimpleAgent:
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a navigation assistant. You cannot convert units yourself: for "
-        "any unit conversion you MUST call the convert_length tool first, then "
-        "give the figure it returned as your final answer."
+        "any unit conversion you MUST call the convert_length tool first."
     )
     return SimpleAgent(
         llm=llm,

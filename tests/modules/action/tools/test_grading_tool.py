@@ -734,7 +734,8 @@ def test_a_file_past_the_read_limit_is_refused(
             tool_cls(llm, case).acall(tool_input(), call_context(tool_cls(llm, case)))
         )
     assert "'rubric.md'" in str(caught.value)
-    assert "limits.files.max_read_bytes" in str(caught.value)
+    assert "the 5 bytes a file read may hold." in str(caught.value)
+    assert "limits." not in str(caught.value)
     assert adapter.requests == []
 
 

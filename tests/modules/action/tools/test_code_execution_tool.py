@@ -452,7 +452,8 @@ def test_files_past_the_request_cap_are_refused_before_the_run(case, compute):
     _write_case(case, GOOD_ADD)
     (case / "zbig.bin").write_bytes(b"x" * 2000)
     error = _refused(case)
-    assert "limits.compute.request_bytes" in str(error)
+    assert "at most 1000 bytes together." in str(error)
+    assert "limits." not in str(error)
     assert "'zbig.bin'" in str(error)
 
 

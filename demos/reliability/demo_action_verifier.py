@@ -20,8 +20,8 @@ Teaches:
         one the agent was built with
     - VerificationContext and VerificationResult: the call's typed output
         (here an EditResult) in, approve or reject out
-    - ActionVerificationEvent: each verification and the feedback the agent
-        reads
+    - ActionVerificationEvent: each decision the verifier returns and the
+        feedback the agent reads
     - ActionVerificationError: raised when the verifier itself raises; the
         run ends at once, and the cause is on __cause__
 
@@ -182,8 +182,7 @@ def _on_verification(event: ActionVerificationEvent) -> None:
     print(f"  [verify] {event.tool_name} {status}")
     if not event.passed:
         # On a rejection the agent reads this feedback appended to the
-        # observation. A verifier that raises fires the event too, with the
-        # error's text as feedback, and then the run ends.
+        # observation.
         print(f"    feedback: {event.feedback}")
 
 

@@ -214,9 +214,10 @@ def bounded_tool_output(
     capability_bag, the bag of the manager that dispatched the run, denies
     the same resource: it is then a CapabilityDeniedError, which the
     executor audits as it audits a denial in-process. Any other report of
-    the capability-denied kind, and any report of the paused kind, is a
-    plain tool failure of the unknown kind, so a child can forge neither
-    an audited denial nor a pause. tool is one
+    the capability-denied kind, and any report of the paused or
+    sandbox-failed kind, is a plain tool failure of the unknown kind, so a
+    child can forge neither an audited denial, a pause, nor a failure of
+    the process it runs in. tool is one
     validate_tool_declarations has checked, so its output_schema is a
     ToolOutput subclass. A schema whose own model_validate answers something
     other than a ToolOutput gets that value back, and the output check in
@@ -248,6 +249,7 @@ def bounded_tool_output(
         if kind in (
             ToolInvocationError.Kind.CAPABILITY_DENIED,
             ToolInvocationError.Kind.PAUSED,
+            ToolInvocationError.Kind.SANDBOX_FAILED,
         ):
             kind = ToolInvocationError.Kind.UNKNOWN
         raise ToolInvocationError(

@@ -594,7 +594,7 @@ a call that will be refused again, and does not take a refusal for a crash.
 A call a check refused reads:
 
 ```text
-The call to tool 'open_ticket' was refused: Its input holds text the security screen does not allow. It has no result, and the same call will be refused again.
+The call to tool 'open_ticket' was refused: Its input holds text the security screen does not allow, and any call whose input holds that text is refused the same way. It has no result, and the same call will be refused again.
 ```
 
 That is the observation for an authorizer's `Deny`, a rewrite that does not

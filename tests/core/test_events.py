@@ -555,21 +555,30 @@ class TestBoundedRunEventLevels:
         with pytest.raises(ConfigurationError, match="achieved"):
             _bounded_run_event(outcome=BoundedRunEvent.Outcome[outcome], achieved=None)
 
-    @pytest.mark.parametrize("outcome", ["BOUND_TRIPPED", "REFUSED", "FAILED"])
-    def test_a_run_without_a_result_is_refused_an_achieved_level(
+    @pytest.mark.parametrize("outcome", ["REFUSED", "FAILED"])
+    def test_a_refused_or_failed_run_is_refused_an_achieved_level(
         self, outcome: str
     ) -> None:
         from fairlib.core.errors import ConfigurationError
         from fairlib.core.events import BoundedRunEvent
-        from fairlib.core.sandbox import Bound, IsolationLevel
+        from fairlib.core.sandbox import IsolationLevel
 
-        bound = Bound.WALL if outcome == "BOUND_TRIPPED" else None
         with pytest.raises(ConfigurationError, match="no achieved level"):
             _bounded_run_event(
                 outcome=BoundedRunEvent.Outcome[outcome],
                 achieved=IsolationLevel.BOUNDED,
-                bound=bound,
             )
+
+    def test_a_tripped_run_names_the_level_it_reached_when_it_has_one(self) -> None:
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import Bound, IsolationLevel
+
+        event = _bounded_run_event(
+            outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
+            achieved=IsolationLevel.BOUNDED,
+            bound=Bound.WALL,
+        )
+        assert event.achieved is IsolationLevel.BOUNDED
 
     @pytest.mark.parametrize("outcome", ["completed", None, 1])
     def test_an_outcome_that_is_not_an_outcome_member_is_refused(

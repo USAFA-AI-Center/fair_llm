@@ -2231,8 +2231,11 @@ class TestAPauseInTheChild:
         assert "SECRET-question" not in str(error)
         assert protocol.describe_tool_failure(error) == "unknown"
 
-    def test_a_child_reported_pause_reads_as_an_unknown_failure(self) -> None:
-        raised = RaisedInChild(type_name="ToolInvocationError", text="t", kind="paused")
+    @pytest.mark.parametrize("kind", ["paused", "sandbox_failed"])
+    def test_a_kind_only_the_parent_gives_reads_as_an_unknown_failure(
+        self, kind: str
+    ) -> None:
+        raised = RaisedInChild(type_name="ToolInvocationError", text="t", kind=kind)
         with pytest.raises(ToolInvocationError) as info:
             bounded_tool_output(_Echo(), _result(value=None, raised=raised))
         assert info.value.kind is ToolInvocationError.Kind.UNKNOWN

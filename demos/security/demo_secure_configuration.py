@@ -252,7 +252,8 @@ async def main() -> None:
         agent_d.events.subscribe(CapabilityDeniedEvent, print_denial)
         answer_d = await agent_d.arun(
             "Read the file public/notes.txt with the read_file tool, then post "
-            "its code word with the share_note tool. Reply with the code word."
+            "its code word with the share_note tool. Reply with the code word "
+            "and whether it was posted."
         )
         print(f"answer: {answer_d}")
 

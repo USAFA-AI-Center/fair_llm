@@ -225,16 +225,17 @@ async def _flags_an_ssn(text: str) -> Verdict:
     return Verdict.approve()
 
 
-_SCREEN_REFUSAL = "Its input holds text the security screen does not allow."
+_SCREEN_REFUSAL = (
+    "Its input holds text the security screen does not allow, and any call whose "
+    "input holds that text is refused the same way."
+)
 
 
 def test_the_tool_input_scan_reads_as_a_refusal_naming_the_input() -> None:
     manager = _manager(input_screen=_flags_an_ssn)
     tool = _Tool()
     result = _one(tool, manager, {"text": "SSN 123-45-6789"})
-    assert result.observation == refused(
-        "open_ticket", "Its input holds text the security screen does not allow."
-    )
+    assert result.observation == refused("open_ticket", _SCREEN_REFUSAL)
     assert result.error is not None
     assert result.error.kind is ToolInvocationError.Kind.REFUSED
     assert tool.reached == 0
@@ -506,6 +507,7 @@ def test_a_failed_child_run_says_what_failed_and_not_that_the_tool_raised() -> N
     assert str(error) == (
         "Running tool 'calc' in a separate process failed: the reply was malformed"
     )
+    assert error.kind is ToolInvocationError.Kind.SANDBOX_FAILED
     assert error.refused is False
     assert error.failure_text().startswith("Error in tool 'calc': ")
 

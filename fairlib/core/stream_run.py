@@ -344,7 +344,7 @@ class StreamRun:
         if cap != 0 and len(frame) > cap:
             raise SandboxWorkerError(
                 f"The request for {self._subject} is {len(frame)} bytes, over "
-                f"the cap of {cap} (limits.compute.request_bytes).",
+                f"the cap of {cap} bytes.",
                 kind=SandboxWorkerError.Kind.REQUEST,
             )
         longest = protocol.MAX_REQUEST_BYTES

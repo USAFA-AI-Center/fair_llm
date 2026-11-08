@@ -41,8 +41,9 @@ async def verify_observation(
     A failed outcome is passed through untouched: there is no output to
     verify. The verifier reads a copy of the outcome's output. A rejection
     returns rejected_tool_observation over the observation and the bounded
-    feedback. ActionVerificationEvent is emitted either way; a verifier that
-    raises emits the event before the error propagates.
+    feedback. ActionVerificationEvent is emitted for each decision the
+    verifier returns; a verifier that raises or returns no decision emits
+    none, and the error propagates.
     """
     observation = outcome.observation
     if not outcome.succeeded:
@@ -62,19 +63,7 @@ async def verify_observation(
         output=output,
         call_id=outcome.call_id,
     )
-    try:
-        result = await _safe_action_verify(action_verifier, context, step=step)
-    except Exception as exc:
-        events.emit(
-            ActionVerificationEvent(
-                step=step,
-                tool_name=outcome.tool_name,
-                passed=False,
-                feedback=bound_feedback(exception_text(exc)),
-                call_id=outcome.call_id,
-            )
-        )
-        raise
+    result = await _safe_action_verify(action_verifier, context, step=step)
     feedback = bound_feedback(result.feedback)
     events.emit(
         ActionVerificationEvent(

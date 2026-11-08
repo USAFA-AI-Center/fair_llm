@@ -11,8 +11,10 @@ Overview:
     the server. The second quotes an email holding one of the manager's
     prompt-injection patterns, so the server's executor refuses the call
     before the tool runs. The refusal travels back over MCP as a tool error
-    the server marks as refused, and the model reads that the call was
-    refused, why, and that the same call will be refused again.
+    the server marks as refused. The model reads that the call was refused
+    because its input holds text the security screen does not allow, and
+    that any call whose input holds that text is refused the same way; the
+    screen's reason stays in the server's log.
 
 Teaches:
     - MCPServer(tool_executor): serves the tools in the executor's registry

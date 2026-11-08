@@ -1115,7 +1115,7 @@ class TestRefusalsBeforeAnythingIsStarted:
 
     def test_a_request_over_the_configured_cap(self, spawned, compute):
         compute(request_bytes=1000)
-        with pytest.raises(SandboxWorkerError, match="request_bytes"):
+        with pytest.raises(SandboxWorkerError, match="over the cap of"):
             _run("echo", {"value": "x" * 2000})
         assert spawned == []
         assert _run("echo", {"value": "x"}).value == "x"
@@ -1420,7 +1420,7 @@ class TestHostileReplies:
         compute(reply_bytes=2048)
         body = "send(fd, handshake() + result(value='v' * 100000))\n" + _SLEEP_FOREVER
         started = time.monotonic()
-        with pytest.raises(SandboxWorkerError, match="reply_bytes"):
+        with pytest.raises(SandboxWorkerError, match="over the cap of"):
             _run_fake(tmp_path, body, ComputeBounds())
         assert time.monotonic() - started < PATIENCE_SECONDS / 2
         assert _wait_group_gone(spawned[0].pid) == []
@@ -1929,8 +1929,9 @@ class TestTheReplyCeiling:
         compute(reply_bytes=0)
         monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 4096)
         started = time.monotonic()
-        with pytest.raises(SandboxWorkerError, match="ceiling of 4096"):
+        with pytest.raises(SandboxWorkerError, match="ceiling of 4096") as caught:
             _run("echo", {"value": "v" * 100000}, ComputeBounds(wall_seconds=30))
+        assert "limits" not in str(caught.value)
         assert time.monotonic() - started < PATIENCE_SECONDS / 2
         assert _wait_group_gone(spawned[0].pid) == []
 
@@ -1943,7 +1944,7 @@ class TestTheReplyCeiling:
     def test_a_setting_below_the_ceiling_is_the_cap(self, compute, monkeypatch):
         compute(reply_bytes=2048)
         monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 1 << 20)
-        with pytest.raises(SandboxWorkerError, match="reply_bytes"):
+        with pytest.raises(SandboxWorkerError, match="over the cap of"):
             _run("echo", {"value": "v" * 100000}, ComputeBounds(wall_seconds=30))
 
     def test_a_reply_under_the_ceiling_is_accepted(self, compute):

@@ -374,7 +374,7 @@ class TestOneEventPerRun:
         assert events[0].outcome is Outcome.BOUND_TRIPPED
         assert events[0].bound is Bound.WALL
         assert events[0].required is IsolationLevel.BOUNDED
-        assert events[0].achieved is None
+        assert events[0].achieved is IsolationLevel.BOUNDED
         assert events[0].duration_seconds > 0.0
         assert _wait_group_gone(spawned[0].pid) == []
 
@@ -392,7 +392,7 @@ class TestOneEventPerRun:
         _check_event(events[0], "write_file", bounds)
         assert events[0].outcome is Outcome.BOUND_TRIPPED
         assert events[0].bound is Bound.FILE_SIZE
-        assert events[0].achieved is None
+        assert events[0].achieved is IsolationLevel.BOUNDED
 
     def test_refused(self, spawned, isolation_unsupported):
         bus, events = _bus()

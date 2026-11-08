@@ -510,8 +510,11 @@ class ToolInvocationError(FairlibError):
         REFUSED are refusals; REFUSED names a refusal no narrower kind
         names: an authorizer's Deny, the external call budget, the security
         screen on tool input, or a dispatch whose isolation cannot be given.
-        PAUSED is neither: the call waits for a person's input, and its
-        ToolCallResult holds the pause.
+        SANDBOX_FAILED is a call that ran and failed because the separate
+        process it ran in failed for a reason that is not a resource bound;
+        its SandboxWorkerError cause names which part. PAUSED is neither: the
+        call waits for a person's input, and its ToolCallResult holds the
+        pause.
         """
 
         TIMEOUT = "timeout"
@@ -523,6 +526,7 @@ class ToolInvocationError(FairlibError):
         RESOURCE_EXHAUSTED = "resource_exhausted"
         TOOL_NOT_FOUND = "tool_not_found"
         REFUSED = "refused"
+        SANDBOX_FAILED = "sandbox_failed"
         PAUSED = "paused"
         UNKNOWN = "unknown"
 
@@ -613,7 +617,7 @@ class ToolInvocationError(FairlibError):
                 f"Running tool '{tool_name}' in a separate process failed: {text}",
                 tool_name=tool_name,
                 raw_output=text,
-                kind=cls.Kind.UNKNOWN,
+                kind=cls.Kind.SANDBOX_FAILED,
                 retryable=exc.kind in _RETRYABLE_SANDBOX_KINDS,
             )
 

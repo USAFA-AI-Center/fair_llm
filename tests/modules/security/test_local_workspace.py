@@ -1678,7 +1678,8 @@ class TestTheRequestCap:
         with pytest.raises(SandboxWorkerError) as info:
             run_named(workspace, f"{SELFTEST_MODULE}:echo", {"value": "x" * 4096})
         assert info.value.kind is SandboxWorkerError.Kind.REQUEST
-        assert "limits.compute.request_bytes" in str(info.value)
+        assert "over the cap of 2048 bytes." in str(info.value)
+        assert "limits" not in str(info.value)
         assert spawned == []
         small = run_named(workspace, f"{SELFTEST_MODULE}:echo", {"value": "x"})
         assert small.value == "x"

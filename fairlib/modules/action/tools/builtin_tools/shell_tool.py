@@ -237,14 +237,13 @@ def _effective_timeout(requested: Optional[int], tool_name: str) -> Optional[int
     if ceiling:
         if timeout is None:
             raise ToolInvocationError(
-                "No timeout was requested, but limits.shell.max_timeout_seconds "
-                f"({ceiling}) requires one; pass a timeout at or below it.",
+                f"No timeout was requested, but the ceiling of {ceiling} seconds "
+                "requires one; pass a timeout at or below it.",
                 tool_name=tool_name,
             )
         if timeout > ceiling:
             raise ToolInvocationError(
-                f"Timeout {timeout} exceeds limits.shell.max_timeout_seconds "
-                f"({ceiling}).",
+                f"Timeout {timeout} exceeds the ceiling of {ceiling} seconds.",
                 tool_name=tool_name,
             )
     return timeout

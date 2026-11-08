@@ -482,8 +482,7 @@ class RootedCodeTool(RootedContentTool):
         """The refusal of a file that does not fit what one call may send."""
         return ToolInvocationError(
             f"'{candidate}' does not fit in one call: the files one call sends "
-            f"may hold at most {send_budget()} bytes together "
-            "(limits.compute.request_bytes).",
+            f"may hold at most {send_budget()} bytes together.",
             tool_name=self.name,
             retryable=False,
         )

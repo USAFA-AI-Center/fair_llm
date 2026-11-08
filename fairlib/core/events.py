@@ -256,7 +256,10 @@ class ResponseRepeatEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class ActionVerificationEvent(FairlibEvent):
-    """Fired after a post-action verification check runs.
+    """Fired when the post-action verifier returns a decision.
+
+    A verifier that raises or returns no VerificationResult fires none; the
+    run ends with its error.
 
     Attributes:
         step: Agent loop step when verification ran.
@@ -919,11 +922,11 @@ class BoundedRunEvent(FairlibEvent):
             exec:<argv0> for a ManagedWorkspace.exec, argv0 cut to 200
             characters.
         required: The isolation level the caller required of the run.
-        achieved: The level the child attested in its handshake, which
-            satisfies required; None when the run produced no result
-            (refused, a tripped bound, or a failed child), because the
-            parent then holds no attested level it trusts. A COMPLETED or
-            RAISED run always names it.
+        achieved: The level the run reached, which satisfies required. A
+            COMPLETED or RAISED run always names it; a BOUND_TRIPPED run
+            names it when the backend answered with one, and an output
+            bound the backend raised has none. A REFUSED or FAILED run
+            names none, because the parent then holds no level it trusts.
         bounds: The effective bounds the run was held to, after the
             per-call value was clamped to the settings ceiling.
         outcome: How the run ended.
@@ -1015,10 +1018,14 @@ class BoundedRunEvent(FairlibEvent):
                 f"A {self.outcome.value} BoundedRunEvent names the achieved level "
                 "the child attested."
             )
-        if not ran and self.achieved is not None:
+        stopped = self.outcome in (
+            BoundedRunEvent.Outcome.REFUSED,
+            BoundedRunEvent.Outcome.FAILED,
+        )
+        if stopped and self.achieved is not None:
             raise ConfigurationError(
                 f"A {self.outcome.value} BoundedRunEvent carries no achieved level; "
-                "only a run that produced a result names one."
+                "only a run that reached a level names one."
             )
         tripped = self.outcome is BoundedRunEvent.Outcome.BOUND_TRIPPED
         if tripped and self.bound is None:

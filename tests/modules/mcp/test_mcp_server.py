@@ -582,7 +582,8 @@ async def test_an_input_scan_refusal_reaches_the_client_as_a_tool_error() -> Non
     )
     assert result.isError is True
     assert result.content[0].text == (
-        "Its input holds text the security screen does not allow."
+        "Its input holds text the security screen does not allow, and any call "
+        "whose input holds that text is refused the same way."
     )
 
 
@@ -959,12 +960,14 @@ async def test_a_served_scan_refusal_reaches_the_client_model_as_one_refusal() -
     )
     assert reply.isError is True
     assert reply.content[0].text == (
-        "Its input holds text the security screen does not allow."
+        "Its input holds text the security screen does not allow, and any call "
+        "whose input holds that text is refused the same way."
     )
     assert reply.meta == {"fairlib/refused": True}
     assert observation == (
         "The call to tool 'mcp_local_safe_calculator' was refused: Its input holds "
-        f"text the security screen does not allow. {_REFUSED_END}"
+        "text the security screen does not allow, and any call whose input holds "
+        f"that text is refused the same way. {_REFUSED_END}"
     )
 
 

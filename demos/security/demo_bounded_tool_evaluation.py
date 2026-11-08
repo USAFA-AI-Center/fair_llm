@@ -35,13 +35,16 @@ Teaches:
         tool's typed error
     - SandboxWorkerError and SandboxWorkerError.Kind: a child that failed for
         a reason that is not a bound
+    - ToolInvocationError.Kind.SANDBOX_FAILED: the tool error of such a run
 
 You will see:
     The settings, each tool's declarations and the dispatch the
     manager answers for it, then for each question its BoundedRunEvent and
-    ToolCallPostEvent lines and the final answer. Question 3's lines name the
-    wall bound that stopped the run, and question 4's name the
-    SandboxWorkerError kind of the refused reply.
+    ToolCallPostEvent lines and the final answer. Question 3's BoundedRunEvent
+    names the wall bound that stopped the run and the level the run reached
+    before the kill. Question 4's ToolCallPostEvent has
+    error_kind=sandbox_failed, and its cause names the SandboxWorkerError kind
+    of the refused reply.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,math]" (run from a source checkout
@@ -137,9 +140,8 @@ ROLE = RoleDefinition(
 QUESTIONS = (
     "Compute the integral of sin(x) with respect to x.",
     "What is the binomial coefficient C(60, 30)? Give the exact integer.",
-    "Compute pi to 6000 decimal places. If the tool cannot finish, say so.",
-    "What is the exact value of 5000 factorial, every digit? "
-    "If the tool cannot finish, say so.",
+    "Compute pi to 6000 decimal places.",
+    "What is the exact value of 5000 factorial, every digit?",
 )
 
 

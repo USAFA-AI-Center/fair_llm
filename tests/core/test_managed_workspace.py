@@ -1070,6 +1070,7 @@ class TestOneEventAndOneAuditLine:
         event = seen[0]
         assert event.outcome is outcome
         assert event.bound is bound
+        assert event.achieved is (ISOLATED if caught is None else None)
         assert event.entry_point == "exec:ruff"
         assert event.tool_name == "lint"
         assert event.required is ISOLATED
@@ -1094,12 +1095,14 @@ class TestOneEventAndOneAuditLine:
         assert seen[0].duration_seconds == 0.0
         assert seen[0].achieved is None
 
-    def test_a_timed_out_call_returns_its_result_and_names_no_level(self) -> None:
+    def test_a_timed_out_call_returns_its_result_and_the_level_it_reached(
+        self,
+    ) -> None:
         bus, seen = _events()
         backend = _Backend(_result(exit_code=None, timed_out=True, stdout=b"kept"))
         result = _run(ManagedWorkspace(backend, _Tool(), events=bus).exec(["a"]))
         assert result.timed_out and result.stdout == b"kept"
-        assert seen[0].achieved is None
+        assert seen[0].achieved is ISOLATED
         assert seen[0].bound is Bound.WALL
 
     def test_a_completed_event_names_the_level_reached(self) -> None:
@@ -2329,8 +2332,9 @@ class TestTheRecordOfANamedRun:
         )
         assert event.outcome is Outcome.BOUND_TRIPPED
         assert event.bound is bound
-        assert event.achieved is None
+        assert event.achieved is ISOLATED
         assert f"outcome=bound_tripped:{bound.value}" in line
+        assert "achieved=isolated" in line
 
     def test_a_memory_bound_is_bound_tripped(
         self, audit: pytest.LogCaptureFixture
@@ -2381,6 +2385,7 @@ class TestTheRecordOfANamedRun:
         )
         assert event.outcome is Outcome.BOUND_TRIPPED
         assert event.bound is Bound.OUTPUT
+        assert event.achieved is None
 
     def test_a_refused_reply_is_failed(self, audit: pytest.LogCaptureFixture) -> None:
         backend = _Backend(_result(stdout=b"not a frame at all", exit_code=0))

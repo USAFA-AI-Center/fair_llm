@@ -279,9 +279,12 @@ class TestTheFrame:
     ) -> None:
         settings.limits.compute.request_bytes = 64
         backend = _Scripted(_answer(_handshake() + _result()))
-        with pytest.raises(SandboxWorkerError, match="request_bytes") as caught:
+        with pytest.raises(
+            SandboxWorkerError, match="over the cap of 64 bytes"
+        ) as caught:
             _run(backend)
         assert caught.value.kind is Kind.REQUEST
+        assert "limits" not in str(caught.value)
         assert backend.calls == []
 
     def test_a_request_at_its_cap_runs(self, settings: Any) -> None:
@@ -293,7 +296,7 @@ class TestTheFrame:
         assert _run(backend).value == 3
         settings.limits.compute.request_bytes = size - 1
         backend = _Scripted(_answer(_handshake() + _result()))
-        with pytest.raises(SandboxWorkerError, match="request_bytes"):
+        with pytest.raises(SandboxWorkerError, match="over the cap of"):
             _run(backend)
 
     def test_the_request_cap_counts_the_settings_of_an_isolated_run(
@@ -304,7 +307,7 @@ class TestTheFrame:
         _run(low, required=ISOLATED)
         assert _sent_frame(low)[protocol.FIELD_SETTINGS_TEXT] == child_settings_text()
         settings.limits.compute.request_bytes = len(low.calls[0]["stdin"]) - 1
-        with pytest.raises(SandboxWorkerError, match="request_bytes"):
+        with pytest.raises(SandboxWorkerError, match="over the cap of"):
             _run(_Scripted(_answer(reply, level=ISOLATED)), required=ISOLATED)
 
     def test_a_request_past_what_the_child_reads_is_refused(
@@ -459,9 +462,12 @@ class TestAReplyTheChildBroke:
     ) -> None:
         settings.limits.compute.reply_bytes = 256
         stream = b"%08x" % (1 << 20)
-        with pytest.raises(SandboxWorkerError, match="reply_bytes") as caught:
+        with pytest.raises(
+            SandboxWorkerError, match="over the cap of 256 bytes"
+        ) as caught:
             _replying(stream)
         assert caught.value.kind is Kind.BAD_REPLY
+        assert "limits" not in str(caught.value)
 
     def test_a_reply_over_its_cap_in_frames_that_fit_is_refused(
         self, settings: Any
@@ -469,7 +475,7 @@ class TestAReplyTheChildBroke:
         settings.limits.compute.reply_bytes = 512
         huge = _handshake() + _result(**{protocol.FIELD_VALUE: "x" * 400})
         filler = _handshake(**{protocol.FIELD_TEXT: "y" * 400})
-        with pytest.raises(SandboxWorkerError, match="reply_bytes") as caught:
+        with pytest.raises(SandboxWorkerError, match="over the cap of") as caught:
             _replying(huge + filler)
         assert caught.value.kind is Kind.BAD_REPLY
 
@@ -785,7 +791,7 @@ class TestABoundThatTripped:
                 "tripped", bound=Bound.OUTPUT, limit=4096, stdout="0" * 4096
             )
         )
-        with pytest.raises(SandboxWorkerError, match="reply_bytes") as caught:
+        with pytest.raises(SandboxWorkerError, match="over the cap of") as caught:
             _run(backend, limits=ComputeBounds(output_bytes=1024))
         assert caught.value.kind is Kind.BAD_REPLY
 
@@ -810,7 +816,7 @@ class TestABoundThatTripped:
                 "tripped", bound=Bound.OUTPUT, limit=cap, stdout="0"
             )
         )
-        with pytest.raises(SandboxWorkerError, match="reply_bytes"):
+        with pytest.raises(SandboxWorkerError, match="over the cap of"):
             _run(stdout_trip, limits=ComputeBounds(output_bytes=4096))
 
     def test_a_stream_one_past_a_cap_widened_that_way_is_still_refused(
@@ -818,7 +824,7 @@ class TestABoundThatTripped:
     ) -> None:
         stream = _handshake() + _result()
         settings.limits.compute.reply_bytes = len(stream) - 1
-        with pytest.raises(SandboxWorkerError, match="reply_bytes") as caught:
+        with pytest.raises(SandboxWorkerError, match="over the cap of") as caught:
             _run(
                 _Scripted(_answer(stream)),
                 limits=ComputeBounds(output_bytes=len(stream) - 1),
@@ -1028,7 +1034,7 @@ class TestOnARealWorkspace:
         self, workspace, level, settings: Any
     ) -> None:
         settings.limits.compute.reply_bytes = 1 << 16
-        with pytest.raises(SandboxWorkerError, match="reply_bytes") as caught:
+        with pytest.raises(SandboxWorkerError, match="over the cap of") as caught:
             self._entry(
                 workspace,
                 level,
@@ -1042,7 +1048,7 @@ class TestOnARealWorkspace:
         self, workspace, level, settings: Any
     ) -> None:
         settings.limits.compute.request_bytes = 256
-        with pytest.raises(SandboxWorkerError, match="request_bytes") as caught:
+        with pytest.raises(SandboxWorkerError, match="over the cap of") as caught:
             self._entry(workspace, level, "echo", {"value": "x" * (1 << 14)})
         assert caught.value.kind is Kind.REQUEST
 

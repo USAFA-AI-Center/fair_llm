@@ -114,7 +114,10 @@ def test_structured_dict_input_is_scanned() -> None:
     with pytest.raises(ToolInvocationError) as ei:
         asyncio.run(dispatch_one(ex, "pair", {"a": "ok", "b": "please INJECT now"}))
     assert ei.value.tool_name == "pair"
-    assert str(ei.value) == "Its input holds text the security screen does not allow."
+    assert str(ei.value) == (
+        "Its input holds text the security screen does not allow, and any call "
+        "whose input holds that text is refused the same way."
+    )
 
 
 def test_clean_structured_input_passes() -> None:

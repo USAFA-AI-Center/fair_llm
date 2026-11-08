@@ -303,14 +303,14 @@ def test_sandbox_unavailable_carries_required_and_available() -> None:
     assert nothing.available == frozenset()
 
 
-def test_sandbox_worker_error_takes_the_default_classify_path() -> None:
+def test_a_sandbox_worker_error_classifies_as_a_failed_sandbox() -> None:
     from fairlib.core.errors import FairlibError, SandboxWorkerError
 
     inner = SandboxWorkerError("the worker sent no reply")
     assert isinstance(inner, FairlibError)
     err = ToolInvocationError.classify(inner, tool_name="probe")
     assert type(err) is ToolInvocationError
-    assert err.kind is ToolInvocationError.Kind.UNKNOWN
+    assert err.kind is ToolInvocationError.Kind.SANDBOX_FAILED
     assert err.retryable is False
 
 

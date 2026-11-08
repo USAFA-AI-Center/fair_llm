@@ -1,6 +1,5 @@
 # <NOT_REVIEWED>
 import dataclasses
-import re
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
 
@@ -233,10 +232,7 @@ async def test_action_verifier_error_aborts_run(agent_components):
         await agent.arun("compute")
     assert excinfo.value.tool_name == "calc"
     assert excinfo.value.step == 0
-    assert len(events) == 1
-    assert events[0].passed is False
-    # The aborted turn appends nothing, so the id is read off the event.
-    assert re.fullmatch("[0-9a-f]{32}", events[0].call_id or "")
+    assert events == []
 
 
 @pytest.mark.asyncio
@@ -419,8 +415,7 @@ async def test_malformed_verifier_return_becomes_action_verification_error(
     with pytest.raises(ActionVerificationError) as excinfo:
         await agent.arun("compute")
     assert "VerificationResult" in str(excinfo.value)
-    assert len(events) == 1
-    assert events[0].passed is False
+    assert events == []
 
 
 @pytest.mark.asyncio
@@ -445,8 +440,7 @@ async def test_non_str_feedback_becomes_action_verification_error(agent_componen
     with pytest.raises(ActionVerificationError) as excinfo:
         await agent.arun("compute")
     assert "non-str feedback" in str(excinfo.value)
-    assert len(events) == 1
-    assert events[0].passed is False
+    assert events == []
 
 
 @pytest.mark.asyncio

@@ -1495,7 +1495,9 @@ class ToolExecutor:
                     # The log holds the screen's reason; the model reads that
                     # its input is what was refused.
                     raise ToolInvocationError(
-                        "Its input holds text the security screen does not allow.",
+                        "Its input holds text the security screen does not allow, "
+                        "and any call whose input holds that text is refused the "
+                        "same way.",
                         tool_name=tool_name,
                         kind=ToolInvocationError.Kind.REFUSED,
                         retryable=False,

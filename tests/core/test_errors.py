@@ -969,7 +969,7 @@ def test_the_sandbox_worker_error_kind_is_checked_and_sets_retryability():
     classified = ToolInvocationError.classify(
         SandboxWorkerError("boom", kind=Kind.DIED), tool_name="t"
     )
-    assert classified.kind is ToolInvocationError.Kind.UNKNOWN
+    assert classified.kind is ToolInvocationError.Kind.SANDBOX_FAILED
     assert "boom" in str(classified)
 
 

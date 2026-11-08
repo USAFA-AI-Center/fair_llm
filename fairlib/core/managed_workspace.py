@@ -903,6 +903,8 @@ class ManagedWorkspace:
         """Write the call's one audit line and emit its one event.
 
         Its byte counts are the result's, or the partial output a tripped bound kept.
+        The level is the backend's answer for a run that completed, raised or tripped
+        a bound with an answer; a refused or failed run names none.
         """
         result = record.result
         kept_out = None if tripped is None else tripped.stdout
@@ -912,8 +914,8 @@ class ManagedWorkspace:
             if result is None
             else result.duration_seconds
         )
-        ran = outcome in (_Outcome.COMPLETED, _Outcome.RAISED)
-        achieved = result.level if ran and result is not None else None
+        reached = outcome not in (_Outcome.REFUSED, _Outcome.FAILED)
+        achieved = result.level if reached and result is not None else None
         logger.info(
             "Bounded run: entry_point=%s label=%s bounds=%s required=%s achieved=%s "
             "outcome=%s exit_code=%s stdout_bytes=%d stderr_bytes=%d seconds=%.3f",
