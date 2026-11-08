@@ -17,7 +17,7 @@ from fairlib.core.prompts.schema_render import (
 from fairlib.core.types import SideEffect
 
 
-def entry_name(item: object) -> Optional[str]:
+def entry_name(item: FormatInstruction | Example) -> Optional[str]:
     """The name a format instruction or example carries as a plain str, or None.
 
     Every comparison and report of a name reads it through here, so a str
@@ -26,7 +26,7 @@ def entry_name(item: object) -> Optional[str]:
     Raises:
         ConfigurationError: When the name is neither None nor a string.
     """
-    name = getattr(item, "name", None)
+    name = item.name
     if name is None:
         return None
     if not exact_isinstance(name, str):

@@ -30,7 +30,6 @@ MEMBER_BY_NAME = {
     "fairlib/conformance/tools.py": "a suite reports a missing or broken member",
     "fairlib/conformance/session_stores.py": "a suite reads back what a store returned",
     "fairlib/core/managed_workspace.py": "a tool class resolved from a carried import path",
-    "fairlib/core/prompts/items.py": "a prompt item's name field, not a component",
     "fairlib/core/tool_declarations.py": "refuses a tool missing a member with no default",
     "fairlib/modules/memory/retriever_rerank.py": "a third-party scorer read once",
 }

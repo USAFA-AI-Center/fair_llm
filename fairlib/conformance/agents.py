@@ -313,6 +313,12 @@ async def _runs_as_a_worker(case: AgentCase, subject: AbstractAgent) -> str:
 
 
 async def _pause_in_a_delegation(case: AgentCase, subject: AbstractAgent) -> str:
+    """The delegated pause_goal settles, answered or as a typed failed call.
+
+    Inside a delegation nobody can be asked, so an agent whose asks go
+    through fairlib's executor answers, and one that returns NeedsInput fails
+    the call; delegated fails the row when the call does not settle.
+    """
     await delegated(case, subject, case.pause_goal)
     return ""
 
