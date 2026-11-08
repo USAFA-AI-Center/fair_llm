@@ -57,15 +57,12 @@ demos and is the simplest to implement and debug.
 \begin{itemize}
 \item
   \textbf{How it Works}: Communication is not direct between agents but
-  is mediated entirely by a central orchestrator, the
-  HierarchicalAgentRunner. A "Manager" agent decides which "Worker" to
-  task, but it doesn't send a message directly to the
-  worker. Instead, it returns a delegate action. The
-  HierarchicalAgentRunner intercepts this action, calls the specified
-  worker's arun method with the task, receives the
-  worker's final response, and then packages that
-  response as an "Observation" to be added to the
-  Manager's memory for its next reasoning cycle.
+  is mediated entirely by a central "Manager" agent, built with
+  build\_worker\_manager, that sees each "Worker" as a WorkerAgentTool.
+  The manager does not send a message to a worker; it calls the
+  worker's tool with the task. The tool awaits the worker's arun
+  method and returns the worker's final response as the observation
+  for the manager's next reasoning cycle.
 \item
   \textbf{Strengths}: This model is predictable, easy to trace, and
   debuggable. The flow of control is linear and centralized, making it
@@ -74,7 +71,7 @@ demos and is the simplest to implement and debug.
 \item
   \textbf{Limitations}: The orchestrator is a single point of failure
   and a performance bottleneck. Every interaction must pass through the
-  central runner, which is inefficient for large-scale systems. Most
+  central manager, which is inefficient for large-scale systems. Most
   importantly, it limits agent autonomy; workers cannot initiate
   communication, only respond to delegated tasks.
 \end{itemize}
@@ -207,7 +204,7 @@ SimpleAgent. It would be designed from the ground up to be event-driven.
   \textbf{True Autonomy}: This architecture fundamentally changes the
   paradigm. Agents are no longer just workers waiting for a manager;
   they are autonomous entities that can listen, react, and proactively
-  communicate with each other. This removes the HierarchicalAgentRunner
+  communicate with each other. This removes the manager
   bottleneck and enables truly decentralized and scalable collaboration.
 \end{itemize}
 

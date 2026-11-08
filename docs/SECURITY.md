@@ -136,7 +136,7 @@ security:
 empty block (`grants: {}`) attaches an empty bag that denies everything. The
 agent factory builds its manager through `from_settings`, so its agents run
 under the same bag. Code may also attach a bag explicitly with the construction
-above; `with_capability_bag` replaces the bag a manager holds.
+above; `set_capability_bag` replaces the bag a manager holds.
 
 A team built by the factory under `security.grants` runs its workers under that
 bag: the manager's executor checks each worker's tool name against
@@ -195,7 +195,9 @@ driver of fairlib's own that the tool runs with
 workspace of the manager the executor holds; each works on copies of the
 files of its root (the child is never granted the root). Each driver reads
 `current_isolation()` and refuses below that level, so both tools need
-fairlib's isolated worker, which alone binds that level. `ShellTool`
+fairlib's isolated worker, which alone binds that level; on a host without
+that level, a run registering either of them or `ShellTool` under a manager
+ends at run entry with `SandboxUnavailableError`, before any model call. `ShellTool`
 declares `exec_isolation` as `IsolationLevel.ISOLATED` and runs every
 command as `sh -c` by `context.workspace.exec`, with its root as the working
 directory; each stream keeps its first 1 MiB, clamped by
@@ -510,8 +512,8 @@ are opt-in: with no policy that reads it, taint changes nothing a run does.
   and what the tool computed. It is read from the tool's class, as
   `exec_isolation` is, so it holds on the bounded route too, and
   registration refuses one an instance holds. `SafeCalculatorTool`,
-  `AdvancedCalculusTool`, `write_file` and `replace_file` declare `CLEAN`.
-  Every other shipped tool keeps the default: `read_file`, `grep`, `glob`,
+  `AdvancedCalculusTool`, `write_file`, `replace_file` and `remember` declare
+  `CLEAN`. Every other shipped tool keeps the default: `recall`, `read_file`, `grep`, `glob`,
   `list_dir`, `edit_file` (which shows file text), `shell`, `run_python`,
   `run_code_with_tests`, the RAG tool, the MCP adapter, the grading tools and
   `WorkerAgentTool`. So under the example policy, once any `edit_file`

@@ -7,7 +7,7 @@
 This is the chapter where FAIR becomes concrete. Keep the following files open
 while you read: \texttt{modules/agent/simple\_agent.py},
 \texttt{modules/planning/react\_planner.py}, and
-\texttt{core/prompts.py}. Then compare them to the assembly pattern in
+\texttt{core/prompts/}. Then compare them to the assembly pattern in
 \texttt{demo\_single\_agent\_calculator.py}. The goal is not merely to admire
 how the framework is organized. The goal is to be able to trace one request
 through the loop and say, with confidence, \emph{I know where the next decision
@@ -28,7 +28,7 @@ because inspectable systems are easier to debug, extend, and trust.
 As you read, it can help to keep the corresponding code open beside you,
 especially \texttt{modules/agent/simple\_agent.py},
 \texttt{modules/planning/react\_planner.py}, and
-\texttt{core/prompts.py}. This chapter is not just a theory
+\texttt{core/prompts/}. This chapter is not just a theory
 chapter. It is meant to make the code easier to read.
 
 A good checkpoint for a beginner is simple: by the end of this
@@ -73,7 +73,7 @@ When you call agent.arun("your query"), this is what happens:
     A FinalAnswer: If the Planner believes the task is complete, the
     arun loop terminates and the answer is returned to the user.
   \item
-    A (Thought, Action) tuple: This is the core of the ReAct cycle. The
+    A ToolCallBatch, the turn's Thought and its Actions: This is the core of the ReAct cycle. The
     agent has reasoned about what to do next.
   \end{itemize}
 \item
@@ -81,7 +81,7 @@ When you call agent.arun("your query"), this is what happens:
   it to the ToolExecutor.
 \item
   \textbf{Observation:} The ToolExecutor runs the specified tool and
-  returns a string result. The planner's format\_observation\_for\_memory
+  returns a string result. The planner's render\_observation
   wraps this result in the framework observation block, a user turn that
   names the tool and closes:
   \texttt{<observation tool="NAME">}, the result, then
@@ -278,13 +278,11 @@ planner.prompt_builder.role_definition = \
 \subsection{Teaching the Agent New Tricks (Changing the Examples)}\label{teaching-the-agent-new-tricks-changing-the-examples}
 
 If you are building an agent for a complex task that requires a specific
-sequence of actions, the best way to teach it is by example. You can
-clear the default examples and add your own.
+sequence of actions, the best way to teach it is by example. fairlib
+ships no examples, so you add your own.
 
 
 \begin{lstlisting}[language=Python]
-# Clear existing examples
-planner.prompt_builder.examples.clear()
 # Add a new, custom example
 planner.prompt_builder.examples.append(
     Example(
@@ -295,7 +293,7 @@ planner.prompt_builder.examples.append(
         "'that city' refers to. I will use the price_lookup tool.\n"
         "Action:\n"
         "tool_name: price_lookup\n"
-        "tool_input: current price of Bitcoin\n"
+        "tool_input: {\"query\": \"current price of Bitcoin\"}\n"
         "\n"
         '<observation tool="price_lookup">\n'
         "The current price of Bitcoin is $65,000 USD in San Francisco.\n"
@@ -305,26 +303,26 @@ planner.prompt_builder.examples.append(
         "find the weather there. I will use the weather tool.\n"
         "Action:\n"
         "tool_name: weather\n"
-        "tool_input: weather in San Francisco"
+        "tool_input: {\"city\": \"San Francisco\"}"
     )
 )
 \end{lstlisting}
 
 \section{From Thought to Action: The ToolExecutor}\label{from-thought-to-action-the-toolexecutor}
 
-Once the Planner produces an Action, the SimpleAgent passes it to the
-ToolExecutor. The ToolExecutor.execute() method from
-core/tool_executor.py is simple but robust. It's
-responsible for finding the tool in the ToolRegistry, (optionally)
-validating input with the SecurityManager, running the
-tool's .use() method, and handling errors gracefully.
+Once the Planner produces its actions, the SimpleAgent passes them to
+ToolExecutor.aexecute\_batch (core/tool\_executor.py), inside the
+executor's run. For each call it finds the tool in the ToolRegistry,
+validates the input against the tool's input\_schema, (optionally)
+screens it with the SecurityManager, awaits the tool's acall, and turns
+a failure into a typed ToolInvocationError.
 
 \subsection{Completing the Loop: Memory and Observation}\label{completing-the-loop-memory-and-observation}
 
 The ToolExecutor's output (the result) is wrapped in an observation
-message. The planner builds it (format\_observation\_for\_memory returns
-Message(role="user", content=observation\_text(tool\_name, result)), marked
-as an observation), so the result sits in a block that names its tool and
+message. The planner builds it (ReActPlanner.render\_observation returns
+Message.user(observation\_text(tool\_name, observation))), so the result
+sits in a block that names its tool and
 closes, \texttt{<observation tool="NAME">} to \texttt{</observation>},
 and the SimpleAgent appends it to its session log. This observation
 becomes the key piece of new information for the Planner
@@ -348,7 +346,7 @@ through the loop in order.
 \item
   Did the executor call the intended tool with the intended input?
 \item
-  Did the resulting observation get written back to memory in a way the next
+  Did the resulting observation get written back to the session log in a way the next
   planner step can use?
 \end{enumerate}
 
@@ -358,5 +356,5 @@ mysterious.
 \section{Try This Next}\label{ch02-try-this-next}
 
 Take the single-agent calculator demo and instrument it. Print the planner
-output, the selected tool, the observation, and the memory contents after each
+output, the selected tool, the observation, and the session log's transcript after each
 step. That one exercise turns this chapter from theory into working intuition.

@@ -94,13 +94,13 @@ through a robust Retrieval-Augmented Generation (RAG) pipeline.
   implementations: \texttt{FaissVectorStore}
   (modules/memory/vector\_faiss.py) for persistent, production-grade
   retrieval with optional GPU acceleration and cross-encoder re-ranking,
-  and \texttt{ChromaDBVectorStore} (modules/memory/vector\_store.py) for
+  and \texttt{ChromaDBVectorStore} (modules/memory/vector\_chroma.py) for
   simpler in-memory or lightly-persistent setups. When
   a query is made, a \textbf{Retriever} (modules/memory/retriever.py)
   uses the vector store to find the most semantically similar document
   chunks. This entire process is exposed to the agent through a
   dedicated tool, the \textbf{RAGQueryTool}
-  (modules/action/tools/knowledge\_tool.py), allowing the agent to
+  (modules/action/tools/rag\_tool.py), allowing the agent to
   consciously decide when to access its long-term memory.
 \end{itemize}
 
@@ -122,15 +122,13 @@ uniquely identified ones.
 \begin{itemize}
 \item
   \textbf{Persistent Short-Term Memory}: The agent keeps its
-  conversation in its session log, which lives in process. To keep it
-  across processes, you would implement a session store that saves the
-  conversation history to a persistent, session-based backend, rather
-  than a custom memory, which the agent refuses. A
-  key-value database like Redis is an excellent choice for this, as it
-  provides the speed needed for rapid conversational turns. Each user
-  session would have a unique key (e.g.,
-  session\_history\_:\{user\_id\}), and each new message would be
-  appended to that user's list in Redis.
+  conversation in its session log, which lives in process unless it is
+  bound to a session store. fairlib ships two behind AbstractSessionStore,
+  FileSessionStore(directory) and SqliteSessionStore(path); a backend
+  such as Redis is one more implementation of that interface. Each user
+  gets a session id, and an agent built with
+  \texttt{session\_log=await SessionLog.open(store, session\_id)}
+  reopens that user's conversation where it ended.
 \item
   \textbf{Persistent and Scoped Long-Term Memory}: The RAG pipeline can
   be made persistent and multi-tenant by making a simple but critical

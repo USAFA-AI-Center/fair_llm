@@ -26,7 +26,7 @@ is `None` and deny anything a bag does not grant, and its
 `check_egress` asks `check_host_capability`. The class's own unit tests
 check it against this rule. An empty bag is an enforcement policy,
 never shorthand for `None`.
-Other configured controls, such as the egress allowlist and input validation,
+Other configured controls, such as the egress allowlist and the input screen,
 still apply independently when capability enforcement is off.
 
 Changing the default from opt-in to enforced, or treating an empty bag as
@@ -46,7 +46,7 @@ code, or by `security.grants` in `settings.yml`: `SecurityManager.from_settings`
 (and so the agent factory's manager) attaches the bag the block lists. `null`,
 the default, keeps enforcement off, so the opt-in rule above holds. Path
 prefixes are absolute after `~` expansion; `models` holds model ids, not
-`ModelManager` aliases. Code that calls `with_capability_bag` replaces the bag a
+`ModelManager` aliases. Code that calls `set_capability_bag` replaces the bag a
 manager holds, so a settings bag is the default and code configures explicitly.
 
 The copyable construction is in the [security guide](../SECURITY.md) and

@@ -149,7 +149,7 @@ major modules.
   the result into either a \texttt{(Thought, Action)} pair or a
   \texttt{FinalAnswer}. Prompt construction is handled by the prompting layer,
   especially \texttt{PromptBuilder} and the reusable prompt items defined in
-  \texttt{core/prompts.py}.
+  \texttt{core/prompts/}.
 \item
   \textbf{The model interface: the MAL layer.}
   FAIR uses message-oriented adapters so that the rest of the framework can talk
@@ -158,7 +158,8 @@ major modules.
 \item
   \textbf{The hands: tools and execution.}
   Tools give the agent ways to act on the world. A tool has a name, a
-  description, and a \texttt{use()} method. The \texttt{ToolRegistry} holds the
+  description, input and output schemas, and an async \texttt{acall()} method.
+  The \texttt{ToolRegistry} holds the
   available tools, and the \texttt{ToolExecutor} looks them up and runs them.
   Built-in examples in the codebase include \texttt{SafeCalculatorTool},
   \texttt{RAGQueryTool}, \texttt{GradeEssayFromRubricTool},
@@ -277,11 +278,11 @@ Consider a simple request from the calculator demo:
   it the expression as input.
 \item
   \textbf{Execute.} The \texttt{ToolExecutor} finds the calculator in the
-  registry and calls its \texttt{use()} method.
+  registry and awaits its \texttt{acall()} method.
 \item
-  \textbf{Observe.} The calculator returns a string result such as
+  \textbf{Observe.} The calculator returns a result that renders as
   ``The result of '(100 + 50) / 25' is 6.0''. The agent stores that as an
-  observation in memory.
+  observation in its session log.
 \item
   \textbf{Plan again.} Now the planner sees the observation and recognizes that
   it has what it needs. It emits a \texttt{FinalAnswer}.
@@ -323,6 +324,8 @@ accident. Repetition is how the framework teaches you its architecture.
 \subsection{A Minimal First Example}\label{a-minimal-first-example}
 
 \begin{lstlisting}[language=Python]
+import asyncio
+
 from fairlib import (
     ChatModel,
     HuggingFaceAdapter,
@@ -348,6 +351,7 @@ agent = SimpleAgent(
     tool_executor=executor,
     max_steps=5,
 )
+print(asyncio.run(agent.arun("What is (100 + 50) / 25?")))
 \end{lstlisting}
 
 That small block of code captures the heart of FAIR. Once you understand it,

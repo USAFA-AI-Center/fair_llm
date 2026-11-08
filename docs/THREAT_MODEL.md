@@ -74,7 +74,7 @@ empty bag when the intent is to deny everything.
 | Granted rooted tool requests an ungranted path | Resolved path checked before file access | Same wrapper caused by `CapabilityDeniedError(PATH)` |
 | Granted tool declares an ungranted host | Security manager checks each declared host and port before dispatch | `CapabilityDeniedError(HOST)`; dispatch preserves it as the cause of a typed tool error |
 | Planner or another cooperating caller invokes an ungranted model | Adapter checks the ambient bag before the provider call | `CapabilityDeniedError(MODEL)` |
-| A tool runs a sub-agent, or a caller runs an agent, whose executor holds a manager with no bag or a wider bag inside a bagged `security_manager_scope` | The run's effective manager is held to the enclosing bag before any model call or dispatch (an executor with no manager of its own runs under the enclosing one) | `CapabilityAttenuationError`; inside a batch the call settles failed carrying it as `ToolCallResult.security_refusal`, and the agent raises it before the model or memory sees it |
+| A tool runs a sub-agent, or a caller runs an agent, whose executor holds a manager with no bag or a wider bag inside a bagged `security_manager_scope` | The run's effective manager is held to the enclosing bag before any model call or dispatch (an executor with no manager of its own runs under the enclosing one) | `CapabilityAttenuationError`; inside a batch the call settles failed carrying it as `ToolCallResult.security_refusal`, and the agent raises it before the model or the session log sees it |
 | A tool binds a security manager of its own (a delegation tool running a worker under `security_manager_scope`) with no bag or a wider bag than the one already bound | `set_security_manager` and `security_manager_scope` hold every binding to the bound bag before the block runs | `CapabilityAttenuationError` naming both managers; inside a batch it settles and ends the agent's run as above |
 | An authorizer denies a call | The chain (the manager's authorizers, those a delegating run passed down, the run's own) decides each call once per call id per run (the same tool and input), one call at a time per run, before the manager's checks; any `Deny` is final | `ToolInvocationError(REFUSED)`, `retryable=False`, read by the model as a refusal; `Deny(ends_run=True)` raises `AuthorizationDeniedError`, which ends the run and a manager's run across `WorkerAgentTool`; one `AuthorizationEvent` either way |
 | An authorizer raises or returns something other than a decision, or the input channel raises, returns something other than an answer or answers another request | The executor never reads such an answer as an allow | The run ends with the `FairlibError` raised or a `ConfigurationError`, marked as a security refusal (`ToolCallResult.security_refusal`) |
@@ -83,10 +83,11 @@ empty bag when the intent is to deny everything.
 | A tool reaches a host it learned while running | The tool calls `context.security.check_egress(host, port)` before it connects | `NetworkEgressDeniedError` or a capability denial, read by the model as a refusal |
 
 The enclosing bag is the ceiling; the other policies are the executor
-manager's: input validation, isolation levels, the egress allowlist, the
+manager's: the input screen, isolation levels, the egress allowlist, the
 bounded-run policy and the EXTERNAL call ceiling are never intersected with
 the enclosing manager's, and a run resets the EXTERNAL count of its
-executor's own manager only, never of an enclosing manager it inherits. A
+executor's own manager only (a resumed run restores the count it saved),
+never of an enclosing manager it inherits. A
 tool that catches the refusal and returns normally, or an executor that
 settles it without chaining it as the cause, turns it into an observation.
 
@@ -132,8 +133,9 @@ A user-role observation carries the authority of a user turn: the model
 reads tool output with the same standing as the person's own request, and
 its provenance is a field the model never sees. The role keeps tool output out
 of the system instruction; it does not make that output trustworthy. The
-mitigation for instructions inside tool output is the input validation on
-tool results and narrow capability grants, not the role.
+mitigation for instructions inside tool output is narrow capability grants
+and an input screen passed to the manager (with none, no tool result is
+screened), not the role.
 
 The contract holds at the token level too, for the tokens a model declares.
 Every chat model declares its control-token texts (`control_token_texts`; the
@@ -198,7 +200,10 @@ What stays open:
   child at
   `IsolationLevel.ISOLATED` (Landlock and seccomp, Linux x86_64 with Landlock
   ABI 4 or later), and refuses with `SandboxUnavailableError` on any other
-  host; nothing runs model-written code in the agent's process.
+  host; nothing runs model-written code in the agent's process. On such a
+  host a run that registers `ShellTool`, `RunPythonTool` or
+  `CodeExecutionTool` under a security manager ends at run entry with that
+  error, before any model call.
   `CodeExecutionTool` runs a pytest test file against the code beside it,
   and `RunPythonTool` a script, each through a driver of fairlib's own that
   the tool runs with `context.workspace.run_entry_point` at
@@ -378,7 +383,9 @@ What stays open:
   withheld result is still a call that ran: its effect stands, and the
   model reads only that its result is withheld.
 - Resource authorization does not set spend, timeout, size, or hygiene limits.
-  Configure those independently for the deployment. Narrow delegated worker
+  Configure those independently for the deployment. No limit bounds media:
+  `max_observation_chars` bounds a result's text only, and the session store
+  and a trace keep each media block whole, as base64. Narrow delegated worker
   grants using attenuation; a child must never gain its parent's ungranted
   resources.
 - A manager that holds a capability bag carries it into a bounded or isolated

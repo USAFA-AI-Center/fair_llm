@@ -39,14 +39,14 @@ either refreshes the lock (`uv lock`) and the generated files
 | Layer | Code |
 |---|---|
 | 1. Model interface | `fairlib/modules/mal/` |
-| 2. Core agent capabilities | `fairlib/modules/memory/`, `fairlib/modules/action/` |
-| 3. Cognitive and orchestration | `fairlib/modules/planning/`, `fairlib/modules/agent/`, `fairlib/modules/communication/` |
+| 2. Core agent capabilities | `fairlib/modules/memory/`, `fairlib/modules/action/`, `fairlib/modules/mcp/`, `fairlib/modules/security/` |
+| 3. Cognitive and orchestration | `fairlib/modules/planning/`, `fairlib/modules/agent/`, `fairlib/modules/communication/`, `fairlib/modules/orchestration/` |
 | 4. Applications | your project, outside this repository |
 
 - A lower layer never imports a higher one.
-- Every module exposes its contract through an abstract base class in
-  `fairlib/core/interfaces/`; a concrete class never appears in another
-  module's signature.
+- An interface in `fairlib/core/interfaces/` exists for what an adopter
+  replaces; a signature names the interface where one exists and the concrete
+  class where none does (`ToolExecutor`, `AgentEventBus`).
 - Only the model-interface layer knows which provider is in use. A provider's
   own types (its content blocks, its tool-call objects, its tensors) never
   leave it, and a new model capability is declared on the adapter's capability
@@ -71,12 +71,14 @@ and answer three questions in the pull request description:
    nothing.
 2. Does an interface need to grow? If every implementation must be able to
    answer the new question, the member goes on the interface first, with a
-   docstring stating the contract, a conformance check, and a default that
-   refuses rather than degrades. The concrete class comes after.
+   docstring stating the contract, a conformance check, and either no body or
+   a default that refuses or returns a constant, never one that degrades. The
+   concrete class comes after.
 3. Is this specific to one implementation? Then it stays private to that
    module and nothing about it reaches the public surface. If a second author
    writing their own implementation would have to write the same thing, it is
-   not an implementation detail: it is a missing interface.
+   not an implementation detail: it belongs to the concrete component that
+   drives the interface.
 
 Then write the adopter's path: the code a user of the feature writes. It may
 consist only of implementing an interface, declaring on a contract,
@@ -85,14 +87,18 @@ the user call framework plumbing (an entry point, a runner, a wire protocol,
 a manager method), the design needs restructuring: policy belongs to the
 component that owns it, plumbing belongs to fairlib.
 
+An interface holds contract only, and is async. fairlib's own classes reach a
+component only through its contract (`tests/core/test_privileged_access.py`).
+
 ## Per-PR design checklist
 
 The first question is the high-level one: does the change logically fit (name
 the existing abstraction it builds on, beside or around), is it a patch or a
 design (which real limitation does it answer), and is it the simplest
-implementation that fits these rules? A new class, interface or serializer
-earns its place only with a second implementation or a consumer typed against
-it; a second implementation of a seam fairlib already has (the prompt builder,
+implementation that fits these rules? A new class or serializer earns its
+place only with a second implementation or a consumer typed against it, and an
+interface when an adopter would ever need a custom version; a second
+implementation of a seam fairlib already has (the prompt builder,
 the registries, the capability record, the event and error taxonomies, the
 settings) is not accepted.
 
@@ -127,21 +133,21 @@ Then answer each item in the pull request description:
 
 ## Conformance suites
 
-fairlib ships its contracts as runnable suites, and runs each over everything
-it ships:
-
-| Suite | Entry point | Run over the shipped code by |
-|---|---|---|
-| Model adapters | `check_conformance` with a `ModelAdapterCase`; `probe_live_adapter` tries one on its real transport, apart from the suite | `tests/conformance/test_model_adapter_conformance.py`, `tests/modules/mal/conformance/` (every shipped adapter, on a recording fake transport) |
-| Tools | `check_conformance` with a `ToolCase` | `tests/conformance/test_tool_conformance.py`, `tests/modules/action/tools/test_shipped_tools_conform.py` |
-| Vector stores | `check_conformance` with a `VectorStoreCase` | `tests/modules/memory/conformance/` |
-| Job stores | `check_conformance` with a `JobStoreCase` | `tests/conformance/test_job_store_conformance.py` (`MinimalJobStore`) |
-| Authorizers | `check_conformance` with an `AuthorizerCase` | `tests/conformance/test_authorizer_conformance.py` (`MinimalAuthorizer`) |
-| Workspaces | `check_conformance` with a `WorkspaceCase` | `tests/conformance/test_workspace_conformance.py` (`MinimalWorkspace` and `LocalWorkspace`; marked `serial`) |
+Every contract in `fairlib/core/interfaces/` has a case exported by
+`fairlib.conformance`, named for it (`ToolCase`, `VectorStoreCase`,
+`WorkspaceCase` and the rest), and `await check_conformance(case)` runs its
+suite against minimal partners from `fairlib.conformance.partners`; every
+suite ends with `runs_with_partners`, the subject inside a real `SimpleAgent`
+run. fairlib runs them over everything it ships under `tests/conformance/`,
+`tests/modules/memory/conformance/`,
+`tests/modules/action/tools/test_shipped_tools_conform.py` and
+`tests/modules/mal/conformance/` (every shipped adapter, on a recording fake
+transport).
 
 - An adapter implements `AbstractModelAdapter` from
   `fairlib/core/interfaces/model_adapter.py`, runs under `ChatModel(adapter)`,
-  and is proven by `check_conformance(ModelAdapterCase(make=...))`.
+  and is proven by `check_conformance(ModelAdapterCase(make=...))`;
+  `probe_live_adapter` tries one on its real transport, apart from the suite.
 - A new shipped adapter also gets its own suite
   `tests/modules/mal/test_<name>_adapter.py`, and joins
   `tests/modules/mal/conformance/`. The per-adapter suites and the conformance
@@ -150,7 +156,7 @@ it ships:
 - A new tool implements `AbstractTool` from `fairlib/core/interfaces/tools.py`
   and passes `check_conformance(ToolCase(make=...))`. Its description for the model is
   generated from its schemas, never written by hand.
-- A new vector store, job store or authorizer passes its suite the same way.
+- Any other implementation passes its case's suite the same way.
 - A workspace backend implements `AbstractWorkspace` from
   `fairlib/core/interfaces/workspace.py` (`MinimalWorkspace`, in
   `fairlib.conformance.partners`, is a starting copy), passes
@@ -167,8 +173,9 @@ it ships:
   `MissingExtraError`), the filesystem `OSError` subclasses
   (`FileNotFoundError`, `PermissionError` and their kind),
   `NotImplementedError` in an abstract method, and the iterator protocol's
-  `StopIteration` and `StopAsyncIteration`. A network failure in an adapter is
-  an `AdapterError`.
+  `StopIteration` and `StopAsyncIteration`, and `MemoryError` re-raised by the
+  pytest driver when the code under test ran out of memory. A network failure
+  in an adapter is an `AdapterError`.
 - No silent fallbacks: a degraded answer is a typed `DegradedResponse` and an
   event, never a string.
 - Tool input and output are Pydantic models; no raw dict crosses the planner

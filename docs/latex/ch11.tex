@@ -81,10 +81,18 @@ A tool exposes:
 \item
   a \texttt{name}, which is the identifier the planner will use;
 \item
-  a \texttt{description}, which tells the planner what the tool is for; and
+  a \texttt{description}, which tells the planner what the tool is for;
 \item
-  a \texttt{use(self, tool\_input: str) -> str} method, which performs the
-  action and returns the observation as a string.
+  an \texttt{input\_schema} and an \texttt{output\_schema}, Pydantic
+  models of what it takes and what it returns (the output's
+  \texttt{render()} is the observation text);
+\item
+  a \texttt{side\_effect}, such as \texttt{SideEffect.READ\_ONLY} or
+  \texttt{SideEffect.MUTATING}; and
+\item
+  an \texttt{async def acall(self, tool\_input, context)} method, which
+  receives an input\_schema instance the executor has already validated,
+  performs the action, and returns an output\_schema instance.
 \end{itemize}
 
 That simplicity is important. It means tools are easy to reason about and easy
@@ -107,10 +115,10 @@ choose a tool name, send it input, get back an observation.
   tools largely by matching the user's need against the descriptions available
   in the prompt. A vague description leads to vague tool usage.
 \item
-  \textbf{The \texttt{use()} implementation.}
-  This is where your deterministic program logic lives. It should validate its
-  input, handle failures gracefully, and return a result the agent can reason
-  over on the next loop.
+  \textbf{The \texttt{acall()} implementation.}
+  This is where your deterministic program logic lives. It should check what
+  the schema cannot, raise \texttt{ToolInvocationError} when it cannot finish,
+  and return a result the agent can reason over on the next loop.
 \end{enumerate}
 
 \section{The Tool Lifecycle in FAIR}\label{the-tool-lifecycle-in-fair}
@@ -139,7 +147,7 @@ Before writing code, decide:
 \item
   what kinds of requests should cause the planner to choose it;
 \item
-  what input format it expects; and
+  what fields its input schema holds; and
 \item
   what the returned observation should look like.
 \end{itemize}
@@ -152,48 +160,46 @@ planner to build on.
 \subsection{3. Implement the Tool Class}\label{implement-the-tool-class}
 
 Here is a small example of a local FAIR tool that writes text into a controlled
-output directory. It is intentionally simple, but it illustrates the main ideas.
+output directory. It is intentionally simple, but it illustrates the main ideas;
+fairlib's own \texttt{WriteFileTool} is the complete version.
 
 \begin{lstlisting}[language=Python]
-import json
+import asyncio
 from pathlib import Path
-from fairlib import AbstractTool
+from pydantic import BaseModel, Field
+from fairlib import (
+    AbstractTool, SideEffect, TextResult, ToolCallContext, ToolInvocationError,
+)
+
+class WriteInput(BaseModel):
+    filename: str = Field(description="A plain file name, with no directory.")
+    content: str = Field(description="The text to write.")
 
 class FileWriterTool(AbstractTool):
     name = "file_writer"
     description = (
-        "Use this tool to write text content to a file inside the safe output "
-        "directory. Provide JSON with keys 'filename' and 'content'. "
+        "Write text content to a file inside the safe output directory. "
         "Use it when the user asks you to save notes, text, reports, or code."
     )
+    input_schema = WriteInput
+    output_schema = TextResult
+    side_effect = SideEffect.MUTATING
+    output_dir = Path("agent_output")
 
-    def __init__(self, base_directory: str = "agent_output"):
-        self.base_path = Path(base_directory)
-        self.base_path.mkdir(parents=True, exist_ok=True)
-
-    def use(self, tool_input: str) -> str:
-        try:
-            data = json.loads(tool_input)
-            filename = data.get("filename")
-            content = data.get("content")
-
-            if not filename or not isinstance(filename, str):
-                return "Error: 'filename' must be a non-empty string."
-            if content is None:
-                return "Error: 'content' is required."
-
-            safe_filename = Path(filename).name
-            output_path = self.base_path / safe_filename
-            output_path.write_text(str(content), encoding="utf-8")
-            return f"Success: wrote content to {output_path}"
-
-        except json.JSONDecodeError:
-            return (
-                "Error: tool_input must be valid JSON with keys "
-                "'filename' and 'content'."
+    async def acall(
+        self, tool_input: WriteInput, context: ToolCallContext
+    ) -> TextResult:
+        filename = tool_input.filename
+        if filename in ("", "..") or Path(filename).name != filename:
+            raise ToolInvocationError(
+                f"'{filename}' is not a plain file name.", tool_name=self.name
             )
-        except Exception as e:
-            return f"Error: {e}"
+        path = self.output_dir / filename
+        await asyncio.to_thread(self.output_dir.mkdir, exist_ok=True)
+        await asyncio.to_thread(path.write_text, tool_input.content, "utf-8")
+        return TextResult(
+            result=f"Wrote {len(tool_input.content)} characters to {path}"
+        )
 \end{lstlisting}
 
 \subsection{4. Register the Tool}\label{register-the-tool}
@@ -212,8 +218,9 @@ from fairlib import (
     OpenAIAdapter,
 )
 from my_project.file_writer_tool import FileWriterTool
+import asyncio
 
-llm = ChatModel(OpenAIAdapter(model_name="gpt-4"))
+llm = ChatModel(OpenAIAdapter(model_name="gpt-4o"))
 registry = ToolRegistry()
 registry.register_tool(FileWriterTool())
 
@@ -225,6 +232,7 @@ agent = SimpleAgent(
     planner=planner,
     tool_executor=executor,
 )
+print(asyncio.run(agent.arun("Save this summary as notes.txt: ...")))
 \end{lstlisting}
 
 Once the registry is passed into the planner, the tool descriptions become part
@@ -237,7 +245,7 @@ out.
 If the user asks something like ``Save this summary as notes.txt,'' the planner
 can match that request against the \texttt{file\_writer} description, emit an
 action for that tool, and let the executor run it. On the next loop, the tool's
-success or error string becomes an observation. The planner then decides whether
+result, or its error, becomes an observation. The planner then decides whether
 to continue, repair, or finalize.
 
 This is the pattern to remember: \textbf{descriptions drive selection, code
@@ -250,15 +258,14 @@ functional tool and then wonder why the planner never chooses it, chooses it at
 the wrong time, or feeds it the wrong kind of input. Often the issue is that the
 description does not teach the model enough about when and how to use the tool.
 
-A good tool description usually answers four questions:
+A good tool description usually answers three questions; the input format
+comes from the input schema, which the tool catalog renders beside it:
 
 \begin{itemize}
 \item
   \textbf{What does this tool do?}
 \item
   \textbf{When should it be used?}
-\item
-  \textbf{What input format does it expect?}
 \item
   \textbf{What kinds of tasks or questions is it especially good for?}
 \end{itemize}
@@ -270,25 +277,24 @@ Compare these two styles:
   \textbf{Weak:} ``Writes a file.''
 \item
   \textbf{Stronger:} ``Use this tool to write notes, reports, code, or text to a
-  file in the safe output directory. Provide JSON with keys 'filename' and
-  'content'. Use it when the user asks you to save or export generated text.''
+  file in the safe output directory. Use it when the user asks you to save or
+  export generated text.''
 \end{itemize}
 
-The second version gives the planner many more anchors: what the tool is for,
-what language is likely to signal it, and what input structure it expects.
+The second version gives the planner many more anchors: what the tool is for
+and what language is likely to signal it.
 
-\section{Complex Inputs: Why JSON Is a Common Pattern}\label{complex-inputs-why-json-is-a-common-pattern}
+\section{Complex Inputs: The Input Schema}\label{complex-inputs-why-json-is-a-common-pattern}
 
-The \texttt{use()} contract accepts a single string, but that does not mean your
-tool must be limited to one trivial argument. In FAIR, the common pattern for
-multi-field inputs is to serialize them as JSON inside \texttt{tool\_input}.
-
-This is how several more advanced tools in the framework operate. It is also a
-good beginner pattern because it scales naturally:
+A tool's input is its \texttt{input\_schema}, so a tool with several fields
+declares them there. The tool catalog shows those fields to the model, and the
+executor validates the model's input against the schema before the call; a
+rejected input returns to the model as an observation naming the schema, so
+\texttt{acall} never sees it. The pattern scales naturally:
 
 \begin{itemize}
 \item
-  a calculator may only need a plain expression string;
+  a calculator may only need one expression field;
 \item
   a file writer may need \texttt{filename} plus \texttt{content};
 \item
@@ -298,8 +304,7 @@ good beginner pattern because it scales naturally:
   a code-execution tool may need source code, language, and execution metadata.
 \end{itemize}
 
-If your tool expects structured input, say so directly in the description and
-validate it inside the tool.
+Give each field a \texttt{Field(description=...)}; the catalog shows it.
 
 \section{Dependency Injection and Reusable Tools}\label{dependency-injection-and-reusable-tools}
 
@@ -458,7 +463,8 @@ executor = ToolExecutor(registry)
 \end{lstlisting}
 
 A hosted server over Streamable HTTP that requires a bearer token takes the
-same path, with the token read from the environment:
+same path, with the token read from the environment; a second source in one
+registry takes its own \texttt{tool\_prefix}:
 
 \begin{lstlisting}
 import os
@@ -469,7 +475,7 @@ registry.add_source(MCPToolSource([MCPServerConfig(
     url="https://mcp.example.edu/mcp",
     auth_token=os.environ["JETCENTRAL_MCP_TOKEN"],
     timeout=120,
-)]))
+)], tool_prefix="hosted"))
 \end{lstlisting}
 
 The planner and executor use this registry identically to one with no source.
@@ -506,11 +512,11 @@ local classes, retrieval systems, or external tool servers.
   \textbf{Return useful observations.} A good observation helps the next
   reasoning step succeed.
 \item
-  \textbf{Handle failures as strings, not crashes.} A returned error can become
-  context for repair. A crashed process usually ends the loop.
+  \textbf{Raise \texttt{ToolInvocationError}, never return an error string.}
+  The executor turns it into an observation the planner can repair from.
 \item
-  \textbf{Prefer explicit formats for complex inputs.} JSON is common because it
-  scales cleanly and makes validation easier.
+  \textbf{Put complex inputs in the input schema.} Named, typed fields are what
+  the executor validates.
 \item
   \textbf{Test tools outside the agent first.} If a tool is unreliable by
   itself, it will be worse once a planner starts using it automatically.

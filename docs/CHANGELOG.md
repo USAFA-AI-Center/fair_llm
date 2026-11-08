@@ -408,9 +408,8 @@ project follows Semantic Versioning 2.0.0 as
   written as its `repr`.
 - `VerificationContext.output` and `PostToolHookContext.output` carry the tool's typed result to the action verifier
   and the post-tool hook: a copy of the `ToolOutput` the call returned, whole even when the observation is cut. The
-  post-tool hook's `output` is `None` for a call that failed or never ran. A post-tool veto fails the outcome and
-  clears its output; a post-tool rewrite (`HookResult.modify_observation`) changes only the observation, so the
-  verifier still reads the value the tool returned.
+  post-tool hook's `output` is `None` for a call that failed or never ran. A post-tool `ObservationRewrite` changes
+  only the observation, so the verifier still reads the value the tool returned.
 - `CalculatorResult`, the output of `safe_calculator`: `expression` (the text evaluated) and `value`, an `int` when
   the arithmetic stays in whole numbers and a `float` otherwise, so `86 + 409` renders as 495, never 495.0. It is
   exported from top-level `fairlib` with the other built-in tools' outputs.
@@ -838,26 +837,7 @@ project follows Semantic Versioning 2.0.0 as
   request's `executables` itself or refuses the run with `ConfigurationError`
   before the child starts.
 
-- `ToolConformanceCase` takes a keyword-only `security_manager` (issue 48).
-  A tool that runs in a child (it declares an isolation level on itself or
-  its class, or the manager's `compute_bounds_for` sends it to one) is
-  checked through a `ToolExecutor` built with that manager, the way an agent
-  dispatches it, never by an in-process `acall`; a failure raised in the child
-  passes the typed-failure check when its type is `ToolInvocationError` or a
-  subclass. Where the manager's `available_levels()` lacks the level the
-  dispatch requires, or the case has no manager, the behavioral checks are
-  skipped with the reason. An in-process tool's `acall` runs with the case's
-  manager bound, and the backstop check's executors carry it; with no manager
-  an in-process tool is checked as it is. The suite applies the executor's
-  class rule first: an instance whose isolation does not satisfy the level its
-  class declares fails `isolation_declaration` with the executor's reason, and
-  its behavioral checks meet the executor's refusal, never an in-process
-  `acall`; a dispatch policy that raises is likewise reported through the
-  executor. The suite routes the behavioral checks by asking the
-  `ToolExecutor` it dispatches through, under the name the tool is
-  registered by (a case's `label` only names its report), so the route is
-  the executor's own.
-  A new `child_construction` check runs the dispatch's own
+- The tool suite's `child_construction` check runs the dispatch's own
   pre-spawn refusal (`bounded_tool_request`) on a tool that declares an
   isolation level or that the dispatch policy sends to a child, so a
   constructor parameter without a default that `bounded_construction()` does
@@ -1425,7 +1405,7 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `RunPythonTool` and `CodeExecutionTool` have no `wall_seconds` property; the constructor's `wall_seconds=` reaches each run as its limits. Migration: keep the value you passed to the constructor.
 - The tool conformance check `executables` passes a tool whose class declares `exec_isolation = IsolationLevel.ISOLATED`, as one declaring `isolation` at that level, and fails one whose commands run below it.
 - **Breaking:** `RunPythonTool` and `CodeExecutionTool` run their driver through `context.workspace.run_entry_point` at `IsolationLevel.ISOLATED`, in place of the bound security manager's `arun_bounded`. A run is held to the manager's `compute_bounds=`, its capability bag's cut and its bus, and to an entry named for the tool under `bounded_tools=` or `limits.compute.tools`, the tool's own `wall_seconds` holding where it is tighter, and emits one `BoundedRunEvent`. With no manager bound the workspace refuses the call with `SandboxUnavailableError`, after the root is read, and it refuses a result below the isolated level. Migration: a test that drove a code tool's `acall` through a manager double whose `arun_bounded` answered passes a `ToolCallContext` whose `workspace` answers `run_entry_point` instead.
-- The tool conformance suite's direct call of a tool whose `ToolConformanceCase` names a `security_manager` holds the driver that manager's `workspace_for` builds for the tool, as a dispatch does, so a tool that calls `context.workspace` runs on the case manager's workspace; a case with none holds a driver with no backend.
+- The tool conformance suite's direct call of a tool whose `ToolCase` names a `security_manager` holds the driver that manager's `workspace_for` builds for the tool, as a dispatch does, so a tool that calls `context.workspace` runs on the case manager's workspace; a case with none holds a driver with no backend.
 - A level refused through `ManagedWorkspace` names the declared levels; `LocalWorkspace`'s probe reason is in the refusal of its own `exec`.
 - `BoundedRunEvent.entry_point` holds `exec:<argv0>` for a `ManagedWorkspace.exec`, and `Outcome` states what each value means for one.
 - `LinkWalk`, `link_walk`, `lookup_entries`, `link_beneath` and `rule_refusal`, the one check of which reached path no rule may be on, live in `fairlib.core.sandbox_worker`. `confinement.build_rule_set` takes `walk=`, the worker's `link_walk`, and `refuse=`, the worker's `rule_refusal`, as required keywords, and `confinement.loader_directories`, `library_paths`, `library_roots` and `interpreter_loader_refusal` take `refuse=` the same way: the child loads that file with no fairlib import, so the launcher hands in its own load. `confinement.reached_grant_refusal`, `directory_grant_refusal` and `file_grant_refusal` are gone. Migration: read the five names from the worker, pass the keywords, and call `rule_refusal` with `directory=`, `writes=`, `base_prefix=` and `package=`, the paths resolved by the caller.
@@ -2000,7 +1980,7 @@ project follows Semantic Versioning 2.0.0 as
   `MCPToolSource`;
   `demos/mcp/demo_mcp_hostile_server.py` caps observations with `ToolExecutor(max_observation_chars=)` in its hardened
   pass; `demos/usage_telemetry/demo_usage_telemetry.py` routes each reply on its `DoneReason` member, STOP and LENGTH.
-- The conformance demos await the suites' async entries (`check_conformance`, `acheck_tool_conformance`).
+- The conformance demos await the suites' async entry, `check_conformance`.
   `demos/conformance/demo_chat_model_conformance.py` prints its report from the typed `ConformanceFinding` and
   `CheckStatus` values; `demos/conformance/demo_tool_conformance.py` decodes greedily.
   `demos/getting_started/demo_advanced_calculator_calculus.py` prints the `CalculusResult` it reads from
@@ -2061,10 +2041,9 @@ project follows Semantic Versioning 2.0.0 as
 - `demos/reliability/demo_arun_validator.py` passes `arun(similarity_threshold=)` and shows stalled rewrites tripping
   it, and a validator that raises ending the run with `ValidatorError`. `demos/reliability/demo_action_verifier.py`
   passes a verifier to `arun(action_verifier=)` for one run, and one that raises ends the run with
-  `ActionVerificationError`; it decodes greedily. `demos/reliability/demo_lifecycle_hooks.py` writes the help desk's
-  policy as an `AbstractLifecycleHooks` subclass (`pre_model` with `HookResult.modify_request`, `pre_tool` capping a
-  ticket read with `HookResult.modify_tool_input` and vetoing a forbidden tool, `post_tool` labelling observations),
-  and a per-run `CallableLifecycleHooks` that raises ends the run with `LifecycleHookError`.
+  `ActionVerificationError`; it decodes greedily. `demos/reliability/demo_lifecycle_hooks.py` passes
+  `LifecycleHooks(pre_model=, post_tool=)`, a pre-model `HookVeto` answering a password request and a post-tool
+  `ObservationRewrite` labelling observations, while an `Authorizer` caps a ticket read and denies a forbidden tool.
 - `demos/custom_tools/demo_typed_tool_registry.py` catches `ToolLookupError`, `ToolNotFoundError`,
   `AmbiguousToolError` and `ToolGroupNotFoundError` from the registry's lookups, and reads `CalculatorResult` from
   `ToolCallPostEvent.output`; the agent's group holds the calculator, so its question asks for a computed total.
@@ -2629,9 +2608,10 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `SimpleAgent` refuses a `budget` that is not a `CostBudget` with `ConfigurationError`, before
   attaching it.
   Migration: pass a `CostBudget` as an agent's `budget`.
-- **Breaking:** `RAGQueryTool.reset_grounding` is removed: every agent run starts at `[S1]` through
-  `AbstractTool.on_run_start`, which `SimpleAgent` runs for every registered tool at the start of each run, resumed
-  runs included (an agent loop of your own opens `tool_executor.run()`); `grounded_context` stays readable after
+- **Breaking:** `RAGQueryTool.reset_grounding` is removed: every new run starts at `[S1]` through
+  `AbstractTool.on_run_start`, which the executor awaits for every registered tool under each new run id (an agent
+  loop of your own opens `tool_executor.run()`), and a resumed run continues the markers it saved, given back through
+  `AbstractTool.restore_run_state`; `grounded_context` stays readable after
   the run. Migration: delete calls to `reset_grounding` (an agent loop of your own opens `tool_executor.run()`
   per run).
 - **Breaking:** `FaissVectorStore` reads and writes `mapping.json` only. A store persisted by fair-llm 0.5.0 or later
@@ -3642,7 +3622,7 @@ project follows Semantic Versioning 2.0.0 as
   with the security manager bound where the suite runs
   (`security_manager_scope`), none when none is bound, so a tool that runs
   work through its dispatch's manager is checked by binding one around
-  `check_tool_conformance`.
+  `check_conformance`.
 
 - **Breaking:** The executor refuses a tool instance whose isolation does not
   satisfy its class declaration (issue 48). At the start of every dispatch,
@@ -3790,7 +3770,7 @@ project follows Semantic Versioning 2.0.0 as
   still carries it loads and the key is ignored. Search credentials belong
   to the MCP server that provides the search tool.
 
-- `SecurityManager.validate_input` states that the `ToolExecutor`
+- The input screen's contract states that the `ToolExecutor`
   passes a tool input as its JSON text, so a pattern anchored to the start of
   a field or spanning a newline, tab, quote or backslash meets the field's
   JSON form, and a policy that inspects one field parses the JSON (issue 48).
@@ -3956,12 +3936,10 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `SecurityManager` enforces the capability bag a manager stores. Its
   `check_tool_capability`, `check_path_capability`, `check_host_capability` and `check_model_capability` read
   `get_capability_bag()`: with no bag every check permits; with a bag, a resource the bag does not grant is refused
-  with `CapabilityDeniedError` carrying the grant kind and the resource. Its `validate_network_egress`
+  with `CapabilityDeniedError` carrying the grant kind and the resource. Its `check_egress`
   calls `check_host_capability`. A bounded run requested inside a bounded child is refused with
-  `SandboxUnavailableError` by its bounded-run methods; a subclass that overrides them does not inherit
-  that refusal and must keep the rule itself. Migration: a custom manager that is handed a bag implements the three bag methods;
-  a manager whose `get_capability_bag` returns a bag and whose `check_*` methods are inherited enforces that bag; a
-  manager that overrides `arun_bounded` refuses a run requested inside a bounded child.
+  `SandboxUnavailableError` by its bounded-run methods. Migration: hand the manager a bag
+  (`with_capability_bag`); a policy of your own is passed in, not subclassed.
 - **Breaking:** `build_worker_manager` refuses a security manager that carries a bag when no `capability_bag` is
   given (`ConfigurationError`; pass the bag the workers run under, or `capability_bag=CapabilityBag()`, which denies
   the workers everything: a delegation under it ends the manager's run with `CapabilityAttenuationError`, since the
@@ -4293,7 +4271,7 @@ project follows Semantic Versioning 2.0.0 as
   a client bound to its own loop, and a client replaced for another loop is closed on its own loop once no call
   holds it. When building the new client fails, the client it would replace stays the
   adapter's client, open and bound to its own loop.
-- The dispatch scans every tool input with `validate_input` on the effective security manager, the executor's own
+- The dispatch scans every tool input with the input screen of the effective security manager, the executor's own
   or an enclosing scope's, whatever the manager's truth value: a manager that reads as False (one defining
   `__len__` or `__bool__`) has each input scanned before the tool runs.
 - A work-queue job file whose `restart_backoff_seconds` is an int too large for a float is quarantined like any

@@ -14,7 +14,7 @@ landmarks.
 \item \texttt{core/message.py} for the core data objects,
 \item \texttt{modules/agent/simple\_agent.py} for the main loop,
 \item \texttt{modules/planning/react\_planner.py} for the planning logic, and
-\item \texttt{core/tool_executor.py} plus the tool registry classes for
+\item \texttt{core/tool\_executor.py} plus the tool registry classes for
   execution flow.
 \end{itemize}
 
@@ -162,21 +162,19 @@ underlying language model.
 \item
   \textbf{modules/agent/simple\_agent.py}: The SimpleAgent is the
   conductor of the cognitive orchestra. Its arun method contains the
-  main ReAct loop. It retrieves history from \textbf{Memory}, passes it
-  to the \textbf{Planner} to get a decision, hands the resulting Action
-  to the \textbf{ToolExecutor}, and then formats the
-  tool's output as an "Observation" to be stored back in
-  \textbf{Memory} for the next loop. This class is the glue that binds
+  main ReAct loop. It reads its \textbf{session log}'s transcript, passes it
+  to the \textbf{Planner} to get a decision, hands the resulting actions
+  to the \textbf{ToolExecutor}, and then appends the
+  tool's output, rendered as an observation, to the
+  \textbf{session log} for the next loop. This class is the glue that binds
   the agent's "anatomy" together.
 \item
-  \textbf{modules/agent/multi\_agent\_runner.py}: This module showcases
-  a more advanced cognitive architecture. The HierarchicalAgentRunner
-  acts as a meta-conductor for a team of agents. It uses a
-  ManagerPlanner, a specialized planner whose prompt is engineered
-  \emph{not} to use tools directly, but to delegate tasks to worker
-  agents. This demonstrates the power of the framework's
-  modularity: by simply swapping the planner and providing a list of
-  workers, you can elevate a SimpleAgent to a ManagerAgent.
+  \textbf{modules/agent/worker\_tool.py} and
+  \textbf{worker\_manager.py}: multi-agent teams as tools.
+  WorkerAgentTool wraps a worker agent as a tool, and
+  build\_worker\_manager builds a SimpleAgent whose tools are those
+  workers, so one manager turn can delegate to several workers at once.
+  The manager is an ordinary SimpleAgent: a delegation is a tool call.
 \end{itemize}
 
 \section{The Agent's Body: Action and Memory}\label{the-agents-body-action-and-memory}
@@ -186,17 +184,18 @@ environment.
 
 \begin{itemize}
 \item
-  \textbf{The Hands (modules/action/)}: This is how the agent gets
+  \textbf{The Hands (core/ and modules/action/)}: This is how the agent gets
   things done.
 
   \begin{itemize}
   \item
-    The ToolExecutor is the component that runs the tools. It takes an
-    Action object from the agent, finds the correct tool in the
-    ToolRegistry, and calls its use() method.
+    The ToolExecutor (core/tool\_executor.py) runs the tools. It takes
+    the agent's Action objects, finds each tool in the
+    ToolRegistry, validates its input, and awaits its acall() method.
   \item
-    The ToolRegistry is a simple but vital dictionary that holds all the
-    tools an agent is equipped with.
+    The ToolRegistry (core/tool\_registry.py) holds all the tools an
+    agent is equipped with, registered one by one or read from a
+    ToolSource such as an MCP server.
   \item
     The tools themselves (SafeCalculatorTool, RAGQueryTool,
     etc.) are the individual "appendages." Each
@@ -204,7 +203,7 @@ environment.
     performs one specific function.
   \end{itemize}
 \item
-  \textbf{The Memory (modules/memory/)}: An agent's
+  \textbf{The Memory (core/ and modules/memory/)}: An agent's
   power is tied to its memory.
 
   \begin{itemize}

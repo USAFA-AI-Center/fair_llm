@@ -18,7 +18,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Multi-Agent Collaboration**: Orchestrate teams of specialized agents with workers-as-tools fan-out. `WorkerAgentTool` wraps any agent as a typed tool and `build_worker_manager` wires a manager that delegates independent sub-tasks concurrently in a single turn, enabling the system to tackle complex, multi-faceted problems.
   * **Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `RAGQueryTool`. Retrieved hits are numbered `[S1]..[Sn]` with a cite-only instruction; the tool accumulates a session-scoped `grounded_context` so answers can be verified after multiple retrieves. `CitationVerifier` then checks generated citations and reports a fabrication rate that distinguishes `not_found` from `could_not_check` and `source_unreachable`. External locator lookup is an optional `SourceLookup`, a plain async function. See `demos/rag/demo_two_sided_grounding.py`. FAISS is the recommended default backend.
   * **Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **Google Gemini**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
-  * **Modular & Extensible by Design**: Every core component (LLM, Tools, Planner, Session store, Compactor) is defined by an abstract base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
+  * **Modular & Extensible by Design**: Every core component (model adapter, tools, planner, session store, compactor) is defined by an abstract base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio, SSE or Streamable HTTP transport, with a bearer token and extra headers on the HTTP transports) by passing `MCPToolSource([MCPServerConfig(...)])` to `ToolRegistry.add_source`, beside any tools registered locally. fairlib connects at the start of each run and closes at its end. MCP connections are configured in code through `MCPServerConfig`.
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus. A planner supplies the filter that recovers the final-answer text from its own replies (`AbstractPlanner.stream_filter()`; `ReActPlanner` gives a key-value filter for the text path of a `reply_format=KEY_VALUE` planner and a JSON filter for every other call), and that text is published as `ModelStreamAnswerEvent`, so a chat surface subscribes to it and builds no filter; a planner whose replies hold no answer region supplies none, and the surface prints the returned answer. The run's return value is unchanged. See `demos/events/demo_streaming_agent.py`.
@@ -331,8 +331,8 @@ MCP adapters over an HTTP transport (SSE, Streamable HTTP) declare the server's 
 **Compensating controls you still need:** OS/network firewalls, secret management,
 MCP server trust boundaries, isolation for the tools that run in-process or at
 the bounded level (see below), and reviewing tool implementations for undeclared
-outbound calls. Multi-agent setups must set `security_manager` on each agent
-level (`build_worker_manager` forwards the manager's policy recursively to nested
+outbound calls. Multi-agent setups give each level's `ToolExecutor` a
+`security_manager` (`build_worker_manager` forwards the manager's policy recursively to nested
 worker executors).
 
 **A host a tool learns while running** is held to the bag and the allowlist by
@@ -454,7 +454,9 @@ answer = result.value if result.completed else result.raised.text
   `Isolation.fairlib_inside` is False.
 - `ISOLATED` runs on Linux x86_64 with Landlock ABI 4 or later (kernel 6.7+)
   and seccomp. Everywhere else, and on aarch64 until it is verified, a run that
-  requires it raises `SandboxUnavailableError`; it never runs at a weaker
+  requires it raises `SandboxUnavailableError`, and a run that registers
+  `ShellTool`, `RunPythonTool` or `CodeExecutionTool` under a security manager
+  ends with it at run entry, before any model call; it never runs at a weaker
   level or in-process. `BOUNDED` runs on Linux only.
 - At `ISOLATED` a tool reaches the host paths its `path_grants` declares,
   each a kernel rule: a rooted file tool such as `ReadFileTool(root=...)`
@@ -724,6 +726,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
   * `core/`: Contains the architectural DNA of the framework.
       * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractAgent`, `AbstractModelAdapter`, `AbstractPlanner`, `AbstractSessionStore`, `Compactor`, `AbstractTool`, `AbstractEmbedder`). This is the key to the framework's modularity.
       * `message.py`: Core conversational data structures - `Message`, `Thought`, `Action`, `Observation`, and `FinalAnswer` - that flow between all components.
+      * `tool_executor.py` / `tool_registry.py`: The `ToolExecutor` that dispatches every tool call, and the `ToolRegistry` (fed by any `ToolSource`, such as MCP, tool search or per-step filtering).
       * `types.py`: Domain data types such as `Document`, `GradingCriterion`, and `FinalGrade`.
       * `prompts/`: The prompt engineering package - prompt item types in `items.py`, builders in `builders.py`, the wire models in `models.py`, and lazy re-exports of every public name from `__init__.py`.
       * `config.py` / `config_schemas.py`: Pydantic-validated configuration loading, and the `MCPServerConfig` schema.
@@ -732,9 +735,10 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `agent/`: Agent definitions (`SimpleAgent`), the workers-as-tools fan-out path (`WorkerAgentTool`, `build_worker_manager`), and the agent factory (`factory` - build agents from config files, save them back).
       * `planning/`: Reasoning engines - `ReActPlanner`, the one text planner, whose `reply_format` (`ReplyFormat.JSON_ACTION` by default, or `ReplyFormat.KEY_VALUE` for smaller/local models) and `max_actions_per_turn` (several tool calls per turn above 1) are settings, and the key-value reply reader (`key_value_reply`). Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
       * `mcp/`: Full **Model Context Protocol** support - `MCPToolSource` (connects to MCP servers and offers each server's tools as fairlib tools) and `MCPServer`. The client supports the `stdio`, `SSE` and `Streamable HTTP` transports, with a bearer token on the HTTP ones; the server serves stdio.
-      * `action/`: The `ToolExecutor`, `ToolRegistry` (fed by any `ToolSource`, such as MCP, tool search or per-step filtering), and the tool library - built-in tools (`SafeCalculatorTool`, the rooted file tools `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`, `WriteFileTool` (creates a new file), `EditFileTool` (replaces one exact, unique substring of an existing file) and `ReplaceFileTool` (replaces an existing file's whole text), and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and fed to its registry by an `MCPToolSource`.
+      * `action/`: The tool library - built-in tools (`SafeCalculatorTool`, the rooted file tools `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`, `WriteFileTool` (creates a new file), `EditFileTool` (replaces one exact, unique substring of an existing file) and `ReplaceFileTool` (replaces an existing file's whole text), and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`, `RememberTool`, `RecallTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and fed to its registry by an `MCPToolSource`.
       * `memory/`: The shipped compactors that bound the session log's view (`WindowCompactor`, `SummarizingCompactor`), the shipped context providers (`FileContextProvider`, `RecallContextProvider`), the long-term memory `VectorLongTermMemory` that keeps messages across sessions in any vector store, and the RAG components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
+      * `orchestration/`: `JobRunner`, which claims a job from a work queue and runs an agent on it, and `FileJobStore`.
       * `security/`: `LocalWorkspace`, the backend a `SecurityManager` is given to run on this host, with the bounded and isolated child runner behind it (the runner, the launcher a child starts on, Landlock and seccomp confinement, and the code tools' drivers; the child worker is `core/sandbox_worker.py`, and the driver over any backend is `core/managed_workspace.py` with `core/stream_run.py`).
   * `config/`: Centralized YAML configuration (`settings.yml`).
   * `utils/`: Utility code - `document_processor`, `chunking` and `response_pool`.
@@ -757,9 +761,11 @@ fair_llm/
 |   |   |   |-- embedder.py
 |   |   |   |-- evaluation.py      (AgentBuilder, Checker)
 |   |   |   |-- extraction.py      (TextExtractor)
-|   |   |   |-- memory.py
+|   |   |   |-- long_term_memory.py (AbstractLongTermMemory)
+|   |   |   |-- memory.py          (vector store, retriever)
 |   |   |   |-- model_adapter.py
 |   |   |   |-- planner.py
+|   |   |   |-- tool_source.py     (ToolSource)
 |   |   |   |-- tools.py
 |   |   |   |-- validator.py       (Validator)
 |   |   |   `-- workspace.py
@@ -785,6 +791,7 @@ fair_llm/
 |   |   |       |-- advanced_calculus_tool.py
 |   |   |       |-- code_execution_tool.py (CodeExecutionTool, CodeTestReport)
 |   |   |       |-- grading_tool.py
+|   |   |       |-- memory_tools.py        (RememberTool, RecallTool)
 |   |   |       |-- rag_tool.py
 |   |   |       `-- run_python_tool.py     (RunPythonTool, PythonRunResult)
 |   |   |-- agent/
@@ -812,11 +819,15 @@ fair_llm/
 |   |   |   |-- compactors.py
 |   |   |   |-- embedder.py
 |   |   |   |-- file_context.py            (FileContextProvider)
+|   |   |   |-- long_term.py               (VectorLongTermMemory)
 |   |   |   |-- retriever.py
 |   |   |   |-- retriever_rerank.py
 |   |   |   |-- vector_chroma.py           (ChromaDB)
 |   |   |   |-- vector_faiss.py
 |   |   |   `-- vector_inmemory.py
+|   |   |-- orchestration/
+|   |   |   |-- file_job_store.py          (FileJobStore)
+|   |   |   `-- job_runner.py              (JobRunner)
 |   |   |-- planning/
 |   |   |   |-- example_turns.py           (splits a worked example into turns)
 |   |   |   |-- key_value_reply.py         (the key-value reply format)

@@ -73,145 +73,96 @@ that are more robust, easier to debug, and more reliable.
 
 \subsection{Technical Implementation:}\label{technical-implementation}
 
-This pattern is primarily implemented by three key components, which you
-can see in action in demo\_worker\_fanout.py and the more complex
-autograder scripts.
+The pattern is workers as tools, which you can see in action in
+demos/multi\_agent/demo\_worker\_fanout.py. Two pieces build it:
 
 \begin{itemize}
 \item
-  \textbf{The Orchestrator (HierarchicalAgentRunner):} Found in
-  modules/agent/multi\_agent\_runner.py, this class is the master
-  conductor. It does not have its own reasoning logic; instead, it
-  facilitates the conversation between a Manager and its Workers. The
-  arun() method manages the entire workflow. Its core responsibility is
-  to:
-
-  \begin{enumerate}
-  \def\labelenumi{\arabic{enumi}.}
-  \item
-    Pass the initial user request to the Manager agent.
-  \item
-    Receive a "delegate" action from the Manager.
-  \item
-    Find the specified Worker agent from its dictionary of workers.
-  \item
-    Invoke the Worker agent with the delegated task.
-  \item
-    Wait for the Worker to complete its internal ReAct loop and return a
-    final answer.
-  \item
-    Package the Worker's answer into a standardized
-    "Observation" message and pass it back to the Manager for its next
-    planning step
-  \end{enumerate}
+  \textbf{The Workers (WorkerAgentTool):} Found in
+  modules/agent/worker\_tool.py, this adapter wraps any agent as a typed
+  tool. The workers are ordinary SimpleAgent instances, each with a
+  narrow role\_description and a limited set of specialized tools. The
+  manager's model calls a worker with \texttt{\{"subtask": "..."\}}; the
+  worker runs its own ReAct loop on a fresh session log, and only its
+  final answer comes back to the manager, as a WorkerSummaryResult. A
+  worker that fails becomes a failure observation for the manager.
 \item
-  \textbf{The "Brain" of the Manager (ManagerPlanner):} This specialized
-  planner, found in modules/agent/multi\_agent\_runner.py, is what makes
-  the hierarchical system work. Its prompt, built by
-  \_create\_default\_manager\_prompt\_builder(), is fundamentally
-  different from a standard ReActPlanner prompt:
-
-  \begin{itemize}
-  \item
-    \textbf{It has no direct tools:} Its prompt does not instruct it to
-    use tools like calculators or web searchers. The list of available
-    tools is intentionally omitted.
-  \item
-    \textbf{Its only action is delegation:} The examples and format
-    instructions are engineered to make the LLM output one of two
-    actions: delegate (to a worker) or final\_answer. The delegate
-    action is not a real "tool" in a registry; it's a
-    special command interpreted directly by the HierarchicalAgentRunner.
-  \item
-    \textbf{It thinks about team strategy:} The prompt forces the
-    manager to reason about \emph{who} on its team is best suited for a
-    sub-task. It does this by receiving the list of workers and their
-    role\_description attributes, which are injected directly into the
-    prompt, giving it a manifest of its team's
-    capabilities.
-  \end{itemize}
-\item
-  \textbf{The Workers (SimpleAgent):} The workers in this pattern are
-  ordinary SimpleAgent instances, each delegation run on a fresh session
-  log. They are configured with
-  a very narrow RoleDefinition and a limited set of specialized tools,
-  allowing them to excel at their specific function without being
-  distracted by irrelevant capabilities.
+  \textbf{The Manager (build\_worker\_manager):} Found in
+  modules/agent/worker\_manager.py, this function builds the manager as a
+  plain SimpleAgent whose ReActPlanner lists the worker tools in its tool
+  catalog, each with its description. There is no special delegate
+  action and no second runner: a delegation is an ordinary tool call, so
+  the executor dispatches it with the usual events, observations and
+  guards. The manager may delegate several subtasks in one turn (up to
+  max\_actions\_per\_turn), and workers declared READ\_ONLY then run
+  concurrently.
 \end{itemize}
 
+\begin{lstlisting}[language=Python]
+def create_worker(llm, tools, role):
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register_tool(tool)
+    return SimpleAgent(llm, ReActPlanner(llm, registry),
+                       tool_executor=ToolExecutor(registry),
+                       role_description=role)
 
-Let's trace a manager-worker workflow
+analyst = create_worker(llm, [SafeCalculatorTool()],
+                        "Analyst: works out one math question with a calculator.")
+manager = build_worker_manager(llm, [
+    WorkerAgentTool(analyst, name="analyst",
+                    description=analyst.role_description,
+                    side_effect=SideEffect.READ_ONLY),
+])
+answer = await manager.arun("How many Bitcoins does $5,000 buy at $65,000 each?")
+\end{lstlisting}
+
+Let's trace a manager with two such workers, a researcher and an analyst,
 where the user asks: ``My budget is \$5,000. Please find the current
 price of Bitcoin and then calculate exactly how many Bitcoins I can
 afford to buy.''
 
-
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  \textbf{Manager's First Turn:} The
-  HierarchicalAgentRunner passes the query to the ManagerAgent. Its
-  ManagerPlanner sees the two-part request.
+  \textbf{Manager's First Turn:} The manager's planner sees the
+  two-part request and the two worker tools.
 
   \begin{itemize}
   \item
-    \textbf{Thought:} "I need to find the price of Bitcoin first. The
-    ' Researcher'agent is described as
-    a specialist for finding real-time information. I will delegate this
-    task to it."
+    \textbf{Thought:} "I need the price of Bitcoin first. The researcher
+    is described as a specialist for finding real-time information."
   \item
-    \textbf{Action:} \texttt{\{"tool\_name": "delegate", "tool\_input":
-    \{"worker\_name": "Researcher", "task": "Find the current price of
-    one Bitcoin."\}\}}
+    \textbf{Action:} \texttt{\{"tool\_name": "researcher", "tool\_input":
+    \{"subtask": "Find the current price of one Bitcoin."\}\}}
   \end{itemize}
 \item
-  \textbf{Researcher's Turn:} The
-  HierarchicalAgentRunner invokes the Researcher agent. The Researcher,
-  equipped only with a web search tool served by an MCP server, runs its own internal ReAct
-  loop and returns the answer: "According to top search results, the
-  current price of Bitcoin is \$65,000 USD."
+  \textbf{Researcher's Turn:} The executor calls the researcher tool.
+  The Researcher, equipped only with a web search tool served by an MCP
+  server, runs its own ReAct loop and returns the answer: "The current
+  price of Bitcoin is \$65,000 USD."
 \item
-  \textbf{Manager's Second Turn:} The runner packages
-  the researcher's output into an observation for the
-  manager.
+  \textbf{Manager's Second Turn:} The manager's session log now holds a
+  user turn with the observation block \texttt{<observation
+  tool="researcher">} The current price of Bitcoin is \$65,000 USD.
+  \texttt{</observation>}
 
   \begin{itemize}
   \item
-    \textbf{History now contains:} a user turn holding the observation
-    block \texttt{<observation tool="delegate">} According to top search
-    results, the current price of Bitcoin is \$65,000 USD.
-    \texttt{</observation>}
+    \textbf{Thought:} "I have the price. The analyst is described as a
+    specialist for calculations."
   \item
-    \textbf{Thought:} "I have the price. Now I need to perform the
-    calculation. The ' Analyst'agent is
-    described as a specialist for mathematical calculations. I will
-    delegate the calculation to it."
-  \item
-    \textbf{Action:} \texttt{\{"tool\_name": "delegate", "tool\_input":
-    \{"worker\_name": "Analyst", "task": "Calculate 5000 / 65000."\}\}}
+    \textbf{Action:} \texttt{\{"tool\_name": "analyst", "tool\_input":
+    \{"subtask": "Calculate 5000 / 65000."\}\}}
   \end{itemize}
 \item
-  \textbf{Analyst's Turn:} The Analyst agent is invoked.
-  It uses its SafeCalculatorTool and returns the result: "The result of
-  '5000 / 65000' is 0.0769..."
+  \textbf{Analyst's Turn:} The Analyst uses its SafeCalculatorTool and
+  returns: "The result of '5000 / 65000' is 0.0769..."
 \item
-  \textbf{Manager's Final Turn:} The manager receives
-  the final piece of information.
-
-  \begin{itemize}
-  \item
-    \textbf{History now contains:} a user turn holding the observation
-    block \texttt{<observation tool="delegate">} The result of '5000 /
-    65000' is 0.0769... \texttt{</observation>}
-  \item
-    \textbf{Thought:} "I now have all the information required to answer
-    the user's original request. I will synthesize the
-    findings into a final answer."
-  \item
-    \textbf{Action:} \{"tool\_name": "final\_answer", "tool\_input":
-    "Based on a budget of \$5,000 and a Bitcoin price of \$65,000, you
-    can afford approximately 0.0769 Bitcoins."\}
-  \end{itemize}
+  \textbf{Manager's Final Turn:} With that observation in its log, the
+  manager answers: \{"tool\_name": "final\_answer",
+  "tool\_input": \{"text": "With \$5,000 at \$65,000 per Bitcoin, you
+  can afford approximately 0.0769 Bitcoins."\}\}
 \end{enumerate}
 
 This structured delegation ensures that the right agent performs the
@@ -287,7 +238,7 @@ agent.
   observation string and returns it to the agent loop.
 \item
   6. Generation: The planner runs again with grounded context now
-  present in memory, allowing the LLM to synthesize a better final
+  present in its session log, allowing the LLM to synthesize a better final
   answer.
 \end{enumerate}
 
@@ -371,11 +322,13 @@ component of the agent's design.
 \item
   \textbf{Input Validation (The First Line of Defense):} The
   SecurityManager in core/security\_manager.py
-  provides a first line of defense. It inspects text inputs against a
-  list of regular expression patterns designed to catch basic prompt
-  injection attacks (e.g., "ignore previous instructions"). While not
-  foolproof against sophisticated attacks, it serves as an essential,
-  easy-to-implement safeguard.
+  provides a first line of defense. Before a tool runs, it judges the
+  tool call's input with an input screen: the one passed as
+  input\_screen, or default\_input\_screen, which matches regular
+  expression patterns for basic prompt injection (e.g., "ignore previous
+  instructions"). A screen passed in also judges each user turn and each
+  tool result; with none passed, those are not screened. While not
+  foolproof against sophisticated attacks, it is an essential safeguard.
 \item
   \textbf{Secure Execution and Sandboxing (Non-Negotiable):} A tool
   declares where it runs, and the security manager the executor holds
