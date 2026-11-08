@@ -41,19 +41,29 @@ async def _sentence_chunks(text: str, max_chars: int) -> list[str]:
     return _pack_units(_split_sentences(text), max_chars=max_chars)
 
 
+# A line that starts a markdown list item, and a paragraph that is one heading line.
+_LIST_ITEM = re.compile(r"\n(?=[ \t]*(?:[*+-]|\d+[.)]) )")
+_HEADING = re.compile(r"#{1,6} [^\n]*")
+
+
 async def _semantic_chunks(text: str, max_chars: int) -> list[str]:
-    """The "semantic" strategy: paragraphs first, then sentences, keeping topics together."""
+    """The "semantic" strategy: paragraphs, list items, then sentences, keeping topics together.
+
+    A paragraph that is one markdown heading line starts a chunk, and each list
+    item line is a unit, so a list lands in its heading's chunk when it fits. A
+    unit longer than max_chars is cut at sentence ends.
+    """
     _checked_width(max_chars)
+    chunks: list[str] = []
     units: list[str] = []
     for para in re.split(r"\n\s*\n+", text.strip()):
         para = para.strip()
-        if not para:
-            continue
-        if len(para) <= max_chars:
-            units.append(para)
-        else:
-            units.extend(_split_sentences(para))
-    return _pack_units(units, max_chars=max_chars)
+        if _HEADING.fullmatch(para):
+            chunks.extend(_pack_units(units, max_chars=max_chars))
+            units = []
+        for unit in _LIST_ITEM.split(para):
+            units.extend([unit] if len(unit) <= max_chars else _split_sentences(unit))
+    return chunks + _pack_units(units, max_chars=max_chars)
 
 
 def resolve_chunking_strategy(strategy: str | Chunker | None) -> Chunker:

@@ -24,9 +24,10 @@ Teaches:
     - SimpleRetriever and RAGQueryTool: the seams a store is passed to
 
 You will see:
-    The suite's checks, each passed, then the passages a filtered search
-    returns, then the agent's knowledge-base search with the numbered
-    passages it read and its answer, which only the handbook holds.
+    The suite's checks, each passed, then the passages a search returns with
+    no filter and with a filter that leaves out the best hit's topic, then the
+    agent's knowledge-base search with the numbered passages it read and its
+    answer, which only the handbook holds.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,rag]"
@@ -198,10 +199,14 @@ async def main() -> None:
     store = CosineVectorStore(SentenceTransformerEmbedder())
     await store.aadd_documents(list(HANDBOOK))
     search = "Where do I log the filament?"
-    wanted = {"topic": ("facilities", "computing")}
-    print(f"asimilarity_search({search!r}, k=2, metadata_filter={wanted}):")
-    for document in await store.asimilarity_search(search, k=2, metadata_filter=wanted):
-        print(f"  page {document.metadata['page']}: {document.page_content}")
+    # The filter leaves out the facilities pages, the best hit among them.
+    for wanted in (None, {"topic": ("computing", "social")}):
+        print(f"asimilarity_search({search!r}, k=2, metadata_filter={wanted}):")
+        for document in await store.asimilarity_search(
+            search, k=2, metadata_filter=wanted
+        ):
+            meta = document.metadata
+            print(f"  page {meta['page']} ({meta['topic']}): {document.page_content}")
 
     print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
     llm = ChatModel(

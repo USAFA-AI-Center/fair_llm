@@ -19,6 +19,10 @@ document's text.
 
 Each source gets a marker no other source has, and a call whose start_index follows
 the last source of an earlier call gives markers that do not collide with that call.
+A document's marker depends only on that document and its place, start_index plus
+its offset: the same document at the same place gets the same marker on every call,
+whatever else the call holds, so a passage shown again reads with the marker it was
+first given.
 
 Each source's marker appears in prompt_block.
 

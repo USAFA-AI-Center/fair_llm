@@ -114,6 +114,48 @@ def test_a_named_strategy_gives_its_exact_chunks(name, max_chars):
     assert asyncio.run(chunker(_TEXT, max_chars)) == _PINNED[(name, max_chars)]
 
 
+_LIST = (
+    "Rivers flow to the sea.\n\n## Core\n\nFour principles:\n* Modular. Parts swap.\n"
+    "- Typed errors.\n+ Async calls.\n1. Observed runs.\n2) Secure tools."
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "max_chars", "chunks"),
+    [
+        (
+            "Rivers flow to the sea.\n\n## Lakes\n\nLakes rest among the hills.",
+            1000,
+            ["Rivers flow to the sea.", "## Lakes Lakes rest among the hills."],
+        ),
+        (
+            _LIST,
+            120,
+            [
+                "Rivers flow to the sea.",
+                "## Core Four principles: * Modular. Parts swap. - Typed errors. "
+                "+ Async calls. 1. Observed runs. 2) Secure tools.",
+            ],
+        ),
+        (
+            _LIST,
+            80,
+            [
+                "Rivers flow to the sea.",
+                "## Core Four principles: * Modular. Parts swap. - Typed errors. "
+                "+ Async calls.",
+                "1. Observed runs. 2) Secure tools.",
+            ],
+        ),
+        ("Run it.\n\n# set up\nx = 1", 1000, ["Run it. # set up\nx = 1"]),
+    ],
+)
+def test_the_semantic_strategy_keeps_a_heading_with_its_list(text, max_chars, chunks):
+    """A heading paragraph starts a chunk and each list item line is a unit."""
+    chunker = resolve_chunking_strategy("semantic")
+    assert asyncio.run(chunker(text, max_chars)) == chunks
+
+
 def test_fixed_size_chunks_is_the_fixed_strategy():
     assert resolve_chunking_strategy("fixed") is fixed_size_chunks
     assert asyncio.run(fixed_size_chunks("abcdef", 4)) == ["abcd", "ef"]

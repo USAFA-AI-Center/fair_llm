@@ -260,12 +260,15 @@ async def main() -> None:
         {"name": "checkout_log.csv", "content": CHECKOUT_LOG.encode("utf-8")}
     )
     print(f"  saved to {log_path}")
-    # The file is saved: the type rule applies when a file is read. With OCR
-    # on, image files are documents too, so the refusal lists them.
+    # The file is saved: the type rule applies when a file is read.
     try:
         await processor.extract_segments(log_path)
     except DocumentProcessingError as error:
         print(f"  DocumentProcessingError: {error}")
+        print(
+            "  The refusal lists every type this processor reads: the two in "
+            "supported_extensions, plus the image types enable_ocr adds."
+        )
 
     print("\n=== The same CSV, with a reader of your own ===")
     # The same upload rules, plus a reader that makes .csv a document type.

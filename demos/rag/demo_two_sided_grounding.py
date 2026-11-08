@@ -20,9 +20,9 @@ Teaches:
     - RAGQueryTool.grounded_context: the sources of the latest run, read after arun
     - GroundedContext and GroundedSource: each source's marker, link and text
     - extract_citations: the citations found in an answer, as ExtractedCitation values
-    - CitationKind: whether a citation is a marker, a URL or a DOI
+    - CitationKind: the kind of each citation; the answers cite markers
     - SourceLookup: a plain async function over a link catalog of our own, answering with a SourceLookupResult
-    - SourceLookupStatus: found, absent, or unavailable when the catalog cannot say
+    - SourceLookupStatus: found or absent, the catalog's answer for each link
     - CitationVerifier.verify(lookup=): checks each citation and reports a fabrication rate
     - CitationVerificationEvent: the verifier's counts, for any subscriber
     - CitationVerificationError: raised when the lookup itself breaks
@@ -51,7 +51,6 @@ import json
 import os
 from pathlib import Path
 from typing import Any, List, Mapping, Optional
-from urllib.parse import urlparse
 
 from fairlib import (
     AbstractRetriever,
@@ -101,7 +100,6 @@ KNOWLEDGE_BASE = [
 # The pages the catalog knows today. The MAL page has moved, so its old link
 # is absent: a source the model may cite honestly whose link no longer exists.
 CATALOG = {
-    "host": "example.edu",
     "pages": [
         "https://example.edu/fair-llm/readme",
         "https://example.edu/mal-overview",
@@ -137,18 +135,11 @@ async def catalog_lookup(locator: str) -> SourceLookupResult:
     """Answer whether a link exists from a catalog file of known pages.
 
     The file is read on every lookup, so an update to the catalog is seen at
-    once. A link on a host the catalog does not cover is unavailable: the
-    catalog cannot say either way. A missing catalog file is not an answer
-    at all, so its FileNotFoundError propagates and the verifier stops.
+    once. A missing catalog file is not an answer at all, so its
+    FileNotFoundError propagates and the verifier stops.
     """
     text = await asyncio.to_thread(CATALOG_PATH.read_text, encoding="utf-8")
     catalog = json.loads(text)
-    host = urlparse(locator).netloc
-    if host != catalog["host"]:
-        return SourceLookupResult(
-            SourceLookupStatus.UNAVAILABLE,
-            f"the catalog covers {catalog['host']} only, not {host or locator}",
-        )
     if locator.rstrip("/") in catalog["pages"]:
         return SourceLookupResult(SourceLookupStatus.FOUND, "listed")
     return SourceLookupResult(SourceLookupStatus.ABSENT, "not listed")
@@ -204,6 +195,7 @@ async def main() -> None:
     tool_registry = ToolRegistry()
     tool_registry.register_tool(rag_tool)
     planner = ReActPlanner(llm, tool_registry)
+    # This user asks for cited answers, since checking citations is the lesson.
     planner.prompt_builder.role_definition = RoleDefinition(
         "You answer questions about the FAIR-LLM framework. You MUST call the "
         "'search_knowledge_base' tool before answering, and your final answer "
@@ -270,9 +262,8 @@ async def main() -> None:
         _print_report("Citation verification", report)
         runs.append((answer, context))
 
-    # A lookup that cannot answer returns unavailable, which the report counts
-    # as could_not_check. A lookup that raises has broken, and the verifier
-    # stops with CitationVerificationError rather than guess.
+    # A lookup that raises has broken, and the verifier stops with
+    # CitationVerificationError rather than guess.
     print("\n=== The link catalog file goes missing ===")
     CATALOG_PATH.unlink()
     for answer, context in runs:

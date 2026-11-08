@@ -17,7 +17,7 @@ Teaches:
     - GroundedContextBuilder: async def of (documents, start_index), the
         function a grounder is
     - GroundedSource: one per document, each with a marker no other source
-        has; a later search in the same run continues through start_index
+        has
     - GroundedContext: the sources plus prompt_block, the text the tool
         returns to the model
     - escape_grounding_delimiters: neutralizes a marker written inside a
@@ -137,8 +137,7 @@ def build_agent(llm: ChatModel, rag_tool: RAGQueryTool) -> SimpleAgent:
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You answer questions about the lab's equipment. Search the knowledge "
-        "base before you answer, and answer from what it returns. Your final "
-        "answer must cite each fact with its source marker, such as [S1]."
+        "base before you answer, and answer from what it returns."
     )
     return SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
 

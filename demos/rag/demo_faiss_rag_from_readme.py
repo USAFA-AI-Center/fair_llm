@@ -18,7 +18,8 @@ Teaches:
 
 You will see:
     Each search with its query and the [S#] passage markers it returned,
-    the agent's answers, and the store's files before it is removed.
+    a line for any loop guard trip, the agent's answers, and the store's
+    files before it is removed.
 
 Prerequisites:
     - Packages: pip install "fair-llm[documents,local,rag]"
@@ -41,8 +42,10 @@ from fairlib import (
     CrossEncoderRerankingRetriever,
     CrossEncoderScorer,
     DocumentProcessor,
+    FairlibError,
     FaissVectorStore,
     HuggingFaceAdapter,
+    LoopGuardTrippedEvent,
     RAGQueryTool,
     ReActPlanner,
     RoleDefinition,
@@ -86,7 +89,7 @@ async def main():
     # the best top_k reach the agent.
     embed_model = "sentence-transformers/multi-qa-mpnet-base-dot-v1"
     cross_model = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    top_k = 5
+    top_k = 8
     rerank_k = 15
 
     try:
@@ -140,8 +143,9 @@ async def main():
     print("README.md chunks ingested into the FAISS vector store.")
 
     # Build the ReACT Agent
-    # top_k passages per search: a README heading and its bullet list often
-    # land in neighbouring chunks, so one search needs room for both.
+    # top_k passages per search: for the queries the model writes about
+    # multi-agent collaboration, the reranked list holds the bullet naming
+    # WorkerAgentTool at rank 6 or 7, so five passages would leave it out.
     rag_tool = RAGQueryTool(retriever, top_k=top_k)
     tool_registry = ToolRegistry()
     tool_registry.register_tool(rag_tool)
@@ -158,13 +162,14 @@ async def main():
         "action for every new question is a search_knowledge_base call made "
         "for that question, even when earlier passages look related; never "
         "answer a question before that search. "
-        "Answer only from what the returned passages say, never from memory. "
-        "A passage can stop partway through: when one announces a list or a "
-        "definition that none of the passages contains, search again using "
-        "the words it introduces before you answer."
+        "Answer only from what the returned passages say, never from memory."
     )
     rag_agent = SimpleAgent(llm, planner, tool_executor=executor)
     rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
+    rag_agent.events.subscribe(
+        LoopGuardTrippedEvent,
+        lambda event: print(f"  loop guard: a repeated call at step {event.step}"),
+    )
     print("RAG Agent created with re-ranked retriever.")
 
     questions = [
@@ -175,10 +180,13 @@ async def main():
 
     for q in questions:
         print(f"\nYou: {q}")
+        # Each question is its own lookup: a run start restarts the markers at
+        # [S1], so a kept log would hold an earlier question's [S1] passage.
+        await rag_agent.session_log.reset()
         try:
             resp = await rag_agent.arun(q)
             print(f"Agent: {resp}")
-        except Exception as e:
+        except FairlibError as e:
             print(f"Agent error for question '{q}': {e}")
             print("Agent: I encountered an error and couldn't process your request.")
 

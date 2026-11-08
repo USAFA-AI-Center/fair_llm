@@ -107,8 +107,9 @@ class RAGQueryTool(AbstractTool):
     # The description helps the agent's planner understand when to use this tool.
     description = (
         "Searches the knowledge base to verify claims or find information "
-        "relevant to a topic. Each returned passage carries a marker; "
-        "cite only those markers and do not invent sources."
+        "relevant to a topic. Each returned passage carries a marker; your "
+        "final answer cites each fact it takes from a passage with that "
+        "passage's marker, and invents no marker."
     )
     input_schema = RAGQueryInput
     output_schema = TextResult
@@ -327,16 +328,16 @@ class RAGQueryTool(AbstractTool):
     async def _numbered(self, documents: list[Document]) -> GroundedContext:
         """Ground documents at run numbers: a passage seen before keeps its number.
 
-        The numbers are reserved before the build: ToolExecutor may run READ_ONLY
-        tools in parallel on this shared instance, and a builder can suspend. A
-        passage keeps the number it was first given even when that build raised,
-        and a passage repeated within one retrieval is shown once. The grounder
-        takes one start_index, so the documents are grounded in marker order,
-        one build per unbroken run of numbers, and the blocks are joined. A
-        marker the grounder gives a passage stays that passage's for the run:
-        the same marker on another passage is refused before anything of the
-        retrieval is kept. A build that a run start or a restore overtakes keeps
-        nothing of its retrieval, since its numbers belong to the run before.
+        The numbers are reserved before the build: ToolExecutor may run READ_ONLY tools
+        in parallel on this shared instance, and a builder can suspend. A passage keeps
+        the number it was first given even when that build raised, and a passage
+        repeated within one retrieval is shown once. The grounder takes one start_index,
+        so the documents are grounded in marker order, one build per unbroken run of
+        numbers, and the blocks are joined. A marker the grounder gives a passage stays
+        that passage's for the run: the same marker on another passage, or another
+        marker on a held passage, is refused before anything of the retrieval is kept. A
+        build that a run start or a restore overtakes keeps nothing of its retrieval,
+        since its numbers belong to the run before.
         """
         numbered: dict[int, Document] = {}
         with self._session_lock:
@@ -365,11 +366,12 @@ class RAGQueryTool(AbstractTool):
             if generation != self._generation:
                 return context
             added: dict[str, tuple[int, GroundedSource]] = {}
+            kept = {index: marker for marker, index in self._marker_indexes.items()}
             for source, index in zip(sources, indexes):
                 held = self._marker_indexes.get(source.marker)
                 if held is None and source.marker in added:
                     held = added[source.marker][0]
-                if held is None:
+                if held is None and index not in kept:
                     added[source.marker] = (index, source)
                 elif held != index:
                     raise self._marker_taken(source.marker)
@@ -379,7 +381,7 @@ class RAGQueryTool(AbstractTool):
         return context
 
     def _marker_taken(self, marker: str) -> ToolInvocationError:
-        """The refusal of a marker this run holds for another passage."""
+        """The refusal of a marker that names another passage or renames a held one."""
         try:
             grounder = exact_str(self.grounder.__qualname__)
         except Exception:  # a callable without a name reads as its type
@@ -387,7 +389,9 @@ class RAGQueryTool(AbstractTool):
         return ToolInvocationError(
             f"Tool '{self.name}': the grounder {grounder} gave the marker "
             f"{exact_str(marker)!r} to a passage other than the one this run "
-            f"holds under it; a marker names one passage of a run.",
+            f"holds under it, or to a passage this run holds under another "
+            f"marker; a marker names one passage of a run, and a passage keeps "
+            f"its marker.",
             tool_name=self.name,
         )
 

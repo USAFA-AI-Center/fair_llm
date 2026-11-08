@@ -364,6 +364,16 @@ async def _always_from_one(documents, start_index):
     return await numbered_sources(documents, 1)
 
 
+def _drifting():
+    """A builder whose markers count its calls, so a passage reads anew each time."""
+    calls = iter(range(1, 100))
+
+    async def drifting(documents, start_index):
+        return marked_block(documents, lambda n: f"<<{next(calls) * 10}>>", start_index)
+
+    return drifting
+
+
 class TestACustomGrounder:
     """The seam: one async function passed to the tool, read back by the verifier."""
 
@@ -476,19 +486,29 @@ class TestACustomGrounder:
         assert caught.value.tool_name == tool.name
         assert tool.grounded_context is None
 
-    def test_a_marker_the_run_holds_for_another_passage_is_refused(self):
+    @pytest.mark.parametrize(
+        ("grounder", "second", "refused"),
+        [(lambda: _always_from_one, "y", "[S1]"), (_drifting, "x", "<<20>>")],
+        ids=["another_passage", "another_marker"],
+    )
+    def test_a_marker_that_breaks_the_runs_numbering_is_refused(
+        self, grounder, second, refused
+    ):
+        """A marker names one passage of a run, and a passage keeps its marker."""
+        grounder = grounder()
         retriever = _FakeRetriever(answer=lambda query: [Document(query)])
-        tool = RAGQueryTool(retriever, top_k=1, grounder=_always_from_one)
+        tool = RAGQueryTool(retriever, top_k=1, grounder=grounder)
         _use(tool, "x")
+        held = [(s.marker, s.content) for s in tool.grounded_context.sources]
         with pytest.raises(ToolInvocationError) as caught:
-            _use(tool, "y")
+            _use(tool, second)
         assert caught.value.tool_name == tool.name
         message = str(caught.value)
-        assert "_always_from_one" in message
-        assert "'[S1]'" in message
+        assert grounder.__name__ in message
+        assert f"'{refused}'" in message
         context = tool.grounded_context
         assert context is not None
-        assert [(s.marker, s.content) for s in context.sources] == [("[S1]", "x")]
+        assert [(s.marker, s.content) for s in context.sources] == held
 
     def test_one_marker_for_two_passages_of_one_retrieval_is_refused(self):
         async def one_marker(documents, start_index):

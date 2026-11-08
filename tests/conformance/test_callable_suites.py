@@ -1109,6 +1109,14 @@ async def _a_forged_marker_survives(
     return marked_block(documents, _angle, start_index, text=lambda passage: passage)
 
 
+async def _markers_drift(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    return marked_block(
+        documents, lambda number: f"<<{number}-{len(documents)}>>", start_index
+    )
+
+
 async def _refuses_no_documents(
     documents: Sequence[Document], start_index: int
 ) -> GroundedContext:
@@ -1135,6 +1143,7 @@ async def _invents_a_source(
         (_markers_are_urls, "the_citation_path_reads_the_markers_back"),
         (_markers_are_plain_letters, "the_citation_path_reads_the_markers_back"),
         (_a_forged_marker_survives, "a_forged_marker_is_neutralized"),
+        (_markers_drift, "a_document_keeps_its_marker_at_its_place"),
         (_refuses_no_documents, "empty_input_is_fine"),
         (_invents_a_source, "empty_input_is_fine"),
     ],
@@ -1145,6 +1154,13 @@ async def test_a_grounded_context_builder_that_breaks_a_rule_fails_that_row(
 ) -> None:
     report = await _grounder_report(subject)
     assert _status(report, check) is CheckStatus.FAILED, report.render()
+
+
+@pytest.mark.asyncio
+async def test_a_builder_short_of_sources_fails_on_the_markers_it_gave() -> None:
+    report = await _grounder_report(_one_source_for_all)
+    detail = _detail(report, "a_document_keeps_its_marker_at_its_place")
+    assert detail.startswith("the second document read []"), detail
 
 
 @pytest.mark.asyncio

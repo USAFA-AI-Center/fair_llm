@@ -56,6 +56,7 @@ from fairlib import (
     ConfigurationError,
     Document,
     DocumentProcessor,
+    FairlibError,
     HuggingFaceAdapter,
     InMemoryVectorStore,
     RAGQueryTool,
@@ -74,11 +75,10 @@ from fairlib import (
 # context.
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
-# Passages returned per search. README sections are long, and a section
-# heading often lands in a different chunk than the list under it; plain
-# similarity search (no re-ranker here) can rank that list chunk below the
-# top five, so eight passages leave room for both.
-TOP_K = 8
+# Passages returned per search. The semantic chunker keeps a README heading
+# with the list under it, and plain similarity search (no re-ranker here)
+# ranks the principles chunk first or second, so five passages hold it.
+TOP_K = 5
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -245,10 +245,7 @@ async def demo_chroma_rag_agent() -> None:
         "action for every new question is a search_knowledge_base call made "
         "for that question, even when earlier passages look related; never "
         "answer a question before that search. "
-        "Answer only from what the returned passages say, never from memory. "
-        "A passage can stop partway through: when one announces a list or a "
-        "definition that none of the passages contains, search again using "
-        "the words it introduces before you answer."
+        "Answer only from what the returned passages say, never from memory."
     )
     rag_agent = SimpleAgent(llm, planner, tool_executor=executor)
     rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
@@ -268,7 +265,7 @@ async def demo_chroma_rag_agent() -> None:
         try:
             response = await rag_agent.arun(question)
             print(f"Agent: {response}")
-        except Exception as exc:
+        except FairlibError as exc:
             print(f"Agent run failed for {question!r}: {exc}")
             print("Agent: I encountered an error and could not process your request.")
 

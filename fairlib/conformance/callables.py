@@ -1075,6 +1075,24 @@ async def _markers_are_distinct(
     )
 
 
+async def _a_document_keeps_its_marker_at_its_place(
+    case: GroundedContextBuilderCase, subject: _Subject
+) -> str:
+    def judge(whole: GroundedContext, alone: GroundedContext) -> str:
+        first = [source.marker for source in whole.sources[1:2]]
+        again = [source.marker for source in alone.sources]
+        if first != again:
+            return f"the second document read {first} and, alone at its place, {again}"
+        return ""
+
+    return await _judged(
+        case,
+        judge,
+        await _built(case, subject, _SAMPLE_PASSAGES, 1),
+        await _built(case, subject, _SAMPLE_PASSAGES[1:2], 2),
+    )
+
+
 async def _each_marker_is_in_the_prompt(
     case: GroundedContextBuilderCase, subject: _Subject
 ) -> str:
@@ -1168,6 +1186,11 @@ GROUNDED_CONTEXT_BUILDER_SUITE = callable_suite(
             "markers_are_distinct_across_calls",
             _GROUNDED_CONTEXT_BUILDER,
             _markers_are_distinct,
+        ),
+        body_check(
+            "a_document_keeps_its_marker_at_its_place",
+            _GROUNDED_CONTEXT_BUILDER,
+            _a_document_keeps_its_marker_at_its_place,
         ),
         body_check(
             "each_marker_is_in_the_prompt",
