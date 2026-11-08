@@ -43,6 +43,7 @@ from fairlib.conformance._runner import (
     started_call,
     touch,
 )
+from fairlib.conformance._with_partners import missed, partners_row, runs_with_partners
 from fairlib.core.budget import CostBudget, utc_day_key
 from fairlib.core.errors import (
     BudgetExceededError,
@@ -510,20 +511,34 @@ async def _budgets_see_one_total(
     return await total_is(7.0, "after the room a release gave back")
 
 
-_BUDGETS = "budgets_on_one_ledger_see_one_total"
-_BUDGETS_ROW = body_check(_BUDGETS, _DUTY_CALLS, _budgets_see_one_total)
+async def _runs_with_partners(case: CostLedgerCase, ledger: AbstractCostLedger) -> str:
+    """A run under a budget on the ledger, whose day total is then the run's spend."""
+    budget = CostBudget(
+        day_usd_ceiling=_BUDGET_CEILING, pricing=_suite_pricing, ledger=ledger
+    )
+    ran = await runs_with_partners(case, agent={"budget": budget})
+    spent = budget.session_spent_usd
+    return await missed(case, ran) or await _wrong_total(
+        case, ledger, spent, "after the run", utc_day_key()
+    )
 
 
-async def _budgets_row(
-    case: CostLedgerCase, ledger: AbstractCostLedger
-) -> ConformanceFinding:
-    today = utc_day_key()
-    finding = await _BUDGETS_ROW.run(case, ledger)
-    if finding.status is CheckStatus.FAILED and utc_day_key() != today:
-        return not_observed(
-            _BUDGETS, "the UTC day changed during the row, so its figures span two days"
-        )
-    return finding
+def _on_one_day(row: Check[CostLedgerCase, AbstractCostLedger]) -> Check:
+    """row, read as not observed when it fails across a change of the UTC day."""
+
+    async def run(
+        case: CostLedgerCase, ledger: AbstractCostLedger
+    ) -> ConformanceFinding:
+        today = utc_day_key()
+        finding = await row.run(case, ledger)
+        if finding.status is CheckStatus.FAILED and utc_day_key() != today:
+            return not_observed(
+                row.name,
+                "the UTC day changed during the row, so its figures span two days",
+            )
+        return finding
+
+    return Check(name=row.name, duty=row.duty, run=run)
 
 
 SUITE: Suite[CostLedgerCase, AbstractCostLedger] = Suite(
@@ -575,7 +590,14 @@ SUITE: Suite[CostLedgerCase, AbstractCostLedger] = Suite(
             _an_empty_apply_changes_nothing,
         ),
         Check(name=_UNAVAILABLE, duty=_DUTY_CALLS, run=_refuses_while_unavailable),
-        Check(name=_BUDGETS, duty=_DUTY_CALLS, run=_budgets_row),
+        _on_one_day(
+            body_check(
+                "budgets_on_one_ledger_see_one_total",
+                _DUTY_CALLS,
+                _budgets_see_one_total,
+            )
+        ),
+        _on_one_day(partners_row(_DUTY_CALLS, _runs_with_partners)),
     ),
     subject_type=AbstractCostLedger,
 )

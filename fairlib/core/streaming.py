@@ -79,7 +79,7 @@ def _confirmed(stream_filter: AbstractStreamFilter, delta: Optional[str]) -> str
     The filter is adopter code: an exception that is not a fairlib error, a
     DegradedResponse (a filter reads the reply, it cannot degrade it), or a
     result that is not a str, is refused with ConfigurationError naming the
-    member.
+    member. A coroutine returned is closed before the refusal.
     """
     member = "finish" if delta is None else "feed"
     name = f"{type_name(stream_filter)}.{member}"
@@ -94,6 +94,8 @@ def _confirmed(stream_filter: AbstractStreamFilter, delta: Optional[str]) -> str
             f"{name} raised {exception_type_name(exc)}: {exception_text(exc)}"
         ) from exc
     if not exact_isinstance(text, str):
+        if asyncio.iscoroutine(text):
+            text.close()
         raise ConfigurationError(
             f"{name} returned {type_name(text)}, not the answer text it confirmed."
         )

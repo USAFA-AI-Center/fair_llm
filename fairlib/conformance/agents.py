@@ -4,15 +4,14 @@
 Each check gets a fresh agent and runs it on the turns its case declares: goal,
 which it answers, pause_goal, on which it pauses, and tool_goal, on which it
 dispatches through its tool_executor. A row about a member the agent declares
-None, or a turn the case declares None, is not applicable. The last three rows
-run the agent through fairlib's own classes: as the worker of a SimpleAgent,
-in a delegation that pauses, and in an evaluation cell.
+None, or a turn the case declares None, is not applicable. The last four rows
+run the agent through fairlib's own classes: in a delegation that pauses, in
+an evaluation cell, as the job of a JobRunner, and last as the worker of a
+SimpleAgent.
 """
 
 from __future__ import annotations
 
-import json
-import tempfile
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -26,18 +25,20 @@ from fairlib.conformance._runner import (
     Wrong,
     answered,
     body_check,
-    bound,
     failure_text,
     members_cooperate,
+    quoted,
     touch,
     traced,
 )
-from fairlib.conformance.partners import (
-    MinimalPlanner,
-    MinimalWorkspace,
-    ScriptedAdapter,
-    minimal_checker,
+from fairlib.conformance._with_partners import (
+    MOST_PAUSES,
+    as_a_job,
+    delegated,
+    in_a_cell,
+    partners_row,
 )
+from fairlib.conformance.partners import MinimalWorkspace, minimal_checker
 from fairlib.core.authorization import AuthorizationRequest, Decision, Deny
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
@@ -46,7 +47,7 @@ from fairlib.core.errors import (
     PauseRefused,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import AgentStepEvent, ModelRequestEvent, ToolCallPostEvent
+from fairlib.core.events import AgentStepEvent, ModelRequestEvent
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
@@ -60,7 +61,6 @@ from fairlib.core.session_records import (
     ResumeInput,
 )
 from fairlib.core.tool_executor import ToolExecutor
-from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import TaskSpec, ToolSourceContext
 
 
@@ -100,9 +100,6 @@ _DECLARED = (
     ("agent_id", str),
     ("session_log", SessionLog),
 )
-# How many pauses in a row a run answered in full may take before it answers.
-_MOST_PAUSES = 5
-_WORKER = "conformance_worker"
 _STRAY = ResumeInput((InputResponse("conformance-no-such-request", allowed=True),))
 
 
@@ -220,7 +217,7 @@ async def _paused(case: AgentCase, subject: AbstractAgent) -> NeedsInput:
 
 async def _finished(case: AgentCase, subject: AbstractAgent, outcome: object) -> str:
     """What is wrong when every request answered allowed does not end in an answer."""
-    for _ in range(_MOST_PAUSES):
+    for _ in range(MOST_PAUSES):
         if not exact_isinstance(outcome, NeedsInput):
             break
         answers = ResumeInput(
@@ -307,57 +304,33 @@ async def _refusal_ends_the_run(case: AgentCase, subject: AbstractAgent) -> str:
     return f"a run whose call was denied with ends_run went on and gave a {shown}"
 
 
-async def _delegated(
-    case: AgentCase, subject: AbstractAgent, subtask: Any
-) -> ToolCallPostEvent:
-    """The settled call of a SimpleAgent that delegates subtask to the agent once."""
-    from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.agent.worker_tool import WorkerAgentTool
-
-    registry = ToolRegistry()
-    worker = await touch(
-        case,
-        lambda: WorkerAgentTool(subject, name=_WORKER, description="Does a subtask."),
-    )
-    registry.register_tool(worker)
-    call = json.dumps({"tool": _WORKER, "input": {"subtask": subtask}})
-    llm = ChatModel(ScriptedAdapter([f"CALL\n{call}", "ANSWER\nThe call settled."]))
-    manager = SimpleAgent(llm, MinimalPlanner(llm, registry))
-    posts: List[ToolCallPostEvent] = []
-    manager.events.subscribe(ToolCallPostEvent, posts.append)
-    await bound(case, manager.arun("Delegate the subtask."))
-    if not posts:
-        raise Wrong("the manager's run settled no delegation")
-    return posts[0]
-
-
 async def _runs_as_a_worker(case: AgentCase, subject: AbstractAgent) -> str:
-    post = await _delegated(case, subject, case.goal)
+    post = await delegated(case, subject, case.goal)
     if post.succeeded:
         return ""
     return f"the delegation of goal failed: {post.observation}"
 
 
 async def _pause_in_a_delegation(case: AgentCase, subject: AbstractAgent) -> str:
-    await _delegated(case, subject, case.pause_goal)
+    await delegated(case, subject, case.pause_goal)
     return ""
 
 
 async def _runs_in_a_cell(case: AgentCase, subject: AbstractAgent) -> str:
-    from fairlib.evaluation.runner import arun_cell
-
     async def builder(task: TaskSpec, workspace: Path) -> Any:
         return await answered(case, case.make)
 
-    task = TaskSpec(task_id="conformance", prompt=case.goal, check=minimal_checker)
-    with tempfile.TemporaryDirectory() as out:
-        cell = await bound(
-            case, arun_cell(builder, [task], out_dir=Path(out), label="conformance")
-        )
-    (row,) = cell.tasks
-    if row.success:
-        return ""
-    return f"the cell's run missed: {row.error_text or 'the checker did not pass it'}"
+    return await in_a_cell(case, builder, minimal_checker, case.goal)
+
+
+async def _runs_as_a_job(case: AgentCase, subject: AbstractAgent) -> str:
+    """Each turn the case declares, run as a job, succeeds with the answer as its result."""
+    for goal in (case.goal, case.pause_goal):
+        record = None if goal is None else await as_a_job(case, subject, goal=goal)
+        if goal is not None and (record is None or not record.result):
+            shown = "no record" if record is None else record.status.value
+            return f"a job of the turn {quoted(goal)} ended with {shown}"
+    return ""
 
 
 SUITE: Suite[AgentCase, AbstractAgent] = Suite(
@@ -417,7 +390,6 @@ SUITE: Suite[AgentCase, AbstractAgent] = Suite(
             "tool_goal",
             "tool_executor",
         ),
-        body_check("runs_as_a_worker_of_a_simple_agent", _ARUN, _runs_as_a_worker),
         _row(
             "a_pause_in_a_delegation_settles_the_call",
             _ARUN,
@@ -425,6 +397,8 @@ SUITE: Suite[AgentCase, AbstractAgent] = Suite(
             "pause_goal",
         ),
         _row("runs_in_an_evaluation_cell", _AGENT, _runs_in_a_cell, "events"),
+        body_check("runs_as_a_job_of_a_job_runner", _ARUN, _runs_as_a_job),
+        partners_row(_ARUN, _runs_as_a_worker),
     ),
     subject_type=AbstractAgent,
 )

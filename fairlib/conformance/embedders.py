@@ -33,6 +33,8 @@ from fairlib.conformance._runner import (
     touch,
     typed_refusal,
 )
+from fairlib.conformance._with_partners import kept_and_found, partners_row
+from fairlib.conformance.partners import MinimalVectorStore
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.limits import exact_isinstance, type_name
@@ -273,6 +275,10 @@ SUITE: Suite[EmbedderCase, AbstractEmbedder] = Suite(
         ),
         Check(name="cooperates_with_the_loop", duty=_DUTY_DOCUMENTS, run=_cooperates),
         Check(name="failure_is_typed", duty=_DUTY_DOCUMENTS, run=_failure_is_typed),
+        partners_row(
+            _DUTY_DOCUMENTS,
+            lambda case, embedder: kept_and_found(case, MinimalVectorStore(embedder)),
+        ),
     ),
     subject_type=AbstractEmbedder,
 )

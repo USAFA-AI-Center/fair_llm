@@ -50,6 +50,7 @@ from fairlib.conformance._report import (
 )
 from fairlib.conformance._runner import (
     ECHO,
+    RUNS_WITH_PARTNERS,
     Asker,
     Check,
     ConformanceCase,
@@ -64,6 +65,7 @@ from fairlib.conformance._runner import (
     started_call,
     touch,
 )
+from fairlib.conformance._with_partners import runs_with_partners, settled_as_answered
 from fairlib.conformance.partners import MinimalWorkspace
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -859,6 +861,20 @@ async def _check_cancel(case: InputChannelCase, channel: InputChannel) -> str:
 # The table.
 
 
+async def _check_runs_with_partners(
+    case: InputChannelCase, channel: InputChannel
+) -> str:
+    """The channel behind a run's manager: the call it was asked about settles as it answered."""
+    witness = _Witness(channel)
+    manager = await touch(case, lambda: _manager([_asker()], witness))
+    ran = await runs_with_partners(case, manager=manager)
+
+    async def effect(heard: _Heard) -> Tuple[str, Optional[str]]:
+        return await touch(case, lambda: _effect(heard))
+
+    return await settled_as_answered(case, ran, witness.heard, effect, "channel")
+
+
 def _row(
     name: str,
     body: Callable[[InputChannelCase, InputChannel], Awaitable[str]],
@@ -979,6 +995,7 @@ SUITE: Suite[InputChannelCase, InputChannel] = Suite(
             _check_cancel,
             detail="the cancel ended the batch, and a later call of the run ran",
         ),
+        _row(RUNS_WITH_PARTNERS, _check_runs_with_partners, stands_on=True),
     ),
     subject_type=InputChannel,
 )

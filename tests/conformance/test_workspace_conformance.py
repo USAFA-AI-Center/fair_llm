@@ -1364,6 +1364,7 @@ _DRIVEN_ROWS = {
     "both_code_drivers_run_at_the_isolated_level",
     "the_bags_cut_holds_a_run_to_its_paths",
     "a_plain_exec_reads_no_file_of_its_tools_module",
+    "runs_with_partners",
 }
 _NAMED_SETS = [
     (_Liar, _ISOLATED_ROWS - _THE_LIAR_PASSES),

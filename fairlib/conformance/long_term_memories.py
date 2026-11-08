@@ -27,6 +27,7 @@ from fairlib.conformance._runner import (
     touch,
     typed_refusal,
 )
+from fairlib.conformance._with_partners import gives_back, partners_row
 from fairlib.core.interfaces.long_term_memory import AbstractLongTermMemory
 from fairlib.core.limits import exact_isinstance
 from fairlib.core.message import Message, contribution_problem
@@ -230,6 +231,18 @@ async def _concurrent_remembers(
     return await _each_first(case, memory, [(text, {}) for text in texts])
 
 
+async def _runs_with_partners(
+    case: LongTermMemoryCase, memory: AbstractLongTermMemory
+) -> str:
+    """A run whose one call remembers its text and recalls it first."""
+
+    async def recalled(text: str) -> str:
+        await _remember_all(case, memory, ((text, {}),))
+        return " ".join(kept for kept, _ in await _recalled(case, memory, text, 1))
+
+    return await gives_back(case, recalled)
+
+
 SUITE: Suite[LongTermMemoryCase, AbstractLongTermMemory] = Suite(
     interface="AbstractLongTermMemory",
     checks=(
@@ -281,6 +294,7 @@ SUITE: Suite[LongTermMemoryCase, AbstractLongTermMemory] = Suite(
             "AbstractLongTermMemory.bind_event_bus",
             bind_takes_a_bus_and_none,
         ),
+        partners_row(_RECALL, _runs_with_partners),
     ),
     subject_type=AbstractLongTermMemory,
 )

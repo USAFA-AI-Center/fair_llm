@@ -71,6 +71,7 @@ _ROWS = (
     "search_honours_limit",
     "an_append_survives_the_death_of_its_process",
     "members_cooperate",
+    "runs_with_partners",
 )
 _CRASH = "an_append_survives_the_death_of_its_process"
 
@@ -492,7 +493,7 @@ _DEFECTS = [
     (_IgnoresBoundaries, {"boundary_is_on_the_last_record_alone"}),
     (_FillsInteriorGaps, {"positions_are_never_reused_after_drop"}),
     (_ReadsPastTheStart, {"read_from_a_position"}),
-    (_ReadsNoneForUnknown, {"unknown_session_reads_empty"}),
+    (_ReadsNoneForUnknown, {"unknown_session_reads_empty", "runs_with_partners"}),
     (_CoercesInts, {"a_position_or_limit_that_is_not_an_int_is_refused"}),
     (_ForksEverything, {"fork_copies_the_prefix"}),
     (_KeepsTheOldIdOnFork, {"fork_copies_the_prefix"}),

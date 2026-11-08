@@ -17,7 +17,7 @@ import os
 import stat
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import (
     Any,
@@ -25,6 +25,7 @@ from typing import (
     Callable,
     Iterator,
     List,
+    Mapping,
     Optional,
     Tuple,
     Union,
@@ -54,6 +55,17 @@ from fairlib.conformance._runner import (
     traced,
     typed_refusal,
 )
+from fairlib.conformance._with_partners import (
+    answering,
+    called,
+    delegated,
+    in_a_cell,
+    missed,
+    partners_row,
+    runs_with_partners,
+)
+from fairlib.conformance.partners import MinimalWorkspace
+from fairlib.core.budget import CostBudget
 from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
@@ -71,6 +83,7 @@ from fairlib.core.grounding import (
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.lifecycle_hooks import (
     HookVeto,
+    LifecycleHooks,
     ObservationRewrite,
     PostToolHookContext,
     PreModelHookContext,
@@ -83,6 +96,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import Message, Usage, normalize_user_input
 from fairlib.core.metadata_filter import checked_document_metadata
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.trace import AgentRunTrace
 from fairlib.core.types import (
     CheckContext,
@@ -258,8 +272,15 @@ def _cooperates(contract: CallableContract) -> Check[CallableCase, _Subject]:
 def callable_suite(
     contract: CallableContract,
     semantic: Tuple[Check[Any, _Subject], ...] = (),
+    partners: Optional[Check[Any, _Subject]] = None,
 ) -> Suite[CallableCase, _Subject]:
-    """The suite of one callable contract: the shared arm, then its semantic rows."""
+    """The suite of one callable contract: the shared arm, its semantic rows, then partners.
+
+    partners is the row named runs_with_partners. None has a suite's own tool
+    call the subject on the contract's samples in a run, for a contract that no
+    seam of the agent or its owners takes.
+    """
+    last = partners or _called_in_a_run(contract)
     arm = (
         _is_callable(contract),
         _binds(contract),
@@ -268,7 +289,63 @@ def callable_suite(
         _failure(contract),
         _cooperates(contract),
     )
-    return Suite(interface=contract.name, checks=arm + semantic, fresh=False)
+    return Suite(interface=contract.name, checks=arm + semantic + (last,), fresh=False)
+
+
+def _called_in_a_run(contract: CallableContract) -> Check[CallableCase, _Subject]:
+    """The row named runs_with_partners where a suite's own tool calls the subject in a run."""
+
+    async def body(case: CallableCase, subject: _Subject) -> str:
+        with _scratch() as scratch:
+            arguments = contract.arguments(case, scratch)
+
+            async def call(text: str) -> str:
+                return type_name(await answered(case, lambda: subject(*arguments)))
+
+            return await missed(case, await called(case, call))
+
+    return partners_row(contract.name, body)
+
+
+def _seam_row(
+    duty: str,
+    seam: Callable[[Any, Any], Mapping[str, Any]],
+    settled: Callable[[List[object]], Optional[Tuple[str, ...]]] = lambda heard: (),
+) -> Check[Any, _Subject]:
+    """The row named runs_with_partners for a subject passed to a seam a run takes.
+
+    seam gives the keywords of runs_with_partners from the case and the subject,
+    watched, and the run calls it at least once. settled reads its answers and
+    gives the settling and answer missed holds the run to, or None where how
+    the run settles them is the agent's to say.
+    """
+
+    async def body(case: Any, subject: _Subject) -> str:
+        heard: List[object] = []
+        watched = _watched(case, subject, heard)
+        ran = await runs_with_partners(case, **seam(case, watched))
+        if not heard:
+            return await missed(case, ran) or f"the run never called the {duty}"
+        wanted = settled(heard)
+        return "" if wanted is None else await missed(case, ran, *wanted)
+
+    return partners_row(duty, body)
+
+
+def _watched(case: Any, subject: _Subject, heard: List[object]) -> _Subject:
+    """subject, called as the suite calls it, noting in heard each answer it gives."""
+
+    async def watched(*arguments: object) -> object:
+        heard.append(await answered(case, lambda: subject(*arguments)))
+        return heard[-1]
+
+    return watched
+
+
+def _approved(heard: List[object]) -> bool:
+    return all(
+        exact_isinstance(v, Verdict) and cast(Verdict, v).approved for v in heard
+    )
 
 
 def _sample_row(
@@ -371,6 +448,7 @@ ACTION_VERIFIER_SUITE = callable_suite(
             ),
         ),
     ),
+    _seam_row(_ACTION_VERIFIER, lambda case, s: {"arun": {"action_verifier": s}}),
 )
 
 
@@ -414,6 +492,11 @@ VALIDATOR_SUITE = callable_suite(
             lambda case: case.rejected,
             _outcome_with_feedback(Verdict, lambda answer: answer.approved, False),
         ),
+    ),
+    _seam_row(
+        _VALIDATOR,
+        lambda case, s: {"arun": {"validator": s, "max_retries": 0}},
+        lambda heard: () if _approved(heard) else ("ended",),
     ),
 )
 
@@ -459,6 +542,13 @@ INPUT_SCREEN_SUITE = callable_suite(
             _outcome_with_feedback(Verdict, lambda answer: answer.approved, False),
         ),
     ),
+    _seam_row(
+        _INPUT_SCREEN,
+        lambda case, s: {
+            "manager": SecurityManager(MinimalWorkspace(), input_screen=s)
+        },
+        lambda heard: () if _approved(heard) else None,
+    ),
 )
 
 
@@ -500,6 +590,9 @@ PERCEPTION_SUITE = callable_suite(
         returns=Message,
     ),
     (_sample_row("returns_a_user_turn", _PERCEPTION, "raw", _raw, _a_user_turn),),
+    _seam_row(
+        _PERCEPTION, lambda case, s: {"agent": {"perception": s}, "goal": _raw(case)}
+    ),
 )
 
 
@@ -533,7 +626,16 @@ PRE_MODEL_HOOK_SUITE = callable_suite(
         name="PreModelHook",
         arguments=lambda case, scratch: (_SAMPLE_STEP,),
         returns=(HookVeto, type(None)),
-    )
+    ),
+    partners=_seam_row(
+        "PreModelHook",
+        lambda case, s: {"arun": {"lifecycle_hooks": LifecycleHooks(pre_model=s)}},
+        lambda heard: (
+            ("ran", cast(HookVeto, heard[0]).reason)
+            if exact_isinstance(heard[0], HookVeto)
+            else ()
+        ),
+    ),
 )
 
 POST_TOOL_HOOK_SUITE = callable_suite(
@@ -541,7 +643,11 @@ POST_TOOL_HOOK_SUITE = callable_suite(
         name="PostToolHook",
         arguments=lambda case, scratch: (_SAMPLE_CALL,),
         returns=(ObservationRewrite, type(None)),
-    )
+    ),
+    partners=_seam_row(
+        "PostToolHook",
+        lambda case, s: {"arun": {"lifecycle_hooks": LifecycleHooks(post_tool=s)}},
+    ),
 )
 
 
@@ -690,6 +796,25 @@ def _workspace_row(
     return Check(name=check, duty=_CHECKER, run=run)
 
 
+async def _judges_a_cell(case: CheckerCase, subject: _Subject) -> str:
+    """A cell whose run answers answer and leaves checked_text at checked_path, settled as the subject judged it."""
+    heard: List[object] = []
+
+    def passes() -> bool:
+        verdict = heard[0] if heard else None
+        return exact_isinstance(verdict, CheckResult) and verdict.passed is True
+
+    async def builder(task: TaskSpec, workspace: Path) -> AbstractAgent:
+        if case.checked_path is not None:
+            target = workspace / case.checked_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(case.checked_text, encoding="utf-8")
+        return answering(case.answer)
+
+    check = _watched(case, subject, heard)
+    return await in_a_cell(case, builder, cast(Any, check), passes=passes)
+
+
 CHECKER_SUITE = callable_suite(
     CallableContract(
         name=_CHECKER,
@@ -709,6 +834,7 @@ CHECKER_SUITE = callable_suite(
             *((_plant_a_pipe,) if hasattr(os, "mkfifo") else ()),
         ),
     ),
+    partners_row(_CHECKER, _judges_a_cell),
 )
 
 
@@ -763,6 +889,14 @@ async def _has_a_bus(case: AgentBuilderCase, subject: _Subject) -> str:
     return "" if steps else "its run published no AgentStepEvent on events"
 
 
+async def _works_a_delegation(case: AgentBuilderCase, subject: _Subject) -> str:
+    """The agent it builds for the task, as the worker of a manager's run."""
+    with _scratch() as scratch:
+        agent: Any = await answered(case, lambda: subject(case.task, scratch))
+        post = await delegated(case, agent, case.task.prompt)
+    return "" if post.succeeded else f"the delegation failed: {post.observation}"
+
+
 AGENT_BUILDER_SUITE = callable_suite(
     CallableContract(
         name=_AGENT_BUILDER,
@@ -775,6 +909,7 @@ AGENT_BUILDER_SUITE = callable_suite(
         ),
         body_check("the_agent_has_a_bus_on_events", _AGENT_BUILDER, _has_a_bus),
     ),
+    partners_row(_AGENT_BUILDER, _works_a_delegation),
 )
 
 
@@ -1419,6 +1554,15 @@ async def _answers_a_finite_price(case: PricingCase, subject: _Subject) -> str:
     return ""
 
 
+def _budget(case: PricingCase, pricing: _Subject) -> CostBudget:
+    """A budget whose run hands pricing each usage as one of the case's model."""
+
+    async def on_the_model(usage: Usage) -> float:
+        return await cast(Awaitable[float], pricing(replace(usage, model=case.model)))
+
+    return CostBudget(pricing=on_the_model)
+
+
 PRICING_SUITE = callable_suite(
     CallableContract(
         name=_PRICING,
@@ -1432,6 +1576,7 @@ PRICING_SUITE = callable_suite(
             _answers_a_finite_price,
         ),
     ),
+    _seam_row(_PRICING, lambda case, s: {"agent": {"budget": _budget(case, s)}}),
 )
 
 

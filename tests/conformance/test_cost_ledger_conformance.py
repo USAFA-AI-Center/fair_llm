@@ -305,7 +305,12 @@ _ONE_PER_ROW = [
         {"make_unavailable": MinimalCostLedger},
         "refuses_while_unavailable",
     ),
-    (_HoldsApart, _NEVER_UNAVAILABLE, "budgets_on_one_ledger_see_one_total"),
+    # A run's own reserve is never released either, so its row fails too.
+    (
+        _HoldsApart,
+        _NEVER_UNAVAILABLE,
+        "budgets_on_one_ledger_see_one_total runs_with_partners",
+    ),
 ]
 
 
@@ -323,12 +328,13 @@ def test_a_planted_breach_fails_exactly_its_row(planted, declared, row) -> None:
     report = _check(
         CostLedgerCase(make=planted, timeout_seconds=_CALL_BOUND_S, **declared)
     )
-    assert _failed_rows(report) == {row}, report.render()
+    assert _failed_rows(report) == set(row.split()), report.render()
     assert not report.ok
 
 
 def test_every_row_has_a_breach_that_fails_it() -> None:
-    assert {row for _, _, row in _ONE_PER_ROW} == {c.name for c in SUITE.checks}
+    broken = {name for _, _, row in _ONE_PER_ROW for name in row.split()}
+    assert broken == {c.name for c in SUITE.checks}
 
 
 def test_the_rows_of_the_table() -> None:
@@ -348,6 +354,7 @@ def test_the_rows_of_the_table() -> None:
         "an_empty_apply_changes_nothing",
         "refuses_while_unavailable",
         "budgets_on_one_ledger_see_one_total",
+        "runs_with_partners",
     ]
 
 
@@ -616,6 +623,10 @@ def test_the_shipped_rates_conform_and_refuse_a_charge_too_large_to_state() -> N
     )
 
 
+# A price the budget refuses ends the run of the last row as well.
+_NO_FINITE_PRICE = "answers_a_finite_price_of_zero_or_more runs_with_partners"
+
+
 async def _a_nan_price(usage: Usage) -> float:
     return math.nan
 
@@ -656,9 +667,9 @@ async def _holds_the_loop(usage: Usage) -> float:
 @pytest.mark.parametrize(
     ("subject", "row"),
     [
-        (_a_nan_price, "answers_a_finite_price_of_zero_or_more"),
-        (_an_infinite_price, "answers_a_finite_price_of_zero_or_more"),
-        (_a_negative_price, "answers_a_finite_price_of_zero_or_more"),
+        (_a_nan_price, _NO_FINITE_PRICE),
+        (_an_infinite_price, _NO_FINITE_PRICE),
+        (_a_negative_price, _NO_FINITE_PRICE),
         (
             _a_nan_for_a_usage_with_nothing_on_it,
             "answers_a_finite_price_of_zero_or_more",
@@ -673,7 +684,7 @@ async def _holds_the_loop(usage: Usage) -> float:
 )
 def test_a_pricing_that_breaks_a_rule_fails_only_that_row(subject, row) -> None:
     report = _priced(subject, never_fails=True)
-    assert [f.check for f in report.failures] == [row], report.render()
+    assert [f.check for f in report.failures] == row.split(), report.render()
 
 
 def test_a_raw_refusal_fails_only_the_failure_row() -> None:

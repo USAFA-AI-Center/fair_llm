@@ -34,6 +34,7 @@ _ROWS = (
     "provide_answers_without_a_request",
     "bind_event_bus_takes_a_bus_and_none",
     "provide_cooperates_with_the_loop",
+    "runs_with_partners",
 )
 
 
@@ -141,21 +142,24 @@ def test_an_id_that_changes_between_reads_fails_the_id_row_only() -> None:
 
 @pytest.mark.parametrize("bad_id", ["", "  ", 7, None])
 def test_an_id_that_is_not_a_name_fails_the_id_row(bad_id: object) -> None:
+    """A run refuses an id that is no str or an empty one, and runs a blank one."""
+
     class _BadId(_Good):
         @property
         def id(self) -> str:
             return bad_id  # type: ignore[return-value]
 
-    assert _failed(_check(_BadId)) == ["id_is_a_stable_name"]
+    run = [] if bad_id == "  " else ["runs_with_partners"]
+    assert _failed(_check(_BadId)) == ["id_is_a_stable_name", *run]
 
 
-def test_a_sync_provide_fails_the_awaitable_row_only() -> None:
+def test_a_sync_provide_fails_the_awaitable_row_and_the_run() -> None:
     class _Sync(_Good):
         def provide(self, view: TranscriptView, request: Optional[Message]) -> Any:  # type: ignore[override]
             return [Message.user("sync")]
 
     report = _check(_Sync)
-    assert _failed(report) == ["provide_gives_an_awaitable"]
+    assert _failed(report) == ["provide_gives_an_awaitable", "runs_with_partners"]
     assert not report.ok
 
 
@@ -205,10 +209,11 @@ def test_an_answer_of_anything_but_user_messages_fails_the_shape_rows(
     assert _failed(_check(_Odd)) == [
         "provide_answers_user_messages",
         "provide_answers_without_a_request",
+        "runs_with_partners",
     ]
 
 
-def test_a_bad_answer_to_a_request_fails_the_user_messages_row_only() -> None:
+def test_a_bad_answer_to_a_request_fails_the_user_messages_row_and_the_run() -> None:
     class _OddWithARequest(_Good):
         async def provide(
             self, view: TranscriptView, request: Optional[Message]
@@ -217,7 +222,10 @@ def test_a_bad_answer_to_a_request_fails_the_user_messages_row_only() -> None:
                 return ()
             return [Message.assistant("an assistant turn")]
 
-    assert _failed(_check(_OddWithARequest)) == ["provide_answers_user_messages"]
+    assert _failed(_check(_OddWithARequest)) == [
+        "provide_answers_user_messages",
+        "runs_with_partners",
+    ]
 
 
 def test_a_raise_without_a_request_fails_the_no_request_row_only() -> None:
@@ -244,7 +252,7 @@ def test_the_request_given_is_the_one_the_view_holds() -> None:
 
     _check(_Records)
     texts = {message.text for message in seen if message is not None}
-    assert texts == {"the question"}
+    assert texts == {"the question", "Do the suite's task."}
     assert None in seen
 
 
@@ -274,13 +282,16 @@ def test_a_provider_that_writes_the_log_fails_the_reads_only_row_only() -> None:
     assert _failed(_check(_Writes)) == ["provide_reads_the_view_only"]
 
 
-def test_a_bind_that_refuses_none_fails_the_bind_row_only() -> None:
+def test_a_bind_that_refuses_none_fails_the_bind_row_and_the_run() -> None:
     class _Refuses(_Good):
         def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
             if events is None:
                 raise fairlib.ConfigurationError("no bus")
 
-    assert _failed(_check(_Refuses)) == ["bind_event_bus_takes_a_bus_and_none"]
+    assert _failed(_check(_Refuses)) == [
+        "bind_event_bus_takes_a_bus_and_none",
+        "runs_with_partners",
+    ]
 
 
 def test_a_bind_that_returns_a_value_fails_the_bind_row_only() -> None:

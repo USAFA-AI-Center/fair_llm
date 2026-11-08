@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import time
-from typing import Any, Callable, FrozenSet, List, Optional
+from typing import Any, Callable, FrozenSet, Optional
 
 import pytest
 
@@ -17,36 +17,17 @@ from fairlib.conformance import CheckStatus, ConformanceReport
 from fairlib.conformance.input_channels import SUITE
 from fairlib.conformance.partners import (
     MinimalInputChannel,
-    MinimalPlanner,
-    MinimalWorkspace,
-    ScriptedAdapter,
 )
 from fairlib.core import tool_executor
-from fairlib.core.authorization import Allow, Ask, AuthorizationRequest, Decision
-from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ToolCallPostEvent
-from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.input_channel import InputChannel
-from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_records import (
     InputRequest,
     InputResponse,
-    NeedsInput,
     Unavailable,
 )
 from fairlib.core.tool_executor import ToolExecutor
-from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import (
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolCallContext,
-    ToolOutput,
-)
-from fairlib.modules.agent.simple_agent import SimpleAgent
 from tests.conformance.executor_breaches import never_delegated
 from tests.scripted_channel import ScriptedChannel, no, yes
 
@@ -72,6 +53,7 @@ _ROWS = [
     "a_raise_or_a_wrong_answer_fails_the_run_closed",
     "a_worker_whose_manager_has_no_channel_reads_a_deny",
     "a_cancel_during_a_wait_propagates",
+    "runs_with_partners",
 ]
 
 # The rows that read the case's channel; the rest use the suite's own.
@@ -223,11 +205,11 @@ def test_a_raising_or_junk_channel_still_holds_the_executor_to_every_row_after()
 
 def test_a_sync_request_leaves_the_rows_that_await_it_not_observed_naming_it() -> None:
     report = _check(_case(_SyncRequest))
-    for row in sorted(_SUBJECT_ROWS - {_ROWS[0]}):
+    for row in sorted(_SUBJECT_ROWS - {_ROWS[0]} | {_ROWS[-1]}):
         finding = _finding(report, row)
         assert finding.status is CheckStatus.NOT_OBSERVED, report.render()
         assert "the request_is_a_coroutine_function row fails" in finding.detail
-    for row in _ROWS[8:]:
+    for row in _ROWS[8:-1]:
         assert _finding(report, row).status is CheckStatus.PASSED, report.render()
 
 
@@ -427,77 +409,3 @@ def test_a_broken_executor_seam_fails_exactly_its_rows(
     breach(monkeypatch)
     report = _check(_case(MinimalInputChannel))
     assert _failed_rows(report) == rows, report.render()
-
-
-# The channel through the real agent.
-
-
-class _Echo(AbstractTool):
-    name = "echo"
-    description = "Give the text back."
-    input_schema = StringInput
-    output_schema = TextResult
-    side_effect = SideEffect.MUTATING
-
-    def __init__(self) -> None:
-        self.ran: List[str] = []
-
-    async def acall(
-        self, tool_input: StringInput, context: ToolCallContext
-    ) -> ToolOutput:
-        self.ran.append(tool_input.input)
-        return TextResult(result=tool_input.input)
-
-
-class _AsksBeforeWrites(Authorizer):
-    name = "asks-before-writes"
-
-    async def authorize(self, request: AuthorizationRequest) -> Decision:
-        if request.side_effect is SideEffect.MUTATING:
-            return Ask(f"May {request.tool_name} run?")
-        return Allow()
-
-
-def _agent_run(channel: InputChannel) -> tuple:
-    """One run of a SimpleAgent whose model calls echo once and then answers."""
-    tool = _Echo()
-    registry = ToolRegistry()
-    registry.register_tool(tool)
-    llm = ChatModel(
-        ScriptedAdapter(
-            ['CALL\n{"tool": "echo", "input": {"input": "saved"}}', "ANSWER\ndone"]
-        )
-    )
-    bus = AgentEventBus()
-    posts: List[ToolCallPostEvent] = []
-    bus.subscribe(ToolCallPostEvent, posts.append)
-    manager = SecurityManager(
-        MinimalWorkspace(), authorizers=[_AsksBeforeWrites()], input_channel=channel
-    )
-    agent = SimpleAgent(
-        llm,
-        MinimalPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry, manager, events=bus),
-        events=bus,
-    )
-    answer = asyncio.run(asyncio.wait_for(agent.arun("Save it."), _RUN_BOUND_S))
-    return answer, tool, posts
-
-
-def test_a_simple_agent_runs_a_call_its_channel_approves() -> None:
-    answer, tool, posts = _agent_run(ScriptedChannel(yes))
-    assert answer == "done"
-    assert tool.ran == ["saved"]
-    (post,) = posts
-    assert (post.succeeded, post.paused) == (True, False)
-
-
-def test_a_simple_agent_pauses_on_a_call_nobody_answers() -> None:
-    """The agent returns what waits, and its model is not called again."""
-    answer, tool, posts = _agent_run(MinimalInputChannel())
-    assert isinstance(answer, NeedsInput)
-    assert tool.ran == []
-    (post,) = posts
-    assert (post.succeeded, post.paused) == (False, True)
-    (request,) = answer.requests
-    assert (request.tool_name, request.origin) == ("echo", "authorizer")

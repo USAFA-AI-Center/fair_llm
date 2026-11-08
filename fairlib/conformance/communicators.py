@@ -28,6 +28,8 @@ from fairlib.conformance._runner import (
     touch,
     typed_refusal,
 )
+from fairlib.conformance._with_partners import GOAL, delegated, partners_row
+from fairlib.conformance.partners import MinimalAgent
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
@@ -323,6 +325,18 @@ async def _concurrent_sends_lost_none(
     return ""
 
 
+async def _runs_with_partners(
+    case: CommunicatorCase, communicator: AbstractCommunicator
+) -> str:
+    """A manager's run that delegates once gets the worker's summary on the communicator."""
+    post = await delegated(case, MinimalAgent(), GOAL, communicator)
+    if not post.succeeded:
+        return f"the delegation failed: {post.observation}"
+    # The id build_worker_manager gives the manager by default.
+    summary = await bound(case, communicator.areceive_message("manager"))
+    return "" if summary is not None else "the manager received no worker summary"
+
+
 SUITE: Suite[CommunicatorCase, AbstractCommunicator] = Suite(
     interface="AbstractCommunicator",
     checks=(
@@ -355,6 +369,7 @@ SUITE: Suite[CommunicatorCase, AbstractCommunicator] = Suite(
         body_check(
             "concurrent_sends_lost_none", _DUTY_SEND, _concurrent_sends_lost_none
         ),
+        partners_row(_DUTY_SEND, _runs_with_partners),
     ),
     subject_type=AbstractCommunicator,
 )

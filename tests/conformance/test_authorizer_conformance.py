@@ -48,6 +48,7 @@ _ROWS = [
     "silent_loop_reads_unknown_and_the_example_refuses_a_mutating_call",
     "nested_loop_reads_no_weaker_than_its_dispatch",
     "run_policy_reaches_a_worker_between_its_managers_chain_and_its_own",
+    "runs_with_partners",
 ]
 
 # The rows that place the authorizer in a chain the executor walks.
@@ -533,7 +534,11 @@ def _never_delegated(monkeypatch: pytest.MonkeyPatch) -> None:
     [
         (
             _ask_nobody_answers_ends_the_run,
-            {"decision_is_honoured", "derived_manager_keeps_the_chain"},
+            {
+                "decision_is_honoured",
+                "derived_manager_keeps_the_chain",
+                "runs_with_partners",
+            },
         ),
         (
             _never_delegated,

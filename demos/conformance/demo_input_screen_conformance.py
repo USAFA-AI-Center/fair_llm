@@ -39,7 +39,7 @@ Teaches:
         input screen then judges before the model reads it
 
 You will see:
-    The input screen suite's report on refuse_ssn, eight checks with none
+    The input screen suite's report on refuse_ssn, nine checks with none
     failed: it approves the clean text and rejects the flagged one with a str
     reason, and the failure row is not applicable, since the case declares
     that the screen never fails.

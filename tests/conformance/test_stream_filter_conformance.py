@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import time
+import warnings
 from typing import Any, ClassVar, Dict, List
 
 import pytest
@@ -40,6 +42,7 @@ _ROWS = (
     "every_split_joins_to_the_answer",
     "spent_after_finish",
     "instances_share_nothing",
+    "runs_with_partners",
 )
 
 _ANSWER_REPLY = "ANSWER\nforty-two, give or take"
@@ -183,6 +186,14 @@ def test_a_member_that_gives_no_text_fails_the_text_row(make: Any) -> None:
     report = _check(make)
     assert "feed_and_finish_give_text" in _failed(report)
     assert "not a str" in _detail(report, "feed_and_finish_give_text")
+
+
+def test_a_refused_coroutine_feed_is_closed_never_left_unawaited() -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _check(_AsyncFeed)
+        gc.collect()
+    assert not [w for w in caught if "never awaited" in str(w.message)]
 
 
 class _ForgetsOnEmpty(MinimalStreamFilter):

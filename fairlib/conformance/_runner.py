@@ -265,6 +265,10 @@ async def failure_text(case: ConformanceCase, exc: BaseException) -> str:
         return "an exception whose message could not be read"
 
 
+# The name of every suite's last row, which runs its subject inside a real agent.
+RUNS_WITH_PARTNERS = "runs_with_partners"
+
+
 class Wrong(FairlibError):
     """What a check's body found wrong part-way through, raised to end that check."""
 

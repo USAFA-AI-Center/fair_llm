@@ -9,7 +9,7 @@ was given after, never what an agent does with the answer.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, List, Optional, Sequence, cast
 
 from fairlib.conformance._report import (
@@ -33,16 +33,27 @@ from fairlib.conformance._runner import (
     touch,
 )
 from fairlib.conformance._views import lookup_step, view_of
+from fairlib.conformance._with_partners import (
+    ANSWERS,
+    ECHO_CALL,
+    missed,
+    partners_row,
+    runs_with_partners,
+)
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.context_provider import ContextProvider
+from fairlib.core.limits import exact_isinstance
 from fairlib.core.message import (
     FinalAnswer,
+    MediaBlock,
     Message,
     contribution_problem,
     current_request_index,
 )
 from fairlib.core.session_log import SessionLog, TranscriptView
 from fairlib.core.session_records import Commit, LogRecord
-from fairlib.core.types import Taint
+from fairlib.core.types import ModelCapabilities, Taint
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -169,6 +180,33 @@ async def _cooperates(
     )
 
 
+async def _runs_with_partners(
+    case: ContextProviderCase, subject: ContextProvider
+) -> str:
+    """The provider in a run whose model reads the media it answers the suite's view."""
+    view = view_of(await _in_progress())
+    started = await started_call(case, lambda: subject.provide(view, _request(view)))
+    answer = () if started is None else await bound(case, started)
+
+    def declared() -> ModelCapabilities:
+        media = {
+            block.media_type
+            for message in cast(Sequence[Message], answer)
+            for block in message.content
+            if exact_isinstance(block, MediaBlock)
+        }
+        least = ScriptedAdapter([]).get_model_capabilities()
+        return replace(least, input_media=frozenset(media))
+
+    model = ScriptedAdapter(
+        [ECHO_CALL, ANSWERS], capabilities=await touch(case, declared)
+    )
+    ran = await runs_with_partners(
+        case, llm=ChatModel(model), agent={"context_providers": [subject]}
+    )
+    return await missed(case, ran)
+
+
 SUITE: Suite[ContextProviderCase, ContextProvider] = Suite(
     interface="ContextProvider",
     checks=(
@@ -195,6 +233,7 @@ SUITE: Suite[ContextProviderCase, ContextProvider] = Suite(
             duty="ContextProvider.provide",
             run=_cooperates,
         ),
+        partners_row("ContextProvider.provide", _runs_with_partners),
     ),
     subject_type=ContextProvider,
 )

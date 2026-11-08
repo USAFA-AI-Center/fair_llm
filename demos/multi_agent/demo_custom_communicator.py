@@ -25,7 +25,7 @@ Teaches:
         tool, with the delegation's details in its metadata
 
 You will see:
-    The suite's report, thirteen checks with every one passed. Then the
+    The suite's report, fourteen checks with every one passed. Then the
     summary arriving in the manager's mailbox while the manager runs, the
     manager's final answer, then each message read back from the mailbox:
     whether it is a worker summary, its role, name, content and metadata.

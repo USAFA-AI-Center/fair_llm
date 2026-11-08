@@ -69,6 +69,7 @@ from fairlib.conformance._report import (
     passed,
 )
 from fairlib.conformance._runner import (
+    RUNS_WITH_PARTNERS,
     Asker,
     Check,
     ConformanceCase,
@@ -82,9 +83,21 @@ from fairlib.conformance._runner import (
     started_call,
     touch,
 )
-from fairlib.conformance.partners import MinimalToolSource, MinimalWorkspace
+from fairlib.conformance._with_partners import (
+    ANSWERS,
+    calls,
+    missed,
+    runs_with_partners,
+)
+from fairlib.conformance.partners import (
+    MinimalToolSource,
+    MinimalWorkspace,
+    ScriptedAdapter,
+)
 from fairlib.core.bounded_request import bounded_tool_request
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
+    CapabilityDeniedError,
     ConfigurationError,
     InputRequired,
     SandboxUnavailableError,
@@ -92,7 +105,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import BoundedRunEvent
+from fairlib.core.events import BoundedRunEvent, ToolCallPostEvent
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
@@ -1063,10 +1076,10 @@ async def _check_on_run_start(case: ToolCase, tool: AbstractTool) -> Conformance
     return passed(check)
 
 
-async def _check_returns_output_schema(
-    case: ToolCase, tool: AbstractTool
-) -> ConformanceFinding:
-    check = "returns_output_schema"
+async def _unrun(
+    case: ToolCase, tool: AbstractTool, check: str
+) -> Optional[ConformanceFinding]:
+    """Why check cannot run the example, as its finding, or None when it can."""
     blocked = await _blocked(case, tool)
     if blocked:
         return not_observed(check, blocked)
@@ -1077,10 +1090,54 @@ async def _check_returns_output_schema(
     if problem:
         return failed(check, problem)
     reason = _unreached(await _route(case, tool))
-    if reason:
-        return not_observed(check, reason)
+    return not_observed(check, reason) if reason else None
+
+
+async def _check_runs_with_partners(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    """The example called by the model of a run, under a copy of the case's manager.
+
+    The agent binds the copy to its bus, so the case's manager is never
+    rebound. A manager that does not grant the run's model leaves it not
+    observed.
+    """
+    unrun = await _unrun(case, tool, RUNS_WITH_PARTNERS)
+    if unrun is not None:
+        return unrun
     await _reset(case)
-    result = await _dispatched(case, tool, given)
+    name = await touch(case, lambda: _name_of(tool))
+    llm = ChatModel(
+        ScriptedAdapter([calls(name, _payload(case.example_input)), ANSWERS])
+    )
+    manager = (
+        None if case.security_manager is None else copy.copy(case.security_manager)
+    )
+    try:
+        if manager is not None:
+            manager.check_model_capability(llm.describe_config().model_name)
+    except CapabilityDeniedError:
+        return not_observed(RUNS_WITH_PARTNERS, "the manager denies the run's model")
+    ran = await runs_with_partners(case, llm=llm, tools=(tool,), manager=manager)
+    seen = [post.observation for post in ran.of(ToolCallPostEvent)]
+    fragment = case.expected_fragment
+    problem = await missed(case, ran)
+    if not problem and fragment is not None and not any(fragment in o for o in seen):
+        problem = f"the run's observation lacks {fragment!r}"
+    return (
+        failed(RUNS_WITH_PARTNERS, problem) if problem else passed(RUNS_WITH_PARTNERS)
+    )
+
+
+async def _check_returns_output_schema(
+    case: ToolCase, tool: AbstractTool
+) -> ConformanceFinding:
+    check = "returns_output_schema"
+    unrun = await _unrun(case, tool, check)
+    if unrun is not None:
+        return unrun
+    await _reset(case)
+    result = await _dispatched(case, tool, case.example_input)
     if result.error is not None:
         return failed(
             check, await _dispatch_failure(case, result.error, "example_input")
@@ -2437,6 +2494,7 @@ SUITE: Suite[ToolCase, AbstractTool] = Suite(
             "acall",
             _check_answered_ask_budget,
         ),
+        _runs(RUNS_WITH_PARTNERS, "acall", _check_runs_with_partners),
     ),
     subject_type=AbstractTool,
 )

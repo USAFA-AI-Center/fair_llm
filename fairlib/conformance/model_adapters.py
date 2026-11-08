@@ -61,6 +61,7 @@ from fairlib.conformance._report import (
     passed,
 )
 from fairlib.conformance._runner import (
+    RUNS_WITH_PARTNERS,
     Check,
     ConformanceCase,
     Members,
@@ -86,7 +87,7 @@ from fairlib.core.errors import (
     DegradedResponse,
     FairlibError,
 )
-from fairlib.core.events import FairlibEvent
+from fairlib.core.events import FairlibEvent, ModelInvocationEvent
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.limits import (
     bounded,
@@ -2058,6 +2059,44 @@ async def _concurrency_floor_honest(
     return passed(check, f"calls in flight together: {target}, of {floor} declared")
 
 
+async def _runs_with_partners(
+    case: ModelAdapterCase, adapter: AbstractModelAdapter
+) -> ConformanceFinding:
+    """The adapter's model in a run taking its reply as the answer, then its stream."""
+    from fairlib.conformance._with_partners import (
+        ReplyIsTheAnswer,
+        gave,
+        runs_with_partners,
+    )
+    from fairlib.conformance.partners import MinimalStreamFilter
+
+    for scenario in (ModelScenario.REPLY, ModelScenario.STREAM):
+        wired = (
+            adapter if scenario is ModelScenario.REPLY else await _wired(case, scenario)
+        )
+        if wired is None:
+            return _not_wired(RUNS_WITH_PARTNERS, scenario)
+        stream_filter = (
+            None if scenario is ModelScenario.REPLY else MinimalStreamFilter()
+        )
+        ran = await runs_with_partners(
+            case,
+            llm=await _model(case, wired),
+            planner=lambda llm, registry: ReplyIsTheAnswer(llm, stream_filter),
+        )
+        answer = ran.outcome
+        if not exact_isinstance(answer, str) or not exact_str(answer).strip():
+            words = await gave(case, ran)
+            return failed(RUNS_WITH_PARTNERS, f"over {scenario.name} the run {words}")
+        if len(ran.of(ModelInvocationEvent)) != 1:
+            return failed(
+                RUNS_WITH_PARTNERS,
+                f"over {scenario.name} a run of one model call published "
+                f"{len(ran.of(ModelInvocationEvent))} ModelInvocationEvents",
+            )
+    return passed(RUNS_WITH_PARTNERS, "a run over REPLY and one over STREAM answered")
+
+
 SUITE: Suite[ModelAdapterCase, AbstractModelAdapter] = Suite(
     interface="AbstractModelAdapter",
     checks=(
@@ -2168,6 +2207,7 @@ SUITE: Suite[ModelAdapterCase, AbstractModelAdapter] = Suite(
         Check(
             "concurrency_floor_honest", _DUTY_CAPABILITIES, _concurrency_floor_honest
         ),
+        Check(RUNS_WITH_PARTNERS, _DUTY_GENERATE, _runs_with_partners),
     ),
     subject_type=AbstractModelAdapter,
     make_arguments=_reply_scenario,

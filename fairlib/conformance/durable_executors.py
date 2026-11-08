@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from functools import partial
-from typing import Awaitable, Callable, Sequence, Tuple, cast
+from typing import Any, Awaitable, Callable, Sequence, Set, Tuple, cast
 
 from fairlib.conformance._bounded import read_outcome
 from fairlib.conformance._report import ConformanceFinding, failed, not_applicable
@@ -31,6 +31,7 @@ from fairlib.conformance._runner import (
     started_call,
     touch,
 )
+from fairlib.conformance._with_partners import missed, partners_row, runs_with_partners
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.durable_executor import AbstractDurableExecutor
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
@@ -250,6 +251,58 @@ _REPLAYS = "AbstractDurableExecutor.replays"
 # The duty of a row that holds both members to it.
 _BOTH = "AbstractDurableExecutor"
 
+
+class _Watched(AbstractDurableExecutor):
+    """Passes every call on to the subject, and keeps the name of each member called."""
+
+    def __init__(self, subject: AbstractDurableExecutor) -> None:
+        self._subject = subject
+        self.called: Set[str] = set()
+
+    @property
+    def replays(self) -> bool:
+        return self._subject.replays
+
+    async def model_call(
+        self,
+        call: Callable[[], Awaitable[Any]],
+        *,
+        run_id: str,
+        step: int,
+        attempt: int,
+    ) -> Any:
+        self.called.add("model_call")
+        return await self._subject.model_call(
+            call, run_id=run_id, step=step, attempt=attempt
+        )
+
+    async def tool_call(
+        self,
+        call: Callable[[], Awaitable[Any]],
+        *,
+        run_id: str,
+        call_id: str,
+        tool_name: str,
+        attempt: int,
+    ) -> Any:
+        self.called.add("tool_call")
+        return await self._subject.tool_call(
+            call, run_id=run_id, call_id=call_id, tool_name=tool_name, attempt=attempt
+        )
+
+
+async def _runs_with_partners(
+    case: DurableExecutorCase, subject: AbstractDurableExecutor
+) -> str:
+    """The run answers, having called both members of the executor it was given."""
+    watched = _Watched(subject)
+    ran = await runs_with_partners(case, agent={"durable_executor": watched})
+    problem = await missed(case, ran)
+    if problem or watched.called == {"model_call", "tool_call"}:
+        return problem
+    return f"the run called {sorted(watched.called)} of the executor, not both members"
+
+
 SUITE: Suite[DurableExecutorCase, AbstractDurableExecutor] = Suite(
     interface="AbstractDurableExecutor",
     checks=(
@@ -314,6 +367,7 @@ SUITE: Suite[DurableExecutorCase, AbstractDurableExecutor] = Suite(
                 case, "members_cooperate_with_the_loop", _members(subject)
             ),
         ),
+        partners_row(_BOTH, _runs_with_partners),
     ),
     subject_type=AbstractDurableExecutor,
 )

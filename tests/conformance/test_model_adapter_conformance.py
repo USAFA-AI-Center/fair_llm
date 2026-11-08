@@ -640,6 +640,16 @@ class _EmptyReply(_ScriptsOneScenario):
         return _EveryCall((ModelFinished(Message.assistant(""), _STREAM_USAGE),))
 
 
+class _StreamsNoText(_ScriptsOneScenario):
+    """Its stream holds a space alone, which a run reads as no answer."""
+
+    scenario_wired = ModelScenario.STREAM
+
+    def script(self) -> ScriptedAdapter:
+        blank = Message.assistant(" ")
+        return _EveryCall((TextDelta(" "), ModelFinished(blank, _STREAM_USAGE)))
+
+
 class _NoUsageOnTheReply(_ScriptsOneScenario):
     def script(self) -> ScriptedAdapter:
         return _EveryCall(
@@ -1188,6 +1198,7 @@ _BROKEN: Dict[str, Tuple[Callable[..., Any], Dict[str, Any]]] = {
     "cooperates_with_the_loop": (_HoldsTheLoop, {}),
     "serves_concurrent_calls": (_CrossesItsCalls, {}),
     "concurrency_floor_honest": (_HoldsOneLockAcrossItsStream, {}),
+    "runs_with_partners": (_StreamsNoText, {}),
 }
 
 # A row whose member ChatModel's own gate also reads breaks every row through
@@ -1199,8 +1210,11 @@ _ROWS_THROUGH_CHAT_MODEL = {
     "usage_on_the_last_chunk",
     "cooperates_with_the_loop",
     "serves_concurrent_calls",
+    "runs_with_partners",
 }
 _BREAKS_MORE: Dict[str, FrozenSet[str]] = {
+    "describe": frozenset({"runs_with_partners"}),
+    "reply_is_an_assistant_message": frozenset({"runs_with_partners"}),
     "control_token_texts_declared": frozenset(
         _ROWS_THROUGH_CHAT_MODEL
         | {

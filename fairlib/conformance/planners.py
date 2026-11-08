@@ -59,6 +59,12 @@ from fairlib.conformance._runner import (
     streamed,
     touch,
 )
+from fairlib.conformance._with_partners import (
+    ANSWER,
+    missed,
+    partners_row,
+    runs_with_partners,
+)
 from fairlib.conformance.partners import MinimalTool, ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
@@ -69,7 +75,7 @@ from fairlib.core.errors import (
     PromptConfigurationUnsupportedError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import CompactionFailedEvent, FairlibEvent
+from fairlib.core.events import CompactionFailedEvent, FairlibEvent, ToolCallPostEvent
 from fairlib.core.generation_options import CALL_OPTION_NAMES
 from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -1252,6 +1258,21 @@ async def _cooperates(
     )
 
 
+async def _runs_with_partners(case: PlannerCase, subject: AbstractPlanner) -> str:
+    """A planner from make, in a run whose model replies with the turns it renders."""
+    bench = await _bench(case, subject)
+    turns = [
+        await _rendered(case, bench, step) for step in (_echo(), FinalAnswer(ANSWER))
+    ]
+    bench.model.script(*turns)
+    ran = await runs_with_partners(
+        case, llm=bench.llm, planner=case.make, tools=(MinimalTool(),)
+    )
+    calls = [post.tool_name for post in ran.of(ToolCallPostEvent)]
+    wrong = f"the run settled the calls {calls}, not the one its model wrote"
+    return await missed(case, ran) or ("" if calls == [MinimalTool.name] else wrong)
+
+
 SUITE: Suite[PlannerCase, AbstractPlanner] = Suite(
     interface="AbstractPlanner",
     checks=(
@@ -1380,6 +1401,7 @@ SUITE: Suite[PlannerCase, AbstractPlanner] = Suite(
             duty="AbstractPlanner.aplan",
             run=_cooperates,
         ),
+        partners_row("AbstractPlanner.aplan", _runs_with_partners),
     ),
     subject_type=AbstractPlanner,
     make_arguments=_arguments,

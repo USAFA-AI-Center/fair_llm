@@ -80,7 +80,11 @@ from fairlib.core.interfaces.durable_executor import AbstractDurableExecutor
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.input_channel import InputChannel
 from fairlib.core.interfaces.long_term_memory import AbstractLongTermMemory
-from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
+from fairlib.core.interfaces.memory import (
+    AbstractRetriever,
+    AbstractVectorStore,
+    CrossEncoderScorer,
+)
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.orchestration import AbstractJobStore
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -573,6 +577,13 @@ class MinimalRetriever(AbstractRetriever):
                 "refuses a metadata_filter."
             )
         return await self._store.asimilarity_search(query, k=top_k)
+
+
+class MinimalScorer(CrossEncoderScorer):
+    """Scores each pair by how many words its passage shares with its query."""
+
+    def predict(self, pairs: List[Tuple[str, str]], /) -> List[float]:
+        return [float(len(set(q.split()) & set(p.split()))) for q, p in pairs]
 
 
 class ScriptedAdapter(AbstractModelAdapter):
@@ -1423,6 +1434,7 @@ __all__ = [
     "MinimalNativePlanner",
     "MinimalPlanner",
     "MinimalRetriever",
+    "MinimalScorer",
     "MinimalSessionStore",
     "MinimalStreamFilter",
     "MinimalTool",

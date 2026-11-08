@@ -22,7 +22,7 @@ from fairlib.conformance import (
     partners,
 )
 from fairlib.conformance._runner import ECHO, Asker, Echo
-from fairlib.conformance.agents import _delegated
+from fairlib.conformance._with_partners import delegated
 from fairlib.conformance.partners import (
     MinimalAgent,
     MinimalPlanner,
@@ -56,9 +56,10 @@ _ROWS = (
     "answers_it_cannot_take_are_refused_with_nothing_written",
     "each_step_reads_the_tool_sources_first",
     "a_security_refusal_ends_the_run",
-    "runs_as_a_worker_of_a_simple_agent",
     "a_pause_in_a_delegation_settles_the_call",
     "runs_in_an_evaluation_cell",
+    "runs_as_a_job_of_a_job_runner",
+    "runs_with_partners",
 )
 _ASK = "conformance_ask_first"
 
@@ -96,7 +97,7 @@ _NO_TOOLS = list(_ROWS[8:10])
 @pytest.mark.parametrize(
     "make, declared, not_applicable",
     [
-        (MinimalAgent, {}, [_ROWS[5], _ROWS[6], _ROWS[7], *_NO_TOOLS, _ROWS[11]]),
+        (MinimalAgent, {}, [_ROWS[5], _ROWS[6], _ROWS[7], *_NO_TOOLS, _ROWS[10]]),
         (lambda: MinimalAgent(pause_on="Ask first."), _PAUSING, [_ROWS[5], *_NO_TOOLS]),
         (_simple_agent, _SIMPLE, []),
     ],
@@ -262,9 +263,10 @@ class _SkipsTheLoopDuties(_Silent):
         (lambda: _TakesAnyAnswer(pause_on="Ask first."), _PAUSING, _ROWS[7]),
         (_SkipsTheLoopDuties, {"tool_goal": "Echo."}, _ROWS[8]),
         (_SkipsTheLoopDuties, {"tool_goal": "Echo."}, _ROWS[9]),
-        (_Empty, {}, _ROWS[10]),
-        (lambda: _HangsOnPause(pause_on="Ask first."), _PAUSING, _ROWS[11]),
+        (lambda: _HangsOnPause(pause_on="Ask first."), _PAUSING, _ROWS[10]),
+        (_Empty, {}, _ROWS[11]),
         (_Empty, {}, _ROWS[12]),
+        (_Empty, {}, _ROWS[13]),
         (_FreshModel, {}, _ROWS[0]),
         (lambda: _Numbers(0, 2), {}, _ROWS[4]),
         (lambda: _Numbers(0.0), {}, _ROWS[4]),
@@ -292,7 +294,7 @@ def test_a_broken_agent_fails_the_row_of_its_breach(
 def test_a_worker_that_returns_needs_input_is_a_typed_failed_delegation() -> None:
     case = AgentCase(make=MinimalAgent, goal="Ask first.")
     worker = MinimalAgent(pause_on="Ask first.")
-    post = asyncio.run(_delegated(case, worker, "Ask first."))
+    post = asyncio.run(delegated(case, worker, "Ask first."))
     assert not post.succeeded and type(post.error) is ToolInvocationError
     assert "a NeedsInput cannot cross it" in str(post.error)
 

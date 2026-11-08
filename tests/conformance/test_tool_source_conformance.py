@@ -38,6 +38,7 @@ _ROWS = (
     "close_runs_after_an_error",
     "a_per_step_change_is_honored",
     "tools_cooperates_with_the_loop",
+    "runs_with_partners",
 )
 
 

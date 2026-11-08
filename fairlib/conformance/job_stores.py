@@ -30,6 +30,7 @@ from fairlib.conformance._runner import (
     started_call,
     touch,
 )
+from fairlib.conformance._with_partners import ANSWER, as_a_job, partners_row
 from fairlib.core.errors import DuplicateJobError, FairlibError, JobConflict
 from fairlib.core.interfaces.orchestration import AbstractJobStore
 from fairlib.core.limits import exact_isinstance, type_name
@@ -579,6 +580,16 @@ def _row(
     return Check(name=name, duty=duty, run=run)
 
 
+async def _runs_with_partners(case: JobStoreCase, store: AbstractJobStore) -> str:
+    """A job a JobRunner runs on a queue over the store, which then holds it succeeded with the answer."""
+    record = await as_a_job(case, store=store)
+    held = None if record is None else await bound(case, store.get(record.job_id))
+    if held is not None and held.result == ANSWER:
+        return ""
+    shown = "no record" if held is None else f"{held.status.value}: {held.last_error}"
+    return f"a job run on a queue over the store is held as {shown}"
+
+
 SUITE: Suite[JobStoreCase, AbstractJobStore] = Suite(
     interface="AbstractJobStore",
     checks=(
@@ -608,6 +619,7 @@ SUITE: Suite[JobStoreCase, AbstractJobStore] = Suite(
         _row("add_is_atomic", _DUTY_ADD, _add_is_atomic),
         _row("readers_see_the_last_write", _DUTY_CALLS, _readers_see_the_last_write),
         _row("store_judges_nothing", _DUTY_SWAP, _store_judges_nothing),
+        partners_row(_DUTY_CALLS, _runs_with_partners),
     ),
     subject_type=AbstractJobStore,
 )

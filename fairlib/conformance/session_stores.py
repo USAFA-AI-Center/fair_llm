@@ -61,6 +61,7 @@ from fairlib.conformance._report import (
     passed,
 )
 from fairlib.conformance._runner import (
+    RUNS_WITH_PARTNERS,
     Check,
     ConformanceCase,
     Members,
@@ -70,10 +71,12 @@ from fairlib.conformance._runner import (
     members_cooperate,
     members_give_awaitables,
 )
+from fairlib.conformance._with_partners import missed, runs_with_partners
 from fairlib.core.errors import FairlibError, PositionConflict
 from fairlib.core.interfaces.session_store import AbstractSessionStore
 from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import Action, Message, Provenance, Thought, ToolCallBatch
+from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Answered,
@@ -1144,6 +1147,19 @@ async def _check_cooperate(
         await _scrub(case, store, sessions)
 
 
+async def _runs_with_partners(
+    case: SessionStoreCase, store: AbstractSessionStore, sessions: _Sessions
+) -> str:
+    """A run on a log opened over the store, which then reads every record the run wrote."""
+    session_id = sessions.new("run")
+    log = await _call(case, lambda: SessionLog.open(store, session_id))
+    problem = await missed(
+        case, await runs_with_partners(case, agent={"session_log": log})
+    )
+    held = await _call(case, lambda: store.read(session_id))
+    return problem or _same_records(log.records, held)
+
+
 SUITE: Suite[SessionStoreCase, AbstractSessionStore] = Suite(
     interface="AbstractSessionStore",
     checks=(
@@ -1295,6 +1311,7 @@ SUITE: Suite[SessionStoreCase, AbstractSessionStore] = Suite(
         Check(
             name="members_cooperate", duty="AbstractSessionStore", run=_check_cooperate
         ),
+        _row(RUNS_WITH_PARTNERS, _APPEND, _runs_with_partners),
     ),
     subject_type=AbstractSessionStore,
 )

@@ -1002,8 +1002,8 @@ class SessionLog:
 
         Raises:
             ConfigurationError: When store is not an AbstractSessionStore,
-                session_id is not a non-empty str, or the store refuses a
-                record it holds.
+                session_id is not a non-empty str, the store refuses a
+                record it holds, or its read answers anything but a tuple.
         """
         checked(store, AbstractSessionStore, "SessionLog.open")
         if not exact_isinstance(session_id, str) or not session_id:
@@ -1014,7 +1014,12 @@ class SessionLog:
         log = cls()
         log._session_id = session_id
         log._store = store
-        records = await store.read(session_id)
+        records = checked(
+            await store.read(session_id),
+            tuple,
+            "SessionLog.open",
+            f" It is what {type_name(store)}.read answered.",
+        )
         log._write(records)
         log._dropped = set(range(log.position)) - {r.position for r in records}
         return log

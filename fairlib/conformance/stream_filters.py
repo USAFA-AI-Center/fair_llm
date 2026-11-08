@@ -29,7 +29,14 @@ from fairlib.conformance._runner import (
     touch,
     typed_refusal,
 )
+from fairlib.conformance._with_partners import (
+    ReplyIsTheAnswer,
+    missed,
+    partners_row,
+    runs_with_partners,
+)
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.events import ModelStreamAnswerEvent
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.limits import exact_isinstance, type_name
 
@@ -159,6 +166,20 @@ async def _instances_share_nothing(
     ) or _off_the_answer(case, "after a second filter finished", "".join(theirs))
 
 
+async def _runs_with_partners(
+    case: StreamFilterCase, subject: AbstractStreamFilter
+) -> str:
+    """The filter on a planner that streams the reply, whose answer events join to the answer."""
+    ran = await runs_with_partners(
+        case,
+        replies=(case.reply,),
+        planner=lambda llm, registry: ReplyIsTheAnswer(llm, subject),
+    )
+    joined = "".join(event.text for event in ran.of(ModelStreamAnswerEvent))
+    problem = await missed(case, ran, answer=case.reply)
+    return problem or _off_the_answer(case, "in a run", joined)
+
+
 SUITE: Suite[StreamFilterCase, AbstractStreamFilter] = Suite(
     interface="AbstractStreamFilter",
     checks=(
@@ -181,6 +202,7 @@ SUITE: Suite[StreamFilterCase, AbstractStreamFilter] = Suite(
         body_check(
             "instances_share_nothing", "AbstractStreamFilter", _instances_share_nothing
         ),
+        partners_row("AbstractStreamFilter.feed", _runs_with_partners),
     ),
     subject_type=AbstractStreamFilter,
 )

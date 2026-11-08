@@ -241,6 +241,7 @@ def test_every_row_is_in_the_table() -> None:
         "unicode_answered_long_text_answered_or_refused",
         "cooperates_with_the_loop",
         "failure_is_typed",
+        "runs_with_partners",
     }
 
 

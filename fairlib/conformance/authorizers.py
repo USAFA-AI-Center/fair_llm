@@ -50,6 +50,7 @@ from fairlib.conformance._report import (
 )
 from fairlib.conformance._runner import (
     ECHO,
+    RUNS_WITH_PARTNERS,
     Asker,
     Check,
     ConformanceCase,
@@ -63,6 +64,7 @@ from fairlib.conformance._runner import (
     members_cooperate,
     touch,
 )
+from fairlib.conformance._with_partners import runs_with_partners, settled_as_answered
 from fairlib.core.authorization import (
     Allow,
     Ask,
@@ -1046,6 +1048,17 @@ async def _check_run_policy_reaches_a_worker(
 # The table.
 
 
+async def _check_runs_with_partners(
+    case: AuthorizerCase, authorizer: Authorizer
+) -> str:
+    """The authorizer passed to arun: the run settles its call as the answer says."""
+    witness = await _witness(case, authorizer)
+    ran = await runs_with_partners(case, arun=dict(authorizers=[witness]))
+    return await settled_as_answered(
+        case, ran, witness.heard, lambda heard: _effect_of(case, heard), "authorizer"
+    )
+
+
 def _row(
     name: str,
     duty: str,
@@ -1180,6 +1193,12 @@ SUITE: Suite[AuthorizerCase, Authorizer] = Suite(
                 "the worker's call met its manager's chain, the run's policy, "
                 "then the worker run's own"
             ),
+        ),
+        _row(
+            RUNS_WITH_PARTNERS,
+            _DUTY_AUTHORIZE,
+            _check_runs_with_partners,
+            stands_on=True,
         ),
     ),
     subject_type=Authorizer,

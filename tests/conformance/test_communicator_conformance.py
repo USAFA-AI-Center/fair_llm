@@ -331,6 +331,7 @@ def test_the_rows_of_the_table() -> None:
         "unregistered_recipient_is_refused",
         "register_twice_is_once",
         "concurrent_sends_lost_none",
+        "runs_with_partners",
     ]
 
 

@@ -35,6 +35,7 @@ _ROWS = (
     "a_recorded_raise_raises_again",
     "distinct_activities_each_await",
     "members_cooperate_with_the_loop",
+    "runs_with_partners",
 )
 _REPLAY_ROWS = list(_ROWS[7:10])
 _Call = Callable[[], Awaitable[Any]]
@@ -169,6 +170,7 @@ class _Blocks(MinimalDurableExecutor):
                 "a_raise_from_the_call_propagates",
                 "a_cancel_propagates_through_each_member",
                 "without_replay_each_invocation_awaits",
+                "runs_with_partners",
             ],
         ),
         (
@@ -176,6 +178,7 @@ class _Blocks(MinimalDurableExecutor):
             [
                 "tool_call_answers_what_its_call_returned",
                 "without_replay_each_invocation_awaits",
+                "runs_with_partners",
             ],
         ),
         (_Swallows, ["a_raise_from_the_call_propagates"]),

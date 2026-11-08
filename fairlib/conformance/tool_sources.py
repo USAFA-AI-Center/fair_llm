@@ -25,7 +25,9 @@ from fairlib.conformance._runner import (
     started_call,
     touch,
 )
+from fairlib.conformance._with_partners import missed, partners_row, runs_with_partners
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.events import AgentStepEvent
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.tool_declarations import validate_tool_declarations
@@ -297,6 +299,19 @@ def _row(name: str, duty: str, run) -> Check[ToolSourceCase, ToolSource]:
     return Check(name=name, duty=f"ToolSource.{duty}", run=run)
 
 
+async def _runs_with_partners(case: ToolSourceCase, subject: ToolSource) -> str:
+    """The source in an agent's registry: opened, read every step, closed."""
+    watched = _Watched(subject, await _source_id(case, subject))
+    ran = await runs_with_partners(case, sources=(watched,))
+    calls = watched.calls
+    steps = len(ran.of(AgentStepEvent))
+    held = calls[:1] == ["open"] and calls[-1:] == ["close"]
+    wrong = f"a run of {steps} steps called the source {calls}, not open, tools each step and close"
+    return await missed(case, ran) or (
+        "" if held and calls.count("tools") >= steps else wrong
+    )
+
+
 SUITE: Suite[ToolSourceCase, ToolSource] = Suite(
     interface="ToolSource",
     checks=(
@@ -311,6 +326,7 @@ SUITE: Suite[ToolSourceCase, ToolSource] = Suite(
         _row(
             "tools_cooperates_with_the_loop", "tools", _tools_cooperates_with_the_loop
         ),
+        partners_row("ToolSource.tools", _runs_with_partners),
     ),
     subject_type=ToolSource,
 )

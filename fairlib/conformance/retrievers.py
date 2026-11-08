@@ -5,8 +5,8 @@ make receives the minimal store, already holding the suite's documents, and
 returns a retriever that answers from it; a store is what a retriever holds.
 A retriever that ranks by its own measure passes nearest_first by being made
 with a measure that agrees with the store's. CrossEncoderScorer is the one
-contract a third-party class satisfies as written, so what its check proves is
-that class's answer, with no store and no retriever.
+contract a third-party class satisfies as written, so what its checks prove is
+that class's answer, with no store and no retriever, alone and in a run.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import numbers
 from dataclasses import dataclass
-from typing import Any, List, Mapping, Optional, Tuple, cast
+from typing import Any, List, Mapping, Optional, Sequence, Tuple, cast
 
 from fairlib.conformance._report import ConformanceFinding, failed, passed
 from fairlib.conformance._runner import (
@@ -29,6 +29,7 @@ from fairlib.conformance._runner import (
     touch,
     typed_refusal,
 )
+from fairlib.conformance._with_partners import gives_back, partners_row
 from fairlib.conformance.partners import MinimalEmbedder, MinimalVectorStore
 from fairlib.conformance.vector_stores import (
     _NEAREST_FIRST,
@@ -262,6 +263,16 @@ async def _store_with_documents(case: RetrieverCase) -> Tuple[object, ...]:
     return (store,)
 
 
+async def _runs_with_partners(case: RetrieverCase, retriever: AbstractRetriever) -> str:
+    """A run whose one call retrieves the nearest of the suite's documents."""
+
+    async def found(text: str) -> str:
+        texts, why = await _texts(case, retriever, 1)
+        return texts[0] if texts else why
+
+    return await gives_back(case, found, _NEAREST_FIRST[0])
+
+
 RETRIEVER_SUITE: Suite[RetrieverCase, AbstractRetriever] = Suite(
     interface="AbstractRetriever",
     checks=(
@@ -278,6 +289,7 @@ RETRIEVER_SUITE: Suite[RetrieverCase, AbstractRetriever] = Suite(
         ),
         Check(name="failure_is_typed", duty=_DUTY, run=_failure_is_typed),
         Check(name="cooperates_with_the_loop", duty=_DUTY, run=_cooperates),
+        partners_row(_DUTY, _runs_with_partners),
     ),
     subject_type=AbstractRetriever,
     make_arguments=_store_with_documents,
@@ -291,7 +303,7 @@ _PAIRS: List[Tuple[str, str]] = [
 _SAME_SCORE_TOLERANCE = 1e-3
 
 
-def _bad_score(scores: List[object]) -> str:
+def _bad_score(scores: Sequence[object]) -> str:
     """What breaks the one-finite-number-per-pair rule; empty when nothing does."""
     if len(scores) != len(_PAIRS):
         return f"{len(_PAIRS)} pairs gave {len(scores)} scores"
@@ -328,6 +340,18 @@ async def _one_finite_number_per_pair_in_order(
     return passed(check)
 
 
+async def _scores_in_a_run(
+    case: CrossEncoderScorerCase, scorer: CrossEncoderScorer
+) -> str:
+    """A run whose one call scores the suite's pairs, giving its text back when each score holds."""
+
+    async def scored(text: str) -> str:
+        scores = await touch(case, lambda: list(scorer.predict(list(_PAIRS))))
+        return await touch(case, lambda: _bad_score(scores) or text)
+
+    return await gives_back(case, scored)
+
+
 SCORER_SUITE: Suite[CrossEncoderScorerCase, CrossEncoderScorer] = Suite(
     interface="CrossEncoderScorer",
     checks=(
@@ -336,6 +360,7 @@ SCORER_SUITE: Suite[CrossEncoderScorerCase, CrossEncoderScorer] = Suite(
             duty=_SCORER,
             run=_one_finite_number_per_pair_in_order,
         ),
+        partners_row(_SCORER, _scores_in_a_run),
     ),
 )
 

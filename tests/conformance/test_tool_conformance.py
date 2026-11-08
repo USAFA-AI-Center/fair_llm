@@ -176,6 +176,7 @@ def test_static_only_case_leaves_behaviour_not_observed_and_not_proven():
         "context_holds_a_managed_workspace",
         "each_workspace_run_emits_one_event",
         "input_required_pauses_and_the_re_call_reads_the_answer",
+        "runs_with_partners",
     }
     assert "not proven" in report.render()
 
@@ -3558,9 +3559,10 @@ def _failed_checks(report) -> set:
 
 
 def test_the_pause_rows_close_the_table_and_pass_for_a_conforming_tool():
-    assert [check.name for check in SUITE.checks][-len(_PAUSE_ROWS) :] == list(
-        _PAUSE_ROWS
-    )
+    assert [check.name for check in SUITE.checks][-len(_PAUSE_ROWS) - 1 :] == [
+        *_PAUSE_ROWS,
+        "runs_with_partners",
+    ]
     report = _report(_case(EchoTool()))
     for row in _PAUSE_ROWS:
         assert _status(report, row) is CheckStatus.PASSED, report.render()

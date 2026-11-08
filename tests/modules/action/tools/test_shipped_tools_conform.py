@@ -21,6 +21,7 @@ import pytest
 import fairlib.core.config as config_mod
 from fairlib.conformance import CheckStatus, ToolCase, check_conformance
 from fairlib.conformance._runner import Delegates, Echo
+from fairlib.conformance._with_partners import Calls
 from fairlib.conformance.partners import MinimalLongTermMemory, MinimalTool
 from fairlib.conformance.workspaces import (
     _BoundedSuiteTool,
@@ -29,6 +30,7 @@ from fairlib.conformance.workspaces import (
 )
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.interfaces.tools import AbstractTool
@@ -152,10 +154,15 @@ def _fake_llm(reply: str, *, remote: bool = True) -> ChatModel:
 # which the tool refuses before its command runs.
 _SHELL_MAX_TIMEOUT = 5
 
+# The model of the suite's runs_with_partners run, which a bag must grant.
+_RUN_MODEL = "scripted"
+
 
 def _shell_manager(root: Path) -> SecurityManager:
     """A manager that reaches the isolated level and grants the shell its root."""
-    bag = CapabilityBag.from_grants(tools=["shell.exec"], path_prefixes=[str(root)])
+    bag = CapabilityBag.from_grants(
+        tools=["shell.exec"], path_prefixes=[str(root)], models=[_RUN_MODEL]
+    )
     return SecurityManager(LocalWorkspace()).with_capability_bag(bag)
 
 
@@ -197,6 +204,12 @@ class EchoWorker(AbstractAgent):
         if "explode" in text:
             return 42  # type: ignore[return-value]
         return f"worker says: {text}"
+
+
+async def _gives_back(text: str) -> str:
+    if not text:
+        raise ToolInvocationError("There is no text.", tool_name="conformance_calls")
+    return text
 
 
 def _mcp_adapter() -> MCPToolAdapter:
@@ -525,6 +538,13 @@ CASES: Dict[str, Callable] = {
         expected_fragment="conformance suite output",
         failing_input={"text": ""},
     ),
+    "conformance_calls": lambda tmp: ToolCase(
+        make=lambda: Calls(_gives_back),
+        example_input={"text": "conformance suite output " * 3},
+        expected_fragment="conformance suite output",
+        failing_input={"text": ""},
+        parallel_inputs=({"text": "a"}, {"text": "b"}, {"text": "c"}),
+    ),
 }
 
 
@@ -538,7 +558,9 @@ def _dumpable_probe_case(tmp: Path) -> ToolCase:
     room.mkdir(exist_ok=True)
     (room / "release").touch()
     bag = CapabilityBag(
-        tools=frozenset({_DumpableProbe.name}), path_prefixes=frozenset({str(tmp)})
+        tools=frozenset({_DumpableProbe.name}),
+        path_prefixes=frozenset({str(tmp)}),
+        models=frozenset({_RUN_MODEL}),
     )
     return ToolCase(
         make=_DumpableProbe,
@@ -682,6 +704,7 @@ _OUTPUT_TAINT = {
     "authorizer_suite_delegate": Taint.UNTRUSTED,
     "authorizer_suite_echo": Taint.UNTRUSTED,
     "authorizer_suite_write": Taint.UNTRUSTED,
+    "conformance_calls": Taint.UNTRUSTED,
     "workspace_suite_bounded_tool": Taint.UNTRUSTED,
     "workspace_suite_dumpable_probe": Taint.UNTRUSTED,
     "workspace_suite_tool": Taint.UNTRUSTED,

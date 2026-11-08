@@ -21,6 +21,8 @@ from fairlib.conformance._report import (
     passed,
 )
 from fairlib.conformance._runner import (
+    ECHO,
+    RUNS_WITH_PARTNERS,
     Check,
     ConformanceCase,
     Suite,
@@ -36,8 +38,15 @@ from fairlib.conformance._runner import (
     touch,
 )
 from fairlib.conformance._views import lookup_step, view_of
+from fairlib.conformance._with_partners import (
+    ANSWERS,
+    TEXT,
+    calls,
+    missed,
+    runs_with_partners,
+)
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import CompactionFailedEvent
+from fairlib.core.events import CompactionFailedEvent, MemorySummarizedEvent
 from fairlib.core.interfaces.compactor import Compactor
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import (
@@ -364,6 +373,29 @@ async def _cooperates(case: CompactorCase, subject: Compactor) -> ConformanceFin
     )
 
 
+async def _runs_with_partners(
+    case: CompactorCase, subject: Compactor
+) -> ConformanceFinding:
+    """Six calls and an answer after an earlier turn: every compaction is the compactor's, none refused."""
+    echoes = [calls(ECHO, {"text": f"{TEXT} {n}"}) for n in range(6)]
+    log = await _written(*_earlier())
+    ran = await runs_with_partners(
+        case,
+        replies=(*echoes, ANSWERS),
+        agent={"compactor": subject, "session_log": log},
+    )
+    refused = ran.of(CompactionFailedEvent)
+    problem = await missed(case, ran) or (refused[0].reason if refused else "")
+    named = sorted({event.compactor_id for event in ran.of(MemorySummarizedEvent)})
+    if not problem and not named:
+        return not_observed(RUNS_WITH_PARTNERS, "the compactor compacted nothing")
+    if not problem and named != [await touch(case, lambda: subject.id)]:
+        problem = f"the run's compactions name {named}, not the compactor's id alone"
+    return (
+        failed(RUNS_WITH_PARTNERS, problem) if problem else passed(RUNS_WITH_PARTNERS)
+    )
+
+
 SUITE: Suite[CompactorCase, Compactor] = Suite(
     interface="Compactor",
     checks=(
@@ -405,6 +437,7 @@ SUITE: Suite[CompactorCase, Compactor] = Suite(
             duty="Compactor.compact",
             run=_cooperates,
         ),
+        Check(RUNS_WITH_PARTNERS, "Compactor.compact", _runs_with_partners),
     ),
     subject_type=Compactor,
 )

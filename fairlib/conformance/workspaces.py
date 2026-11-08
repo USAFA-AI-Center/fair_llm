@@ -59,6 +59,7 @@ from fairlib.conformance._report import (
     passed,
 )
 from fairlib.conformance._runner import (
+    RUNS_WITH_PARTNERS,
     Check,
     ConformanceCase,
     Suite,
@@ -70,6 +71,12 @@ from fairlib.conformance._runner import (
     started_call,
     touch,
     typed_refusal,
+)
+from fairlib.conformance._with_partners import (
+    ANSWERS,
+    calls,
+    missed,
+    runs_with_partners,
 )
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -2394,6 +2401,27 @@ async def _dumpable_not_raised(
     )
 
 
+async def _runs_with_partners(
+    case: WorkspaceCase, backend: AbstractWorkspace, level: IsolationLevel
+) -> str:
+    """The suite's tool at level, called in a run whose manager is over the backend."""
+    tool = _tool_at(level)(
+        lambda workspace: workspace.exec(["sh", "-c", "exit 0"], limits=_bounds(case)),
+        executables=("sh",) if level is IsolationLevel.ISOLATED else (),
+    )
+    ran = await runs_with_partners(
+        case,
+        replies=(calls(tool.name, {"input": ""}), ANSWERS),
+        tools=(tool,),
+        manager=SecurityManager(backend),
+    )
+    problem = await missed(case, ran)
+    if problem or len(tool.answers) != 1:
+        raise _Broken(problem or f"the run called the tool {len(tool.answers)} times")
+    result = _ran_through(tool.answers[0], "the run's exec")
+    return f"the run's exec exited {result.exit_code}"
+
+
 SUITE: Suite[WorkspaceCase, AbstractWorkspace] = Suite(
     interface="AbstractWorkspace",
     checks=(
@@ -2547,6 +2575,7 @@ SUITE: Suite[WorkspaceCase, AbstractWorkspace] = Suite(
             _dumpable_not_raised,
             only=IsolationLevel.ISOLATED,
         ),
+        _at_each_level(RUNS_WITH_PARTNERS, _DUTY_EXEC, _runs_with_partners),
     ),
     subject_type=AbstractWorkspace,
 )

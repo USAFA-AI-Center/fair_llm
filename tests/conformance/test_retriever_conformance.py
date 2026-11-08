@@ -195,6 +195,7 @@ class _SyncMember(_Base):
         (_ChangesAKey, "returns_documents"),
         (_DropsAKeyAddsAScore, "returns_documents"),
         (_ReturnsText, "returns_documents"),
+        (_ReturnsText, "runs_with_partners"),
         (_NoneForNothing, "no_results_is_an_empty_list"),
         (_IgnoresTheFilter, "filter_honored_or_declared_off"),
         (_SilentlyOff, "filter_honored_or_declared_off"),
@@ -225,6 +226,7 @@ def test_every_row_is_in_the_table() -> None:
         "filter_honored_or_declared_off",
         "failure_is_typed",
         "cooperates_with_the_loop",
+        "runs_with_partners",
     }
 
 
@@ -320,5 +322,8 @@ def test_a_conforming_scorer_passes_its_row(scorer) -> None:
     [_OneScoreShort, _Strings, _Bools, _Infinite, _Sorted, _Raises, _NoPredict],
 )
 def test_a_scorer_breaking_the_rule_fails_its_row(scorer) -> None:
+    """Each fails in a run too, except one that breaks only the order of its scores."""
     report = _check(CrossEncoderScorerCase(make=scorer, name="lax"))
-    assert [f.check for f in report.failures] == ["one_finite_number_per_pair_in_order"]
+    in_a_run = [] if scorer is _Sorted else ["runs_with_partners"]
+    rows = ["one_finite_number_per_pair_in_order", *in_a_run]
+    assert [f.check for f in report.failures] == rows

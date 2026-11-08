@@ -18,35 +18,13 @@ from fairlib.conformance import (
     ConformanceReport,
     check_conformance,
 )
-from fairlib.conformance.partners import MinimalCompactor, ScriptedAdapter
+from fairlib.conformance.partners import MinimalCompactor
 from fairlib.core import session_log as session_log_module
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import CompactionFailedEvent, MemorySummarizedEvent
 from fairlib.core.interfaces.compactor import Compactor
-from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import (
-    Action,
-    FinalAnswer,
-    Message,
-    Thought,
-    ToolCallBatch,
-    observation_text,
-)
 from fairlib.core.session_log import TranscriptView, ViewGroup
 from fairlib.core.session_records import Compaction, Range
-from fairlib.core.tool_executor import ToolExecutor
-from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import (
-    ModelNeeds,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolCallContext,
-    ToolOutput,
-)
-from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
 from tests.fake_adapter import FakeAdapter
 
@@ -61,6 +39,7 @@ _ROWS = (
     "the_change_keeps_the_taint_it_replaced",
     "bind_event_bus_takes_a_bus_and_none",
     "compact_cooperates_with_the_loop",
+    "runs_with_partners",
 )
 
 
@@ -158,7 +137,7 @@ def test_make_must_return_a_compactor() -> None:
     assert "an instance of object, not of Compactor" in report.findings[0].detail
 
 
-def test_an_id_that_changes_between_reads_fails_the_id_row_only() -> None:
+def test_an_id_that_changes_between_reads_fails_the_id_row_and_the_run() -> None:
     class _Drifts(_Good):
         def __init__(self) -> None:
             self._reads = 0
@@ -168,26 +147,29 @@ def test_an_id_that_changes_between_reads_fails_the_id_row_only() -> None:
             self._reads += 1
             return f"drift-{self._reads}"
 
-    assert _failed(_check(_Drifts)) == ["id_is_a_stable_name"]
+    assert _failed(_check(_Drifts)) == ["id_is_a_stable_name", "runs_with_partners"]
 
 
 @pytest.mark.parametrize("bad_id", ["", "  ", 7, None])
 def test_an_id_that_is_not_a_name_fails_the_id_row(bad_id: object) -> None:
+    """A run reads the id only as the name its compactions carry, so a blank one runs."""
+
     class _BadId(_Good):
         @property
         def id(self) -> str:
             return bad_id  # type: ignore[return-value]
 
-    assert _failed(_check(_BadId)) == ["id_is_a_stable_name"]
+    run = [] if bad_id == "  " else ["runs_with_partners"]
+    assert _failed(_check(_BadId)) == ["id_is_a_stable_name", *run]
 
 
-def test_a_sync_compact_fails_the_awaitable_row_only() -> None:
+def test_a_sync_compact_fails_the_awaitable_row_and_the_run() -> None:
     class _Sync(_Good):
         def compact(self, view: TranscriptView) -> Any:  # type: ignore[override]
             return None
 
     report = _check(_Sync)
-    assert _failed(report) == ["compact_gives_an_awaitable"]
+    assert _failed(report) == ["compact_gives_an_awaitable", "runs_with_partners"]
     assert not report.ok
 
 
@@ -196,14 +178,17 @@ def test_a_sync_compact_fails_the_awaitable_row_only() -> None:
     ["a summary", Compaction(0, 99)],
     ids=["not-a-compaction", "past-the-view"],
 )
-def test_an_answer_that_is_no_compaction_of_the_view_fails_the_shape_row_only(
+def test_an_answer_that_is_no_compaction_of_the_view_fails_the_shape_row_and_the_run(
     answer: object,
 ) -> None:
     class _Odd(_Good):
         async def compact(self, view: TranscriptView) -> Any:
             return answer
 
-    assert _failed(_check(_Odd)) == ["compact_answers_a_compaction_or_none"]
+    assert _failed(_check(_Odd)) == [
+        "compact_answers_a_compaction_or_none",
+        "runs_with_partners",
+    ]
 
 
 def test_covering_the_newest_group_fails_the_unfinished_step_row_only() -> None:
@@ -301,13 +286,16 @@ def test_a_log_that_lowers_the_taint_fails_the_taint_row_only(monkeypatch) -> No
     assert _failed(_check(_Good)) == ["the_change_keeps_the_taint_it_replaced"]
 
 
-def test_a_bind_that_refuses_none_fails_the_bind_row_only() -> None:
+def test_a_bind_that_refuses_none_fails_the_bind_row_and_the_run() -> None:
     class _Refuses(_Good):
         def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
             if events is None:
                 raise fairlib.ConfigurationError("no bus")
 
-    assert _failed(_check(_Refuses)) == ["bind_event_bus_takes_a_bus_and_none"]
+    assert _failed(_check(_Refuses)) == [
+        "bind_event_bus_takes_a_bus_and_none",
+        "runs_with_partners",
+    ]
 
 
 def test_a_compact_that_blocks_the_loop_fails_the_cooperation_row_only() -> None:
@@ -347,79 +335,3 @@ def test_the_same_compactor_twice_from_make_fails_every_row() -> None:
     shared = _Good()
     report = _check(lambda: shared)
     assert all(item.status is CheckStatus.FAILED for item in report.findings)
-
-
-class _EchoTool(AbstractTool):
-    name = "echo"
-    description = "Echoes the input string."
-    input_schema = StringInput
-    output_schema = TextResult
-    side_effect = SideEffect.READ_ONLY
-
-    async def acall(
-        self, tool_input: StringInput, context: ToolCallContext
-    ) -> ToolOutput:
-        return TextResult(result=f"echo {tool_input.input}")
-
-
-class _Calls(AbstractPlanner):
-    """Calls echo a fixed number of times, then answers."""
-
-    model_needs = ModelNeeds()
-
-    def __init__(self, calls: int) -> None:
-        self._left = calls
-
-    async def aplan(self, messages, request, *, step, generation_options) -> Any:
-        if self._left == 0:
-            return FinalAnswer("done")
-        self._left -= 1
-        return ToolCallBatch(
-            Thought(f"call {self._left}"),
-            (Action("echo", {"input": f"{self._left}"}),),
-        )
-
-    def render_step(self, step) -> Message:
-        if isinstance(step, FinalAnswer):
-            return Message.assistant(step.text)
-        return Message.assistant(step.thought.text)
-
-    def render_observation(
-        self, tool_name: str, observation: str, call_id: str | None = None
-    ) -> Message:
-        return Message.user(observation_text(tool_name, observation))
-
-
-@pytest.mark.parametrize(
-    "make",
-    [MinimalCompactor, lambda: WindowCompactor(max_size=4), _summarizing],
-    ids=["minimal", "window", "summarizing"],
-)
-def test_the_last_row_a_simple_agent_runs_with_the_compactor(make: Any) -> None:
-    """A real SimpleAgent asks the compactor once per step and the log records its changes."""
-    compactor = make()
-    registry = ToolRegistry()
-    registry.register_tool(_EchoTool())
-    agent = SimpleAgent(
-        ChatModel(ScriptedAdapter([])),
-        _Calls(6),
-        tool_executor=ToolExecutor(registry),
-        compactor=compactor,
-    )
-    recorded: List[MemorySummarizedEvent] = []
-    refused: List[CompactionFailedEvent] = []
-    agent.events.subscribe(MemorySummarizedEvent, recorded.append)
-    agent.events.subscribe(CompactionFailedEvent, refused.append)
-
-    async def run() -> str:
-        await agent.session_log.append(
-            [fairlib.Commit("user", Message.user("an earlier question"))]
-        )
-        return await asyncio.wait_for(agent.arun("the question"), 20)
-
-    assert asyncio.run(run()) == "done"
-    assert refused == []
-    named = [event.compactor_id for event in recorded]
-    assert named and set(named) == {compactor.id}
-    texts = [message.text for message in agent.transcript.messages]
-    assert "the question" in texts and texts[-1] == "done"

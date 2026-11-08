@@ -40,6 +40,7 @@ _ROWS = (
     "add_is_atomic",
     "readers_see_the_last_write",
     "store_judges_nothing",
+    "runs_with_partners",
 )
 
 
@@ -71,6 +72,26 @@ def _detail(report: ConformanceReport, row: str) -> str:
 class _SyncGet(MinimalJobStore):
     def get(self, job_id: str) -> Optional[JobRecord]:  # type: ignore[override]
         return self._jobs.get(job_id)
+
+
+class _SyncListOfAll(MinimalJobStore):
+    """Lists every job without an await; a list by status, which a queue reads, is async."""
+
+    def list_jobs(  # type: ignore[override]
+        self, *, status: Optional[JobStatus] = None
+    ) -> Any:
+        if status is None:
+            return list(self._jobs.values())
+        return super().list_jobs(status=status)
+
+
+class _LosesAWorkersResult(MinimalJobStore):
+    """Drops the result of a job a worker settles, so only a run sees it lost."""
+
+    async def swap(self, record: JobRecord, *, revision: int) -> None:
+        if record.worker_id is not None and record.status is JobStatus.SUCCEEDED:
+            record = replace(record, result=None)
+        await super().swap(record, revision=revision)
 
 
 class _HoldsTheLoop(MinimalJobStore):
@@ -229,7 +250,7 @@ class _DuplicateAsKeyError(MinimalJobStore):
 
 
 _ONE_PER_ROW = [
-    (_SyncGet, {"gives_awaitables"}),
+    (_SyncListOfAll, {"gives_awaitables"}),
     (_HoldsTheLoop, {"members_cooperate"}),
     (_AddDropsTheAnswers, {"add_then_get_round_trips"}),
     (_PayloadAsText, {"payload_round_trips"}),
@@ -243,11 +264,14 @@ _ONE_PER_ROW = [
     (_AddReadsThenYields, {"add_is_atomic"}),
     (_StatusIndexMissesSwaps, {"readers_see_the_last_write"}),
     (_ExpiresAStaleClaim, {"store_judges_nothing"}),
+    (_LosesAWorkersResult, {"runs_with_partners"}),
 ]
 
-# More breaches of a row that states several duties, and the rows each fails.
+# More breaches, each of a row that states several duties or of a member a run
+# also calls, and the rows each fails.
 _MORE = [
     (_RefusesToMoveAFinishedJob, {"store_judges_nothing"}),
+    (_SyncGet, {"gives_awaitables", "runs_with_partners"}),
     (_DuplicateAsKeyError, {"add_refuses_a_held_id", "add_is_atomic"}),
 ]
 _BREACHES = _ONE_PER_ROW + _MORE

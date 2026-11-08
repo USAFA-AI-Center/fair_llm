@@ -38,6 +38,7 @@ _ROWS = (
     "forget_refuses_a_filter_outside_the_vocabulary",
     "concurrent_remembers_lose_none",
     "bind_event_bus_takes_a_bus_and_none",
+    "runs_with_partners",
 )
 
 
@@ -180,6 +181,7 @@ _PLANTS = {
             "recall_answers_user_messages",
             "top_k_is_a_ceiling",
             "concurrent_remembers_lose_none",
+            "runs_with_partners",
         ],
     ),
     "no-ceiling": (

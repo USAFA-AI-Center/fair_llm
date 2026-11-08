@@ -44,6 +44,7 @@ from fairlib.conformance._runner import (
     touch,
     typed_refusal,
 )
+from fairlib.conformance._with_partners import kept_and_found, partners_row
 from fairlib.conformance.partners import MinimalEmbedder
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.embedder import AbstractEmbedder
@@ -1037,6 +1038,7 @@ _CONTRACT_ROWS: Tuple[Check[VectorStoreCase, AbstractVectorStore], ...] = (
         "a_short_embedder_answer_is_refused", _ADD, _a_short_embedder_answer_is_refused
     ),
     Check(name="cooperates_with_the_loop", duty=_SEARCH, run=_cooperates),
+    partners_row(_SEARCH, kept_and_found),
 )
 
 

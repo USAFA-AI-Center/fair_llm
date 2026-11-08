@@ -170,6 +170,15 @@ class TestOpen:
         with pytest.raises(ConfigurationError):
             await SessionLog.open(MinimalSessionStore(), session_id)
 
+    @pytest.mark.asyncio
+    async def test_a_read_that_answers_no_tuple_is_refused(self) -> None:
+        class _ReadsNone(MinimalSessionStore):
+            async def read(self, session_id: str, *, start: int = 0) -> Any:
+                return None
+
+        with pytest.raises(ConfigurationError, match="_ReadsNone.read"):
+            await SessionLog.open(_ReadsNone(), "job-7")
+
 
 class TestFork:
     @pytest.mark.asyncio

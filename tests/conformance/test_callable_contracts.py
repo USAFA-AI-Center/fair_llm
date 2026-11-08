@@ -33,6 +33,10 @@ _ARM = (
 )
 
 
+# The row a suite ends with: by default its own tool calls the subject in a run.
+_PARTNERS = "runs_with_partners"
+
+
 @dataclass(frozen=True, kw_only=True)
 class _CountCase(CallableCase):
     """A case for the test's async contract."""
@@ -71,8 +75,8 @@ def _detail(report: ConformanceReport, check: str) -> str:
     return next(f.detail for f in report.findings if f.check == check)
 
 
-def test_the_arm_has_its_six_rows_in_order() -> None:
-    assert tuple(check.name for check in _ASYNC_SUITE.checks) == _ARM
+def test_the_arm_has_its_six_rows_in_order_then_runs_with_partners() -> None:
+    assert tuple(check.name for check in _ASYNC_SUITE.checks) == (*_ARM, _PARTNERS)
     assert {check.duty for check in _ASYNC_SUITE.checks} == {"Count"}
 
 
@@ -87,7 +91,7 @@ def test_a_callable_suite_appends_its_semantic_rows_after_the_arm() -> None:
         CallableContract(name="Count", arguments=lambda case, scratch: (), returns=int),
         (row,),
     )
-    assert tuple(check.name for check in suite.checks) == (*_ARM, "semantic")
+    assert tuple(check.name for check in suite.checks) == (*_ARM, "semantic", _PARTNERS)
 
 
 @pytest.mark.asyncio

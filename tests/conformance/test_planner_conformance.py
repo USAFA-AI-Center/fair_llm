@@ -44,15 +44,12 @@ from fairlib.core.message import (
     Provenance,
     Thought,
     ToolCallBatch,
-    ToolCallBlock,
     coalesce_user_turns,
     observation_text,
 )
 from fairlib.core.prompts.models import PromptCapture, PromptContent
-from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelNeeds
-from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 _ROWS = (
@@ -81,6 +78,7 @@ _ROWS = (
     "stream_filter_is_fresh_and_quiet",
     "the_filter_recovers_the_answer",
     "aplan_cooperates_with_the_loop",
+    "runs_with_partners",
 )
 
 
@@ -780,6 +778,8 @@ class _FiltersEverythingOut(MinimalPlanner):
 
 
 # Each broken planner, the row it breaks, and whether that row is the only one failing.
+# The agent refuses these planners when it installs them, so their run fails too.
+_THE_AGENT_REFUSES = (_NeedsADict, _OwnModel, _OwnRegistry, _NoActions, _BoolActions)
 _BROKEN: Sequence[Tuple[type, str, bool, Dict[str, Any]]] = (
     (_NeedsADict, "model_needs_is_a_model_needs", True, {}),
     (_NeedsChange, "model_needs_is_a_model_needs", False, {}),
@@ -870,7 +870,8 @@ def test_a_planner_breaking_a_duty_fails_its_row(
 ) -> None:
     report = _check(make, **declared)
     if only:
-        assert _failed(report) == [row], _not_passed(report)
+        run = ["runs_with_partners"] if make in _THE_AGENT_REFUSES else []
+        assert _failed(report) == [row, *run], _not_passed(report)
     else:
         assert row in _failed(report), _not_passed(report)
 
@@ -1036,49 +1037,3 @@ def test_the_react_planner_conforms_and_its_filter_passes_on_its_replies(
         )
         report = asyncio.run(check_conformance(case))
         assert _not_passed(report) == []
-
-
-def _agent_over(make: Any, replies: Sequence[Any], native: bool) -> SimpleAgent:
-    capabilities = _least().get_model_capabilities()
-    if native:
-        capabilities = replace(capabilities, tool_calling=True, tool_results=True)
-    llm = ChatModel(ScriptedAdapter(list(replies), capabilities=capabilities))
-    registry = ToolRegistry()
-    registry.register_tool(MinimalTool())
-    return SimpleAgent(llm, make(llm, registry), tool_executor=ToolExecutor(registry))
-
-
-@pytest.mark.parametrize(
-    ("make", "replies", "native", "roles"),
-    [
-        (
-            MinimalPlanner,
-            [
-                'CALL\n{"tool": "minimal_echo", "input": {"input": "hi"}}',
-                "ANSWER\ndone",
-            ],
-            False,
-            ["user", "assistant", "user", "assistant"],
-        ),
-        (
-            MinimalNativePlanner,
-            [
-                Message(
-                    "assistant", (ToolCallBlock("p1", "minimal_echo", {"input": "hi"}),)
-                ),
-                "done",
-            ],
-            True,
-            ["user", "assistant", "tool", "assistant"],
-        ),
-    ],
-    ids=["text", "native"],
-)
-def test_a_simple_agent_runs_to_the_answer_with_each_minimal_planner(
-    make: Any, replies: Sequence[Any], native: bool, roles: List[str]
-) -> None:
-    agent = _agent_over(make, replies, native)
-    assert asyncio.run(asyncio.wait_for(agent.arun("echo hi"), 20)) == "done"
-    messages = agent.transcript.messages
-    assert [message.role for message in messages] == roles
-    assert "hi" in messages[2].text

@@ -30,6 +30,8 @@ from fairlib.conformance import (
     ValidatorCase,
     check_conformance,
 )
+from fairlib.conformance._runner import EchoInput
+from fairlib.conformance._with_partners import GOAL, TEXT
 from fairlib.conformance.callables import SOURCE_LOOKUP_SUITE
 from fairlib.conformance.partners import (
     minimal_action_verifier,
@@ -226,6 +228,10 @@ async def test_the_minimal_lifecycle_hooks_conform(
     assert report.interface == interface
 
 
+# A subject whose answer the agent refuses fails the run that row starts too.
+_PARTNERS = "runs_with_partners"
+
+
 async def _vetoes(_context: Any) -> HookVeto:
     return HookVeto("the history is too long")
 
@@ -243,11 +249,11 @@ async def _answers_a_str(_context: Any) -> str:
     ("report_for", "subject", "checks"),
     [
         (_pre_model_report, _vetoes, set()),
-        (_pre_model_report, _rewrites, {"returns_the_contract_type"}),
-        (_pre_model_report, _answers_a_str, {"returns_the_contract_type"}),
+        (_pre_model_report, _rewrites, {"returns_the_contract_type", _PARTNERS}),
+        (_pre_model_report, _answers_a_str, {"returns_the_contract_type", _PARTNERS}),
         (_post_tool_report, _rewrites, set()),
-        (_post_tool_report, _vetoes, {"returns_the_contract_type"}),
-        (_post_tool_report, _answers_a_str, {"returns_the_contract_type"}),
+        (_post_tool_report, _vetoes, {"returns_the_contract_type", _PARTNERS}),
+        (_post_tool_report, _answers_a_str, {"returns_the_contract_type", _PARTNERS}),
     ],
     ids=lambda value: value.__name__ if callable(value) else None,
 )
@@ -642,7 +648,8 @@ async def test_an_input_screen_case_calls_the_arm_with_its_clean_text() -> None:
 
     report = await _screen_report(recording)
     assert report.ok, report.render()
-    assert set(seen) == {_CLEAN, _FLAGGED}
+    ran = {GOAL, TEXT, EchoInput(text=TEXT).model_dump_json()}
+    assert set(seen) == {_CLEAN, _FLAGGED} | ran
 
 
 async def _perceives_a_str(raw: object) -> Any:
@@ -673,9 +680,12 @@ async def _perception_blocks_the_loop(raw: object) -> Message:
 @pytest.mark.parametrize(
     ("subject", "checks"),
     [
-        (_perceives_a_str, {"returns_the_contract_type", "returns_a_user_turn"}),
-        (_perceives_an_assistant_turn, {"returns_a_user_turn"}),
-        (_perceives_a_correction, {"returns_a_user_turn"}),
+        (
+            _perceives_a_str,
+            {"returns_the_contract_type", "returns_a_user_turn", _PARTNERS},
+        ),
+        (_perceives_an_assistant_turn, {"returns_a_user_turn", _PARTNERS}),
+        (_perceives_a_correction, {"returns_a_user_turn", _PARTNERS}),
         (_perception_raises_raw, {"failure_is_typed"}),
         (_perception_blocks_the_loop, {"cooperates_with_the_loop"}),
     ],
