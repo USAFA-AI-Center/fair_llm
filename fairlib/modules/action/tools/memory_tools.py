@@ -1,9 +1,12 @@
 # <NOT_REVIEWED>
 """The tools an agent remembers and recalls through, over any long-term memory."""
 
+from typing import Optional
+
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.long_term_memory import AbstractLongTermMemory
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import checked
@@ -53,6 +56,9 @@ class RememberTool(AbstractTool):
     def __init__(self, memory: AbstractLongTermMemory) -> None:
         self._memory = checked(memory, AbstractLongTermMemory, "RememberTool")
 
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        self._memory.bind_event_bus(events)
+
     async def acall(
         self, tool_input: RememberInput, context: ToolCallContext
     ) -> ToolOutput:
@@ -80,6 +86,9 @@ class RecallTool(AbstractTool):
     def __init__(self, memory: AbstractLongTermMemory, top_k: int = 3) -> None:
         self._memory = checked(memory, AbstractLongTermMemory, "RecallTool")
         self._top_k = checked(top_k, int, "RecallTool's top_k")
+
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        self._memory.bind_event_bus(events)
 
     async def acall(
         self, tool_input: RecallInput, context: ToolCallContext

@@ -2,7 +2,7 @@
 """The tool contract, AbstractTool: the typed unit that lets an agent act."""
 
 from abc import ABC, abstractmethod
-from typing import Any, Mapping, Optional, Sequence, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, Tuple, Type, Union
 
 from pydantic import BaseModel
 
@@ -15,21 +15,23 @@ from fairlib.core.types import (
     ToolRunContext,
 )
 
+if TYPE_CHECKING:
+    from fairlib.core.event_bus import AgentEventBus
+
 
 class AbstractTool(ABC):
     """The base of every tool: declare the attributes below and implement acall.
 
-    Declare them on the class, or per instance for a tool built at run time,
-    such as one adapting an MCP server's schema. ToolRegistry refuses, with
-    ConfigurationError, a tool missing name, description, input_schema,
-    output_schema or side_effect, holding a declaration below of another kind,
-    or whose name is final_answer or is not one line with no surrounding
-    whitespace and no lone surrogate (inner spaces and colons are legal).
-    input_schema is a BaseModel with named fields, not a RootModel, in the
-    grammar fairlib.core.tool_input_schema states; its JSON Schema declares
-    every key the tool takes, and registration refuses any other shape, naming
-    the class, the field and the construct. A class an agent document names is
-    built as cls(), so it takes no required argument.
+    Declare them on the class, or per instance for a tool built at run time, such as one
+    adapting an MCP server's schema. ToolRegistry refuses, with ConfigurationError, a
+    tool missing name, description, input_schema, output_schema or side_effect, holding
+    a declaration below of another kind, or whose name is final_answer or is not one
+    line with no surrounding whitespace and no lone surrogate (inner spaces and colons
+    are legal). input_schema is a BaseModel with named fields, not a RootModel, in the
+    grammar fairlib.core.tool_input_schema states; its JSON Schema declares every key
+    the tool takes, and registration refuses any other shape, naming the class, the
+    field and the construct. A class an agent document names is built as cls(), so it
+    takes no required argument.
     """
 
     name: str
@@ -102,6 +104,13 @@ class AbstractTool(ABC):
         """
         return {}
 
+    def bind_event_bus(self, events: Optional["AgentEventBus"]) -> None:
+        """Route this tool's own events, such as its collaborators', to events.
+
+        Bound to a run's bus as the run first reads the tool, to None once no run
+        holds it. It replaces any bus before and does no I/O; the default does nothing.
+        """
+
     async def on_run_start(self, context: ToolRunContext) -> None:
         """Start the state this tool keeps per run; the default does nothing.
 
@@ -112,7 +121,6 @@ class AbstractTool(ABC):
         any other failure is a ToolInvocationError naming the tool, and either fails
         the run, or the call whose dispatch started the tool.
         """
-        return None
 
     async def run_state(self) -> JsonValue:
         """Return this tool's per-run state as JSON; the default returns None.
@@ -120,7 +128,6 @@ class AbstractTool(ABC):
         It is awaited after each tool step a top-level run commits and when the
         run pauses, so what it returns is the state as of that step.
         """
-        return None
 
     async def restore_run_state(self, state: JsonValue) -> None:
         """Take back a state this tool's run_state returned; the default ignores it.
@@ -128,7 +135,6 @@ class AbstractTool(ABC):
         It is awaited when a run resumes, after a pause or a crash, with the
         latest state saved, once on_run_start has run for the run's id.
         """
-        return None
 
     @abstractmethod
     async def acall(self, tool_input: Any, context: ToolCallContext) -> ToolOutput:
@@ -142,4 +148,3 @@ class AbstractTool(ABC):
         child and a failed call in a delegated run. A CapabilityAttenuationError or
         ConfigurationError passes, ending the run.
         """
-        ...

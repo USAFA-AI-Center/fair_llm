@@ -216,6 +216,7 @@ class _RunScope:
     request the run has made or been answered on, and recalled the call ids
     whose re-call has met the manager's checks. durable_executor runs each
     tool's effect, and attempts counts the effects run under each call id.
+    bound holds, by id, the name and tool of each tool the run bound to the bus.
     """
 
     run_id: str
@@ -230,6 +231,7 @@ class _RunScope:
     recalled: Set[str] = field(default_factory=set)
     durable_executor: Optional[AbstractDurableExecutor] = None
     attempts: Dict[str, int] = field(default_factory=dict)
+    bound: Dict[int, Tuple[str, AbstractTool]] = field(default_factory=dict)
 
     def take_turn(self) -> _Turn:
         """The next place in the line, behind every call that took one before.
@@ -758,6 +760,18 @@ def _declared_media(
     return media
 
 
+def _bind_bus(
+    tool_name: str, tool: AbstractTool, events: Optional[AgentEventBus]
+) -> None:
+    """Call tool's bind_event_bus with events, a raw error wrapped naming the tool."""
+    try:
+        tool.bind_event_bus(events)
+    except FairlibError:
+        raise
+    except Exception as exc:
+        raise ToolInvocationError.wrap(tool_name, exc) from exc
+
+
 def checked_tool_executor(value: object, owner: str) -> "ToolExecutor":
     """Return value when it is a ToolExecutor; a caller that reads an executor runs this first.
 
@@ -902,6 +916,8 @@ class ToolExecutor:
         # on_run_start returns or raises, so a caller at once waits for it.
         self._starting: Dict[Tuple[str, int], "asyncio.Future[None]"] = {}
         self._events = events
+        # How many live runs hold each tool bound to the bus, by tool id.
+        self._bound_runs: Dict[int, int] = {}
         # Both knobs default to the tool_dispatch config so the scheduling
         # policy lives in the Pydantic schema. required=True turns a missing
         # value into a ConfigurationError before the int() and bool() below.
@@ -1040,8 +1056,11 @@ class ToolExecutor:
         checks the wiring of, and awaits on_run_start on, every tool that has not
         started under run_id, or under an id minted here when it is None. A tool
         registered inside the run starts at the next refresh_tools or at its first
-        dispatch, whichever comes first, once. Leaving closes the sources and
-        resets the binding on every exit.
+        dispatch, whichever comes first, once. Every tool the run reads, at entry,
+        a refresh or a dispatch, is bound to this executor's bus through its
+        bind_event_bus. Leaving closes the sources, resets the binding and
+        detaches each of those tools with None, unless another run of this
+        executor still holds it, on every exit.
 
         A run belongs to the task that entered it and the tasks that task
         starts, so runs on one executor at once stay apart. A source's tools are
@@ -1098,13 +1117,18 @@ class ToolExecutor:
                 durable_executor=durable_executor,
             )
             async with self._tool_registry.hold_sources(context):
-                await self._read_tools(context)
-                self._refuse_unvalidated_rewrites(resumed)
-                run_token = _ACTIVE_RUNS.set((*_ACTIVE_RUNS.get(), (self, scope)))
                 try:
-                    yield run_id
-                finally:
-                    _ACTIVE_RUNS.reset(run_token)
+                    await self._read_tools(scope, 0)
+                    self._refuse_unvalidated_rewrites(resumed)
+                    run_token = _ACTIVE_RUNS.set((*_ACTIVE_RUNS.get(), (self, scope)))
+                    try:
+                        yield run_id
+                    finally:
+                        _ACTIVE_RUNS.reset(run_token)
+                except BaseException:
+                    self._unbind(scope, leaving=True)
+                    raise
+                self._unbind(scope, leaving=False)
         finally:
             reset_security_manager(security_token)
 
@@ -1177,22 +1201,46 @@ class ToolExecutor:
             SandboxWorkerError: When the backend raises outside its contract as
                 the check of a tool's declarations reads its isolation.
         """
-        await self._read_tools(
-            ToolSourceContext(run_id=self._current_run_id(), step=step)
-        )
+        await self._read_tools(self._current_scope(), step)
 
-    async def _read_tools(self, context: ToolSourceContext) -> None:
-        """Read the registry's sources for this run, then start each tool first visible."""
-        await self._tool_registry.read_sources(context)
-        run_id = context.run_id
+    async def _read_tools(self, scope: _RunScope, step: int) -> None:
+        """Read the registry's sources for this run, bind each tool, start each first visible."""
+        run_id = scope.run_id
+        await self._tool_registry.read_sources(ToolSourceContext(run_id, step))
         manager = current_security_manager()
         for tool_name, tool in self.tool_registry.get_all_tools().items():
+            self._bind(scope, tool_name, tool)
             # A run under an id whose start of the tool is under way goes on, so
             # runs at once under one id start it once.
             if id(tool) in self._started_under(run_id):
                 continue
             check_wiring(tool, tool_name, manager)
             await self._start(run_id, tool_name, tool)
+
+    def _bind(self, scope: _RunScope, tool_name: str, tool: AbstractTool) -> None:
+        """Bind tool to this executor's bus, once for each run that reads it."""
+        if id(tool) not in scope.bound:
+            scope.bound[id(tool)] = (tool_name, tool)
+            self._bound_runs[id(tool)] = self._bound_runs.get(id(tool), 0) + 1
+            _bind_bus(tool_name, tool, self._events)
+
+    def _unbind(self, scope: _RunScope, leaving: bool) -> None:
+        """Detach each tool scope bound that no other live run of this executor holds.
+
+        A tool that fails to detach stops no other; the first failure is raised
+        after the rest unless the run is leaving on an exception of its own.
+        """
+        failures: List[FairlibError] = []
+        for key, (tool_name, tool) in scope.bound.items():
+            self._bound_runs[key] -= 1
+            if not self._bound_runs[key]:
+                del self._bound_runs[key]
+                try:
+                    _bind_bus(tool_name, tool, None)
+                except FairlibError as exc:
+                    failures.append(exc)
+        if failures and not leaving:
+            raise failures[0]
 
     def _started_under(self, run_id: str) -> Dict[int, AbstractTool]:
         """The tools started under run_id, its record kept among the recent ones."""
@@ -1365,7 +1413,8 @@ class ToolExecutor:
         check_wiring(tool, tool_name, manager)
         state.output_taint = output_taint_of(tool)
         # A tool registered since the run's last read starts at its first dispatch.
-        await self._start(self._current_run_id(), tool_name, tool)
+        self._bind(scope, tool_name, tool)
+        await self._start(scope.run_id, tool_name, tool)
 
         model = self._normalize_input(tool, tool_input)
 

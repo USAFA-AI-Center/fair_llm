@@ -90,6 +90,9 @@ SYNC_BY_CONTRACT: dict[str, str] = {
     "streaming.py::AbstractStreamFilter.finish": (
         "No I/O by its docstring: it releases the text the filter held back."
     ),
+    "tools.py::AbstractTool.bind_event_bus": (
+        "No I/O by its docstring: it replaces the bus the tool's own events reach."
+    ),
     "tools.py::AbstractTool.bounded_construction": (
         "No I/O by its docstring: the plain JSON a bounded child rebuilds the tool from."
     ),

@@ -5,6 +5,7 @@ import asyncio
 import json
 import subprocess
 import sys
+from contextlib import nullcontext
 from typing import Any, List, Optional
 
 import pytest
@@ -59,6 +60,10 @@ class _Tool(AbstractTool):
         self.run_ids: List[str] = []
         self.calls = 0
         self.manager_seen: Any = None
+        self.bus: object = "never bound"
+
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        self.bus = events
 
     async def on_run_start(self, context: ToolRunContext) -> None:
         self.run_ids.append(context.run_id)
@@ -76,6 +81,17 @@ class _FailsToStart(_Tool):
 
     async def on_run_start(self, context: ToolRunContext) -> None:
         raise self.failure
+
+
+class _FailsToBind(_Tool):
+    def __init__(self, on_detach: bool) -> None:
+        super().__init__("fails_to_bind")
+        self.on_detach = on_detach
+
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        if (events is None) == self.on_detach:
+            raise RuntimeError("cannot bind")
+        self.bus = events
 
 
 class _Manager(SecurityManager):
@@ -243,6 +259,94 @@ async def test_any_other_error_from_on_run_start_is_wrapped_naming_the_tool() ->
     assert info.value.tool_name == "fails_to_start"
     with pytest.raises(ConfigurationError, match="outside a run"):
         await executor.aexecute("fails_to_start", {"text": "hi"})
+
+
+# The executor's bus reaches every tool a run reads, for that run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reach", ["entry", "refresh", "dispatch"])
+@pytest.mark.parametrize("body_fails", [False, True])
+async def test_a_tool_a_run_reads_is_bound_to_its_bus_and_detached_on_every_exit(
+    reach: str, body_fails: bool
+) -> None:
+    bus, tool = AgentEventBus(), _Tool()
+    executor = _executor(*([tool] if reach == "entry" else []))
+    executor.bind_event_bus(bus)
+    with (
+        pytest.raises(ConfigurationError, match="body") if body_fails else nullcontext()
+    ):
+        async with executor.run():
+            if reach != "entry":
+                executor.tool_registry.register_tool(tool)
+            if reach == "refresh":
+                await executor.refresh_tools(1)
+            elif reach == "dispatch":
+                await executor.aexecute("probe", {"text": "hi"})
+            assert tool.bus is bus
+            if body_fails:
+                raise ConfigurationError("the body fails")
+    assert tool.bus is None
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_entry_fails_detaches_the_tools_it_bound() -> None:
+    tool = _Tool()
+    executor = _executor(tool, _FailsToStart(ConfigurationError("cannot start")))
+    executor.bind_event_bus(AgentEventBus())
+    with pytest.raises(ConfigurationError, match="cannot start"):
+        async with executor.run():
+            pytest.fail("the run must not start")
+    assert tool.bus is None
+
+
+@pytest.mark.asyncio
+async def test_a_tool_stays_bound_while_a_nested_or_concurrent_run_still_holds_it() -> (
+    None
+):
+    bus, tool = AgentEventBus(), _Tool()
+    executor = _executor(tool)
+    executor.bind_event_bus(bus)
+    async with executor.run():
+        async with executor.run():
+            pass
+        assert tool.bus is bus
+    assert tool.bus is None
+    inside, finish = asyncio.Event(), asyncio.Event()
+
+    async def holds_a_run() -> None:
+        async with executor.run():
+            inside.set()
+            await finish.wait()
+
+    holder = asyncio.create_task(holds_a_run())
+    await asyncio.wait_for(inside.wait(), 30)
+    async with executor.run():
+        pass
+    assert tool.bus is bus
+    finish.set()
+    await asyncio.wait_for(holder, 30)
+    assert tool.bus is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["bind", "detach", "detach after the body fails"])
+async def test_a_raw_bind_event_bus_error_names_the_tool_and_the_others_still_detach(
+    case: str,
+) -> None:
+    tool, failing = _Tool(), _FailsToBind(on_detach=case != "bind")
+    executor = _executor(*([tool, failing] if case == "bind" else [failing, tool]))
+    executor.bind_event_bus(AgentEventBus())
+    body_fails = case == "detach after the body fails"
+    expected = ConfigurationError if body_fails else ToolInvocationError
+    with pytest.raises(expected) as info:
+        async with executor.run():
+            if body_fails:
+                raise ConfigurationError("the body fails")
+    if not body_fails:
+        assert isinstance(info.value, ToolInvocationError)
+        assert info.value.tool_name == "fails_to_bind"
+    assert tool.bus is None
 
 
 # Nesting
