@@ -14,12 +14,20 @@ call per scripted reply, streamed when the planner streams, each run's
 start and end, a compaction by the cell's compactor when the long session
 runs under one, no failed compaction and no loop-guard trip, and the typed
 outcome of a refused pairing or a failed model.
+
+The data paths run a row's session interrupted, by a reopen of its log after
+a move on it, a crash or a pause, and compare it with the session run whole:
+the answer, the requests from the interruption on, the view and the records.
+They cross every row with this process's logs, a RAG tool's levels and the
+shipped stores pairwise, and a JobRunner over each job and session store.
 """
 
 import asyncio
 import dataclasses
+import itertools
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pytest
 
@@ -31,20 +39,28 @@ from fairlib.conformance.partners import (
     MinimalContextProvider,
     MinimalCostLedger,
     MinimalDurableExecutor,
+    MinimalEmbedder,
     MinimalInputChannel,
+    MinimalJobStore,
     MinimalNativePlanner,
     MinimalPlanner,
+    MinimalRetriever,
+    MinimalScorer,
+    MinimalSessionStore,
     MinimalTool,
     MinimalToolSource,
+    MinimalVectorStore,
     MinimalWorkspace,
     ScriptedAdapter,
     minimal_action_verifier,
+    minimal_grounded_context_builder,
     minimal_post_tool_hook,
     minimal_pre_model_hook,
     minimal_pricing,
 )
 from fairlib.core.budget import CostBudget
 from fairlib.core.chat_model import ChatModel
+from fairlib.core.config import settings_overlay
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -61,6 +77,8 @@ from fairlib.core.events import (
     PlannerParseErrorEvent,
     ToolCallPostEvent,
 )
+from fairlib.core.file_session_store import FileSessionStore
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.lifecycle_hooks import LifecycleHooks
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
@@ -71,12 +89,23 @@ from fairlib.core.message import (
     tool_turn_violation,
 )
 from fairlib.core.security_manager import SecurityManager
+from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import InputResponse, NeedsInput, ResumeInput
+from fairlib.core.sqlite_session_store import SqliteSessionStore
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import Document, JobStatus
+from fairlib.core.work_queue import WorkQueue
+from fairlib.modules.action.tools.rag_tool import RAGQueryTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
+from fairlib.modules.memory.grounding import numbered_sources
+from fairlib.modules.memory.retriever import SimpleRetriever
+from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
+from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+from fairlib.modules.orchestration.file_job_store import FileJobStore
+from fairlib.modules.orchestration.job_runner import JobRunner
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter, fake_capabilities
@@ -160,7 +189,12 @@ SCENARIOS: Dict[str, Tuple[Tuple[str, ...], ...]] = {
     "long_session_compacts": (*(("call", f"x{i}") for i in range(6)), ("answer",)),
     "pause_then_resume": (("call", PAUSE), ("answer",)),
 }
-_TOOL_NAMES = {"tool": "minimal_echo", "source": "minimal_echo", "media": "snapshot"}
+_TOOL_NAMES = {
+    "tool": "minimal_echo",
+    "source": "minimal_echo",
+    "media": "snapshot",
+    "rag": RAGQueryTool.name,
+}
 CUT = Usage(prompt_tokens=1, completion_tokens=1, done_reason=DoneReason.LENGTH)
 
 
@@ -174,6 +208,8 @@ def _applies(row: Tuple[str, ...], scenario: str) -> bool:
 
 def _input(tool: str, text: str) -> Dict[str, Any]:
     """The tool's input for text: BAD is one it fails on, and a media call names its media type."""
+    if tool.startswith("rag"):
+        return {"query": text}
     if tool == "worker":
         return {} if text == BAD else {"subtask": text}
     if tool == "media":
@@ -192,7 +228,7 @@ def _written(row: Tuple[str, ...], step: Tuple[str, ...]) -> Any:
         planner = "json_one"
     if step[0] not in ("answer", "call", "cut"):
         return "Not a step."
-    name = _TOOL_NAMES.get(tool, tool)
+    name = _TOOL_NAMES.get(tool.split("-")[0], tool)
     inputs = [_input(tool, text) for text in step[1:]]
     if planner == "native":
         if step[0] == "answer":
@@ -211,6 +247,13 @@ def _written(row: Tuple[str, ...], step: Tuple[str, ...]) -> Any:
     return json.dumps({"thought": "t", "actions": actions})
 
 
+def _replies(
+    row: Tuple[str, ...], steps: Sequence[Tuple[str, ...]]
+) -> List[Tuple[str, Any]]:
+    """Each step's kind and the reply stating it for the row."""
+    return [(step[0], _written(row, step)) for step in steps]
+
+
 def _scripted(kind: str, reply: Any) -> Any:
     """What a ScriptedAdapter answers for one reply of the given step kind."""
     if kind == "degraded":
@@ -225,9 +268,15 @@ def _scripted(kind: str, reply: Any) -> Any:
 
 
 def _model(
-    level: str, replies: List[Tuple[str, Any]], requests: List[Any]
+    level: str,
+    replies: List[Tuple[str, Any]],
+    requests: List[Any],
+    crash_after: Optional[int] = None,
 ) -> ChatModel:
-    """The row's model on (step kind, reply) pairs, recording each request it prepares into requests."""
+    """The row's model on (step kind, reply) pairs, recording each request it prepares into requests.
+
+    With crash_after, the request after that many dies as a killed process would.
+    """
     if level == "openai":
         import openai
 
@@ -259,6 +308,8 @@ def _model(
     prepare = adapter.prepare
 
     def recorded(request: Any, *, stream: bool) -> Any:
+        if len(requests) == crash_after:
+            raise asyncio.CancelledError()
         requests.append(request)
         return prepare(request, stream=stream)
 
@@ -266,20 +317,39 @@ def _model(
     return ChatModel(adapter)
 
 
-def _agent(row: Tuple[str, ...], model: ChatModel) -> SimpleAgent:
-    """The agent the row names, building only the levels it names."""
+async def _dies(*_: Any) -> Any:
+    """A crash: the call it stands in for raises CancelledError."""
+    raise asyncio.CancelledError()
+
+
+def _agent(
+    row: Tuple[str, ...],
+    model: ChatModel,
+    session_log: Optional[SessionLog] = None,
+    crash_in_call: bool = False,
+    built: Optional[AbstractTool] = None,
+) -> SimpleAgent:
+    """The agent the row names on session_log, building only the levels it names.
+
+    built is the tool a RAG level names. With crash_in_call, its tool's call
+    dies as a killed process would.
+    """
     planner, compactor, _, stream, tool, security, extras = row
     registry = ToolRegistry()
-    if tool == "source":
-        registry.add_source(MinimalToolSource([MinimalTool()]))
-    else:
-        registry.register_tool(
-            MinimalTool()
-            if tool == "tool"
-            else Snapshot()
+    if built is None:
+        built = (
+            Snapshot()
             if tool == "media"
             else WorkerAgentTool(MinimalAgent(), name="worker", description="Works.")
+            if tool == "worker"
+            else MinimalTool()
         )
+    if crash_in_call:
+        built.acall = _dies
+    if tool == "source":
+        registry.add_source(MinimalToolSource([built]))
+    else:
+        registry.register_tool(built)
     streams = stream == "stream"
     planners = {
         "json": lambda: ReActPlanner(
@@ -330,6 +400,7 @@ def _agent(row: Tuple[str, ...], model: ChatModel) -> SimpleAgent:
         compactor=compactors[compactor](),
         # Every media call names image/png, so its repeats are not loops.
         repeated_call_threshold=0 if tool == "media" else None,
+        session_log=session_log,
         **keywords[extras](),
     )
 
@@ -339,8 +410,7 @@ async def _ran(
 ) -> Tuple[List[Any], List[Any], List[Any], Optional[SimpleAgent]]:
     """Each outcome of the cell's runs, every event the agent's bus carried, every request its model prepared, and the agent."""
     requests: List[Any] = []
-    replies = [(step[0], _written(row, step)) for step in SCENARIOS[scenario]]
-    model = _model(row[2], replies, requests)
+    model = _model(row[2], _replies(row, SCENARIOS[scenario]), requests)
     events: List[Any] = []
     outcomes: List[Any] = []
     agent = None
@@ -407,3 +477,355 @@ def test_every_cell_runs_as_its_script_says(
         assert {e.compactor_id for e in of(MemorySummarizedEvent)} == {
             agent.compactor.id
         }
+
+
+ONE = SCENARIOS["one_tool_then_answer"]
+TWO = (("call", "b"), ("answer",))
+PAUSES = SCENARIOS["pause_then_resume"]
+# Each data path: the first agent's turns as (goal, steps), the move it ends on,
+# and the steps of the last turn. Uninterrupted, one agent runs it all; else a
+# second agent runs the last turn on the log reopened from its store, resuming
+# a turn a crash ended or answering the one a pause ended. A crash inside a
+# call loses its step, so the second agent plans that step again.
+DATA_PATHS = {
+    "reopen_between_turns": ((("One.", ONE),), "", ("Two.", TWO)),
+    "rewind_then_reopen": ((("One.", ONE), ("Three.", ONE)), "rewind", ("Two.", TWO)),
+    "reset_then_reopen": ((("One.", ONE),), "reset", ("Two.", TWO)),
+    "compact_purge_reopen": (
+        (("One.", SCENARIOS["long_session_compacts"]),),
+        "purge",
+        ("Two.", TWO),
+    ),
+    "fork_then_open": ((("One.", ONE),), "fork", ("Two.", TWO)),
+    "crash_then_resume": ((("One.", ONE[:1]),), "crash", ("One.", TWO)),
+    "crash_in_call": ((("One.", ONE[:1]),), "crash_in_call", ("One.", TWO)),
+    "pause_fresh_resume": ((("One.", ONE[:1] + PAUSES[:1]),), "pause", ("", ONE[1:])),
+}
+_STORES = {
+    # The in-process log never reopens, so its cells check a fresh agent on
+    # the live log.
+    "memory": lambda tmp: None,
+    "minimal": lambda tmp: MinimalSessionStore(),
+    "file": lambda tmp: FileSessionStore(tmp / "sessions"),
+    "sqlite": lambda tmp: SqliteSessionStore(tmp / "sessions.db"),
+}
+
+
+async def _knowledge(level: str, tmp: Path) -> RAGQueryTool:
+    """The RAG tool a level names, over a store holding the passages the calls ask for, one each."""
+    _, store, retriever, grounder = level.split("-")
+    if store == "faiss":
+        from fairlib.modules.memory.vector_faiss import FaissVectorStore
+
+        vectors = FaissVectorStore(MinimalEmbedder(), str(tmp / "faiss"))
+    else:
+        vectors = {"minimal": MinimalVectorStore, "memory": InMemoryVectorStore}[store](
+            MinimalEmbedder()
+        )
+    await vectors.aadd_documents([Document(text) for text in ("a", "b", PAUSE)])
+    base = (
+        SimpleRetriever(vectors) if retriever == "simple" else MinimalRetriever(vectors)
+    )
+    if retriever == "rerank":
+        base = CrossEncoderRerankingRetriever(base, MinimalScorer())
+    grounders = {
+        "numbered": numbered_sources,
+        "minimal": minimal_grounded_context_builder,
+    }
+    return RAGQueryTool(base, top_k=1, grounder=grounders[grounder])
+
+
+async def _session(
+    row: Tuple[str, ...], path: str, kind: str, tmp: Path, interrupted: bool
+) -> Tuple[Any, List[List[Any]], SimpleAgent]:
+    """The path's session on a log of kind: its answer, each agent's requests, and the last agent on the log read back."""
+    turns, move, (goal, last) = DATA_PATHS[path]
+    tmp.mkdir()
+    store = _STORES[kind](tmp)
+    cut = move if interrupted and move.startswith("crash") else ""
+    steps = [step for _, script in turns for step in script]
+    requests: List[List[Any]] = [[], []]
+
+    async def build(
+        model: ChatModel, log: Optional[SessionLog], crash_in_call: bool
+    ) -> SimpleAgent:
+        rag = row[4].startswith("rag")
+        built = await _knowledge(row[4], tmp) if rag else None
+        return _agent(row, model, log, crash_in_call, built)
+
+    replies = _replies(row, [*steps, *([] if interrupted else last)])
+    model = _model(row[2], replies, requests[0], 1 if cut == "crash" else None)
+    log = None if store is None else await SessionLog.open(store, "s")
+    agent = await build(model, log, cut == "crash_in_call")
+    marks = []
+    outcome: Any = None
+    try:
+        for text, _ in turns:
+            outcome = await asyncio.wait_for(agent.arun(text), 10)
+            marks.append(agent.session_log.position)
+    except asyncio.CancelledError:
+        if not cut:
+            raise
+    else:
+        assert not cut, "the run did not crash"
+    log = agent.session_log
+    if move == "rewind":
+        await log.rewind(marks[0])
+    elif move == "reset":
+        await log.reset()
+    elif move == "purge":
+        view = agent.transcript.messages
+        await log.purge()
+        assert agent.transcript.messages == view
+    elif move == "fork":
+        log = await log.fork("t", log.position)
+    if interrupted:
+        if store is not None:
+            log = await SessionLog.open(store, log.session_id)
+        again = steps[-1:] if move == "crash_in_call" else []
+        replies = _replies(row, [*again, *last])
+        agent = await build(_model(row[2], replies, requests[1]), log, False)
+    agent.session_log = log
+    if move == "pause":
+        answers = (InputResponse(r.request_id, True) for r in outcome.requests)
+        outcome = await asyncio.wait_for(agent.arun(ResumeInput(tuple(answers))), 10)
+    elif interrupted or not move.startswith("crash"):
+        outcome = await asyncio.wait_for(agent.arun(goal, resume=bool(cut)), 10)
+    if store is not None:
+        agent.session_log = await SessionLog.open(store, log.session_id)
+    return outcome, requests, agent
+
+
+def _documents(agent: SimpleAgent) -> List[Dict[str, Any]]:
+    """Each record's document, its session id dropped and each minted id read as the order it first appears in."""
+    seen: Dict[str, int] = {}
+
+    def read(value: Any, key: str = "") -> Any:
+        if type(value) is dict:
+            return {k: read(v, k) for k, v in value.items() if k != "session_id"}
+        if type(value) is list:
+            return [read(v, key) for v in value]
+        minted = key in ("call_id", "call_ids", "run_id", "request_id")
+        return seen.setdefault(value, len(seen)) if minted else value
+
+    return [read(record.to_dict()) for record in agent.session_log.records]
+
+
+def _wire(request: Any) -> str:
+    """The request's messages and options as JSON text, compared byte for byte."""
+    return json.dumps(
+        [m.to_dict() for m in request.messages] + [dict(request.options)],
+        sort_keys=True,
+        default=repr,
+    )
+
+
+def _rows_of(planner: str, path: str) -> List[Tuple[str, ...]]:
+    """The rows of planner the path runs on: an asker row for a pause."""
+    return [
+        r
+        for r in ROWS
+        if r[0] == planner and (path != "pause_fresh_resume" or r[5] == "asker")
+    ]
+
+
+def _same_session(
+    row: Tuple[str, ...], path: str, agent: SimpleAgent, agent_i: SimpleAgent
+) -> None:
+    """The interrupted session agent_i holds reads as agent's: its view, its records, and each RAG source.
+
+    The records compare with minted ids read in order and a resume's own
+    Status apart.
+    """
+    assert agent.transcript.messages == agent_i.transcript.messages
+    records, records_i = _documents(agent), _documents(agent_i)
+    if path.startswith("crash"):
+        # The resume opens its own run with Status running, so every position
+        # past it is one on.
+        at = next(i for i, r in enumerate(records_i) if i and r["type"] == "Status")
+        assert records_i.pop(at) == {**records[0], "position": at, "boundary": True}
+        for record in records_i[at:]:
+            for key in {"position", "from_position", "to_position"} & set(record):
+                record[key] -= record[key] > at
+    assert records == records_i
+    if row[4].startswith("rag"):
+        # Each passage a run retrieved holds one marker of its own, read back alike.
+        sources, sources_i = (
+            [
+                (s.marker, s.content)
+                for s in a.tool_executor.tool_registry.get(
+                    RAGQueryTool
+                ).grounded_context.sources
+            ]
+            for a in (agent, agent_i)
+        )
+        assert sources == sources_i
+        assert (
+            len(set(m for m, _ in sources))
+            == len(set(c for _, c in sources))
+            == len(sources)
+            > 0
+        )
+
+
+# Every row on every path in this process.
+DATA_CELLS = [
+    (row, path, kind)
+    for row in ROWS
+    for path in DATA_PATHS
+    for kind in ("memory", "minimal")
+    if path != "pause_fresh_resume" or row[5] == "asker"
+]
+# The RAG rows: each asker row with a RAG tool, its levels pairwise over the
+# vector store, retriever and grounder, on MinimalSessionStore.
+RAG_ROWS = [
+    (
+        *row[:4],
+        f"rag-{store}-{retriever}-{('numbered', 'minimal')[(i + j) % 2]}",
+        *row[5:],
+    )
+    for (i, store, j, retriever), row in zip(
+        itertools.cycle(
+            (i, store, j, retriever)
+            for i, store in enumerate(("minimal", "memory", "faiss"))
+            for j, retriever in enumerate(("minimal", "simple", "rerank"))
+        ),
+        [row for row in ROWS if row[5] == "asker"],
+    )
+]
+DATA_CELLS += [
+    (row, path, "minimal")
+    for row in RAG_ROWS
+    for path in DATA_PATHS
+    # A RAG tool resumed after a crash numbers its sources from the first again.
+    if path != "crash_then_resume"
+]
+# The shipped stores take each (path, planner) pair once, the i-th path on a
+# row of the planner picked by i, the store alternating so that every path and
+# every planner meets both stores.
+SHIPPED = [
+    (i, path, planner, ("file", "sqlite")[(i + j) % 2])
+    for i, path in enumerate(DATA_PATHS)
+    for j, planner in enumerate(("json", "kv", "text", "native"))
+]
+assert all(
+    len({(c[k], c[3]) for c in SHIPPED}) == 2 * len({c[k] for c in SHIPPED})
+    for k in (1, 2)
+)
+DATA_CELLS += [
+    (rows[i % len(rows)], path, store)
+    for i, path, planner, store in SHIPPED
+    for rows in [_rows_of(planner, path)]
+]
+
+
+@pytest.mark.parametrize(
+    ("row", "path", "kind"),
+    DATA_CELLS,
+    ids=[f"{' '.join(r)}-{p}-{k}" for r, p, k in DATA_CELLS],
+)
+def test_every_data_path_reads_as_the_session_it_interrupts(
+    row: Tuple[str, ...], path: str, kind: str, tmp_path: Path
+) -> None:
+    """Interrupted on a log of kind, a session gives the answer, requests, view and records it gives run whole in this process.
+
+    The requests compare from the first the second agent sends.
+    """
+    if row[2] == "openai":
+        pytest.importorskip("openai")
+    if "faiss" in row[4]:
+        pytest.importorskip("faiss")
+
+    async def both() -> List[Tuple[Any, List[List[Any]], SimpleAgent]]:
+        return [
+            await asyncio.wait_for(
+                _session(
+                    row,
+                    path,
+                    kind if run == "interrupted" else "memory",
+                    tmp_path / run,
+                    run == "interrupted",
+                ),
+                20,
+            )
+            for run in ("whole", "interrupted")
+        ]
+
+    (answer, sent, agent), (answer_i, sent_i, agent_i) = asyncio.run(both())
+    assert answer == answer_i == ANSWER
+    taken = len(sent_i[0]) - (path == "crash_in_call")
+    assert [_wire(r) for r in sent[0][taken:]] == [_wire(r) for r in sent_i[1]] != []
+    _same_session(row, path, agent, agent_i)
+
+
+RUNNER_CELLS = [
+    (jobs, sessions, path)
+    for jobs in ("minimal", "file")
+    for sessions in ("minimal", "file")
+    for path in ("crash_then_resume", "pause_fresh_resume", "minimal_agent")
+]
+
+
+@pytest.mark.parametrize(
+    ("jobs", "sessions", "path"),
+    RUNNER_CELLS,
+    ids=[f"{j}-{s}-{p}" for j, s, p in RUNNER_CELLS],
+)
+def test_a_job_runner_carries_a_crash_and_a_pause_on_its_stores(
+    jobs: str, sessions: str, path: str, tmp_path: Path
+) -> None:
+    """A job one runner crashes on or parks ends on the next claim as the session run whole does.
+
+    A SimpleAgent on an asker row of a planner per pair of stores runs the
+    path, a fresh agent taking each claim; MinimalAgent pauses and answers.
+    """
+    planner = ("json", "kv", "text", "native")[
+        2 * (jobs == "file") + (sessions == "file")
+    ]
+    row = _rows_of(planner, "pause_fresh_resume")[-1]
+    if row[2] == "openai":
+        pytest.importorskip("openai")
+    job_store = (
+        MinimalJobStore() if jobs == "minimal" else FileJobStore(tmp_path / "jobs")
+    )
+    store = _STORES[sessions](tmp_path)
+
+    async def run() -> Tuple[Any, Any, Optional[SimpleAgent]]:
+        with settings_overlay({"limits.orchestration.base_backoff_seconds": 0.0}):
+            queue = WorkQueue(job_store)
+        await queue.enqueue({"goal": "One."}, job_id="j")
+        agents: List[Any] = [MinimalAgent(pause_on="One.")] * 2
+        if path != "minimal_agent":
+            turns, move, (_, last) = DATA_PATHS[path]
+            crash = 1 if move == "crash" else None
+            scripts = (([s for _, t in turns for s in t], crash), (last, None))
+            agents = [
+                _agent(row, _model(row[2], _replies(row, steps), [], at))
+                for steps, at in scripts
+            ]
+        for n, agent in enumerate(agents):
+            runner = JobRunner(queue, worker_id=f"w{n}", sessions=store)
+            try:
+                record = await asyncio.wait_for(runner.run_one(agent), 10)
+            except asyncio.CancelledError:
+                # The worker died, and its lease runs out.
+                held = await job_store.get("j")
+                ran_out = dataclasses.replace(
+                    held, lease_expires_at=0.0, revision=held.revision + 1
+                )
+                await job_store.swap(ran_out, revision=held.revision)
+                continue
+            if record.status is JobStatus.WAITING:
+                answers = [InputResponse(r.request_id, True) for r in record.requests]
+                await queue.resume("j", answers)
+        agent.session_log = await SessionLog.open(store, "j")
+        if path == "minimal_agent":
+            return record, agent, None
+        _, _, whole = await _session(row, path, "memory", tmp_path / "whole", False)
+        return record, agent, whole
+
+    record, agent, whole = asyncio.run(run())
+    answer = ANSWER if whole else "A minimal answer."
+    assert (record.status, record.result) == (JobStatus.SUCCEEDED, answer)
+    if whole is not None:
+        _same_session(row, path, whole, agent)
