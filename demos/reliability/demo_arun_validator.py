@@ -215,11 +215,6 @@ async def main() -> None:
         print(f"  {exc}")
         print(f"  cause: {type(exc.__cause__).__name__}\n")
 
-    print(
-        "Every response you receive in this session parses as HelpDeskAnswer "
-        "- or you get the fallback, never a malformed reply.\n"
-    )
-
     # Your turn.
     print("Ask your own questions. Type 'exit' to quit.\n")
 
@@ -255,7 +250,7 @@ async def main() -> None:
             print(
                 f"Help desk (fallback): I could not format that answer "
                 f"correctly (tried {exc.attempt_count} times; last "
-                f"feedback: {exc.last_feedback[:60]!r}). Please rephrase "
+                f"feedback: {exc.last_feedback!r}). Please rephrase "
                 f"the question.\n"
             )
         except FairlibError as exc:

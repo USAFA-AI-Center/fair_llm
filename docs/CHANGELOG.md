@@ -1254,6 +1254,13 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- The tool catalog lists the fields of a nested object (a field's own object, its union members', or its array item's) below the field, one indent deeper, in the same `key (type, requiredness): description` form, so a nested field's description reaches the model; the field's type reads as the object's title, or `object`. Under a union of more than one member, each object member's fields follow a line naming the member (`Circle:`), one indent deeper. A model met again inside itself lists its fields once.
+- `SummarizingCompactor` sends the summarizer the transcript quoted, as `The exchange to summarize:` followed by the transcript between `<exchange>` and `</exchange>`, so the exchange's last user line reads as part of it and not as a question to answer.
+- `WorkerSummaryResult.ok` is False when the worker's declared bus carries an `UnverifiedCompletionEvent` during the delegation (the run made tool calls and none succeeded), and `render()` then appends `(Worker '<name>' finished with no successful tool call, so no tool result stands behind this answer.)` on a line of its own; the communicator's `ok` metadata follows. A worker with no bus, or one that publishes no such event, reads as ok. `AbstractAgent.events` says publishing that event is optional.
+- A rooted file tool's missing-path error reads `the path of a file directly inside it has the form 'notes.txt', not '<root>/notes.txt'`.
+- The evaluation SUMMARY legend says what the condition column holds: the name of the variant a cell ran, a dash for none.
+- The cost ledger suite's `a_delta_never_takes_a_day_below_zero` row reports `after a delta past the total and an apply of 1.0, spent(<day>) is 1.0`.
+- `demos/mcp/demo_mcp_server.py`, `demos/mcp/demo_mcp_agent_tool_calling.py` and `demos/conformance/demo_input_screen_conformance.py` run on `qwen25-14b` (one GPU, about 30 GB); `demos/file_tools/demo_agentic_search.py`, `demos/file_tools/demo_sandboxed_edit_run.py`, `demos/rag/demo_rag_from_documents.py`, `demos/reliability/demo_action_verifier.py` and `demos/getting_started/demo_settings.py` run on `qwen3-coder-30b` (two GPUs, about 60 GB in total). `FAIR_LLM_DEMO_MODEL` overrides the model where a demo reads it.
 - `SafeCalculatorTool` returns an int for a whole-number result, so `1024 / 256` is `4`, and a float otherwise.
 - A catalog field with no description renders its name, type and requiredness only: `input (string, required)`.
 - `RecallContextProvider` and `RecallTool` head the recalled facts with `Facts kept from earlier (they may be out of date; if this conversation says otherwise, it wins):`.

@@ -182,28 +182,24 @@ def test_tool_catalog_unwraps_container_elements_and_nested_models() -> None:
         )
         # A list of enums likewise enumerates the element's choices.
         picks: List[_Choice] = Field(default_factory=list, description="choices")
-        # A nested model is expanded one level so the model sees the shape.
+        # A nested model's fields are listed below it, each with its description.
         origin: _Point = Field(description="a nested point")
-        # A list of nested models combines both: array of an expanded object.
+        # A list of nested models lists the item's fields.
         path: List[_Point] = Field(default_factory=list, description="a route")
-        # An optional nested model still expands; requiredness is separate.
+        # An optional nested model lists them too; requiredness is separate.
         anchor: Optional[_Point] = Field(default=None, description="optional point")
 
-    catalog = _catalog_for(_DeepInput)
-    assert "flags (array of one of 'on', 'off', optional): toggles" in catalog
-    assert "picks (array of one of 'alpha', 'beta', optional): choices" in catalog
-    assert (
-        "origin (object {x (integer), y (integer)}, required): a nested point"
-        in catalog
+    point = (
+        "      x (integer, required): the x coord\n"
+        "      y (integer, required): the y coord\n"
     )
     assert (
-        "path (array of object {x (integer), y (integer)}, optional): a route"
-        in catalog
-    )
-    assert (
-        "anchor (object {x (integer), y (integer)}, optional): optional point"
-        in catalog
-    )
+        "    flags (array of one of 'on', 'off', optional): toggles\n"
+        "    picks (array of one of 'alpha', 'beta', optional): choices\n"
+        f"    origin (_Point, required): a nested point\n{point}"
+        f"    path (array of _Point, optional): a route\n{point}"
+        f"    anchor (_Point, optional): optional point\n{point}"
+    ) in _catalog_for(_DeepInput) + "\n"
 
 
 def test_render_schema_hint_includes_a_valid_json_example() -> None:
@@ -232,7 +228,7 @@ def test_render_schema_hint_includes_a_valid_json_example() -> None:
 
     hint = render_schema_hint(_HintInput)
     # The field grammar is still present.
-    assert "where (object {x (integer), y (integer)}, required): a nested point" in hint
+    assert "where (_Point, required): a nested point\n      x (integer" in hint
     # And a concrete, parseable example input follows, with the right shapes:
     assert "Example input:" in hint
     example = json.loads(hint.split("Example input:", 1)[1].strip())
@@ -245,9 +241,14 @@ def test_render_schema_hint_includes_a_valid_json_example() -> None:
     _HintInput.model_validate(example)
 
 
-def test_tool_catalog_bounds_nested_model_depth() -> None:
-    # Expansion stops after one level so a deep tree cannot blow up the line:
-    # the second-level model renders as its bare name, not its fields.
+class _Tree(BaseModel):
+    label: str = Field(description="the node's label")
+    children: List["_Tree"] = Field(default_factory=list)
+
+
+def test_tool_catalog_lists_every_level_of_nested_fields() -> None:
+    # Each level is listed one indent deeper; a model met again inside
+    # itself reads as its title and lists nothing more.
     class _Inner(BaseModel):
         deep: int = Field(description="deep value")
 
@@ -256,10 +257,39 @@ def test_tool_catalog_bounds_nested_model_depth() -> None:
 
     class _OuterInput(BaseModel):
         mid: _Middle = Field(description="the middle model")
+        tree: Optional[_Tree] = None
 
-    catalog = _catalog_for(_OuterInput)
-    # One level expands (mid -> its inner field); the next level stops at the name.
-    assert "mid (object {inner (_Inner)}, required): the middle model" in catalog
+    from fairlib.core.prompts import render_schema_fields
+
+    assert render_schema_fields(_OuterInput) == (
+        "    mid (_Middle, required): the middle model\n"
+        "      inner (_Inner, required): the inner model\n"
+        "        deep (integer, required): deep value\n"
+        "    tree (_Tree, optional)\n"
+        "      label (string, required): the node's label\n"
+        "      children (array of _Tree, optional)"
+    )
+
+
+def test_a_union_of_objects_lists_each_members_fields_under_its_name() -> None:
+    from fairlib.core.prompts import render_schema_fields
+
+    class Circle(BaseModel):
+        radius: float = Field(description="the radius")
+
+    class Square(BaseModel):
+        side: float
+
+    class _ShapeInput(BaseModel):
+        shape: Union[Circle, Square, str] = Field(description="the shape")
+
+    assert render_schema_fields(_ShapeInput) == (
+        "    shape (Circle or Square or string, required): the shape\n"
+        "      Circle:\n"
+        "        radius (number, required): the radius\n"
+        "      Square:\n"
+        "        side (number, required)"
+    )
 
 
 def test_tool_catalog_follows_schema_field_renames() -> None:
@@ -748,7 +778,7 @@ def test_an_alias_choices_field_is_rendered_by_its_one_choice() -> None:
 def test_a_nested_models_fields_are_rendered_by_their_wire_keys() -> None:
     from fairlib.core.prompts import render_schema_example, render_schema_fields
 
-    assert "object {file (string)}" in render_schema_fields(_WithNestedAlias)
+    assert "\n      file (string, required)" in render_schema_fields(_WithNestedAlias)
     example = json.loads(render_schema_example(_WithNestedAlias))
     assert example == {"target": {"file": "[file]"}}
     _WithNestedAlias.model_validate(example)

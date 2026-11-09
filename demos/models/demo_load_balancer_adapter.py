@@ -68,9 +68,10 @@ async def main() -> None:
     print("\n--- astream ---")
     chunks = 0
     async for chunk in llm.astream(messages):
-        chunks += 1
+        if chunk.text:
+            chunks += 1
         print(chunk.text, end="", flush=True)
-    print(f"\n({chunks} chunk)")
+    print(f"\n({chunks} chunk{'' if chunks == 1 else 's'})")
 
 
 if __name__ == "__main__":

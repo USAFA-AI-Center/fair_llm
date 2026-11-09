@@ -1251,6 +1251,7 @@ def run_cell(scenario: str, compactor: str, planner: str, path: str) -> _Cell:
             "conversation turns that were compacted above.",
             _SUMMARIZER_INSTRUCTION="You are a conversation summarizer. Please "
             "provide a concise summary of the following exchange.",
+            _SUMMARIZER_EXCHANGE="{}",
             cut_marker=lambda omitted: f"...[snipped {omitted} chars]...",
         ),
         patch.object(

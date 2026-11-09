@@ -22,8 +22,8 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 30 GB
-    - Model: Qwen/Qwen2.5-14B-Instruct
+    - Hardware: two GPUs, about 60 GB in total
+    - Model: qwen3-coder-30b
 
 Run:
     python demos/file_tools/demo_agentic_search.py
@@ -55,7 +55,7 @@ from fairlib import (
 )
 
 # The local model that drives the search
-MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
+MODEL_NAME = "qwen3-coder-30b"
 
 # The most bytes of a file one read_file call returns
 READ_MAX_BYTES = 4096

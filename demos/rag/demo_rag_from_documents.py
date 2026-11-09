@@ -28,8 +28,8 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[documents,local,rag]"
-    - Hardware: a GPU with about 30 GB
-    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+    - Hardware: two GPUs, about 60 GB in total
+    - Model: qwen3-coder-30b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/rag/demo_rag_from_documents.py
@@ -70,10 +70,7 @@ from fairlib import (
     ToolRegistry,
 )
 
-# The 14B is the default: the 7B tends to answer from the README title and
-# name three of the four principles even with the principles passage in its
-# context.
-MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # Passages returned per search. The semantic chunker keeps a README heading
 # with the list under it, and plain similarity search (no re-ranker here)

@@ -42,6 +42,8 @@ import os
 import re
 import time
 
+from pydantic import BaseModel, Field
+
 from fairlib import (
     AbstractTool,
     Action,
@@ -73,10 +75,14 @@ POPULATIONS = {"france": "68 million", "japan": "125 million", "brazil": "203 mi
 in_flight = {"now": 0, "max": 0, "reads_during_write": 0}
 
 
+class CountryInput(BaseModel):
+    country: str = Field(description="The country name, for example Japan.")
+
+
 class SlowLookupTool(AbstractTool):
     """A read-only lookup that sleeps to simulate I/O, so parallelism is visible."""
 
-    input_schema = StringInput
+    input_schema = CountryInput
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
@@ -106,13 +112,13 @@ class SlowLookupTool(AbstractTool):
         return self._table[named[0]]
 
     async def acall(
-        self, tool_input: StringInput, context: ToolCallContext
+        self, tool_input: CountryInput, context: ToolCallContext
     ) -> ToolOutput:
         in_flight["now"] += 1
         in_flight["max"] = max(in_flight["max"], in_flight["now"])
         try:
             await asyncio.sleep(0.5)
-            return TextResult(result=self._lookup(tool_input.input))
+            return TextResult(result=self._lookup(tool_input.country))
         finally:
             in_flight["now"] -= 1
 
@@ -148,16 +154,14 @@ def build_lookup_registry() -> ToolRegistry:
     registry.register_tool(
         SlowLookupTool(
             "get_capital",
-            "Return the capital city of one country. Input: the country name, "
-            "for example Japan.",
+            "Return the capital city of one country.",
             CAPITALS,
         )
     )
     registry.register_tool(
         SlowLookupTool(
             "get_population",
-            "Return the population of one country. Input: the country name, "
-            "for example Japan.",
+            "Return the population of one country.",
             POPULATIONS,
         )
     )
@@ -204,7 +208,7 @@ async def main() -> None:
     # max_actions_per_turn=4: one reply may hold up to four tool calls.
     planner = ReActPlanner(llm, registry, max_actions_per_turn=4)
     catalog = planner.capture_prompt_configuration().tool_instructions
-    print("\nThe tool catalog the model reads (each tool states its declared effect):")
+    print("\nThe tool catalog the model reads:")
     print(catalog)
     agent = SimpleAgent(llm, planner, tool_executor=executor, events=bus)
 
@@ -233,11 +237,11 @@ async def main() -> None:
     batch_registry = build_lookup_registry()
     batch_registry.register_tool(ReportWriterTool(write_log))
     calls = [
-        Action("get_capital", {"input": "France"}),
-        Action("get_population", {"input": "Japan"}),
-        Action("get_capital", {"input": "Japan"}),
+        Action("get_capital", {"country": "France"}),
+        Action("get_population", {"country": "Japan"}),
+        Action("get_capital", {"country": "Japan"}),
         Action("save_report", {"input": "capitals-and-populations"}),
-        Action("get_capital", {"input": "Brazil"}),
+        Action("get_capital", {"country": "Brazil"}),
     ]
     executors = [
         (

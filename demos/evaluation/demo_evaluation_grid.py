@@ -84,8 +84,8 @@ ROLE = (
 # The checker reads only the final answer; these tasks write no files, so
 # the workspace goes unread.
 def states(number: str) -> Checker:
-    """A checker: whether the final answer states number as a whole number
-    token, thousands separators ignored."""
+    """A checker: whether the final answer states number as a number token,
+    thousands separators ignored."""
 
     async def check(context: CheckContext) -> CheckResult:
         numbers = re.findall(r"\d+(?:\.\d+)?", context.answer.replace(",", ""))

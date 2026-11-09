@@ -370,6 +370,13 @@ def test_the_minimal_ledger_conforms() -> None:
     _proved(report)
 
 
+def test_the_floor_row_says_what_it_observed() -> None:
+    report = _check(CostLedgerCase(make=MinimalCostLedger, never_unavailable=True))
+    assert _detail(report, "a_delta_never_takes_a_day_below_zero") == (
+        "after a delta past the total and an apply of 1.0, spent(2001-01-15) is 1.0"
+    )
+
+
 def test_a_budgets_own_ledger_conforms() -> None:
     _proved(_check(CostLedgerCase(make=_ProcessLedger, never_unavailable=True)))
 

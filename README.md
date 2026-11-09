@@ -586,7 +586,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/getting_started/demo_single_agent_calculator.py`: The best place to start. Learn the fundamentals of building and running a single agent with a simple tool.
   * `demos/getting_started/demo_advanced_calculator_calculus.py`: Shows how to equip an agent with multiple, more complex tools.
-  * `demos/getting_started/demo_settings.py`: Where settings come from (the packaged `settings.yml`, `FAIR_LLM_SETTINGS`, `configure_settings`), how far a `settings_overlay` reaches and its refusal of a misspelled key, and `limits.observation.max_result_chars` cutting what the model reads in a real agent run (Qwen2.5-7B).
+  * `demos/getting_started/demo_settings.py`: Where settings come from (the packaged `settings.yml`, `FAIR_LLM_SETTINGS`, `configure_settings`), how far a `settings_overlay` reaches and its refusal of a misspelled key, and `limits.observation.max_result_chars` cutting what the model reads in a real agent run (Qwen3-Coder-30B).
 
 ### models
 
@@ -620,7 +620,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### file_tools
 
-  * `demos/file_tools/demo_sandboxed_edit_run.py`: An agent with the rooted read and edit tools and `ShellTool`, with a declared set of host programs (`executables=`), fixes a failing check script under one granted project root: every shell command runs at the isolated level through the call's workspace, writing only that root, under a per-call timeout, reported through one `BoundedRunEvent`; with no bag an isolated `read_file` reads its declared root and refuses a path outside it (Qwen2.5-14B-Instruct through the `HuggingFaceAdapter`).
+  * `demos/file_tools/demo_sandboxed_edit_run.py`: An agent with the rooted read and edit tools and `ShellTool`, with a declared set of host programs (`executables=`), fixes a failing check script under one granted project root: every shell command runs at the isolated level through the call's workspace, writing only that root, under a per-call timeout, reported through one `BoundedRunEvent`; with no bag an isolated `read_file` reads its declared root and refuses a path outside it (Qwen3-Coder-30B through the `HuggingFaceAdapter`).
   * `demos/file_tools/demo_write_run_fix.py`: An agent with `EditFileTool` (changes an existing file by an exact, unique substring), `ReplaceFileTool` (gives an existing one a whole new text), `ReadFileTool` and `RunPythonTool` rooted at a case folder starts from the application's buggy implementation of a small parser spec, edits or rewrites it, and runs the application's `check.py` in an isolated child until it exits 0; every run is read off the event bus as a typed `PythonRunResult` and every rewrite as a `ReplaceResult` (`ToolCallPostEvent.output`), and the verdict is the exit code of the last run of `check.py` (`FAIR_LLM_DEMO_MODEL`).
   * `demos/file_tools/demo_agentic_search.py`: An agent answers questions about a file tree by searching it.
 
@@ -698,7 +698,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/mcp/demo_mcp_hostile_server.py`: A hostile MCP server: what reaches the model by default, and when hardened.
   * `demos/mcp/demo_mcp_image_result.py`: An MCP server's PNG chart reaches a vision model as media through `MCPServerConfig(output_media=)`, the observation's text naming it, and the same tools on a text-only model are refused before any model call (qwen3-vl-instruct-16k via Ollama; it spawns `demos/mcp/chart_mcp_server.py`).
   * `demos/mcp/demo_mcp_streamable_http.py`: Connect a `SimpleAgent` to a token-protected MCP server over Streamable HTTP, through `MCPServerConfig(transport="streamable_http", url=, auth_token=)` and an `MCPToolSource`; the demo starts the server itself, shows the typed refusal of a wrong token (the HTTP status, never the token), the config with its token masked, and the tool's declared egress (Qwen2.5-7B).
-  * `demos/mcp/demo_mcp_server.py`: Serve your own tool over MCP with `MCPServer`, under the server's own `SecurityManager`, and call it back through `MCPToolSource` over a stdio `MCPServerConfig`; a note quoting a prompt-injection pattern is refused by the server and reaches the model as a refusal, through the `fairlib/refused` mark in the tool error's `_meta` (Qwen2.5-7B; it spawns `demos/mcp/notebook_mcp_server.py`).
+  * `demos/mcp/demo_mcp_server.py`: Serve your own tool over MCP with `MCPServer`, under the server's own `SecurityManager`, and call it back through `MCPToolSource` over a stdio `MCPServerConfig`; a note quoting a prompt-injection pattern is refused by the server and reaches the model as a refusal, through the `fairlib/refused` mark in the tool error's `_meta` (Qwen2.5-14B; it spawns `demos/mcp/notebook_mcp_server.py`).
 
 ### conformance
 

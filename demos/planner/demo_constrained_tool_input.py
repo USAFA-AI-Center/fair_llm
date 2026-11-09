@@ -16,9 +16,10 @@ Teaches:
         schema
 
 You will see:
-    Per route: the raw reply of one step by hand (one JSON object) and the
-    executor accepting the tool input, then the full run's calls, how many
-    carried the schema and its digest, and the final answer.
+    Per route: the raw reply of one step by hand (one JSON object) and, when
+    the model calls the tool, the executor accepting the tool input, then the
+    full run's calls, how many carried the schema and its digest, and the
+    final answer.
     In the contrast run no schema is carried and the model writes the
     key-value text shape.
 

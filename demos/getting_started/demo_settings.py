@@ -8,8 +8,8 @@ Overview:
     loads a second file over it with configure_settings and loads the first
     one back, then overrides one value for a single block with
     settings_overlay and shows a misspelled key refused. Last, a real agent
-    reads a long logbook through a tool twice: once with the packaged
-    settings, and once inside an overlay that turns on
+    answers from a long logbook it reads through a tool, in two runs: once
+    with the packaged settings, and once inside an overlay that turns on
     limits.observation.max_result_chars, so the second run's model reads
     only the head of the logbook. That cap was picked because its effect is
     text: the observation printed is exactly what the model read.
@@ -34,8 +34,8 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 30 GB
-    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+    - Hardware: two GPUs, about 60 GB in total
+    - Model: qwen3-coder-30b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/getting_started/demo_settings.py
@@ -71,7 +71,7 @@ from fairlib import (
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # A settings file holds only what it sets. Every section it leaves out takes
 # the schema's default, not the packaged file's value.

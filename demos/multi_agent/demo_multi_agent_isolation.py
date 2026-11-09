@@ -79,7 +79,7 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 class _ShellTool(AbstractTool):
-    """A shell tool no bag in this demo grants, so its body never runs."""
+    """A shell tool whose body never runs: the one bag that grants it is refused at the spawn."""
 
     name = "shell"
     description = "Run a shell command on this host and return its output."

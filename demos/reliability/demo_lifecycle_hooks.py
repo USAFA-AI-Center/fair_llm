@@ -43,9 +43,9 @@ You will see:
     names that rewrite. The weather call is denied before it runs. The
     password request is answered by the pre-model hook with no model call.
     In the last run the first calculator call runs and the next is denied by
-    the quota. Every authorizer line shows the input the model asked for and
-    the input the verdict holds. If the model repeats a call, a loop guard
-    line marks it.
+    the quota. Every authorizer line shows the input the model asked for, and
+    each allow line the input the verdict holds. If the model repeats a call,
+    a loop guard line marks it.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -237,9 +237,11 @@ def on_hook(event: LifecycleHookEvent) -> None:
 
 
 def on_authorization(event: AuthorizationEvent) -> None:
+    # A Deny holds no input, so only an allow or an ask line shows one.
+    held = "" if event.kind == "deny" else f", the verdict holds {event.arguments}"
     print(
         f"  [authorizer] {event.kind} {event.tool_name}: the model asked "
-        f"{event.tool_input}, the verdict holds {event.arguments}"
+        f"{event.tool_input}{held}"
     )
 
 

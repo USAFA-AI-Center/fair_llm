@@ -44,8 +44,8 @@ Teaches:
         the call in the planner's own syntax and the catalog labels it
         "Example call:"
     - coalesce_user_turns: an observation and the turn after it reach the
-        model as one user turn (the suite's a_context_turn_joins_the_request
-        row)
+        model as one user turn (the suite's the_model_request_is_well_formed
+        row checks that no model call holds two user turns in a row)
     - ToolCallBatch, Action, Thought and FinalAnswer: the steps a planner
         returns, each carrying the reply's usage and raw_text
     - observation_text: the observation block a tool result reaches the

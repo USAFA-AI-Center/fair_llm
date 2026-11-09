@@ -535,5 +535,5 @@ def test_the_summary_legend_explains_every_count_column():
     lines = render_summary([]).splitlines()
     legend, header = lines[2].lower(), lines[4]
     columns = [column.strip() for column in header.strip("|").split("|")]
-    named = {"label", "condition", "reps", "success"}
+    named = {"label", "reps", "success"}
     assert [c for c in columns if c not in named and c not in legend] == []

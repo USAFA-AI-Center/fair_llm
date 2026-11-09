@@ -1950,3 +1950,32 @@ def test_a_workers_let_out_pause_is_a_failed_call_of_the_manager_not_its_pause()
     assert result.error is not None
     assert result.error.kind is ToolInvocationError.Kind.UNKNOWN
     assert "nobody can be asked" in result.observation
+
+
+@pytest.mark.parametrize(
+    "text, ok",
+    [("", False), ("saved", True)],
+    ids=["its-only-call-fails", "its-call-succeeds"],
+)
+def test_a_worker_run_with_no_successful_tool_call_is_reported_not_ok(text, ok):
+    """The manager reads that no tool result stands behind the worker's answer."""
+    from fairlib.conformance.partners import MinimalPlanner, MinimalTool
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.communication.in_memory_communicator import (
+        InMemoryCommunicator,
+    )
+
+    call = f'CALL\n{{"tool": "minimal_echo", "input": {{"input": "{text}"}}}}'
+    llm = ChatModel(ScriptedAdapter([call, "ANSWER\nThe note is saved."]))
+    registry = ToolRegistry()
+    registry.register_tool(MinimalTool())
+    worker = SimpleAgent(llm, MinimalPlanner(llm, registry))
+    comm = InMemoryCommunicator()
+    result = asyncio.run(_delegate(_wired(_tool(worker, name="scribe"), comm), "save"))
+    note = (
+        "\n(Worker 'scribe' finished with no successful tool call, so no tool "
+        "result stands behind this answer.)"
+    )
+    assert result.ok is ok
+    assert result.render() == "The note is saved." + ("" if ok else note)
+    assert asyncio.run(comm.areceive_message("manager")).metadata["ok"] is ok

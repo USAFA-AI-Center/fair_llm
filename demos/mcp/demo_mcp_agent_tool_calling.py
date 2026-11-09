@@ -28,13 +28,13 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,mcp]"
-    - Hardware: a GPU with about 16 GB
+    - Hardware: a GPU with about 30 GB
     - Services: the Brave Search MCP server at http://localhost:8080/sse (set
         BRAVE_MCP_SSE_URL for another address), started with:
         docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
           --name brave-search-mcp shoofio/brave-search-mcp-sse:latest
     - Keys: a Brave Search API key, given to the server as BRAVE_API_KEY
-    - Model: qwen25-7b
+    - Model: qwen25-14b
 
 Run:
     python demos/mcp/demo_mcp_agent_tool_calling.py
@@ -152,8 +152,8 @@ async def main() -> int:
         print(f"\nBrave Search connected at {sse_url}")
         print_tools_by_source(registry, brave)
 
-        print("\nLoading LLM (Qwen2.5-7B)...")
-        llm = ChatModel(HuggingFaceAdapter("qwen25-7b", do_sample=False))
+        print("\nLoading LLM (Qwen2.5-14B)...")
+        llm = ChatModel(HuggingFaceAdapter("qwen25-14b", do_sample=False))
 
         bus = AgentEventBus()
         bus.subscribe(ToolCallPostEvent, on_tool_call)

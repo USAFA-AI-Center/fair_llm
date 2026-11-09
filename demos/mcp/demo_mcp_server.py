@@ -40,8 +40,8 @@ Prerequisites:
     - Packages: pip install "fair-llm[local,mcp]" (run from a source checkout
         with the editable install: the demo spawns notebook_mcp_server.py
         from beside it)
-    - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/mcp/demo_mcp_server.py
@@ -66,7 +66,7 @@ from fairlib import (
 
 HERE = Path(__file__).resolve().parent
 NOTEBOOK_SERVER = HERE / "notebook_mcp_server.py"
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 REQUESTS = (
     'Save this note word for word: "Dentist appointment moved to Friday at 3pm."',

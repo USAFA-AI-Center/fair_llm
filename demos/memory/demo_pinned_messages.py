@@ -105,8 +105,8 @@ def show_view(agent: SimpleAgent) -> None:
     print(f"\nThe view holds {len(history)} messages:")
     for index, message in enumerate(history):
         marker = "[pinned]" if message.importance == "pinned" else "        "
-        preview = message.text[:80].replace("\n", " ")
-        print(f"  {index:2d}. {marker} {message.role:>9}: {preview}")
+        text = message.text.replace("\n", " ")
+        print(f"  {index:2d}. {marker} {message.role:>9}: {text}")
 
 
 async def main() -> None:

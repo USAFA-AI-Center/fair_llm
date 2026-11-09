@@ -327,7 +327,7 @@ async def run_scripted_question(
     print("\n  Manager transcript (one observation per delegation, in call order):")
     for message in manager.transcript.messages:
         if message.provenance is Provenance.OBSERVATION:
-            print(f"    {message.text[:140]}")
+            print(f"    {message.text}")
     return finished
 
 

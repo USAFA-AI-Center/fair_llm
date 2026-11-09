@@ -22,7 +22,9 @@ Prerequisites:
     - Packages: pip install fair-llm
     - Services: a vllm_load_manager on localhost:8123 with at least one
         vllm_load_node serving the model; set FAIR_LLM_LB_HOST and
-        FAIR_LLM_LB_PORT to use another
+        FAIR_LLM_LB_PORT to use another; scripts/lb_load_rig.sh up stands
+        one up locally on Ollama (port 18123, llama3.1:8b: set
+        FAIR_LLM_LB_PORT=18123 and FAIR_LLM_LB_MODEL=llama3.1:8b)
     - Model: mistralai/Mistral-7B-Instruct-v0.3; set FAIR_LLM_LB_MODEL to
         override
 
@@ -51,7 +53,7 @@ MODEL = os.environ.get("FAIR_LLM_LB_MODEL", "mistralai/Mistral-7B-Instruct-v0.3"
 NUM_AGENTS = 4
 
 
-def create_calculator_agent(llm, agent_id: int) -> SimpleAgent:
+def create_calculator_agent(llm: ChatModel, agent_id: int) -> SimpleAgent:
     """Create a calculator agent with a unique ID."""
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
@@ -67,7 +69,7 @@ def create_calculator_agent(llm, agent_id: int) -> SimpleAgent:
     return SimpleAgent(llm=llm, planner=planner, tool_executor=executor, max_steps=5)
 
 
-async def main():
+async def main() -> None:
     print(f"Manager: http://{MANAGER_IP}:{MANAGER_PORT}")
     print(f"Model: {MODEL}")
     print(f"Agents: {NUM_AGENTS}")

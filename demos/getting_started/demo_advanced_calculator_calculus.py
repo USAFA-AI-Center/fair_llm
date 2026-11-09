@@ -107,7 +107,7 @@ async def main():
     # action per turn.
     planner = ReActPlanner(llm, tool_registry)
 
-    # modify the default role a bit:
+    # Set the agent's role:
     planner.prompt_builder.role_definition = RoleDefinition(
         "Always compute with a tool rather than from memory, and write the final answer on a "
         "single line of plain text: no LaTeX, no backslashes, no markup; write pi as pi and "
@@ -149,7 +149,7 @@ async def main():
 
             # Each question is a separate calculation, so a reset starts every
             # run from an empty session log; carried-over results otherwise
-            # leak into the next answer ("15.0, pi/4" for a question about the
+            # leak into the next answer ("15, pi/4" for a question about the
             # integral alone).
             await agent.session_log.reset()
 

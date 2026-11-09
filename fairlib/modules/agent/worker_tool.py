@@ -32,6 +32,7 @@ from typing import (
     FrozenSet,
     Iterable,
     Iterator,
+    List,
     Optional,
     Sequence,
     Tuple,
@@ -51,6 +52,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.event_bus import run_bus_scope
+from fairlib.core.events import UnverifiedCompletionEvent
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.tools import AbstractTool
@@ -248,14 +250,17 @@ class WorkerAgentTool(AbstractTool):
     refused with ConfigurationError before it runs. The delegation's records
     reach the worker's event bus and no store: a log the worker holds, a
     store-bound one included, hears nothing from a delegation, so a manager
-    that wants a worker's delegations kept subscribes on the worker's bus.
-    A delegation's model calls publish on the worker's declared events, and
-    nowhere when it declares none, never on the manager's bus. acall also
-    applies capability attenuation when a parent bag is set, and
-    optionally posts the summary on an AbstractCommunicator, registering the
-    delegator and the worker on it at the start of the delegation. The
-    worker's id there is its declared agent_id, else the tool name, and the
-    summary's sender_id carries the same id, so a reader can reply to it.
+    that wants a worker's delegations kept subscribes on the worker's bus. A
+    delegation's model calls publish on the worker's declared events, and
+    nowhere when it declares none, never on the manager's bus. The result's
+    ok is False when that bus carries an UnverifiedCompletionEvent during
+    the delegation, and its rendering then says no tool result stands behind
+    the answer. acall also applies capability attenuation when a parent bag
+    is set, and optionally posts the summary on an AbstractCommunicator,
+    registering the delegator and the worker on it at the start of the
+    delegation. The worker's id there is its declared agent_id, else the
+    tool name, and the summary's sender_id carries the same id, so a reader
+    can reply to it.
 
     acall deliberately does not catch worker failures: the executor
     boundary converts any raise, typed or not, into a failed
@@ -732,8 +737,18 @@ class WorkerAgentTool(AbstractTool):
                 self.name,
                 subtask,
             )
+            # A run whose tool calls all failed says so on the worker's bus;
+            # fairlib never runs two of one agent's runs at once, so what the
+            # bus carries meanwhile is this delegation's.
+            bus = self.worker.events
+            unverified: List[UnverifiedCompletionEvent] = []
+            heard = None
             try:
-                with run_bus_scope(self.worker.events):
+                with run_bus_scope(bus):
+                    if bus is not None:
+                        heard = bus.subscribe(
+                            UnverifiedCompletionEvent, unverified.append
+                        )
                     answer = await self.worker.arun(subtask)
             except InputRequired as asked:
                 # Caught here, or the manager's executor would read it as
@@ -745,6 +760,9 @@ class WorkerAgentTool(AbstractTool):
                     tool_name=self.name,
                     retryable=False,
                 ) from asked
+            finally:
+                if bus is not None and heard is not None:
+                    bus.unsubscribe(heard)
         if not exact_isinstance(answer, str):
             raise ToolInvocationError(
                 f"Worker '{self.name}' returned "
@@ -774,7 +792,7 @@ class WorkerAgentTool(AbstractTool):
         result = WorkerSummaryResult(
             summary=answer,
             worker_name=self.name,
-            ok=True,
+            ok=not unverified,
             parent_agent_id=self.parent_agent_id,
             worker_agent_id=worker_agent_id,
             delegation_id=delegation_id,

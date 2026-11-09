@@ -277,6 +277,23 @@ class TestTheSummarizingCompactor:
             await llm.ainvoke([Message.user("another agent's call")])
         assert [len(seen) for seen in heard] == [0, 1]
 
+    @pytest.mark.asyncio
+    async def test_the_exchange_reaches_the_summarizer_quoted_with_the_earlier_summary(
+        self,
+    ):
+        adapter = FakeAdapter(["the first summary", "the second summary"])
+        log = await _log(*_turns(5))
+        compactor = SummarizingCompactor(
+            ChatModel(adapter), max_history_length=6, messages_to_keep_at_end=2
+        )
+        await log.compact(compactor, TranscriptView(log, TEXT))
+        await log.append(_turns(3))
+        await log.compact(compactor, TranscriptView(log, TEXT))
+        user_turn = adapter.requests[-1].messages[-1].text
+        assert user_turn.startswith("The exchange to summarize:\n<exchange>\n")
+        assert user_turn.endswith("\n</exchange>")
+        assert "the first summary" in user_turn
+
 
 class TestTheSummarizerThroughTheLog:
     @pytest.mark.asyncio

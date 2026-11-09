@@ -33,8 +33,8 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 30 GB
-    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+    - Hardware: two GPUs, about 60 GB in total
+    - Model: qwen3-coder-30b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/reliability/demo_action_verifier.py
@@ -69,7 +69,7 @@ from fairlib import (
     WindowCompactor,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # The settings file the demo writes for the agent to change.
 SETTINGS = {

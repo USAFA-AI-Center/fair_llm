@@ -202,10 +202,14 @@ class MediaResult(TextResult):
 class WorkerSummaryResult(ToolOutput):
     """Provenance-tagged final answer from a worker delegation.
 
-    The manager observes only the summary field via render(); provenance
-    fields travel on the typed object (and optionally via the communicator).
-    The worker's internal transcript is cleared and never enters the parent's
-    context; summary is the worker's final answer string (not a transcript).
+    The manager observes the summary via render(), followed by a note when ok
+    is False; provenance fields travel on the typed object (and optionally via
+    the communicator). The worker's internal transcript is cleared and never
+    enters the parent's context; summary is the worker's final answer string
+    (not a transcript). ok is False when the worker's declared bus published
+    UnverifiedCompletionEvent during the delegation, that is when the run made
+    tool calls and none succeeded; a worker with no bus, or one that publishes
+    no such event, is observed as ok.
     """
 
     summary: str
@@ -216,7 +220,12 @@ class WorkerSummaryResult(ToolOutput):
     delegation_id: str = ""
 
     def render(self) -> str:
-        return self.summary
+        if self.ok:
+            return self.summary
+        return (
+            f"{self.summary}\n(Worker '{self.worker_name}' finished with no "
+            "successful tool call, so no tool result stands behind this answer.)"
+        )
 
 
 class StringInput(BaseModel):

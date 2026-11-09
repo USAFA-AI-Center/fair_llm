@@ -30,11 +30,12 @@ Teaches:
         before any model call
 
 You will see:
-    For each failing run the event the agent emitted, the error's type and
-    message, how long the run took (about 2 s for the silent server, not a
-    hang), and the action chosen for it. The run with max_retries first prints
-    each resend's attempt, kind and delay, then ends in the same CONNECTION
-    failure as the first. Then the model's answer to the last run.
+    For each failing run the event the agent emitted, if any (the refused
+    input emits none), the error's type and message, how long the run took
+    (about 2 s for the silent server, not a hang), and the action chosen for
+    it. The run with max_retries first prints each resend's attempt, kind and
+    delay, then ends in the same CONNECTION failure as the first. Then the
+    model's answer to the last run.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"

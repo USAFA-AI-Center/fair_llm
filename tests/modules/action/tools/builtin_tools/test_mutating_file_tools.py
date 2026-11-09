@@ -1863,8 +1863,8 @@ def _snapshot(root: Path) -> dict:
             "x",
             None,
             "File 'nope.txt' does not exist. Paths are relative to the tool's "
-            "root directory '{root}': a file directly inside it is 'notes.txt', "
-            "not '{root}/notes.txt'.",
+            "root directory '{root}': the path of a file directly inside it has "
+            "the form 'notes.txt', not '{root}/notes.txt'.",
         ),
         ("adir", "x", None, "Path 'adir' is a directory, not a file."),
         ("../escape.txt", "x", None, None),

@@ -497,6 +497,7 @@ def render_summary(cells: Sequence[CellSummary]) -> str:
     lines = [
         "# Evaluation summary",
         "",
+        "condition is the name of the variant a cell ran, a dash for none. "
         "A cell run more than once is shown by its worse repetition. Gaps are "
         "tasks that ended on an operational provider failure (rate limit, "
         "timeout, connection, server error, quota, auth, open circuit); they "

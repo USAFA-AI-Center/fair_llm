@@ -249,8 +249,8 @@ class _RootedTool(AbstractTool):
         name = self._root.name
         return ToolInvocationError(
             f"{what} '{candidate}' does not exist. Paths are relative to the "
-            f"tool's root directory '{name}': a file directly inside it is "
-            f"'notes.txt', not '{name}/notes.txt'.",
+            f"tool's root directory '{name}': the path of a file directly "
+            f"inside it has the form 'notes.txt', not '{name}/notes.txt'.",
             tool_name=self.name,
         )
 

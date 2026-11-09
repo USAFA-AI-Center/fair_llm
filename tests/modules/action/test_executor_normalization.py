@@ -816,7 +816,7 @@ def test_a_root_model_list_field_renders_and_reads_as_its_root_value():
 
     hint = render_schema_hint(_WithJobList)
     assert "root" not in hint
-    assert "jobs (array of object {cmd (string)}, required)" in hint
+    assert "jobs (array of _Job, required)\n      cmd (string, required)" in hint
     tool, _ = _run(_WithJobList, render_schema_example(_WithJobList))
     assert tool.received[0].jobs.root == [_Job(cmd="[cmd]")]
     error = _refused(_WithJobList, {"jobs": [{"cmd": "a", "sudo": True}]})

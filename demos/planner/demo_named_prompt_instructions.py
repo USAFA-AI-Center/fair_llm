@@ -7,7 +7,8 @@ Overview:
     edited in its saved config file and loaded back, changing the answer
     style. An example written in another reply format is then added and
     refused before any model call. Removing it, and the edited instruction,
-    by name returns the agent to its first prompt.
+    by name leaves the method instruction and the add example, and the
+    agent answers with no answer_style instruction.
 
 Teaches:
     - PromptBuilder: set_format_instruction, set_example,

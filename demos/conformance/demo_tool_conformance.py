@@ -166,8 +166,7 @@ def build_agent() -> SimpleAgent:
     registry.register_tool(UnitConverterTool())
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a navigation assistant. You cannot convert units yourself: for "
-        "any unit conversion you MUST call the convert_length tool first."
+        "You are a navigation assistant."
     )
     return SimpleAgent(
         llm=llm,

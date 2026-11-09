@@ -14,7 +14,7 @@ rendered here from SideEffect.parallel_safe.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Callable, Optional
 
 from fairlib.core.errors import ConfigurationError, FairlibError
@@ -119,55 +119,57 @@ def _choices(node: Mapping[str, Any]) -> Optional[list[object]]:
 
 
 def _type_label(
-    schema: _Schema, raw: object, depth: int = 0, on_path: frozenset[str] = frozenset()
-) -> str:
-    """A short, model-readable name for a property's type.
+    schema: _Schema, raw: object, on_path: frozenset[str] = frozenset()
+) -> tuple[str, list[tuple[Optional[str], dict[str, Any], frozenset[str]]]]:
+    """A short, model-readable name for a property's type, and the objects whose fields it lists below it.
 
     A union reads as its members other than null joined by "or", a fixed set
     of values (a Literal or an Enum) lists them, an array of one item type
-    reads as "array of <item>", and an object with named properties expands
-    one level into "object {key (type), ...}"; deeper it reads as its
-    title. A map reads as "object", a JSON string field as "string", and a
-    schema that allows any value as "any". A definition met again inside
-    itself (a recursive type) reads as its title, or its name.
+    reads as "array of <item>", and an object with named properties reads
+    as its title, or "object". A map reads as "object", a JSON string field
+    as "string", and a schema that allows any value as "any". A definition
+    met again inside itself (a recursive type) reads as its title, or its
+    name, and lists no fields, so a recursive type lists its fields once.
+
+    The objects listed are its own, its union members', or its array item's,
+    each with the heading its fields sit under: the member's name for a
+    union of more than one member, None otherwise.
     """
     node, name = schema.resolve(raw)
     if name is not None:
         if name in on_path:
             title = node.get("title")
-            return title if isinstance(title, str) and title else name
+            return (title if isinstance(title, str) and title else name), []
         on_path = on_path | {name}
     members = schema.members(node)
     if members is not None:
-        if members:
-            return " or ".join(
-                _type_label(schema, member, depth, on_path) for member in members
-            )
-        return "null"
+        walked = [_type_label(schema, member, on_path) for member in members]
+        if len(walked) == 1:
+            return walked[0]
+        label = " or ".join(label for label, _ in walked) if walked else "null"
+        return label, [
+            (heading, found, path)
+            for heading, nested in walked
+            for _, found, path in nested
+        ]
     choices = _choices(node)
     if choices is not None:
-        return "one of " + ", ".join(_format_default(value) for value in choices)
-    kind = _json_type(node)
+        return "one of " + ", ".join(_format_default(value) for value in choices), []
     if is_json_text(node):
-        return "string"
+        return "string", []
+    kind = _json_type(node)
     if kind == "array":
         items = node.get("items")
         if "prefixItems" not in node and isinstance(items, dict) and items:
-            return f"array of {_type_label(schema, items, depth, on_path)}"
-        return "array"
+            label, nested = _type_label(schema, items, on_path)
+            return f"array of {label}", nested
+        return "array", []
     properties = node.get("properties")
     if isinstance(properties, dict):
-        if depth > 0:
-            title = node.get("title")
-            return title if isinstance(title, str) and title else "object"
-        inner = ", ".join(
-            f"{key} ({_type_label(schema, value, depth + 1, on_path)})"
-            for key, value in properties.items()
-        )
-        return f"object {{{inner}}}" if inner else "object"
-    if kind is not None:
-        return kind
-    return "any"
+        title = node.get("title")
+        label = title if isinstance(title, str) and title else "object"
+        return label, [(None, node, on_path)] if properties else []
+    return kind or "any", []
 
 
 def _format_default(value: object) -> str:
@@ -181,10 +183,9 @@ def _format_default(value: object) -> str:
     return str(value)
 
 
-def _field_qualifier(schema: _Schema, key: str, raw: Mapping[str, Any]) -> str:
+def _field_qualifier(label: str, required: bool, raw: Mapping[str, Any]) -> str:
     """The type-and-requiredness clause for one property: required, a concrete default, or optional."""
-    label = _type_label(schema, raw)
-    if key in schema.required:
+    if required:
         return f"{label}, required"
     if raw.get("default") is None:
         return f"{label}, optional"
@@ -195,7 +196,11 @@ def render_schema_fields(schema: object) -> str:
     """Render one indented "key (type, requiredness): description" line per input property.
 
     Each line names the property by its wire key, in declaration order; the
-    description follows only when the field has one. A schema with no
+    description follows only when the field has one. A property holding an
+    object with named properties (directly, as a union member, or as its
+    array item) is followed by that object's lines, one indent deeper, in the
+    same form; under a union of more than one member, each object member's
+    lines follow a line naming the member. A schema with no
     properties renders one directive line instead: the closed line (send
     the empty object) when its input JSON Schema states additionalProperties
     false, the unlisted line when it is an UnlistedKeysInput, and the open
@@ -213,13 +218,42 @@ def render_schema_fields(schema: object) -> str:
         if exact_isinstance(schema, type) and issubclass(schema, UnlistedKeysInput):
             return NO_FIELDS_UNLISTED_LINE
         return NO_FIELDS_OPEN_LINE
+    return "\n".join(
+        _field_lines(read, read.properties, read.required, _HINT_INDENT, frozenset())
+    )
+
+
+def _field_lines(
+    schema: _Schema,
+    properties: Mapping[str, Any],
+    required: Collection[object],
+    indent: str,
+    on_path: frozenset[str],
+) -> list[str]:
+    """One line per property, each followed by the lines of its nested object's fields, one indent deeper."""
     lines = []
-    for key, value in read.properties.items():
+    for key, value in properties.items():
         raw = value if isinstance(value, dict) else {}
         described = raw.get("description")
         tail = f": {described}" if isinstance(described, str) and described else ""
-        lines.append(f"{_HINT_INDENT}{key} ({_field_qualifier(read, key, raw)}){tail}")
-    return "\n".join(lines)
+        label, nested = _type_label(schema, raw, on_path)
+        lines.append(
+            f"{indent}{key} ({_field_qualifier(label, key in required, raw)}){tail}"
+        )
+        for heading, node, path in nested:
+            inner = node.get("required")
+            deeper = indent + "  "
+            if heading is not None:
+                lines.append(f"{deeper}{heading}:")
+                deeper += "  "
+            lines += _field_lines(
+                schema,
+                node["properties"],
+                inner if isinstance(inner, list) else (),
+                deeper,
+                path,
+            )
+    return lines
 
 
 def _numeric_example(node: Mapping[str, Any], integer: bool) -> object:

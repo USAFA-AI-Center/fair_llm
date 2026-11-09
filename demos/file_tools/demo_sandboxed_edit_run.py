@@ -26,9 +26,9 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 30 GB
+    - Hardware: two GPUs, about 60 GB in total
     - Sandbox: Linux x86_64 with Landlock ABI 4 or later and seccomp
-    - Model: Qwen/Qwen2.5-14B-Instruct
+    - Model: qwen3-coder-30b
 
 Run:
     python demos/file_tools/demo_sandboxed_edit_run.py
@@ -66,7 +66,7 @@ from fairlib import (
     settings_overlay,
 )
 
-MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
+MODEL_NAME = "qwen3-coder-30b"
 
 # Every shell call that passes no timeout of its own runs under this one.
 SHELL_TIMEOUT_SECONDS = 60

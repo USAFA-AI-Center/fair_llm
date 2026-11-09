@@ -117,6 +117,9 @@ _SUMMARIZER_INSTRUCTION = (
     "number exactly as the exchange states it; do not work out a new one, such "
     "as a total or a remainder the exchange does not state."
 )
+# The transcript reaches the summarizer quoted, so its last user line reads as
+# part of the exchange and not as a question put to the summarizer.
+_SUMMARIZER_EXCHANGE = "The exchange to summarize:\n<exchange>\n{}\n</exchange>"
 
 
 def _flat(parts: Iterable[Sequence[Message]]) -> List[Message]:
@@ -581,7 +584,10 @@ class SummarizingCompactor(Compactor):
         with run_bus_scope(self._events):
             return await self.llm.ainvoke(
                 coalesce_user_turns(
-                    [Message.system(_SUMMARIZER_INSTRUCTION), Message.user(transcript)]
+                    [
+                        Message.system(_SUMMARIZER_INSTRUCTION),
+                        Message.user(_SUMMARIZER_EXCHANGE.format(transcript)),
+                    ]
                 ),
                 **self.generation_options,
             )

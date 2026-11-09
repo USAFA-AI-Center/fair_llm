@@ -89,7 +89,7 @@ async def main():
     # The model replies in the default JSON reply format, one action per turn.
     planner = ReActPlanner(llm, tool_registry)
 
-    # modify the default role a bit:
+    # Set the agent's role:
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are an expert mathematical calculator. Your job is to perform mathematical calculations."
     )

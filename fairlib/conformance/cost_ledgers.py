@@ -367,7 +367,9 @@ async def _a_delta_never_takes_a_day_below_zero(
         raise Wrong(f"a delta past the day's total answered {totals}")
     await _total_is(case, ledger, 0.0, "after a delta past the total")
     await _applied(case, ledger, {_DAY: 1.0})
-    return await _total_is(case, ledger, 1.0, "the floor is not a debt, and")
+    return await _total_is(
+        case, ledger, 1.0, "after a delta past the total and an apply of 1.0"
+    )
 
 
 async def _days_are_independent(

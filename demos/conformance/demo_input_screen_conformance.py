@@ -31,8 +31,7 @@ Teaches:
     - ToolExecutor(registry, security_manager): the seam that puts your
         manager in front of every tool dispatch
     - InvalidAgentInputError: what arun raises when the screen rejects the
-        request itself; no run starts and nothing is written to the session
-        log
+        request itself; no run starts
     - ToolCallPostEvent: the call's input and the tool's result
 
 You will see:
@@ -49,8 +48,8 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/conformance/demo_input_screen_conformance.py
@@ -88,7 +87,7 @@ from fairlib import (
     check_conformance,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # A US Social Security number as it is usually written: 123-45-6789.
 SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
