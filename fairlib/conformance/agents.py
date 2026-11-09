@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Awaitable, Callable, List, Optional, Sequence, Set
+from typing import Any, Awaitable, Callable, List, Optional, Sequence, Set, cast
 
 from fairlib.conformance._report import ConformanceFinding, failed, not_applicable
 from fairlib.conformance._runner import (
@@ -25,6 +25,7 @@ from fairlib.conformance._runner import (
     Wrong,
     answered,
     body_check,
+    bound,
     failure_text,
     members_cooperate,
     quoted,
@@ -53,6 +54,7 @@ from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tool_source import ToolSource
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import checked, exact_isinstance, exact_str, type_name
+from fairlib.core.message import Message
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import (
@@ -204,6 +206,29 @@ async def _user_turn_first(case: AgentCase, subject: AbstractAgent) -> str:
     if (at_first_call or [logged()])[0]:
         return ""
     return "session_log held no user turn at the first model call, or after the run"
+
+
+async def _idle_bus_hears_nothing(case: AgentCase, subject: AbstractAgent) -> str:
+    """After a traced run, a call on the agent's model outside every run is not heard.
+
+    The call may fail past what the model can answer; the request is published first.
+    """
+    await traced(case, subject, case.goal, ModelRequestEvent, lambda e: None)
+    llm = checked(await touch(case, lambda: subject.llm), ChatModel, "llm")
+    heard: List[object] = []
+    bus = cast(AgentEventBus, await touch(case, lambda: subject.events))
+    handle = bus.subscribe(ModelRequestEvent, heard.append)
+    try:
+        await bound(case, llm.ainvoke([Message.user("A call outside every run.")]))
+    except Exception:  # noqa: BLE001 - only what reached the bus is read
+        pass
+    finally:
+        bus.unsubscribe(handle)
+    if heard:
+        return (
+            "a call on its model made after its run, outside every run, reached its bus"
+        )
+    return ""
 
 
 async def _paused(case: AgentCase, subject: AbstractAgent) -> NeedsInput:
@@ -396,6 +421,13 @@ SUITE: Suite[AgentCase, AbstractAgent] = Suite(
             _refusal_ends_the_run,
             "tool_goal",
             "tool_executor",
+        ),
+        _row(
+            "an_idle_agents_bus_hears_no_model_call",
+            "AbstractAgent.events",
+            _idle_bus_hears_nothing,
+            "events",
+            "llm",
         ),
         _row(
             "a_pause_in_a_delegation_settles_the_call",

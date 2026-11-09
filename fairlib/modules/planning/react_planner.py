@@ -279,7 +279,11 @@ def json_format_instructions(max_actions_per_turn: int = 1) -> List[FormatInstru
         count = (
             f"\n\nA turn holds at most {max_actions_per_turn} actions. "
             "An input can use only results you have already seen in an "
-            "observation."
+            "observation. Calls that do not need each other's results go in the "
+            "same turn. For example, two such calls in one turn: "
+            '{"thought": "[your reasoning]", "actions": [{"tool_name": "[a tool]", '
+            '"tool_input": [its input]}, {"tool_name": "[another tool]", '
+            '"tool_input": [its input]}]}'
         )
         alone = (
             "\n- 'final_answer' must be the only action in the array when you use it."

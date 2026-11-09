@@ -8,7 +8,7 @@ import pytest
 import fairlib
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
-from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.event_bus import AgentEventBus, run_bus_scope
 from fairlib.core.events import (
     CompactionFailedEvent,
     DegradedResponseEvent,
@@ -264,6 +264,18 @@ class TestTheSummarizingCompactor:
         compactor.bind_event_bus(None)
         await compactor.compact(TranscriptView(await _log(*_turns(5)), TEXT))
         assert len(requests) == 1
+
+    @pytest.mark.asyncio
+    async def test_its_bus_hears_nothing_of_another_run_on_its_model(self):
+        mine, theirs = AgentEventBus(), AgentEventBus()
+        heard: List[List[ModelRequestEvent]] = [[], []]
+        for bus, seen in zip((mine, theirs), heard):
+            bus.subscribe(ModelRequestEvent, seen.append)
+        llm = _summarizer()
+        SummarizingCompactor(llm).bind_event_bus(mine)
+        with run_bus_scope(theirs):
+            await llm.ainvoke([Message.user("another agent's call")])
+        assert [len(seen) for seen in heard] == [0, 1]
 
 
 class TestTheSummarizerThroughTheLog:

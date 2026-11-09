@@ -8,7 +8,7 @@ the adapter whose declarations it reads, so a refusal names the class the adopte
 wrote, and nothing here reaches the public surface.
 """
 
-from typing import TYPE_CHECKING, Callable, Dict, List, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, List, Sequence, Tuple
 
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -73,23 +73,21 @@ def declared_capabilities(adapter: AbstractModelAdapter) -> ModelCapabilities:
 
 def enforce_model_capability(
     model: "ChatModel",
-    bound_buses: Dict[int, Tuple["AgentEventBus", int]],
+    buses: Tuple["AgentEventBus", ...],
     emit: Callable[[FairlibEvent], None],
 ) -> None:
     """Deny the call when the bound capability bag does not grant this model.
 
     It runs at the start of ainvoke and astream so every LLM
     entry point (planner, agent rewrite, summarizer, grading tools, direct
-    acall) shares one seam. A denial is published
-    as one CapabilityDeniedEvent (tool_name "") on every bus bound to
-    this model, inside an agent run or outside one, and then raised; the
-    error records those buses, so a dispatcher that catches it publishes
-    only on a bus the model did not.
+    acall) shares one seam. A denial is published as one
+    CapabilityDeniedEvent (tool_name "") on each of buses, the call's, and
+    then raised; the error records those buses, so a dispatcher that
+    catches it publishes only on a bus the model did not.
     """
     try:
         enforce_model_capability_for_llm(model)
     except CapabilityDeniedError as exc:
-        buses = [bus for bus, _count in list(bound_buses.values())]
         if buses:
             emit(
                 CapabilityDeniedEvent(

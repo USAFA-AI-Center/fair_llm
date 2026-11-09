@@ -1673,8 +1673,6 @@ def test_construction_and_export_reject_registry_mismatch(
     planner_class, swap_component
 ):
     llm = ChatModel(ScriptedAdapter([]))
-    bind = MagicMock(wraps=llm.bind_event_bus)
-    llm.bind_event_bus = bind
     registry = ToolRegistry()
     planner = planner_class(llm, registry)
     with pytest.raises(ConfigurationError, match="different objects") as construction:
@@ -1683,7 +1681,6 @@ def test_construction_and_export_reject_registry_mismatch(
             planner,
             tool_executor=ToolExecutor(ToolRegistry()),
         )
-    bind.assert_not_called()
 
     agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
     factory = AgentFactory()
@@ -1712,8 +1709,6 @@ def test_construction_and_export_reject_registry_mismatch(
 def test_construction_and_export_reject_llm_mismatch(planner_class):
     llm_a = ChatModel(ScriptedAdapter([]))
     llm_b = ChatModel(ScriptedAdapter([]))
-    bind = MagicMock(wraps=llm_b.bind_event_bus)
-    llm_b.bind_event_bus = bind
     registry = ToolRegistry()
     planner = planner_class(llm_a, registry)
     with pytest.raises(ConfigurationError, match="different objects") as construction:
@@ -1722,7 +1717,6 @@ def test_construction_and_export_reject_llm_mismatch(planner_class):
             planner,
             tool_executor=ToolExecutor(registry),
         )
-    bind.assert_not_called()
 
     agent = SimpleAgent(
         llm_a,

@@ -11,6 +11,11 @@ says. The ninth scenario, a rewind and two agents opened on the log over a store
 was recorded later, from the agent that reads the session log through the view,
 so no kind names a parent difference for it.
 
+Every cell runs with the JSON format's batch text as recorded, which ends at the
+data flow fact, before the sentence that puts independent calls in one turn and
+its two-call example, and with the catalog's schedule wording as recorded, where
+a call that runs by itself runs alone.
+
 The recording stores every final answer under the thought (final answer), and
 the agent under the model's own thought or an empty one, so every cell runs
 with a FinalAnswer built without a thought holding that one.
@@ -132,6 +137,8 @@ from fairlib.core.message import (
     Usage,
     coalesce_user_turns,
 )
+from fairlib.core.prompts import builders as builders_module
+from fairlib.core.prompts import items as items_module
 from fairlib.core.session_log import SessionLog
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -1186,9 +1193,49 @@ def run_cell(scenario: str, compactor: str, planner: str, path: str) -> _Cell:
         return cell
 
 
+_SHIPPED_FORMAT = react_planner_module.json_format_instructions
+_ONE_TURN = " Calls that do not need each other's results go in the same turn."
+
+
+def _format_as_recorded(max_actions_per_turn: int = 1) -> List[Any]:
+    """The JSON format with its batch text as recorded, which ended at the data flow."""
+    first, *rest = _SHIPPED_FORMAT(max_actions_per_turn)
+    cut = first.text.find(_ONE_TURN)
+    assert (cut >= 0) == (max_actions_per_turn > 1), "the batch text to cut changed"
+    return [first if cut < 0 else type(first)(first.text[:cut], first.name), *rest]
+
+
+_BY_ITSELF = (
+    "runs by itself, after the calls before it in the turn, still in that turn.",
+    "runs by itself, after the calls before it, still in that turn.",
+)
+
+
+def _schedule_as_recorded(render: Callable[..., str]) -> Callable[..., str]:
+    """The schedule renderer with its wording as recorded, where such a call runs alone."""
+    return lambda *args: functools.reduce(
+        lambda text, said: text.replace(said, "runs alone."), _BY_ITSELF, render(*args)
+    )
+
+
 def observe(scenario: str, compactor: str, planner: str, path: str) -> Dict[str, Any]:
-    """Run one cell to its end, bounded, and return what it saw."""
-    return run_cell(scenario, compactor, planner, path).observation()
+    """Run one cell to its end, bounded, with the format as recorded; return what it saw."""
+    with (
+        patch.object(
+            react_planner_module, "json_format_instructions", _format_as_recorded
+        ),
+        patch.object(
+            builders_module,
+            "render_scheduling_rule",
+            _schedule_as_recorded(builders_module.render_scheduling_rule),
+        ),
+        patch.object(
+            items_module,
+            "render_side_effect_hint",
+            _schedule_as_recorded(items_module.render_side_effect_hint),
+        ),
+    ):
+        return run_cell(scenario, compactor, planner, path).observation()
 
 
 def _plans(observed: Dict[str, Any]) -> List[list]:

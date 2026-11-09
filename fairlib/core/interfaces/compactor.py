@@ -48,8 +48,10 @@ class Compactor(abc.ABC):
         """
 
     def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
-        """Route this compactor's own model calls to events; None detaches them.
+        """Route this compactor's own events to events; None detaches them.
 
-        It replaces any bus bound before and does no I/O. A compactor that
-        calls no model keeps this default, which does nothing.
+        It replaces any bus bound before and does no I/O. A model call it makes
+        in a run reaches that run's bus without it, so it never binds a bus to a
+        model. A compactor that emits nothing keeps this default, which does
+        nothing.
         """

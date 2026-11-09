@@ -46,6 +46,7 @@ from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core import _option_values
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.chat_model import checked_chat_model, checked_construction
+from fairlib.core.event_bus import run_bus_scope
 from fairlib.core.events import ModelInvocationOutcome, StreamSource
 from fairlib.core.json_utils import plain_data
 from fairlib.core.message import (
@@ -56,7 +57,7 @@ from fairlib.core.message import (
     ToolCallBlock,
 )
 from fairlib.core.streaming import consume_model_stream
-from tests.fake_adapter import call_blocks
+from tests.fake_adapter import FakeAdapter, call_blocks
 
 CONVERSATION = [Message.system("Be brief."), Message.user("Hello")]
 USAGE = Usage(prompt_tokens=3, completion_tokens=2, done_reason=DoneReason.STOP)
@@ -1832,3 +1833,51 @@ def test_a_subclass_of_the_event_bus_binds() -> None:
         pass
 
     ChatModel(ScriptedAdapter(["x"])).bind_event_bus(_Named())
+
+
+class TestTheRunsBus:
+    """A call publishes on the bus of the run it is made in and on every bus bound."""
+
+    @pytest.mark.parametrize(
+        "bind, scoped, heard",
+        [(True, True, 1), (False, True, 1), (True, False, 1), (False, False, 0)],
+        ids=["bound_and_run", "run_only", "bound_only", "neither"],
+    )
+    def test_each_bus_of_a_call_hears_it_once(
+        self, bind: bool, scoped: bool, heard: int, monkeypatch: Any
+    ) -> None:
+        import fairlib.core.chat_model as chat_model
+
+        targets: List[Any] = []
+
+        class _Spy(chat_model.ModelInvocation):
+            def __init__(self, emit: Any, **kwargs: Any) -> None:
+                targets.append(emit)
+                super().__init__(emit, **kwargs)
+
+        monkeypatch.setattr(chat_model, "ModelInvocation", _Spy)
+        model = ChatModel(ScriptedAdapter(["x"]))
+        bus, seen = AgentEventBus(), []
+        bus.subscribe(ModelInvocationEvent, seen.append)
+        if bind:
+            model.bind_event_bus(bus)
+
+        async def call() -> None:
+            with run_bus_scope(bus if scoped else None):
+                await model.ainvoke(CONVERSATION)
+
+        asyncio.run(asyncio.wait_for(call(), 5))
+        assert len(seen) == heard
+        assert [target is not None for target in targets] == [bool(heard)]
+
+    def test_a_description_that_cannot_be_read_refuses_a_call_in_a_run(self) -> None:
+        adapter = FakeAdapter("x", description=ModelDescription("fake", "", "", {}))
+        model = ChatModel(adapter)
+
+        async def call() -> None:
+            with run_bus_scope(AgentEventBus()):
+                await model.ainvoke(CONVERSATION)
+
+        with pytest.raises(ConfigurationError):
+            asyncio.run(asyncio.wait_for(call(), 5))
+        assert adapter.requests == []

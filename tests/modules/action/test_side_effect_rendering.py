@@ -121,7 +121,7 @@ def _entry(catalog: str, name: str) -> str:
 
 
 _TOGETHER = "may run at the same time as adjacent calls."
-_ALONE = "runs alone."
+_ALONE = "runs by itself, after the calls before it in the turn, still in that turn."
 
 
 @pytest.mark.asyncio

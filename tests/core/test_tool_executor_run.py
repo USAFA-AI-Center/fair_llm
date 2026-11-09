@@ -19,8 +19,8 @@ from fairlib.core.errors import (
     InvalidAgentInputError,
     ToolInvocationError,
 )
-from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ToolCallPreEvent
+from fairlib.core.event_bus import AgentEventBus, run_bus_scope
+from fairlib.core.events import ModelRequestEvent, ToolCallPreEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action, Message
 from fairlib.core.model_events import ModelRequest
@@ -519,21 +519,21 @@ def test_simple_agent_refuses_an_executor_that_is_not_a_tool_executor() -> None:
         )
 
 
-def test_a_nested_run_on_a_shared_model_and_bus_leaves_the_outer_run_bound() -> None:
-    """The nested agent's unbind removes one binding, so the outer run's calls still report."""
+def test_a_nested_run_on_a_shared_model_and_bus_leaves_the_outer_run_reported() -> None:
+    """Every call publishes once on the shared bus, the outer run's after the inner too."""
 
     bus = AgentEventBus()
-    bound_at_call: List[bool] = []
+    heard: List[object] = []
+    bus.subscribe(ModelRequestEvent, heard.append)
     replies = iter(
         [
             _tool_call("nest", "x"),  # outer, step one
             _final("inner done"),  # inner
-            _final("outer done"),  # outer, step two, after the inner unbind
+            _final("outer done"),  # outer, step two, after the inner run ends
         ]
     )
 
     def reply(request: ModelRequest) -> str:
-        bound_at_call.append(id(bus) in (model._bound_buses or {}))
         return next(replies)
 
     model = ChatModel(
@@ -549,8 +549,28 @@ def test_a_nested_run_on_a_shared_model_and_bus_leaves_the_outer_run_bound() -> 
 
     outer = _agent(model, _executor(_Nest("nest")), events=bus)
     assert asyncio.run(outer.arun("outer task")) == "outer done"
-    assert bound_at_call == [True, True, True]
-    assert not model._bound_buses
+    assert len(heard) == 3
+
+
+@pytest.mark.parametrize("own_bus", [False, True], ids=["no_bus", "a_bus"])
+def test_a_model_call_in_a_run_publishes_on_the_executors_bus_or_the_one_around_it(
+    own_bus: bool,
+) -> None:
+    """An executor with no bus leaves the run's bus around it in place."""
+    around, own = AgentEventBus(), AgentEventBus()
+    heard: List[List[object]] = [[], []]
+    for bus, seen in zip((around, own), heard):
+        bus.subscribe(ModelRequestEvent, seen.append)
+    executor = ToolExecutor(ToolRegistry(), events=own if own_bus else None)
+    model = ChatModel(FakeAdapter("x"))
+
+    async def run() -> None:
+        with run_bus_scope(around):
+            async with executor.run():
+                await model.ainvoke([Message.user("q")])
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+    assert [len(seen) for seen in heard] == ([0, 1] if own_bus else [1, 0])
 
 
 # The module's home

@@ -22,7 +22,7 @@ project follows Semantic Versioning 2.0.0 as
 - `RecallContextProvider(memory, *, top_k=3, id="recall")` (a root name) recalls by the turn's request text before every model request and adds one user message: a line saying the texts were recalled and may be wrong, then each text on one line, its line breaks collapsed to spaces so it cannot forge another entry, bounded to `limits.observation.max_result_chars` and cleaned as untrusted text; with no request or nothing recalled it adds nothing. Its `bind_event_bus` binds the memory's.
 - `RememberTool(memory)` (`remember`, mutating, `output_taint` CLEAN) keeps a fact stamped with the call's `run_id` and `taint`, so `memory.forget({"run_id": ...})` or `forget({"taint": "untrusted"})` undoes what a run kept; `RecallTool(memory, top_k=3)` (`recall`, read-only, untrusted output) lists what the memory recalls. Both are root names, and a memory's failure reaches the model as `ToolInvocationError`.
 - `LongTermMemoryCase(make)` (a root name) runs the long-term memory suite through `check_conformance`: the members give awaitables and cooperate with the loop, each message comes back first and whole by its own text, recall answers user Messages, `top_k` is a ceiling, an empty memory, an empty query and a `top_k` below 1 answer nothing, remember refuses non-scalar metadata and an empty text and forget refuses no filter and a filter outside the vocabulary, each keeping and removing nothing, forget removes what matches and counts it, concurrent remembers lose none, and `bind_event_bus` takes a bus and None. `MinimalLongTermMemory()` (`fairlib.conformance.partners`) is its minimal partner.
-- `AgentCase(make, goal, pause_goal=None, tool_goal=None)` (a root name) runs the agent suite through `check_conformance`: the declared members read plainly as None or their type (a property that raises fails the row), `goal` answers a non-empty str, answers to no request raise `PauseRefused` and an `object()` turn is taken or refused with `InvalidAgentInputError`, `arun` cooperates with the loop, a declared bus carries one `AgentStepEvent` per step numbered from 0, a `session_log` holds the user turn by the first model call, `pause_goal` returns `NeedsInput` whose answers continue the run, answers to no request during it are refused with nothing written, `tool_goal` reads the tool sources for every step and ends its run with `AuthorizationDeniedError` on a `Deny(ends_run=True)`, and the agent settles a delegated `pause_goal` as one call, runs in an `arun_cell` cell, runs as a job of a `JobRunner` to its end (`runs_as_a_job_of_a_job_runner`), and in its last row, `runs_with_partners`, runs as a worker of a `SimpleAgent`. A row whose turn or member is None is not applicable.
+- `AgentCase(make, goal, pause_goal=None, tool_goal=None)` (a root name) runs the agent suite through `check_conformance`: the declared members read plainly as None or their type (a property that raises fails the row), `goal` answers a non-empty str, answers to no request raise `PauseRefused` and an `object()` turn is taken or refused with `InvalidAgentInputError`, `arun` cooperates with the loop, a declared bus carries one `AgentStepEvent` per step numbered from 0, a `session_log` holds the user turn by the first model call, after a traced run its bus hears no call on its model made outside every run (`an_idle_agents_bus_hears_no_model_call`), `pause_goal` returns `NeedsInput` whose answers continue the run, answers to no request during it are refused with nothing written, `tool_goal` reads the tool sources for every step and ends its run with `AuthorizationDeniedError` on a `Deny(ends_run=True)`, and the agent settles a delegated `pause_goal` as one call, runs in an `arun_cell` cell, runs as a job of a `JobRunner` to its end (`runs_as_a_job_of_a_job_runner`), and in its last row, `runs_with_partners`, runs as a worker of a `SimpleAgent`. A row whose turn or member is None is not applicable.
 - Every conformance suite ends with a row named `runs_with_partners`, which runs the subject inside a real `SimpleAgent` with minimal partners and fails when that run does not go as the partners say. The long-term memory, vector store, embedder, retriever and cross-encoder scorer suites, whose subject no seam of the agent takes, have a suite's own tool keep and find, recall, retrieve or score through the subject inside the run and hold its result to what was kept.
 - `fairlib.conformance.callables.callable_suite(partners=)` takes a suite's `runs_with_partners` row; with none, a suite's own tool calls the subject on the contract's samples inside the run.
 - `MinimalScorer` (`fairlib.conformance.partners`) is the cross-encoder scorer suite's minimal partner: each pair scores the number of words its passage shares with its query.
@@ -1254,6 +1254,7 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- **Breaking:** a model call publishes its events (`ModelRequestEvent`, `ModelInvocationEvent`, `CapabilityDeniedEvent` and the rest) once on each bus bound to its `ChatModel` with `bind_event_bus` and on the bus of the agent run it is made in, so agents sharing one model each hear only their own calls. `SimpleAgent.arun`, `ToolExecutor.run` (its own bus, or with none the bus of the run around it), a `WorkerAgentTool` delegation (the worker's declared `events`) and `TraceRecorder.arun` (its bus) carry that run's bus; `SummarizingCompactor` publishes its summarizer's calls on the bus bound to it. A manager's bus hears the manager's own model calls and none of its workers': subscribe on each worker's `events`, or bind a bus to the model to hear every call it makes. A custom worker that declares no `events` publishes its model calls nowhere. `SimpleAgent` never binds its bus to its model, `TraceRecorder.arun` reads no `agent.llm` and refuses none, and `SummarizingCompactor.bind_event_bus` binds nothing to its model. A tool's call to a model the capability bag denies publishes one `CapabilityDeniedEvent` with `tool_name` "" on the run's bus. `AbstractAgent.events` states that an agent never binds its bus to its model, and the `bind_event_bus` members of `Compactor`, `AbstractLongTermMemory`, `ContextProvider` and `AbstractTool` route only their own events.
 - `GrepResult` carries `glob` (the filter the call gave, None by default), `files_searched` (the first 20 of the files it searched, relative to the root, in search order; a search stopped at `max_matches` lists only the files it reached) and `searched_count` (how many files it searched). A search with no match says what it searched: `No file matched the glob 'G', so no file was searched for /P/.`, `No file was searched for /P/.` when the path holds no file, or `No matches for /P/ in the N file(s) searched: a, b, c.` naming at most 20 files and then how many more. Migration: code that builds a `GrepResult` passes `files_searched` and `searched_count`.
 - `ToolExecutor`'s `OBSERVATION_TRUNCATION_MARKER`, the text that ends an observation cut at `max_observation_chars` and that the cap counts, reads `\n... [observation truncated: the rest of this result is not shown]`, so the model reads that the result goes on past the cut. A tool whose observation is no longer than the marker plus one character reads `observation_backstop` as not observed in its conformance report.
 - `HuggingFaceAdapter` ends the plain `role: content` transcript it sends a tokenizer with no chat template with an `assistant:` line, and cuts that request's reply where a line opens a user or assistant turn (`user:`, `assistant:`), beside the call's own stop strings; a templated request's stops are the call's own.
@@ -2919,14 +2920,17 @@ project follows Semantic Versioning 2.0.0 as
   (a batch `ReActPlanner`) shows each tool's declared effect in its catalog
   and one generated sentence, the first catalog line, saying which adjacent
   calls run at the same time, from `SideEffect.parallel_safe` and
-  `tool_dispatch.parallel_read_only`, the rule `ToolExecutor` states;
+  `tool_dispatch.parallel_read_only`, the rule `ToolExecutor` states; every
+  other call reads that it runs by itself, after the calls before it, still in
+  that turn;
   `PromptBuilder.add_tool_registry(registry, *, show_scheduling=False)` and
   `ToolCatalogEntry(..., *, side_effect=None, parallel_read_only=True)` render
-  it. A batch `ReActPlanner` states the per-turn ceiling and one data-flow
+  it. A batch `ReActPlanner` states the per-turn ceiling, one data-flow
   fact ("An input can use only results you have already seen in an
-  observation."), and its `final_answer` catalog line says to use it as the
-  only action; the executor decides what runs together. `ReActPlanner`
-  teaches one call shape in every configuration: `tool_input` is the
+  observation."), that calls which do not need each other's results go in the
+  same turn, and one bracket-placeholder example of a two-call turn, and its
+  `final_answer` catalog line says to use it as the only action; the executor
+  decides what runs together. `ReActPlanner` teaches one call shape in every configuration: `tool_input` is the
   tool_input of that tool's `Example call` in its catalog entry, with the
   model's values, the object the refusal hint shows as its example input; a
   tool with no input fields has the tool_input `{}` (a tool whose schema
@@ -3070,12 +3074,8 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `bind_event_bus` adds a bus and `unbind_event_bus` removes it:
   a model delivers each event once to every bound bus, a bus bound twice is
   delivered to once and stays bound until unbound twice, and whoever binds a
-  bus unbinds it. `SimpleAgent` binds its bus to its model for the duration of
-  each `arun`, so the agent's bus receives its model's events during its runs,
-  and two runs in progress on one shared model each receive that model's
-  events; a model call made outside a run reaches a bus only if the caller
-  bound it. `ModelInvocation`'s first
-  argument is an `emit` callable (the model's delivery to its bound buses).
+  bus unbinds it. `ModelInvocation`'s first argument is an `emit` callable
+  (the model's delivery to the call's buses).
   Migration: an application
   that calls a model directly and wants its events binds and unbinds its own
   bus; an adapter publishes through the base class and overrides neither

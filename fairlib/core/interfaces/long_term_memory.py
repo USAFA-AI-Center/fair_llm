@@ -55,8 +55,9 @@ class AbstractLongTermMemory(abc.ABC):
         """
 
     def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
-        """Route this memory's own events, such as its model calls, to events.
+        """Route this memory's own events to events; None detaches them.
 
-        None detaches them. It replaces any bus bound before and does no I/O.
-        A memory that emits nothing keeps this default, which does nothing.
+        It replaces any bus bound before and does no I/O. A model call it makes
+        in a run reaches that run's bus without it, so it never binds a bus to a
+        model. A memory that emits nothing keeps this default, which does nothing.
         """

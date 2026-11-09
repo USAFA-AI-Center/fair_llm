@@ -234,7 +234,11 @@ def test_the_json_rules_are_one_text_for_every_count(count):
         assert (
             lines.count(
                 f"A turn holds at most {count} actions. An input can use only results "
-                "you have already seen in an observation."
+                "you have already seen in an observation. Calls that do not need each "
+                "other's results go in the same turn. For example, two such calls in "
+                'one turn: {"thought": "[your reasoning]", "actions": [{"tool_name": '
+                '"[a tool]", "tool_input": [its input]}, {"tool_name": "[another '
+                'tool]", "tool_input": [its input]}]}'
             )
             == 1
         )

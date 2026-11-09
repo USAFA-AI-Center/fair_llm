@@ -46,6 +46,7 @@ from fairlib.core.errors import (
     GrantKind,
     InvalidAgentInputError,
 )
+from fairlib.core.event_bus import run_bus_scope
 from fairlib.core.events import CapabilityDeniedEvent, ModelInvocationOutcome
 from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.generation_options import (
@@ -418,6 +419,23 @@ class TestCapabilityGate:
         assert others == []
         assert adapter.requests == []
         assert adapter.generated == 0
+
+    @pytest.mark.parametrize("bound", [True, False], ids=["bound_too", "run_only"])
+    def test_a_denied_call_in_a_run_publishes_once_on_the_runs_bus(
+        self, bound: bool
+    ) -> None:
+        model, bus, heard = ChatModel(_adapter()), AgentEventBus(), []
+        bus.subscribe(CapabilityDeniedEvent, heard.append)
+        if bound:
+            model.bind_event_bus(bus)
+        denying = SecurityManager(
+            LocalWorkspace(),
+            capability_bag=CapabilityBag.from_grants(models=["another-model"]),
+        )
+        with security_manager_scope(denying), run_bus_scope(bus):
+            with pytest.raises(CapabilityDeniedError) as denied:
+                _call("ainvoke", model, HELLO)
+        assert len(heard) == 1 and denied.value.published_on(bus)
 
     @pytest.mark.parametrize("entry", ENTRIES)
     def test_a_granted_call_replies(self, entry: str) -> None:

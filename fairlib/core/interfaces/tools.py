@@ -105,10 +105,10 @@ class AbstractTool(ABC):
         return {}
 
     def bind_event_bus(self, events: Optional["AgentEventBus"]) -> None:
-        """Route this tool's own events, such as its collaborators', to events.
+        """Route this tool's own events to events; None detaches them.
 
-        Bound to a run's bus as the run first reads the tool, to None once no run
-        holds it. It replaces any bus before and does no I/O; the default does nothing.
+        Called as a run first reads the tool, it replaces any bus, does no I/O and binds
+        none to a model, whose calls reach the run's bus. The default does nothing.
         """
 
     async def on_run_start(self, context: ToolRunContext) -> None:

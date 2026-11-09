@@ -3,8 +3,8 @@
 
 A refusal comes at the line that passes the model: the rows run with no event
 loop and read nothing the seam would go on to read. The one async seam of the
-kind is run_load, and TraceRecorder.arun reads the agent's model, so those two
-are driven through the first step of their coroutine, which needs no loop.
+kind is run_load, so it is driven through the first step of its coroutine,
+which needs no loop.
 """
 
 from __future__ import annotations
@@ -27,7 +27,6 @@ from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.message import Message
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.trace import TraceRecorder
 from fairlib.evaluation.composition import grid_builder
 from fairlib.evaluation.load import LoadProfile, run_load
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
@@ -88,7 +87,7 @@ def _set_planner_llm(value: object) -> None:
 
 
 class _HoldsModel(AbstractAgent):
-    """The shortest agent that declares a model, of any kind, to a recorder."""
+    """The shortest agent that declares a model, of any kind, to a delegation."""
 
     def __init__(self, llm: object, events: AgentEventBus) -> None:
         self.llm = llm  # type: ignore[assignment]
@@ -96,11 +95,6 @@ class _HoldsModel(AbstractAgent):
 
     async def arun(self, user_input: Any, *, resume: bool = False) -> str:
         return "answered"
-
-
-def _traced(value: object) -> Any:
-    bus = AgentEventBus()
-    return TraceRecorder(bus).arun(_HoldsModel(value, bus), "ask")
 
 
 _PROFILE = LoadProfile(concurrency=1, calls_per_client=1, min_calls=1)
@@ -188,12 +182,6 @@ _SEAMS = {
         "load_multi_agent",
         lambda value, path: load_multi_agent(_absent(path), value),  # type: ignore[arg-type]
         _reloaded_team,
-    ),
-    "TraceRecorder.arun": _Seam(
-        "_HoldsModel.llm",
-        lambda value, _: _traced(value),
-        lambda llm, _: _traced(llm),
-        takes_none=True,
     ),
     "WorkerAgentTool": _Seam(
         "_HoldsModel.llm",

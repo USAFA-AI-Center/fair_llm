@@ -50,7 +50,7 @@ from fairlib.core.errors import (
     DegradedResponse,
     FairlibError,
 )
-from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.event_bus import AgentEventBus, current_run_bus
 from fairlib.core.events import FairlibEvent, ModelRequestEvent, ModelRetryEvent
 from fairlib.core.generation_options import canonical_option_names
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
@@ -309,7 +309,7 @@ class ChatModel:
     message roles and tool turns, the media the capabilities declare, and the
     control-token neutralizing. A refused request reaches no transport and publishes
     no ModelRequestEvent or ModelInvocationEvent, and one the capability gate refuses
-    publishes one CapabilityDeniedEvent on every bound bus. On either entry it
+    publishes one CapabilityDeniedEvent on each bus of the call. On either entry it
     reserves no budget, so a request both over budget and refused is refused for the
     request. A refusal is a ConfigurationError or CapabilityDeniedError, and a raw failure
     of an adapter's declaration while the gates read it is a ConfigurationError.
@@ -321,11 +321,11 @@ class ChatModel:
     capture_rendered_prompt, off by default, makes ModelRequestEvent.rendered carry
     the text the adapter renders, or else its prepared payload as JSON text, so
     capture works on every adapter, remote included. ModelRequest.capture is True only
-    while a bus is bound, since with no bus nobody reads the text and an adapter that
+    when the call has a bus, since with none nobody reads the text and an adapter that
     renders would send a request for nothing.
 
-    An adapter has no bus: a FairlibEvent its generate yields is published on every
-    bound bus and reaches no caller.
+    An adapter has no bus: a FairlibEvent its generate yields is published on each
+    bus of the call and reaches no caller.
 
     A raw exception out of generate becomes a provider-tagged DegradedResponse and
     one out of prepare a provider-tagged AdapterError; a FairlibError passes as
@@ -334,7 +334,9 @@ class ChatModel:
     event is refused with AdapterError. The adapter's iterator is closed on every
     path.
 
-    Every call is observable on every bound bus. It publishes one ModelRequestEvent,
+    A call's buses are every bus bound to this model and the bus of the agent run it
+    is made in, each once, so agents sharing one model each hear their own calls. Every
+    call is observable on each of its buses. It publishes one ModelRequestEvent,
     holding the roles the provider receives, and one ModelInvocationEvent with its
     accounting, on ainvoke and astream alike; the two share request_digest. A stream
     a chunk reached states on it what it was charged, however it ended. A reply the
@@ -363,8 +365,8 @@ class ChatModel:
     ModelRetryEvent before its wait.
 
     The breaker reads settings.breaker when the model is built, counts each attempt, and
-    publishes BreakerStateChangeEvent on every bound bus. An open one refuses a call
-    with CIRCUIT_OPEN, which is not resent. Until settle has once succeeded it runs
+    publishes BreakerStateChangeEvent on each bus of the call. An open one refuses a
+    call with CIRCUIT_OPEN, which is not resent. Until settle has once succeeded it runs
     under the breaker too, so a read that succeeds may close a half-open breaker; after
     that it proves nothing of the provider, so the transport call is the probe.
 
@@ -492,18 +494,18 @@ class ChatModel:
         return self._adapter.response_schema_refusal(schema)
 
     def bind_event_bus(self, events: AgentEventBus) -> None:
-        """Add a bus that receives this model's events.
+        """Add a bus that hears every call of this model, wherever it is made.
 
-        Each event reaches every bound bus once, in bind order. Binding adds, never
+        A call publishes its events once on each bus bound here, in bind order, and
+        then on the bus of the agent run it is made in, so a consumer of one agent's
+        calls subscribes to that agent's bus and binds nothing. Binding adds, never
         replaces: a bus bound twice is delivered to once and stays bound until it is
-        unbound twice. Whoever binds a bus unbinds it. SimpleAgent binds its bus for
-        each run, so a consumer subscribes to the agent's bus, and a call made outside
-        a run reaches a bus only if the caller bound it. Binding and unbinding are safe
-        from several threads. None is refused, since agents share a model: each
-        unbinds its own bus with unbind_event_bus.
+        unbound twice. Whoever binds a bus unbinds it. Binding and unbinding are safe
+        from several threads. None is refused: a bus leaves with unbind_event_bus.
 
         The identity the events carry is resolved here from describe_config, so a
-        description that cannot be read fails at wiring time.
+        description that cannot be read fails at wiring time; a call in a run
+        resolves it the same way when nothing bound it first.
 
         Raises:
             ConfigurationError: When describe_config cannot supply a non-empty
@@ -534,17 +536,32 @@ class ChatModel:
                 del buses[id(events)]
             self._bound_buses = buses
 
+    def _buses(self) -> Tuple[AgentEventBus, ...]:
+        """The buses a call made here publishes on: the bound ones, then the run's.
+
+        Raises:
+            ConfigurationError: When a bus is there and describe_config cannot
+                supply the identity its events carry.
+        """
+        buses = tuple(bus for bus, _count in self._bound_buses.values())
+        run = current_run_bus()
+        if run is not None and all(bus is not run for bus in buses):
+            buses += (run,)
+        if buses and self._invocation_identity is None:
+            self._invocation_identity = resolve_model_identity(self.describe_config)
+        return buses
+
     def _observed(self) -> bool:
-        """Whether at least one bound bus receives this model's events."""
-        return bool(self._bound_buses) and self._invocation_identity is not None
+        """Whether at least one bus receives this call's events."""
+        return bool(self._buses())
 
     def _emit_event(self, event: FairlibEvent) -> None:
-        """Deliver one event to every bound bus, in bind order.
+        """Deliver one event to each bus of the call once, in the order _buses gives.
 
         Publishing is observability, so a bus that raises is logged and never fails the
         call or keeps the event from the other buses.
         """
-        for bus, _count in list(self._bound_buses.values()):
+        for bus in self._buses():
             try:
                 bus.emit(event)
             except Exception as exc:  # noqa: BLE001 - a bus is consumer code
@@ -558,7 +575,7 @@ class ChatModel:
     def _emit_request(
         self, request: ModelRequest, roles: Tuple[Role, ...], rendered: Optional[str]
     ) -> None:
-        """Publish one call's request as one ModelRequestEvent on every bound bus.
+        """Publish one call's request as one ModelRequestEvent on each bus of the call.
 
         roles are what the prepared request states, and rendered is bounded by
         limits.mal.max_rendered_prompt_chars. A failure to build or deliver the event
@@ -658,7 +675,7 @@ class ChatModel:
         reservation. Under a budget a DegradedResponse then says so on its usage, a
         Usage with no token count standing for the reservation. One ended before any
         chunk reached the caller hands its reservation back. Nothing reads the
-        provider's stream on after a close. On a model with a bound bus the stream
+        provider's stream on after a close. On an observed model the stream
         publishes one ModelInvocationEvent as it ends, as ainvoke does, whose usage
         is that charge.
 
@@ -742,7 +759,7 @@ class ChatModel:
             return False
         if self._guard.circuit_open():
             return True
-        identity = self._invocation_identity
+        identity = self._invocation_identity if self._observed() else None
         if identity is not None:
             self._emit_event(
                 ModelRetryEvent(
@@ -780,7 +797,7 @@ class ChatModel:
     ) -> ModelRequest:
         adapter = self._adapter
         check_context_window_usage(adapter, messages)
-        enforce_model_capability(self, self._bound_buses, self._emit_event)
+        enforce_model_capability(self, self._buses(), self._emit_event)
         call = canonical_option_names(options, f"{type_name(adapter)} call options")
         tools = call.pop("tools", ())
         if not exact_isinstance(tools, (list, tuple)):
@@ -922,7 +939,7 @@ class ChatModel:
     ) -> AsyncGenerator[_Delta, None]:
         """One transport call: yield its deltas, and close the adapter's iterator.
 
-        A FairlibEvent the adapter yields goes to the bound buses as it comes, and it
+        A FairlibEvent the adapter yields goes to the call's buses as it comes, and it
         is no first event, so a RenderedPrompt may still follow it.
         """
         finished: Optional[ModelFinished] = None

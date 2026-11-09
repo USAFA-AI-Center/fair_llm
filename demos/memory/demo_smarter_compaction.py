@@ -240,9 +240,10 @@ async def main() -> None:
 
         # A compaction asked for directly, by a summarizer allowed 8 tokens:
         # its summary is cut off, so the log records nothing and the view
-        # reads as it did. The call runs outside a run, so the agent has not
-        # bound its bus; binding the compactor to it shows the summarizer's
-        # request and its cut-off reply, and binding None detaches it again.
+        # reads as it did. The call runs outside every run, so only the
+        # compactor's binding routes it: binding the compactor to the bus shows
+        # the summarizer's request and its cut-off reply, and binding None
+        # detaches it again.
         print("Forcing one compaction with a summarizer allowed 8 tokens:")
         cramped = SummarizingCompactor(
             llm,

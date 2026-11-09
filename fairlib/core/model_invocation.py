@@ -272,8 +272,7 @@ class ModelInvocation:
             # the block by hand with an emit target and no resolved identity.
             raise ConfigurationError(
                 "an emit target is set but the model identity was never "
-                "resolved; bind the model to a bus with bind_event_bus, which "
-                "resolves it."
+                "resolved, so its events would name no model."
             )
         self._emit = emit
         self._identity = identity

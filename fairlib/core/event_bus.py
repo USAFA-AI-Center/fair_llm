@@ -2,11 +2,13 @@
 """AgentEventBus: synchronous, exact-type dispatch, one bus per agent instance."""
 
 import itertools
-from typing import Any, Callable, List, Optional, Tuple, TypeVar
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Callable, Iterator, List, Optional, Tuple, TypeVar
 
 from fairlib.core.errors import EventBusError
 from fairlib.core.events import FairlibEvent, SubscriptionHandle
-from fairlib.core.limits import limit
+from fairlib.core.limits import checked, limit
 from fairlib.core.log import get_logger
 
 E = TypeVar("E", bound=FairlibEvent)
@@ -147,3 +149,29 @@ class AgentEventBus:
                     type(event).__name__,
                     exc_info=True,
                 )
+
+
+_RUN_BUS: ContextVar[Optional[AgentEventBus]] = ContextVar("run_bus", default=None)
+
+
+@contextmanager
+def run_bus_scope(bus: Optional[AgentEventBus]) -> Iterator[None]:
+    """Make bus the bus of the run around every model call made inside; None is none.
+
+    A task started inside keeps it, and it is reset on every exit.
+
+    Raises:
+        ConfigurationError: When bus is neither None nor an AgentEventBus.
+    """
+    if bus is not None:
+        checked(bus, AgentEventBus, "A run's events")
+    token = _RUN_BUS.set(bus)
+    try:
+        yield
+    finally:
+        _RUN_BUS.reset(token)
+
+
+def current_run_bus() -> Optional[AgentEventBus]:
+    """The bus of the run the caller is in, or None outside every run with one."""
+    return _RUN_BUS.get()

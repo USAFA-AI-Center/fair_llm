@@ -50,6 +50,7 @@ from fairlib.core.errors import (
     InputRequired,
     ToolInvocationError,
 )
+from fairlib.core.event_bus import run_bus_scope
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.tools import AbstractTool
@@ -248,7 +249,9 @@ class WorkerAgentTool(AbstractTool):
     reach the worker's event bus and no store: a log the worker holds, a
     store-bound one included, hears nothing from a delegation, so a manager
     that wants a worker's delegations kept subscribes on the worker's bus.
-    acall also applies capability attenuation when a parent bag is set, and
+    A delegation's model calls publish on the worker's declared events, and
+    nowhere when it declares none, never on the manager's bus. acall also
+    applies capability attenuation when a parent bag is set, and
     optionally posts the summary on an AbstractCommunicator, registering the
     delegator and the worker on it at the start of the delegation. The
     worker's id there is its declared agent_id, else the tool name, and the
@@ -730,7 +733,8 @@ class WorkerAgentTool(AbstractTool):
                 subtask,
             )
             try:
-                answer = await self.worker.arun(subtask)
+                with run_bus_scope(self.worker.events):
+                    answer = await self.worker.arun(subtask)
             except InputRequired as asked:
                 # Caught here, or the manager's executor would read it as
                 # this tool's own pause: nobody can be asked through a

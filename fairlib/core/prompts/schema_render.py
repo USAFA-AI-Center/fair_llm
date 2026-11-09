@@ -497,7 +497,8 @@ def render_side_effect_hint(side_effect: SideEffect, parallel_read_only: bool) -
 
     A call may run at the same time as adjacent calls only when its side
     effect is parallel_safe and the setting tool_dispatch.parallel_read_only
-    is on, the rule ToolExecutor states; every other call runs alone.
+    is on, the rule ToolExecutor states; every other call runs by itself,
+    after the calls before it in the turn, still in that turn.
 
     Raises:
         ConfigurationError: When side_effect is not a SideEffect member.
@@ -506,7 +507,9 @@ def render_side_effect_hint(side_effect: SideEffect, parallel_read_only: bool) -
     if side_effect.parallel_safe and parallel_read_only:
         schedule = "may run at the same time as adjacent calls."
     else:
-        schedule = "runs alone."
+        schedule = (
+            "runs by itself, after the calls before it in the turn, still in that turn."
+        )
     return f"{_HINT_INDENT}Effect: {side_effect.value}; {schedule}"
 
 
@@ -514,8 +517,10 @@ def render_scheduling_rule(parallel_read_only: bool) -> str:
     """The one sentence a batching planner's catalog opens with: which calls of a turn run together.
 
     The side effects it names are exactly the parallel_safe members, so the
-    sentence follows the enum; with tool_dispatch.parallel_read_only off
-    every call runs alone.
+    sentence follows the enum, and every other call runs by itself, after
+    the calls before it, still in that turn; with
+    tool_dispatch.parallel_read_only off every call runs one at a time, in
+    the order listed.
     """
     if not parallel_read_only:
         return "Calls run one at a time, in the order you list them."
@@ -526,7 +531,7 @@ def render_scheduling_rule(parallel_read_only: bool) -> str:
     return (
         "Calls run in the order you list them; adjacent calls to tools whose "
         f"effect is {together} run at the same time, and every other call runs "
-        "alone."
+        "by itself, after the calls before it, still in that turn."
     )
 
 

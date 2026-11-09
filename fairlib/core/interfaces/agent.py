@@ -42,6 +42,10 @@ class AbstractAgent(abc.ABC):
     ConfigurationError before it runs. A declared bus carries one AgentStepEvent
     per step, or an evaluation reads the run as having taken none. Run start and
     end events are optional: a trace of an agent that publishes none has run_id None.
+
+    An agent that declares a bus gives its tool_executor that same bus and never
+    binds its bus to its model: a model may serve other agents, and a bus bound to
+    it hears all their calls.
     """
 
     tool_executor: Optional[ToolExecutor] = None
@@ -54,8 +58,7 @@ class AbstractAgent(abc.ABC):
     llm: Optional[ChatModel] = None
     """The model this agent calls.
 
-    Read to grant the agent its own model under a capability bag, and to carry
-    the model's events to the agent's bus while a run is traced. None grants no
+    Read to grant the agent its own model under a capability bag. None grants no
     model: a worker that calls one under a bag names it in its worker_bag.
     """
 

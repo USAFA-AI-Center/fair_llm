@@ -17,7 +17,7 @@ from typing import (
 
 from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import ConfigurationError, DegradedResponse
-from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.event_bus import AgentEventBus, run_bus_scope
 from fairlib.core.events import DegradedResponseEvent
 from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.compactor import Compactor
@@ -212,7 +212,8 @@ class SummarizingCompactor(Compactor):
     fails (AdapterError, or CapabilityDeniedError when its capability bag
     denies it) or its summary was cut off by its output budget or held no
     text (DegradedResponse). A token estimate that fails falls back, and the fallback is published on the bound bus as a
-    DegradedResponseEvent naming it.
+    DegradedResponseEvent naming it. The bound bus receives these events of its own
+    and its summarizer's model calls, and nothing of another run on the same model.
     """
 
     def __init__(
@@ -299,14 +300,7 @@ class SummarizingCompactor(Compactor):
         return "summarizing"
 
     def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
-        """Route the summarizer model's events and the fallbacks to events; None detaches."""
-        previous = self._events
-        if previous is events:
-            return
-        if events is not None:
-            self.llm.bind_event_bus(events)
-        if previous is not None:
-            self.llm.unbind_event_bus(previous)
+        """Route its fallbacks and its summarizer's calls to events; None detaches."""
         self._events = events
 
     async def compact(self, view: TranscriptView) -> Optional[Compaction]:
@@ -581,12 +575,13 @@ class SummarizingCompactor(Compactor):
     async def _summarize(self, messages: Sequence[Message]) -> Message:
         """Ask the summarizer model for a summary of messages; its errors propagate."""
         transcript = "\n".join(f"{_transcript_label(m)}: {m.text}" for m in messages)
-        return await self.llm.ainvoke(
-            coalesce_user_turns(
-                [Message.system(_SUMMARIZER_INSTRUCTION), Message.user(transcript)]
-            ),
-            **self.generation_options,
-        )
+        with run_bus_scope(self._events):
+            return await self.llm.ainvoke(
+                coalesce_user_turns(
+                    [Message.system(_SUMMARIZER_INSTRUCTION), Message.user(transcript)]
+                ),
+                **self.generation_options,
+            )
 
     def _degrade(self, call: _Call, plugin: str, exc: BaseException) -> None:
         """Publish, once per call, that plugin failed and its fallback ran."""

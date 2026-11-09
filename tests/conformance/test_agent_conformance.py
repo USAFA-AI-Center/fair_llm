@@ -56,6 +56,7 @@ _ROWS = (
     "answers_it_cannot_take_are_refused_with_nothing_written",
     "each_step_reads_the_tool_sources_first",
     "a_security_refusal_ends_the_run",
+    "an_idle_agents_bus_hears_no_model_call",
     "a_pause_in_a_delegation_settles_the_call",
     "runs_in_an_evaluation_cell",
     "runs_as_a_job_of_a_job_runner",
@@ -97,8 +98,12 @@ _NO_TOOLS = list(_ROWS[8:10])
 @pytest.mark.parametrize(
     "make, declared, not_applicable",
     [
-        (MinimalAgent, {}, [_ROWS[5], _ROWS[6], _ROWS[7], *_NO_TOOLS, _ROWS[10]]),
-        (lambda: MinimalAgent(pause_on="Ask first."), _PAUSING, [_ROWS[5], *_NO_TOOLS]),
+        (MinimalAgent, {}, [*_ROWS[5:8], *_NO_TOOLS, _ROWS[10], _ROWS[11]]),
+        (
+            lambda: MinimalAgent(pause_on="Ask first."),
+            _PAUSING,
+            [_ROWS[5], *_NO_TOOLS, _ROWS[10]],
+        ),
         (_simple_agent, _SIMPLE, []),
     ],
     ids=["answers", "pauses", "simple_agent"],
@@ -230,6 +235,14 @@ class _HangsOnPause(MinimalAgent):
         return await super().arun(user_input)
 
 
+class _KeepsItsModelBound(_NeverLogs):
+    """Binds its bus to its model in a run and never unbinds it."""
+
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
+        self.llm.bind_event_bus(self.events)
+        return await super().arun(user_input)
+
+
 class _SkipsTheLoopDuties(_Silent):
     """One call in a run, no refresh before step 1 and no refusal read."""
 
@@ -263,10 +276,11 @@ class _SkipsTheLoopDuties(_Silent):
         (lambda: _TakesAnyAnswer(pause_on="Ask first."), _PAUSING, _ROWS[7]),
         (_SkipsTheLoopDuties, {"tool_goal": "Echo."}, _ROWS[8]),
         (_SkipsTheLoopDuties, {"tool_goal": "Echo."}, _ROWS[9]),
-        (lambda: _HangsOnPause(pause_on="Ask first."), _PAUSING, _ROWS[10]),
-        (_Empty, {}, _ROWS[11]),
+        (_KeepsItsModelBound, {}, _ROWS[10]),
+        (lambda: _HangsOnPause(pause_on="Ask first."), _PAUSING, _ROWS[11]),
         (_Empty, {}, _ROWS[12]),
         (_Empty, {}, _ROWS[13]),
+        (_Empty, {}, _ROWS[14]),
         (_FreshModel, {}, _ROWS[0]),
         (lambda: _Numbers(0, 2), {}, _ROWS[4]),
         (lambda: _Numbers(0.0), {}, _ROWS[4]),
@@ -306,6 +320,7 @@ def test_a_worker_that_returns_needs_input_is_a_typed_failed_delegation() -> Non
         "session_log.entry_records",
         "has run_id None",
         "passes the call's taint as entry_records(taint=)",
+        "never binds its bus to its model",
     ],
 )
 def test_the_contract_states_what_an_implementer_relies_on(words: str) -> None:

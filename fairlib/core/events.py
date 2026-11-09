@@ -635,10 +635,10 @@ class ModelInvocationEvent(FairlibEvent):
     summarizer or a direct call.
     The request is represented by a digest so a subscriber can correlate
     calls without seeing what was sent. The event names the model, not the
-    agent or pipeline stage that called it: it reaches every bus bound to
-    the adapter instance at the time (an agent binds its bus for its run),
-    so two runs in progress on one shared model both see it, and a
-    subscriber that needs per-stage attribution binds one adapter per stage.
+    agent or pipeline stage that called it: it reaches the bus of the agent
+    run that made the call and every bus bound to the model, so two agents
+    on one model each hear only their own calls, and a bus bound to the
+    model hears them all.
 
     Attributes:
         model_name: The model the adapter reports in describe_config.

@@ -30,8 +30,8 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 30 GB
-    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/planner/demo_multi_tool_turn.py
@@ -63,19 +63,17 @@ from fairlib import (
     ToolRegistry,
 )
 
-# qwen25-14b by default: under greedy decoding the 7B model asks for one
-# lookup per turn, so its run never shows a parallel batch.
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # Tiny canned knowledge bases so the demo is self-contained and deterministic.
-_CAPITALS = {"france": "Paris", "japan": "Tokyo", "brazil": "Brasilia"}
-_POPULATIONS = {"france": "68 million", "japan": "125 million", "brazil": "203 million"}
+CAPITALS = {"france": "Paris", "japan": "Tokyo", "brazil": "Brasilia"}
+POPULATIONS = {"france": "68 million", "japan": "125 million", "brazil": "203 million"}
 
 # A shared concurrency tracker so we can show how many calls overlapped.
-_in_flight = {"now": 0, "max": 0, "reads_during_write": 0}
+in_flight = {"now": 0, "max": 0, "reads_during_write": 0}
 
 
-class _SlowLookupTool(AbstractTool):
+class SlowLookupTool(AbstractTool):
     """A read-only lookup that sleeps to simulate I/O, so parallelism is visible."""
 
     input_schema = StringInput
@@ -110,16 +108,16 @@ class _SlowLookupTool(AbstractTool):
     async def acall(
         self, tool_input: StringInput, context: ToolCallContext
     ) -> ToolOutput:
-        _in_flight["now"] += 1
-        _in_flight["max"] = max(_in_flight["max"], _in_flight["now"])
+        in_flight["now"] += 1
+        in_flight["max"] = max(in_flight["max"], in_flight["now"])
         try:
             await asyncio.sleep(0.5)
             return TextResult(result=self._lookup(tool_input.input))
         finally:
-            _in_flight["now"] -= 1
+            in_flight["now"] -= 1
 
 
-class _ReportWriterTool(AbstractTool):
+class ReportWriterTool(AbstractTool):
     """A mutating write that appends to a shared log, so barrier ordering is
     visible: every read that entered before the write has finished before the
     write starts."""
@@ -139,7 +137,7 @@ class _ReportWriterTool(AbstractTool):
     ) -> ToolOutput:
         # A mutating barrier never overlaps a read; record how many were in
         # flight when the write started so the closing pass can show it.
-        _in_flight["reads_during_write"] = _in_flight["now"]
+        in_flight["reads_during_write"] = in_flight["now"]
         self._log.append(tool_input.input)
         return TextResult(result="saved")
 
@@ -148,25 +146,25 @@ def build_lookup_registry() -> ToolRegistry:
     """A registry holding the two read-only lookups."""
     registry = ToolRegistry()
     registry.register_tool(
-        _SlowLookupTool(
+        SlowLookupTool(
             "get_capital",
             "Return the capital city of one country. Input: the country name, "
             "for example Japan.",
-            _CAPITALS,
+            CAPITALS,
         )
     )
     registry.register_tool(
-        _SlowLookupTool(
+        SlowLookupTool(
             "get_population",
             "Return the population of one country. Input: the country name, "
             "for example Japan.",
-            _POPULATIONS,
+            POPULATIONS,
         )
     )
     return registry
 
 
-def _on_schedule(event: ToolBatchScheduledEvent) -> None:
+def on_schedule(event: ToolBatchScheduledEvent) -> None:
     print(
         f"\n[scheduler] {event.batch_size} calls, max parallel {event.max_parallel_tools}:"
     )
@@ -178,7 +176,7 @@ def _on_schedule(event: ToolBatchScheduledEvent) -> None:
         )
 
 
-def _on_tool_call(event: ToolCallPostEvent) -> None:
+def on_tool_call(event: ToolCallPostEvent) -> None:
     print(
         f"  [done] {event.tool_name}({event.tool_input!r}) -> {event.observation} "
         f"(ok={event.succeeded})"
@@ -188,8 +186,8 @@ def _on_tool_call(event: ToolCallPostEvent) -> None:
 async def main() -> None:
     # One bus shared by the executors (which own batch-path emission) and the agent.
     bus = AgentEventBus()
-    bus.subscribe(ToolBatchScheduledEvent, _on_schedule)
-    bus.subscribe(ToolCallPostEvent, _on_tool_call)
+    bus.subscribe(ToolBatchScheduledEvent, on_schedule)
+    bus.subscribe(ToolCallPostEvent, on_tool_call)
 
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
@@ -220,26 +218,20 @@ async def main() -> None:
 
     print(f"\nFinal answer: {answer}")
     print(
-        f"\nWall-clock: {elapsed:.2f}s. Peak concurrent tool calls: {_in_flight['max']}."
+        f"\nWall-clock: {elapsed:.2f}s. Peak concurrent tool calls: {in_flight['max']}."
     )
-    if _in_flight["max"] >= 2:
+    if in_flight["max"] >= 2:
         print(
             "The model issued the two independent lookups in one turn and they ran "
             "in parallel (peak concurrency 2). Two sequential 0.5s reads would have "
             "cost ~1.0s for that turn alone."
-        )
-    else:
-        print(
-            "The model issued the lookups one per turn this run, so each took the "
-            "single-call path. Re-run, or set FAIR_LLM_DEMO_MODEL to a stronger "
-            "instruct model, to see a parallel batch."
         )
 
     # The closing pass drives two executors with the same batch directly, so
     # the scheduling contract shows whatever the model chose to emit.
     write_log: list = []
     batch_registry = build_lookup_registry()
-    batch_registry.register_tool(_ReportWriterTool(write_log))
+    batch_registry.register_tool(ReportWriterTool(write_log))
     calls = [
         Action("get_capital", {"input": "France"}),
         Action("get_population", {"input": "Japan"}),
@@ -258,15 +250,15 @@ async def main() -> None:
         ),
     ]
     for label, batch_executor in executors:
-        _in_flight["max"] = 0
-        _in_flight["reads_during_write"] = 0
+        in_flight["max"] = 0
+        in_flight["reads_during_write"] = 0
         write_log.clear()
         print(f"\n[direct batch, {label}] read, read, read, write, read")
         async with batch_executor.run():
             results = await batch_executor.aexecute_batch(calls)
         print(f"  results in call order:     {[r.observation for r in results]}")
-        print(f"  peak concurrent reads:     {_in_flight['max']}")
-        print(f"  reads in flight at write:  {_in_flight['reads_during_write']}")
+        print(f"  peak concurrent reads:     {in_flight['max']}")
+        print(f"  reads in flight at write:  {in_flight['reads_during_write']}")
         print(f"  write log after the batch: {write_log}")
 
 

@@ -26,12 +26,15 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    ModelInvocationEvent,
+    ModelRequestEvent,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.message import (
+    Message,
     Provenance,
     observation_text,
 )
@@ -42,8 +45,9 @@ from fairlib.core.types import SideEffect
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
+from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.core.settable_planner import SettablePlanner
-from tests.fake_adapter import fake_capabilities
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
 def _scripted_llm(*json_payloads):
@@ -473,3 +477,107 @@ def test_propagate_security_manager_cycle_guard() -> None:
     assert visited == {id(worker_a), id(worker_b)}
     assert worker_a.tool_executor.security_manager is not None
     assert worker_b.tool_executor.security_manager is not None
+
+
+class _CustomWorker(AbstractAgent):
+    """A worker with a model and no executor, declaring the bus it is given."""
+
+    def __init__(self, llm, events):
+        self.llm, self.events = llm, events
+
+    async def arun(self, user_input):
+        return (
+            await self.llm.ainvoke([Message.user(f"ROLE-custom {user_input}")])
+        ).text
+
+
+def _routed_model(made, delegates):
+    """One model shared by every agent; made maps each call's digest to its agent.
+
+    A call whose text holds ROLE-<name> is that worker's and answers at once;
+    any other is the manager's, which delegates to every name in delegates and
+    then answers.
+    """
+
+    async def reply(request):
+        text = "\n".join(m.text for m in request.messages)
+        who = next((n for n in ("alpha", "beta", "custom") if f"ROLE-{n}" in text), "")
+        made[request.request_digest] = who or "manager"
+        await asyncio.sleep(0.02)
+        if who:
+            final = {"tool_name": "final_answer", "tool_input": {"text": who}}
+            return json.dumps({"thought": "done", "action": final})
+        if "<observation" in text:
+            return json.dumps(_final("all done"))
+        return json.dumps(_turn("delegate", *((n, "part") for n in delegates)))
+
+    return ChatModel(
+        FakeAdapter(reply, capabilities=fake_capabilities(streaming=False))
+    )
+
+
+def _react_worker(llm, name):
+    registry = ToolRegistry()
+    return SimpleAgent(
+        llm,
+        ReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry),
+        role_description=f"ROLE-{name}",
+    )
+
+
+def _manager_and_workers(llm):
+    alpha, beta = _react_worker(llm, "alpha"), _react_worker(llm, "beta")
+    tools = [_ro_tool("alpha", worker=alpha), _ro_tool("beta", worker=beta)]
+    manager = build_worker_manager(llm, tools, max_actions_per_turn=2)
+    buses = {"manager": manager.events, "alpha": alpha.events, "beta": beta.events}
+    return buses, manager.arun("do both")
+
+
+def _gathered_peers(llm):
+    alpha, beta = _react_worker(llm, "alpha"), _react_worker(llm, "beta")
+    return {"alpha": alpha.events, "beta": beta.events}, asyncio.gather(
+        alpha.arun("go"), beta.arun("go")
+    )
+
+
+def _custom_worker(events):
+    def build(llm):
+        custom = _CustomWorker(llm, events)
+        manager = build_worker_manager(llm, [_ro_tool("custom", worker=custom)])
+        buses = {"manager": manager.events}
+        if events is not None:
+            buses["custom"] = events
+        return buses, manager.arun("ask custom")
+
+    return build
+
+
+@pytest.mark.parametrize(
+    "delegates, build",
+    [
+        (("alpha", "beta"), _manager_and_workers),
+        ((), _gathered_peers),
+        (("custom",), _custom_worker(None)),
+        (("custom",), _custom_worker(AgentEventBus())),
+    ],
+    ids=["manager_and_workers", "gathered_peers", "custom_no_bus", "custom_bus"],
+)
+def test_each_agents_bus_hears_its_own_model_calls_on_a_shared_model(delegates, build):
+    """Every agent on one model hears its own calls, and a worker with no bus none."""
+    made = {}
+
+    async def scenario():
+        buses, run = build(_routed_model(made, delegates))
+        heard = {name: [] for name in buses}
+        for name, bus in buses.items():
+            for kind in (ModelRequestEvent, ModelInvocationEvent):
+                bus.subscribe(kind, lambda e, n=name: heard[n].append(e.request_digest))
+        await asyncio.wait_for(run, 10)
+        return heard
+
+    heard = asyncio.run(scenario())
+    calls = list(made.values())
+    assert set(delegates) | set(heard) <= set(calls)
+    whose = {name: sorted(made[d] for d in digests) for name, digests in heard.items()}
+    assert whose == {name: [name] * 2 * calls.count(name) for name in heard}

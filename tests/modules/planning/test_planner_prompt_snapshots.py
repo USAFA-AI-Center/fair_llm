@@ -222,9 +222,10 @@ def test_planner_prompt_snapshot_with_the_time_line_on(
 
 
 def test_a_batch_prompt_states_batching_rule_once():
-    # The planner states only its per-turn ceiling; the schedule is the
-    # catalog's generated rule, stated once as the first catalog line, and
-    # fairlib contributes no examples - the prompt is contract and catalog.
+    # The planner states its per-turn ceiling and that independent calls share
+    # a turn; the schedule is the catalog's generated rule, stated once as the
+    # first catalog line, and fairlib's only example is the bracket-placeholder
+    # shape of a two-call turn.
     from fairlib.core.prompts import render_scheduling_rule
 
     planner = _planner("json_action_batch")
@@ -240,6 +241,7 @@ def test_a_batch_prompt_states_batching_rule_once():
     fact = "An input can use only results you have already seen in an observation."
     assert system_prompt.count(fact) == 1
     assert f"A turn holds at most 16 actions. {fact}" in system_prompt
+    assert system_prompt.count('"tool_name": "[another tool]"') == 1
     # The catalog's final_answer line says it is the only action of its turn.
     assert (
         system_prompt.count(

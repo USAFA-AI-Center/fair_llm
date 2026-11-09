@@ -15,9 +15,8 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, Un
 
 from pydantic import BaseModel
 
-from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.event_bus import AgentEventBus, run_bus_scope
 from fairlib.core.events import (
     AddedNullsRemovedEvent,
     AgentRunEndEvent,
@@ -567,10 +566,9 @@ class TraceRecorder:
         self.trace holds the run's trace on every path once the run has started,
         and a failure, the run's cancellation included (a caller's deadline), is
         re-raised as it was. Concurrent runs of one agent each take a recorder of
-        their own, and each trace holds its own run's events. The agent's model,
-        when it declares one, delivers its events to the bus for the run. Binding
-        counts, so an agent that binds the same bus around its own run leaves it
-        bound here. metadata is added to what the recorder was built with, and
+        their own, and each trace holds its own run's events. A model call made in
+        the run publishes on the bus, so an agent that opens no run of its own is
+        recorded too. metadata is added to what the recorder was built with, and
         any other keyword goes to the agent's arun. The recorder judges no input:
         what the agent refuses is that run's failure, held in self.trace. The
         trace's input is the text of the turn the run started with, so a
@@ -579,9 +577,9 @@ class TraceRecorder:
 
         Raises:
             ConfigurationError: Before arun runs, when the agent's events is not
-                this recorder's bus, its llm is not a ChatModel, or the
-                recorder has been used. When arun returns anything but text or
-                NeedsInput, recorded as the run's failure.
+                this recorder's bus, or the recorder has been used. When arun
+                returns anything but text or NeedsInput, recorded as the run's
+                failure.
         """
         if agent.events is not self.bus:
             raise ConfigurationError(
@@ -589,19 +587,13 @@ class TraceRecorder:
                 "so the run's events would not be recorded."
             )
         input_text = _trace_input_text(user_input)
-        llm = agent.llm
-        if llm is not None:
-            checked_chat_model(llm, f"{type_name(agent)}.llm")
         self._refuse_a_second_recording()
         self.metadata.update(metadata or {})
-        bound: Optional[ChatModel] = None
         recording = _RECORDING.set((*_RECORDING.get(), self))
         try:
             self._subscribe(self._record_own_run)
-            if llm is not None:
-                llm.bind_event_bus(self.bus)
-                bound = llm
-            output = await agent.arun(user_input, **arun_kwargs)
+            with run_bus_scope(self.bus):
+                output = await agent.arun(user_input, **arun_kwargs)
             if not exact_isinstance(output, (str, NeedsInput)):
                 raise ConfigurationError(
                     f"{type_name(agent)}.arun returned {type_name(output)} in a traced "
@@ -614,8 +606,6 @@ class TraceRecorder:
             self.finish(input_text=self._input or input_text, output=output)
             return output
         finally:
-            if bound is not None:
-                bound.unbind_event_bus(self.bus)
             _RECORDING.reset(recording)
 
 

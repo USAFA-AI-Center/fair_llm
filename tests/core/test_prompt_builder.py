@@ -980,7 +980,10 @@ def test_add_tool_registry_renders_effect_lines_and_one_rule_only_with_show_sche
     assert lines[0] == rule
     assert catalog.count(rule) == 1
     assert "    Effect: read_only; may run at the same time as adjacent calls." in lines
-    assert "    Effect: mutating; runs alone." in lines
+    assert (
+        "    Effect: mutating; runs by itself, after the calls before it in the turn,"
+        " still in that turn." in lines
+    )
     assert catalog.count("Effect:") == 2
 
 

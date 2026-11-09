@@ -73,7 +73,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
     ToolNotFoundError,
 )
-from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.event_bus import AgentEventBus, current_run_bus, run_bus_scope
 from fairlib.core.events import (
     AuthorizationEvent,
     CapabilityDeniedEvent,
@@ -1060,9 +1060,11 @@ class ToolExecutor:
         registered inside the run starts at the next refresh_tools or at its first
         dispatch, whichever comes first, once. Every tool the run reads, at entry,
         a refresh or a dispatch, is bound to this executor's bus through its
-        bind_event_bus. Leaving closes the sources, resets the binding and
-        detaches each of those tools with None, unless another run of this
-        executor still holds it, on every exit.
+        bind_event_bus. A model call made in the body publishes on this
+        executor's bus, or with none on the bus of the run around it. Leaving
+        closes the sources, resets the binding and detaches each of those tools
+        with None, unless another run of this executor still holds it, on every
+        exit.
 
         A run belongs to the task that entered it and the tasks that task
         starts, so runs on one executor at once stay apart. A source's tools are
@@ -1124,7 +1126,9 @@ class ToolExecutor:
                     self._refuse_unvalidated_rewrites(resumed)
                     run_token = _ACTIVE_RUNS.set((*_ACTIVE_RUNS.get(), (self, scope)))
                     try:
-                        yield run_id
+                        bus = self.event_bus
+                        with run_bus_scope(current_run_bus() if bus is None else bus):
+                            yield run_id
                     finally:
                         _ACTIVE_RUNS.reset(run_token)
                 except BaseException:

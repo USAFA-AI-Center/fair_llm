@@ -745,7 +745,7 @@ def _denials_on(executor: ToolExecutor) -> list:
 
 
 def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
-    """A denied call to a model nobody bound is reported once, by the executor."""
+    """A denied call to a model nobody bound is reported once, on the run's bus."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
@@ -776,7 +776,7 @@ def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
     with pytest.raises(ToolInvocationError):
         asyncio.run(dispatch_one(executor, "private_model", {"input": "q"}))
     assert [(d.grant_kind, d.resource, d.tool_name) for d in denials] == [
-        ("model", "private-model", "private_model")
+        ("model", "private-model", "")
     ]
 
 

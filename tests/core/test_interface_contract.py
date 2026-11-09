@@ -34,7 +34,7 @@ _EMBEDDED_IMPORT = re.compile(
 # one-line reason.
 SYNC_BY_CONTRACT: dict[str, str] = {
     "compactor.py::Compactor.bind_event_bus": (
-        "No I/O by its docstring: it replaces the bus the compactor's model calls reach."
+        "No I/O by its docstring: it replaces the bus the compactor's own events reach."
     ),
     "context_provider.py::ContextProvider.bind_event_bus": (
         "No I/O by its docstring: it replaces the bus the provider's own events reach."

@@ -31,8 +31,7 @@ You will see:
     refused build, the manager's per-turn count, the scheduler's groups, each
     delegation's result and time, the wall-clock against the combined worker
     time, and the observations in the manager's transcript. A PARALLEL
-    group of two delegations is the point; the model may instead delegate one
-    subtask per turn.
+    group of two delegations is the point.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -79,7 +78,7 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 # A tiny canned knowledge base so the researcher worker is self-contained.
 # The TOOL is deterministic; the agents driving it are real models.
-_FACTS = {
+FACTS = {
     "france": "The capital of France is Paris; its population is about 68 million.",
     "japan": "The capital of Japan is Tokyo; its population is about 125 million.",
     "brazil": "The capital of Brazil is Brasilia; its population is about 203 million.",
@@ -89,12 +88,12 @@ _FACTS = {
 # how many delegations were in flight at once. ToolCallPreEvent fires as
 # each call starts and ToolCallPostEvent as it completes, so the manager's
 # shared bus observes the whole fan-out without touching the tools.
-_starts: dict = {}
-_durations: List[float] = []
-_in_flight = {"now": 0, "max": 0}
+starts: dict = {}
+durations: List[float] = []
+in_flight = {"now": 0, "max": 0}
 
 
-class _CountryFactsTool(AbstractTool):
+class CountryFactsTool(AbstractTool):
     """A read-only lookup over the canned facts table."""
 
     name = "country_facts"
@@ -107,9 +106,7 @@ class _CountryFactsTool(AbstractTool):
         self, tool_input: StringInput, context: ToolCallContext
     ) -> ToolOutput:
         key = tool_input.input.strip().lower()
-        return TextResult(
-            result=_FACTS.get(key, "No facts on record for that country.")
-        )
+        return TextResult(result=FACTS.get(key, "No facts on record for that country."))
 
 
 def create_worker(
@@ -132,7 +129,7 @@ def create_worker(
     )
 
 
-def _on_schedule(event: ToolBatchScheduledEvent) -> None:
+def on_schedule(event: ToolBatchScheduledEvent) -> None:
     print(f"\n[scheduler] {event.batch_size} delegations in one turn:")
     for i, group in enumerate(event.groups, start=1):
         how = "PARALLEL" if group.parallel else "sequential"
@@ -141,17 +138,17 @@ def _on_schedule(event: ToolBatchScheduledEvent) -> None:
         )
 
 
-def _on_pre(event: ToolCallPreEvent) -> None:
-    _in_flight["now"] += 1
-    _in_flight["max"] = max(_in_flight["max"], _in_flight["now"])
-    _starts[(event.step, event.call_index)] = time.perf_counter()
+def on_pre(event: ToolCallPreEvent) -> None:
+    in_flight["now"] += 1
+    in_flight["max"] = max(in_flight["max"], in_flight["now"])
+    starts[(event.step, event.call_index)] = time.perf_counter()
 
 
-def _on_post(event: ToolCallPostEvent) -> None:
-    _in_flight["now"] -= 1
-    started = _starts.pop((event.step, event.call_index), None)
+def on_post(event: ToolCallPostEvent) -> None:
+    in_flight["now"] -= 1
+    started = starts.pop((event.step, event.call_index), None)
     duration = time.perf_counter() - started if started is not None else 0.0
-    _durations.append(duration)
+    durations.append(duration)
     print(
         f"  [done] {event.tool_name} in {duration:.1f}s -> "
         f"{event.observation[:100]} (ok={event.succeeded})"
@@ -170,7 +167,7 @@ async def main() -> None:
     # The researcher gets its role at construction.
     researcher = create_worker(
         llm,
-        [_CountryFactsTool()],
+        [CountryFactsTool()],
         role="Researcher: looks up country facts (capitals, populations) "
         "to answer one complete question.",
     )
@@ -206,9 +203,9 @@ async def main() -> None:
     ]
 
     bus = AgentEventBus()
-    bus.subscribe(ToolBatchScheduledEvent, _on_schedule)
-    bus.subscribe(ToolCallPreEvent, _on_pre)
-    bus.subscribe(ToolCallPostEvent, _on_post)
+    bus.subscribe(ToolBatchScheduledEvent, on_schedule)
+    bus.subscribe(ToolCallPreEvent, on_pre)
+    bus.subscribe(ToolCallPostEvent, on_post)
 
     # The team runs under one capability bag: the worker names the manager
     # delegates to, the workers' own tools, and the model they all run. A
@@ -239,10 +236,7 @@ async def main() -> None:
     print("workers run under capability_bag=", team_bag)
     print(f"manager accepts up to {manager.max_actions_per_turn} delegations per turn")
 
-    question = (
-        "What is the capital of France, and separately, what is 125 * 8? "
-        "These are independent questions."
-    )
+    question = "What is the capital of France, and separately, what is 125 * 8?"
     print(f"Model: {MODEL_NAME}")
     print(f"Question: {question}")
 
@@ -250,33 +244,26 @@ async def main() -> None:
     answer = await manager.arun(question)
     elapsed = time.perf_counter() - started
 
-    worker_total = sum(_durations)
+    worker_total = sum(durations)
     print(f"\nFinal answer: {answer}")
     print(
         f"\nWall-clock: {elapsed:.1f}s total. Combined worker time: "
-        f"{worker_total:.1f}s. Peak concurrent delegations: {_in_flight['max']}."
+        f"{worker_total:.1f}s. Peak concurrent delegations: {in_flight['max']}."
     )
-    if _in_flight["max"] >= 2 and worker_total > elapsed:
+    if in_flight["max"] >= 2 and worker_total > elapsed:
         print(
             "The manager issued both delegations in one turn and they "
             "genuinely overlapped: the workers' combined time exceeds the "
             "whole run's wall-clock. The manager is a plain SimpleAgent - "
             "the batch loop did all the work."
         )
-    elif _in_flight["max"] >= 2:
+    elif in_flight["max"] >= 2:
         print(
             "The manager issued both delegations in one turn and they were "
             "dispatched concurrently, but compute largely serialized on the "
             "shared local model this run. With an I/O-bound backend or "
             "per-worker models, the same wiring converts the overlap into "
             "wall-clock savings."
-        )
-    else:
-        print(
-            "The model delegated one subtask per turn this run - batches "
-            "of one, dispatched sequentially. Re-run, or set "
-            "FAIR_LLM_DEMO_MODEL to a stronger instruct model, to see a "
-            "parallel fan-out turn."
         )
 
     print("\nManager transcript (one observation per delegation, in call order):")

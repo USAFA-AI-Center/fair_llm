@@ -54,7 +54,7 @@ from fairlib.core.errors import (
     ValidatorError,
     ValidatorRejectedError,
 )
-from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.event_bus import AgentEventBus, run_bus_scope
 from fairlib.core.events import (
     AgentRunEndEvent,
     AgentRunStartEvent,
@@ -656,13 +656,11 @@ class SimpleAgent(AbstractAgent):
             ),
             "limits.agent.max_actions_per_turn_ceiling",
         )
-        # The agent binds its bus into the planner and executor here, and into
-        # the llm for the duration of each run (arun), so every collaborator
-        # emits where this agent's subscribers listen while the agent runs and
-        # a model shared with other agents does not keep this bus. The planner
-        # is checked here and bound after the executor and the budget, once
-        # every construction check has passed, so a refused construction
-        # leaves it unbound; the
+        # The agent binds its bus into the planner and executor here; it never
+        # binds its model, which may serve other agents, since a model call made
+        # in its run publishes on its bus. The planner is checked here and
+        # bound after the executor and the budget, once every construction
+        # check has passed, so a refused construction leaves it unbound; the
         # tool_executor setter runs the executor's checks and binds it.
         self._planner_count, self._max_actions_per_turn = self._checked_planner(planner)
         self._planner = planner
@@ -1221,16 +1219,15 @@ class SimpleAgent(AbstractAgent):
             placeholder or apology copy on failure; failures raise.
         """
         # Every model call the run causes reads its options and its budget from
-        # these scopes, a delegated worker's and a tool's own included.
+        # these scopes, a delegated worker's and a tool's own included, and
+        # publishes on this agent's bus, so agents sharing a model each hear
+        # their own calls.
         with (
             generation_options_scope(generation_options),
             cost_budget_scope(self.budget),
+            run_bus_scope(self.events),
         ):
-            # The model delivers its events to this agent's bus for the run only:
-            # bound on entry, unbound on every exit, so an idle agent's bus hears
-            # nothing from another agent's run on a shared model.
             self._refuse_in_flight()
-            self.llm.bind_event_bus(self.events)
             try:
                 self._in_flight = True
                 if self.compactor is not None:
@@ -1344,7 +1341,6 @@ class SimpleAgent(AbstractAgent):
                     provider.bind_event_bus(None)
                 if self.compactor is not None:
                     self.compactor.bind_event_bus(None)
-                self.llm.unbind_event_bus(self.events)
 
     async def _perceived(self, user_input: object) -> object:
         """The turn the perception makes of user_input, or user_input with none.
