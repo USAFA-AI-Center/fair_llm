@@ -105,7 +105,7 @@ ECHO_CALL = calls(ECHO, {"text": TEXT})
 
 
 def partners_row(duty: str, body: Callable[[Any, Any], Any]) -> Check:
-    """The row named runs_with_partners, whose body returns what is wrong."""
+    """The row named runs_with_partners, whose body returns what the run showed."""
     return body_check(RUNS_WITH_PARTNERS, duty, body)
 
 
@@ -257,13 +257,14 @@ async def called(case: ConformanceCase, body: Callable[[str], Awaitable[str]]) -
 async def gives_back(
     case: ConformanceCase, body: Callable[[str], Awaitable[str]], wanted: str = TEXT
 ) -> str:
-    """What is wrong unless a run whose one call is of a Calls tool over body answered, its call giving back wanted."""
+    """How a run whose one call is of a Calls tool over body answered, its call giving back wanted."""
     ran = await called(case, body)
     seen = [post.observation for post in ran.of(ToolCallPostEvent)]
-    problem = await missed(case, ran)
-    if problem or any(wanted in observation for observation in seen):
-        return problem
-    return f"the run's call gave back {quoted(' '.join(seen))}, not {quoted(wanted)}"
+    observed = await missed(case, ran)
+    if not any(wanted in observation for observation in seen):
+        given = quoted(" ".join(seen))
+        raise Wrong(f"the run's call gave back {given}, not {quoted(wanted)}")
+    return f"{observed}, its call giving back {quoted(wanted)}"
 
 
 async def kept_and_found(case: ConformanceCase, store: AbstractVectorStore) -> str:
@@ -285,7 +286,7 @@ async def in_a_cell(
     prompt: str = GOAL,
     passes: Callable[[], bool] = lambda: True,
 ) -> str:
-    """What is wrong unless a cell of one task of prompt, built by builder, ran and settled as passes says.
+    """How a cell of one task of prompt, built by builder, ran and settled as passes says.
 
     check judges the task, and passes answers, once the cell is done, whether
     its verdict should be a success.
@@ -299,10 +300,12 @@ async def in_a_cell(
         )
     (row,) = cell.tasks
     if row.error_text is not None:
-        return f"the cell's run failed: {row.error_text}"
-    if row.success is passes():
-        return ""
-    return f"the cell's success is {row.success}, not what its checker answered"
+        raise Wrong(f"the cell's run failed: {row.error_text}")
+    if row.success is not passes():
+        raise Wrong(
+            f"the cell's success is {row.success}, not what its checker answered"
+        )
+    return f"the cell ran and its success is {row.success}, as its checker answered"
 
 
 def answering(answer: str = ANSWER) -> AbstractAgent:
@@ -331,7 +334,7 @@ async def gave(case: ConformanceCase, ran: Ran) -> str:
 async def missed(
     case: ConformanceCase, ran: Ran, settled: str = "ran", answer: str = ANSWER
 ) -> str:
-    """What is wrong unless the run settled as stated, or nothing.
+    """How the run settled, in words; Wrong unless it settled as stated.
 
     ran answers answer with every call succeeded, denied answers it with every
     call failed, paused returns NeedsInput, and ended raises a FairlibError.
@@ -345,9 +348,10 @@ async def missed(
         held = outcome == answer and all(
             post.succeeded is (settled == "ran") for post in ran.of(ToolCallPostEvent)
         )
-    if held:
-        return ""
-    return f"a run that {settled} as the partners say {await gave(case, ran)}"
+    words = await gave(case, ran)
+    if not held:
+        raise Wrong(f"a run that {settled} as the partners say {words}")
+    return f"the run {words}"
 
 
 # How a run settles a call under each effect of the one answer it was given.
@@ -367,12 +371,13 @@ async def settled_as_answered(
     effect: Callable[[Any], Awaitable[Tuple[str, Any]]],
     who: str,
 ) -> str:
-    """What is wrong unless the run's one call, answered once by who, settled as effect reads that answer."""
+    """How the run's one call, answered once by who, settled as effect reads that answer."""
     if len(heard) != 1:
-        asked = f"the run asked the {who} {len(heard)} times about one call"
-        return await missed(case, ran) or asked
+        await missed(case, ran)
+        raise Wrong(f"the run asked the {who} {len(heard)} times about one call")
     kind, _ = await effect(heard[0])
-    return await missed(case, ran, _SETTLED.get(kind, "ended"))
+    settled = await missed(case, ran, _SETTLED.get(kind, "ended"))
+    return f"the {who} answered {kind} once and {settled}"
 
 
 async def delegated(
@@ -401,7 +406,7 @@ async def delegated(
     )
     ran = await _ran_on(case, built)
     if exact_isinstance(ran.outcome, BaseException):
-        raise Wrong(f"the manager's run {await missed(case, ran)}")
+        raise Wrong(f"the manager's run {await gave(case, ran)}")
     posts = [post for post in ran.of(ToolCallPostEvent) if post.tool_name == _WORKER]
     if not posts:
         raise Wrong("the manager's run settled no delegation")

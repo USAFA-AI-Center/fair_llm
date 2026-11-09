@@ -2207,7 +2207,7 @@ def test_the_evaluation_runner_reads_a_trace_through_its_members() -> None:
         input="go",
         output="done",
         events=(event,),
-        steps=(TraceStepRecord(step=1, events=(event,)),),
+        steps=(TraceStepRecord(run_id=None, step=1, events=(event,)),),
     )
     records = _trace_records(trace)
     assert [(r["sequence"], r["event_type"]) for r in records] == [

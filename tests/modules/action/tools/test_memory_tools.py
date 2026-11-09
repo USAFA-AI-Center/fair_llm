@@ -63,7 +63,7 @@ def test_recall_lists_what_it_recalls_or_says_it_recalled_nothing() -> None:
         asyncio.run(memory.remember(Message.user(text)))
     found = asyncio.run(tool.acall(query, _context(tool)))
     assert found.render() == (
-        "Recalled from long-term memory; it may be out of date or wrong:\n"
+        "Facts kept from earlier (they may be out of date; if this conversation says otherwise, it wins):\n"
         "- The build server is ci-7."
     )
 

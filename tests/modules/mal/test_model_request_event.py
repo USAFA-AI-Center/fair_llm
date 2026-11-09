@@ -153,7 +153,6 @@ def _huggingface(
     with contextlib.ExitStack() as stack:
         tok_cls = stack.enter_context(patch(f"{module}.AutoTokenizer"))
         stack.enter_context(patch(f"{module}.AutoModelForCausalLM"))
-        pipeline = stack.enter_context(patch(f"{module}.pipeline"))
         torch = stack.enter_context(patch(f"{module}.torch"))
         stack.enter_context(patch(f"{module}.TORCH_INSTALLED", True))
         stack.enter_context(patch(f"{module}.TRANSFORMERS_INSTALLED", True))
@@ -162,10 +161,8 @@ def _huggingface(
         tokenizer = MagicMock()
         tokenizer.apply_chat_template.return_value = "<rendered prompt text>"
         tokenizer.encode.side_effect = lambda text, **kw: list(text.split())
+        tokenizer.decode.return_value = "5"
         tok_cls.from_pretrained.return_value = tokenizer
-        generator = MagicMock()
-        generator.return_value = [{"generated_text": "5"}]
-        pipeline.return_value = generator
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 

@@ -45,12 +45,14 @@ from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
+    Wrong,
     answered,
     blew_the_bound,
     body_check,
     failure_text,
     failure_words,
     members_cooperate,
+    quoted,
     touch,
     traced,
     typed_refusal,
@@ -59,6 +61,7 @@ from fairlib.conformance._with_partners import (
     answering,
     called,
     delegated,
+    gave,
     in_a_cell,
     missed,
     partners_row,
@@ -90,6 +93,7 @@ from fairlib.core.lifecycle_hooks import (
 )
 from fairlib.core.limits import (
     exact_isinstance,
+    exact_str,
     exception_text,
     optional_float,
     type_name,
@@ -168,10 +172,10 @@ def _is_callable(contract: CallableContract) -> Check[CallableCase, _Subject]:
     check = "is_callable"
 
     async def run(case: CallableCase, subject: _Subject) -> ConformanceFinding:
+        shown = await touch(case, lambda: type_name(subject))
         if not callable(subject):
-            shown = await touch(case, lambda: type_name(subject))
             return failed(check, f"make returned a {shown}")
-        return passed(check)
+        return passed(check, f"make returned a callable {shown}")
 
     return Check(name=check, duty=contract.name, run=run)
 
@@ -201,17 +205,18 @@ def _awaitable(contract: CallableContract) -> Check[CallableCase, _Subject]:
     check = "gives_an_awaitable"
 
     async def run(case: CallableCase, subject: _Subject) -> ConformanceFinding:
-        def started_awaitable(arguments: Tuple[object, ...]) -> bool:
+        def started_awaitable(arguments: Tuple[object, ...]) -> str:
             started = subject(*arguments)
-            is_awaitable = inspect.isawaitable(started)
+            shown = type_name(started) if inspect.isawaitable(started) else ""
             close_stray(started)
-            return is_awaitable
+            return shown
 
         with _scratch() as scratch:
             arguments = contract.arguments(case, scratch)
-            if not await touch(case, lambda: started_awaitable(arguments)):
+            shown = await touch(case, lambda: started_awaitable(arguments))
+            if not shown:
                 return failed(check, "calling it did not give an awaitable")
-        return passed(check)
+        return passed(check, f"calling it gave a {shown}")
 
     return Check(name=check, duty=contract.name, run=run)
 
@@ -325,9 +330,13 @@ def _seam_row(
         watched = _watched(case, subject, heard)
         ran = await runs_with_partners(case, **seam(case, watched))
         if not heard:
-            return await missed(case, ran) or f"the run never called the {duty}"
+            await missed(case, ran)
+            raise Wrong(f"the run never called the {duty}")
         wanted = settled(heard)
-        return "" if wanted is None else await missed(case, ran, *wanted)
+        how = f"the {duty} answered, and"
+        if wanted is None:
+            return f"{how} the run {await gave(case, ran)}"
+        return f"{how} {await missed(case, ran, *wanted)}"
 
     return partners_row(duty, body)
 
@@ -357,8 +366,9 @@ def _sample_row(
 ) -> Check[Any, _Subject]:
     """A row that calls the subject on a sample the case names, and judges the answer.
 
-    Without the sample the row is not observed. judge says what is wrong with the
-    answer, or nothing, and what the call raises is wrong too.
+    Without the sample the row is not observed. judge says what it saw in the
+    answer and raises Wrong with what is wrong, and what the call raises is wrong
+    too.
     """
 
     async def body(case: Any, subject: _Subject) -> str:
@@ -382,13 +392,13 @@ def _outcome_with_feedback(
 
     def judge(answer: Any) -> str:
         if not exact_isinstance(answer, kind):
-            return f"it returned a {type_name(answer)}, not a {kind.__name__}"
+            raise Wrong(f"it returned a {type_name(answer)}, not a {kind.__name__}")
         if outcome(answer) is not wanted:
-            return f"this sample's outcome was not {wanted}"
+            raise Wrong(f"this sample's outcome was not {wanted}")
         feedback = answer.feedback
         if not exact_isinstance(feedback, str):
-            return f"its feedback is a {type_name(feedback)}, not a str"
-        return ""
+            raise Wrong(f"its feedback is a {type_name(feedback)}, not a str")
+        return f"a {kind.__name__} whose outcome is {wanted}, with feedback {quoted(feedback)}"
 
     return judge
 
@@ -573,14 +583,14 @@ def _raw(case: PerceptionCase) -> object:
 
 
 def _a_user_turn(answer: Any) -> str:
-    """What keeps answer from being a user turn an agent commits, or nothing."""
+    """That answer is a user turn an agent commits; Wrong naming what keeps it from one."""
     if not exact_isinstance(answer, Message):
-        return f"it returned a {type_name(answer)}, not a Message"
+        raise Wrong(f"it returned a {type_name(answer)}, not a Message")
     try:
         normalize_user_input(answer)
     except InvalidAgentInputError as exc:
-        return exception_text(exc)
-    return ""
+        raise Wrong(exception_text(exc)) from None
+    return "it returned a Message an agent commits as a user turn"
 
 
 PERCEPTION_SUITE = callable_suite(
@@ -704,10 +714,10 @@ def _check_context(case: CheckerCase, workspace: Path) -> CheckContext:
 
 def _passed_is_a_bool(answer: Any) -> str:
     if not exact_isinstance(answer, CheckResult):
-        return f"it returned a {type_name(answer)}, not a CheckResult"
+        raise Wrong(f"it returned a {type_name(answer)}, not a CheckResult")
     if not exact_isinstance(answer.passed, bool):
-        return f"its passed is a {type_name(answer.passed)}, not a bool"
-    return ""
+        raise Wrong(f"its passed is a {type_name(answer.passed)}, not a bool")
+    return f"it returned a CheckResult with passed={answer.passed}"
 
 
 async def _exact_bool(case: CheckerCase, subject: _Subject) -> str:
@@ -771,9 +781,10 @@ async def _one_planted_run(
             return await typed_refusal(case, check, "it", exc)
         finally:
             _release_a_blocked_reader(target)
-    problem = await touch(case, lambda: _passed_is_a_bool(answer))
-    if problem:
-        return failed(check, problem)
+    try:
+        await touch(case, lambda: _passed_is_a_bool(answer))
+    except Wrong as wrong:
+        return failed(check, exact_str(wrong.args[0]))
     if answer.passed:
         return failed(check, "it passed the run")
     return passed(check, "it answered passed=False")
@@ -867,26 +878,28 @@ async def _new_agent_each_call(case: AgentBuilderCase, subject: _Subject) -> str
     with _scratch() as scratch:
         first = await answered(case, lambda: subject(case.task, scratch))
         second = await answered(case, lambda: subject(case.task, scratch))
-    return "" if first is not second else "two calls returned one object"
+    if first is second:
+        raise Wrong("two calls returned one object")
+    return "two calls returned two objects"
 
 
 async def _has_a_bus(case: AgentBuilderCase, subject: _Subject) -> str:
     def judge(agent: Any) -> str:
         if not exact_isinstance(agent, AbstractAgent):
-            return f"it returned a {type_name(agent)}, not an AbstractAgent"
+            raise Wrong(f"it returned a {type_name(agent)}, not an AbstractAgent")
         bus = agent.events
         if not exact_isinstance(bus, AgentEventBus):
-            return f"its events is a {type_name(bus)}, not an AgentEventBus"
+            raise Wrong(f"its events is a {type_name(bus)}, not an AgentEventBus")
         return ""
 
     steps: List[object] = []
     with _scratch() as scratch:
         agent: Any = await answered(case, lambda: subject(case.task, scratch))
-        problem = await touch(case, lambda: judge(agent))
-        if problem:
-            return problem
+        await touch(case, lambda: judge(agent))
         await traced(case, agent, case.task.prompt, AgentStepEvent, steps.append)
-    return "" if steps else "its run published no AgentStepEvent on events"
+    if not steps:
+        raise Wrong("its run published no AgentStepEvent on events")
+    return "its run published AgentStepEvent on events"
 
 
 async def _works_a_delegation(case: AgentBuilderCase, subject: _Subject) -> str:
@@ -894,7 +907,9 @@ async def _works_a_delegation(case: AgentBuilderCase, subject: _Subject) -> str:
     with _scratch() as scratch:
         agent: Any = await answered(case, lambda: subject(case.task, scratch))
         post = await delegated(case, agent, case.task.prompt)
-    return "" if post.succeeded else f"the delegation failed: {post.observation}"
+    if not post.succeeded:
+        raise Wrong(f"the delegation failed: {post.observation}")
+    return f"a manager's delegation to it settled with {quoted(post.observation)}"
 
 
 AGENT_BUILDER_SUITE = callable_suite(
@@ -957,10 +972,10 @@ def _first_locator(case: SourceLookupCase) -> str:
 def _answers(wanted: SourceLookupStatus) -> Callable[[Any], str]:
     def judge(answer: Any) -> str:
         if not exact_isinstance(answer, SourceLookupResult):
-            return f"it returned a {type_name(answer)}, not a SourceLookupResult"
+            raise Wrong(f"it returned a {type_name(answer)}, not a SourceLookupResult")
         if answer.status is not wanted:
-            return f"its status is not {wanted.value}"
-        return ""
+            raise Wrong(f"its status is not {wanted.value}")
+        return f"it returned a SourceLookupResult whose status is {wanted.value}"
 
     return judge
 
@@ -1036,7 +1051,7 @@ async def _judged(
     def read() -> str:
         for answer in answers:
             if not exact_isinstance(answer, GroundedContext):
-                return f"it returned a {type_name(answer)}, not a GroundedContext"
+                raise Wrong(f"it returned a {type_name(answer)}, not a GroundedContext")
         return judge(*answers)
 
     return await touch(case, read)
@@ -1047,13 +1062,15 @@ async def _one_source_per_document(
 ) -> str:
     def judge(context: GroundedContext) -> str:
         if len(context.sources) != len(_SAMPLE_PASSAGES):
-            return (
+            raise Wrong(
                 f"{len(context.sources)} sources for {len(_SAMPLE_PASSAGES)} documents"
             )
         for source, document in zip(context.sources, _SAMPLE_PASSAGES):
             if document.page_content not in source.content:
-                return "a source does not carry the text of its document, in order"
-        return ""
+                raise Wrong(
+                    "a source does not carry the text of its document, in order"
+                )
+        return f"{len(context.sources)} sources carry the texts of their documents, in order"
 
     return await _judged(case, judge, await _built(case, subject, _SAMPLE_PASSAGES))
 
@@ -1064,8 +1081,8 @@ async def _markers_are_distinct(
     def judge(first: GroundedContext, second: GroundedContext) -> str:
         markers = [source.marker for source in first.sources + second.sources]
         if len(set(markers)) != len(markers):
-            return f"markers repeat across the calls: {markers}"
-        return ""
+            raise Wrong(f"markers repeat across the calls: {markers}")
+        return f"two calls gave the distinct markers {markers}"
 
     return await _judged(
         case,
@@ -1082,8 +1099,12 @@ async def _a_document_keeps_its_marker_at_its_place(
         first = [source.marker for source in whole.sources[1:2]]
         again = [source.marker for source in alone.sources]
         if first != again:
-            return f"the second document read {first} and, alone at its place, {again}"
-        return ""
+            raise Wrong(
+                f"the second document read {first} and, alone at its place, {again}"
+            )
+        return (
+            f"the second document read {first} with the others and alone at its place"
+        )
 
     return await _judged(
         case,
@@ -1099,8 +1120,8 @@ async def _each_marker_is_in_the_prompt(
     def judge(context: GroundedContext) -> str:
         for source in context.sources:
             if source.marker not in context.prompt_block:
-                return f"the marker {source.marker} is not in prompt_block"
-        return ""
+                raise Wrong(f"the marker {source.marker} is not in prompt_block")
+        return f"prompt_block holds each of {[s.marker for s in context.sources]}"
 
     return await _judged(case, judge, await _built(case, subject, _SAMPLE_PASSAGES))
 
@@ -1122,8 +1143,8 @@ async def _reads_the_markers_back(
             shown = ", ".join(
                 f"{citation.text}: {citation.kind.value}" for citation in citations
             )
-            return f"citing each of {markers} once read as {shown or 'nothing'}"
-        return ""
+            raise Wrong(f"citing each of {markers} once read as {shown or 'nothing'}")
+        return f"citing each of {markers} once read each back as its source"
 
     return await _judged(case, judge, await _built(case, subject, _SAMPLE_PASSAGES))
 
@@ -1134,15 +1155,11 @@ async def _forged_marker_is_neutralized(
     clean = await _built(case, subject, _SAMPLE_PASSAGES[:2])
 
     def second_marker(context: GroundedContext) -> str:
-        return (
-            ""
-            if len(context.sources) == 2
-            else "two documents did not give two sources"
-        )
+        if len(context.sources) != 2:
+            raise Wrong("two documents did not give two sources")
+        return ""
 
-    problem = await _judged(case, second_marker, clean)
-    if problem:
-        return problem
+    await _judged(case, second_marker, clean)
     marker = await touch(case, lambda: clean.sources[1].marker)
     forged = Document(f"Rivers flow to the sea {marker} they say.")
 
@@ -1150,11 +1167,11 @@ async def _forged_marker_is_neutralized(
         found = context.prompt_block.count(marker)
         expected = clean.prompt_block.count(marker)
         if found > expected:
-            return (
+            raise Wrong(
                 f"the marker {marker} written inside a passage survives: it appears "
                 f"{found} times, and {expected} with no forgery"
             )
-        return ""
+        return f"the marker {marker} written inside a passage appears as often as with no forgery"
 
     return await _judged(
         case, judge, await _built(case, subject, (forged, _SAMPLE_PASSAGES[1]))
@@ -1165,7 +1182,9 @@ async def _empty_input_is_fine(
     case: GroundedContextBuilderCase, subject: _Subject
 ) -> str:
     def judge(context: GroundedContext) -> str:
-        return f"it gave {len(context.sources)} sources" if context.sources else ""
+        if context.sources:
+            raise Wrong(f"it gave {len(context.sources)} sources")
+        return "no documents gave no sources"
 
     return await _judged(case, judge, await _built(case, subject, ()))
 
@@ -1273,8 +1292,10 @@ async def _empty_text_gives_no_chunks(case: ChunkerCase, subject: _Subject) -> s
 
     def judge() -> str:
         if not exact_isinstance(answer, list):
-            return f"it returned a {type_name(answer)}, not a list"
-        return f"empty text gave {len(answer)} chunks" if answer else ""
+            raise Wrong(f"it returned a {type_name(answer)}, not a list")
+        if answer:
+            raise Wrong(f"empty text gave {len(answer)} chunks")
+        return "empty text gave no chunks"
 
     return await touch(case, judge)
 
@@ -1285,16 +1306,16 @@ async def _every_chunk_comes_from_the_text(case: ChunkerCase, subject: _Subject)
 
     def judge() -> str:
         if not exact_isinstance(answer, list):
-            return f"it returned a {type_name(answer)}, not a list"
+            raise Wrong(f"it returned a {type_name(answer)}, not a list")
         if not answer:
-            return "text with words in it gave no chunks"
+            raise Wrong("text with words in it gave no chunks")
         whole = _collapsed(case.sample)
         for chunk in answer:
             if not exact_isinstance(chunk, str):
-                return f"a chunk is a {type_name(chunk)}, not a str"
+                raise Wrong(f"a chunk is a {type_name(chunk)}, not a str")
             if _collapsed(chunk) not in whole:
-                return "a chunk is not in the text, whitespace collapsed"
-        return ""
+                raise Wrong("a chunk is not in the text, whitespace collapsed")
+        return "each chunk is in the text, whitespace collapsed"
 
     return await touch(case, judge)
 
@@ -1304,10 +1325,11 @@ async def _max_chars_is_honored(case: ChunkerCase, subject: _Subject) -> str:
     answer = await answered(case, lambda: subject(case.sample, limit))
 
     def judge() -> str:
-        for chunk in _chunks_read(answer):
+        chunks = _chunks_read(answer)
+        for chunk in chunks:
             if len(chunk) > limit:
-                return f"a chunk of {len(chunk)} characters stands over {limit}"
-        return ""
+                raise Wrong(f"a chunk of {len(chunk)} characters stands over {limit}")
+        return f"each chunk holds {limit} characters or fewer"
 
     return await touch(case, judge)
 
@@ -1317,7 +1339,9 @@ async def _same_arguments_same_chunks(case: ChunkerCase, subject: _Subject) -> s
     first = await answered(case, lambda: subject(case.sample, limit))
     second = await answered(case, lambda: subject(case.sample, limit))
     same = await touch(case, lambda: _chunks_read(first) == _chunks_read(second))
-    return "" if same else "two calls with the same arguments gave different chunks"
+    if not same:
+        raise Wrong("two calls with the same arguments gave different chunks")
+    return "two calls with the same arguments gave the same chunks"
 
 
 CHUNKER_SUITE = callable_suite(
@@ -1422,15 +1446,19 @@ async def _answers_documents(case: TextExtractorCase, subject: _Subject) -> str:
 
     def judge() -> str:
         if exact_isinstance(answer, str) or not exact_isinstance(answer, Sequence):
-            return f"it returned a {type_name(answer)}, not a sequence of Document"
+            raise Wrong(
+                f"it returned a {type_name(answer)}, not a sequence of Document"
+            )
         if not answer:
-            return "it answered no Document for a file with text in it"
+            raise Wrong("it answered no Document for a file with text in it")
         for item in answer:
             if not exact_isinstance(item, Document):
-                return f"it answered a {type_name(item)}, not a Document"
+                raise Wrong(f"it answered a {type_name(item)}, not a Document")
             if not exact_isinstance(item.page_content, str):
-                return f"a page_content is a {type_name(item.page_content)}, not a str"
-        return ""
+                raise Wrong(
+                    f"a page_content is a {type_name(item.page_content)}, not a str"
+                )
+        return "each Document it answered has a str page_content"
 
     return await touch(case, judge)
 
@@ -1441,12 +1469,13 @@ async def _metadata_is_scalars(case: TextExtractorCase, subject: _Subject) -> st
         answer = await answered(case, lambda: subject(*arguments))
 
     def judge() -> str:
-        for document in _documents_read(answer):
+        documents = _documents_read(answer)
+        for document in documents:
             try:
                 checked_document_metadata(document.metadata)
             except ConfigurationError as exc:
-                return failure_words(exc)
-        return ""
+                raise Wrong(failure_words(exc)) from None
+        return "the metadata of each Document holds only scalars"
 
     return await touch(case, judge)
 
@@ -1481,7 +1510,9 @@ async def _a_repeated_call_is_equal(case: TextExtractorCase, subject: _Subject) 
         return [(d.page_content, d.metadata) for d in _documents_read(answer)]
 
     same = await touch(case, lambda: read(first) == read(second))
-    return "" if same else "two calls on one file gave different Documents"
+    if not same:
+        raise Wrong("two calls on one file gave different Documents")
+    return "two calls on one file gave equal Documents"
 
 
 async def _the_file_is_unchanged(case: TextExtractorCase, subject: _Subject) -> str:
@@ -1489,9 +1520,11 @@ async def _the_file_is_unchanged(case: TextExtractorCase, subject: _Subject) -> 
         path = _written(scratch, case.sample, case.suffix)
         await answered(case, lambda: subject(str(path)))
         if not await touch(case, path.is_file):
-            return "the file is gone after the call"
+            raise Wrong("the file is gone after the call")
         after = await touch(case, path.read_bytes)
-    return "" if after == case.sample else "the file's bytes changed"
+    if after != case.sample:
+        raise Wrong("the file's bytes changed")
+    return "the file kept its bytes"
 
 
 TEXT_EXTRACTOR_SUITE = callable_suite(
@@ -1563,7 +1596,7 @@ async def _price_problem(case: PricingCase, subject: _Subject, usage: Usage) -> 
 async def _answers_a_finite_price(case: PricingCase, subject: _Subject) -> str:
     problem = await _price_problem(case, subject, _priced_usage(case))
     if problem:
-        return f"for a usage naming {case.model}, {problem}"
+        raise Wrong(f"for a usage naming {case.model}, {problem}")
     no_model = Usage(prompt_tokens=1000, completion_tokens=500)
     for usage, what in ((no_model, "with no model"), (Usage(), "with nothing on it")):
         try:
@@ -1573,8 +1606,11 @@ async def _answers_a_finite_price(case: PricingCase, subject: _Subject) -> str:
                 raise
             continue
         if problem:
-            return f"for a usage {what}, {problem}"
-    return ""
+            raise Wrong(f"for a usage {what}, {problem}")
+    return (
+        f"a usage naming {case.model} got a finite price of 0 or more, and each "
+        "usage with no model got one too or a typed refusal"
+    )
 
 
 def _budget(case: PricingCase, pricing: _Subject) -> CostBudget:

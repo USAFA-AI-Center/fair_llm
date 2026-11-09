@@ -655,7 +655,6 @@ def _huggingface_load_mocked():
     with contextlib.ExitStack() as stack:
         tok_cls = stack.enter_context(patch(f"{module}.AutoTokenizer"))
         stack.enter_context(patch(f"{module}.AutoModelForCausalLM"))
-        stack.enter_context(patch(f"{module}.pipeline"))
         torch = stack.enter_context(patch(f"{module}.torch"))
         stack.enter_context(patch(f"{module}.TORCH_INSTALLED", True))
         stack.enter_context(patch(f"{module}.TRANSFORMERS_INSTALLED", True))

@@ -415,10 +415,13 @@ async def test_grep_ignore_case(tree):
 
 @pytest.mark.asyncio
 async def test_grep_glob_filter_scopes_files(tree):
+    (tree / "top.txt").write_text("hi\n")
     out = await GrepTool(tree).acall(
         GrepInput(pattern="i", glob="*.txt"), call_context(GrepTool(tree))
     )
     assert all(m.path.endswith(".txt") for m in out.matches)
+    # The glob matches at any depth: a file directly in the root and one below it.
+    assert {"data/notes.txt", "top.txt"} <= set(out.files_searched)
 
 
 @pytest.mark.asyncio

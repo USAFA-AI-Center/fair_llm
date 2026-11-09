@@ -214,16 +214,26 @@ class TestPrepareMessages:
 
 class TestAInvoke:
     def test_constructor_defaults_apply_and_call_options_override(self):
-        adapter, mocks = _make_adapter(options={"temperature": 0.2, "max_tokens": 64})
+        adapter, mocks = _make_adapter(options={"stop": ["a"], "max_tokens": 64})
         response = MagicMock()
         response.content = [_text_block("ok")]
         mocks["async_client"].messages.create = AsyncMock(return_value=response)
 
-        asyncio.run(adapter.ainvoke([Message.user("hi")], temperature=0.4))
+        asyncio.run(adapter.ainvoke([Message.user("hi")], max_tokens=32))
 
         call = mocks["async_client"].messages.create.call_args.kwargs
-        assert call["extra_body"]["temperature"] == 0.4
-        assert call["max_tokens"] == 64
+        assert call["stop_sequences"] == ["a"]
+        assert call["max_tokens"] == 32
+
+    @pytest.mark.parametrize("option", ["temperature", "top_p", "top_k"])
+    def test_a_sampling_option_is_refused_before_any_transport_call(self, option):
+        model, mocks = _make_adapter()
+        refusal = rf"does not carry the generation option\(s\) {option};"
+        with pytest.raises(ConfigurationError, match=refusal):
+            ChatModel(mocks["adapter"], options={option: 0.5})
+        with pytest.raises(ConfigurationError, match=refusal):
+            asyncio.run(model.ainvoke([Message.user("hi")], **{option: 0.5}))
+        assert not mocks["async_client"].messages.create.called
 
     def test_ainvoke_returns_message(self):
         adapter, mocks = _make_adapter()
@@ -383,29 +393,6 @@ class TestAStream:
         assert (usage.prompt_tokens, usage.completion_tokens) == (7, 3)
         assert usage.done_reason is DoneReason.STOP
 
-    def test_astream_routes_temperature_via_extra_body(self):
-        """astream must use the same SDK 1.x extra_body sampling path as ainvoke."""
-        adapter, mocks = _make_adapter()
-
-        async def mock_text_stream():
-            yield "ok"
-
-        mock_stream_cm = MagicMock()
-        mock_stream_obj = MagicMock()
-        mock_stream_obj.text_stream = mock_text_stream()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_obj)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-        mock_stream_obj.get_final_message = AsyncMock(return_value=_final_message())
-        mocks["async_client"].messages.stream.return_value = mock_stream_cm
-
-        results = asyncio.run(
-            _collect_astream(adapter, [Message.user("hi")], temperature=0.3)
-        )
-        assert [m.text for m in results] == ["ok", ""]
-        call_kwargs = mocks["async_client"].messages.stream.call_args.kwargs
-        assert "temperature" not in call_kwargs
-        assert call_kwargs["extra_body"]["temperature"] == 0.3
-
 
 def _final_message(stop_reason="end_turn"):
     final = MagicMock()
@@ -456,79 +443,17 @@ class TestGetModelCapabilities:
         assert caps.max_context_window == 200000
 
 
-def test_prepare_routes_temperature_to_extra_body():
-    """anthropic SDK 1.x rejects temperature= as a typed kwarg."""
-    _, mocks = _make_adapter()
-    prepared = mocks["adapter"].prepare(
-        ModelRequest((Message.user("hi"),), options={"temperature": 0.3, "top_p": 0.9}),
-        stream=False,
-    )
-    out = prepared.payload["request"]
-    assert "temperature" not in out
-    assert "top_p" not in out
-    assert out["extra_body"] == {"temperature": 0.3, "top_p": 0.9}
-
-
-def test_ainvoke_temperature_reaches_api_via_extra_body():
-    """Regression: anthropic 1.2 Messages.create rejects temperature= kwarg."""
-    import json
-
-    import httpx2
-    from anthropic import AsyncAnthropic
-
-    from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
-
-    seen: dict = {}
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        seen["body"] = json.loads(request.content.decode())
-        return httpx2.Response(
-            200,
-            json={
-                "id": "msg_test",
-                "type": "message",
-                "role": "assistant",
-                "model": "claude-3-opus-20240229",
-                "content": [{"type": "text", "text": "ok"}],
-                "stop_reason": "end_turn",
-                "usage": {"input_tokens": 1, "output_tokens": 1},
-            },
-        )
-
-    transport = httpx2.MockTransport(handler)
-    async_client = AsyncAnthropic(
-        api_key="sk-test", http_client=httpx2.AsyncClient(transport=transport)
-    )
-
-    with (
-        patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
-        patch(
-            "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic",
-            return_value=async_client,
-        ),
-    ):
-        adapter = AnthropicAdapter(api_key="sk-test")
-        reply = asyncio.run(
-            asyncio.wait_for(
-                ChatModel(adapter).ainvoke([Message.user("hi")], temperature=0.3), 5
-            )
-        )
-
-    assert reply.text == "ok"
-    assert seen["body"]["temperature"] == 0.3
-
-
 def test_describe_config():
     from fairlib.core.types import ModelDescription
 
     adapter, _ = _make_adapter(
-        model_name="claude-3-opus-20240229", options={"temperature": 0.2}
+        model_name="claude-3-opus-20240229", options={"max_tokens": 32}
     )
     assert adapter.describe_config() == ModelDescription(
         adapter="AnthropicAdapter",
         model_name="claude-3-opus-20240229",
         provider="anthropic",
-        adapter_kwargs={"options": {"temperature": 0.2}},
+        adapter_kwargs={"options": {"max_tokens": 32}},
     )
 
 

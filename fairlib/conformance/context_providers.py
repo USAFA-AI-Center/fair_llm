@@ -22,6 +22,7 @@ from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
+    Wrong,
     bind_takes_a_bus_and_none,
     body_check,
     bound,
@@ -128,7 +129,7 @@ def _answer_row(name: str, written: _Views, *, needs_messages: bool) -> Check:
             return not_observed(
                 name, "provide answered no messages, so their shape was not seen"
             )
-        return passed(name)
+        return passed(name, "every message provide answered is well formed")
 
     return Check(name=name, duty="ContextProvider.provide", run=run)
 
@@ -164,8 +165,10 @@ async def _reads_the_view_only(
     if started is not None:
         await bound(case, started)
     if log.position != position or log.records != records:
-        return "the session log changed while provide ran; provide reads the view only"
-    return ""
+        raise Wrong(
+            "the session log changed while provide ran; provide reads the view only"
+        )
+    return f"the session log held its {len(records)} records while provide ran"
 
 
 async def _cooperates(

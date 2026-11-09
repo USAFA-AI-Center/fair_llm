@@ -25,7 +25,6 @@ from fairlib.core.agent_config import (
     CONFIG_RECURSION_MSG,
     AgentConfigDocument,
     AgentSpec,
-    DefaultModelOverlay,
     ModelSection,
     MultiAgentConfigDocument,
     PlannerRecord,
@@ -212,22 +211,12 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
     try:
         from fairlib.core.config import settings
 
-        default_model = settings.default_model
-        model_entry = settings.models.get(default_model)
-        overlay = DefaultModelOverlay(default_model=default_model)
-        if model_entry is not None:
-            overlay = DefaultModelOverlay(
-                default_model=default_model,
-                provider=model_entry.provider,
-                model_name=model_entry.model_name,
-            )
         return ResolvedSettings(
             streaming=StreamingRecord(enabled=capture.stream_enabled),
             tool_dispatch=ToolDispatchRecord(
                 parallel_read_only=settings.tool_dispatch.parallel_read_only,
                 max_parallel_tools=settings.tool_dispatch.max_parallel_tools,
             ),
-            default_model=overlay,
             prompts=_prompts_record_from_capture(capture),
             planner=_planner_record_from_capture(capture),
         )
@@ -400,7 +389,7 @@ class AgentFactory:
             )
             manager_doc.workers = workers
             return MultiAgentConfigDocument(
-                version="1.5",
+                version="1.6",
                 type="multi_agent",
                 manager=manager_doc,
                 max_delegation_steps=manager.max_steps,
@@ -631,7 +620,7 @@ class AgentFactory:
                             description=tool.description,
                         )
             return AgentConfigDocument(
-                version="1.5",
+                version="1.6",
                 type="agent",
                 snapshot_id=new_snapshot_id(),
                 description=description,

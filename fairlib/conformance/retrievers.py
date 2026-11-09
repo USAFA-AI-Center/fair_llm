@@ -21,6 +21,7 @@ from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
+    Wrong,
     answered,
     body_check,
     failure_text,
@@ -98,8 +99,10 @@ async def _members_are_async(case: RetrieverCase, retriever: AbstractRetriever) 
 
 
 async def _called_by_keyword(case: RetrieverCase, retriever: AbstractRetriever) -> str:
-    _, why = await _retrieved(case, retriever, 2)
-    return why
+    hits, why = await _retrieved(case, retriever, 2)
+    if hits is None:
+        raise Wrong(why)
+    return "aretrieve called by keyword answered Documents"
 
 
 async def _top_k_is_a_ceiling(case: RetrieverCase, retriever: AbstractRetriever) -> str:
@@ -107,25 +110,25 @@ async def _top_k_is_a_ceiling(case: RetrieverCase, retriever: AbstractRetriever)
     for top_k, wanted in ((1, 1), (2, 2), (100, held), (0, 0), (-1, 0)):
         texts, why = await _texts(case, retriever, top_k)
         if texts is None:
-            return f"top_k={top_k} {why}"
+            raise Wrong(f"top_k={top_k} {why}")
         if len(texts) != wanted:
-            return f"top_k={top_k} of {held} documents gave {len(texts)}"
-    return ""
+            raise Wrong(f"top_k={top_k} of {held} documents gave {len(texts)}")
+    return f"top_k 1, 2, 100, 0 and -1 of {held} documents gave 1, 2, {held}, 0 and 0"
 
 
 async def _nearest_first(case: RetrieverCase, retriever: AbstractRetriever) -> str:
     texts, why = await _texts(case, retriever, len(_NEAREST_FIRST))
     if texts is None:
-        return why
+        raise Wrong(why)
     if tuple(texts) != _NEAREST_FIRST:
-        return f"answered {texts}; nearest first is {list(_NEAREST_FIRST)}"
-    return ""
+        raise Wrong(f"answered {texts}; nearest first is {list(_NEAREST_FIRST)}")
+    return f"answered {texts}, nearest first"
 
 
 async def _returns_documents(case: RetrieverCase, retriever: AbstractRetriever) -> str:
     hits, why = await _retrieved(case, retriever, len(_NEAREST_FIRST))
     if hits is None:
-        return why
+        raise Wrong(why)
 
     def verdict() -> str:
         for hit in hits:
@@ -134,7 +137,10 @@ async def _returns_documents(case: RetrieverCase, retriever: AbstractRetriever) 
                 return f"{hit.page_content!a} came back with metadata {hit.metadata!a}"
         return ""
 
-    return await touch(case, verdict)
+    problem = await touch(case, verdict)
+    if problem:
+        raise Wrong(problem)
+    return "each Document came back with its metadata"
 
 
 async def _empty_store() -> AbstractVectorStore:
@@ -151,8 +157,8 @@ async def _no_results_is_an_empty_list(
     answer = await answered(case, lambda: over_nothing.aretrieve(query=_QUERY, top_k=3))
     if not exact_isinstance(answer, list) or answer:
         shown = await touch(case, lambda: repr(answer))
-        return f"an empty store answered {shown}; no result is an empty list"
-    return ""
+        raise Wrong(f"an empty store answered {shown}; no result is an empty list")
+    return "an empty store answered []"
 
 
 async def _refused(
@@ -337,7 +343,9 @@ async def _one_finite_number_per_pair_in_order(
     apart = [float(cast(float, score)) for score in alone]
     if any(abs(a - b) > _SAME_SCORE_TOLERANCE for a, b in zip(together, apart)):
         return failed(check, "a pair's place in a batch does not hold its own score")
-    return passed(check)
+    return passed(
+        check, f"{len(_PAIRS)} pairs gave one finite score each, alone and in a batch"
+    )
 
 
 async def _scores_in_a_run(

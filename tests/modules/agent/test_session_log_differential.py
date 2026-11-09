@@ -14,7 +14,9 @@ so no kind names a parent difference for it.
 Every cell runs with the JSON format's batch text as recorded, which ends at the
 data flow fact, before the sentence that puts independent calls in one turn and
 its two-call example, and with the catalog's schedule wording as recorded, where
-a call that runs by itself runs alone.
+a call that runs by itself runs alone. Every cell also runs with the field line,
+the compaction cut markers, the recap request and the summarizer instruction as
+recorded, where a field with no description said no description.
 
 The recording stores every final answer under the thought (final answer), and
 the agent under the model's own thought or an empty one, so every cell runs
@@ -92,6 +94,7 @@ import contextlib
 import functools
 import hashlib
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -139,6 +142,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.prompts import builders as builders_module
 from fairlib.core.prompts import items as items_module
+from fairlib.core.prompts import schema_render as schema_render_module
 from fairlib.core.session_log import SessionLog
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -153,6 +157,8 @@ from fairlib.core.types import (
 )
 from fairlib.modules.agent import simple_agent as simple_agent_module
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory import _compaction_text as compaction_text_module
+from fairlib.modules.memory import compactors as compactors_module
 from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
 from fairlib.modules.planning import react_planner as react_planner_module
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -1185,14 +1191,6 @@ def cell_names() -> List[Cell]:
     ]
 
 
-def run_cell(scenario: str, compactor: str, planner: str, path: str) -> _Cell:
-    """Run one cell to its end, bounded, and return it."""
-    with tempfile.TemporaryDirectory() as tmp:
-        cell = _Cell(compactor, planner, path, Path(tmp))
-        asyncio.run(asyncio.wait_for(SCENARIOS[scenario](cell), CELL_SECONDS))
-        return cell
-
-
 _SHIPPED_FORMAT = react_planner_module.json_format_instructions
 _ONE_TURN = " Calls that do not need each other's results go in the same turn."
 
@@ -1218,9 +1216,17 @@ def _schedule_as_recorded(render: Callable[..., str]) -> Callable[..., str]:
     )
 
 
-def observe(scenario: str, compactor: str, planner: str, path: str) -> Dict[str, Any]:
-    """Run one cell to its end, bounded, with the format as recorded; return what it saw."""
+def _fields_as_recorded(render: Callable[..., str]) -> Callable[..., str]:
+    """The field renderer as recorded, where a field with no description said so."""
+    return lambda schema: re.sub(
+        r"^(\s+\S+ \([^)]*\))$", r"\1: no description", render(schema), flags=re.M
+    )
+
+
+def run_cell(scenario: str, compactor: str, planner: str, path: str) -> _Cell:
+    """Run one cell to its end, bounded, with the texts as recorded, and return it."""
     with (
+        tempfile.TemporaryDirectory() as tmp,
         patch.object(
             react_planner_module, "json_format_instructions", _format_as_recorded
         ),
@@ -1234,8 +1240,33 @@ def observe(scenario: str, compactor: str, planner: str, path: str) -> Dict[str,
             "render_side_effect_hint",
             _schedule_as_recorded(items_module.render_side_effect_hint),
         ),
+        patch.object(
+            schema_render_module,
+            "render_schema_fields",
+            _fields_as_recorded(schema_render_module.render_schema_fields),
+        ),
+        patch.multiple(
+            compactors_module,
+            _SUMMARY_USER_PROMPT="Please provide a brief recap of our earlier "
+            "conversation turns that were compacted above.",
+            _SUMMARIZER_INSTRUCTION="You are a conversation summarizer. Please "
+            "provide a concise summary of the following exchange.",
+            cut_marker=lambda omitted: f"...[snipped {omitted} chars]...",
+        ),
+        patch.object(
+            compaction_text_module,
+            "cut_marker",
+            lambda omitted: f"...[truncated {omitted} chars]...",
+        ),
     ):
-        return run_cell(scenario, compactor, planner, path).observation()
+        cell = _Cell(compactor, planner, path, Path(tmp))
+        asyncio.run(asyncio.wait_for(SCENARIOS[scenario](cell), CELL_SECONDS))
+        return cell
+
+
+def observe(scenario: str, compactor: str, planner: str, path: str) -> Dict[str, Any]:
+    """Run one cell as run_cell does and return what it saw."""
+    return run_cell(scenario, compactor, planner, path).observation()
 
 
 def _plans(observed: Dict[str, Any]) -> List[list]:

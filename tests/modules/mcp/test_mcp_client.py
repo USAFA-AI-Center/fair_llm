@@ -285,7 +285,7 @@ class TestMCPToolAdapter:
     def test_adapter_input_model_carries_property_descriptions(self):
         """Schema property descriptions must survive into the input model,
         so the rendered tool catalog shows real parameter guidance instead
-        of a 'no description' placeholder for every MCP tool field."""
+        of a field line with no description for every MCP tool field."""
         try:
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter

@@ -76,6 +76,7 @@ from fairlib.conformance._runner import (
     Delegates,
     Echo,
     Suite,
+    Wrong,
     bind_takes_a_bus_and_none,
     body_check,
     bound,
@@ -1075,7 +1076,7 @@ async def _check_on_run_start(case: ToolCase, tool: AbstractTool) -> Conformance
         return failed(
             check, f"on_run_start answered {type_name(answer)}; it returns None"
         )
-    return passed(check)
+    return passed(check, "on_run_start gave an awaitable that answered None")
 
 
 async def _unrun(
@@ -1123,11 +1124,16 @@ async def _check_runs_with_partners(
     ran = await runs_with_partners(case, llm=llm, tools=(tool,), manager=manager)
     seen = [post.observation for post in ran.of(ToolCallPostEvent)]
     fragment = case.expected_fragment
-    problem = await missed(case, ran)
-    if not problem and fragment is not None and not any(fragment in o for o in seen):
-        problem = f"the run's observation lacks {fragment!r}"
-    return (
-        failed(RUNS_WITH_PARTNERS, problem) if problem else passed(RUNS_WITH_PARTNERS)
+    try:
+        observed = await missed(case, ran)
+    except Wrong as wrong:
+        return failed(RUNS_WITH_PARTNERS, exact_str(wrong.args[0]))
+    if fragment is None:
+        return passed(RUNS_WITH_PARTNERS, observed)
+    if not any(fragment in o for o in seen):
+        return failed(RUNS_WITH_PARTNERS, f"the run's observation lacks {fragment!r}")
+    return passed(
+        RUNS_WITH_PARTNERS, f"{observed}, its observation holding {fragment!r}"
     )
 
 
@@ -2185,7 +2191,9 @@ async def _check_restore_run_state(
             check,
             "run_state read another value after restore_run_state took back its own",
         )
-    return passed(check)
+    return passed(
+        check, "restore_run_state answered None, and run_state read the same after"
+    )
 
 
 async def _check_input_required(

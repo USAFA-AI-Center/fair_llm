@@ -202,7 +202,7 @@ class Resilience:
         fn: Callable[[], Awaitable[T]],
         *,
         call: GuardedCall,
-        operation: str = "ainvoke",
+        operation: str,
         counted: bool = True,
     ) -> T:
         """Await fn() under what call has left of its deadline.
@@ -223,12 +223,7 @@ class Resilience:
         try:
             return await asyncio.wait_for(_guarded(), timeout=limit)
         except TimeoutError as exc:
-            dr = DegradedResponse.for_kind(
-                DegradedResponse.Kind.TIMEOUT,
-                f"{self.provider} {operation} exceeded {call.seconds}s "
-                "wall-clock deadline",
-                provider=self.provider,
-            )
+            dr = self._deadline_passed(operation, call)
             if counted and self._breaker_enabled() and counts_against_breaker(dr):
                 breaker = self._breaker_registry.get(self.provider)
                 maybe_record_breaker_failure(breaker, self.provider, dr)
@@ -245,19 +240,23 @@ class Resilience:
         try:
             return await asyncio.wait_for(iterator.__anext__(), timeout=limit)
         except TimeoutError as exc:
-            raise DegradedResponse.for_kind(
-                DegradedResponse.Kind.TIMEOUT,
-                f"{self.provider} {operation} exceeded {call.seconds}s "
-                "wall-clock deadline",
-                provider=self.provider,
-            ) from exc
+            raise self._deadline_passed(operation, call) from exc
+
+    def _deadline_passed(self, operation: str, call: GuardedCall) -> DegradedResponse:
+        """The timeout of operation, the phase of the call named in plain words."""
+        return DegradedResponse.for_kind(
+            DegradedResponse.Kind.TIMEOUT,
+            f"{self.provider}: {operation} exceeded its {call.seconds}s "
+            "wall-clock deadline",
+            provider=self.provider,
+        )
 
     async def stream_async(
         self,
         fn: Callable[[], AsyncGenerator[T, None]],
         *,
         call: GuardedCall,
-        operation: str = "astream",
+        operation: str,
     ) -> AsyncGenerator[T, None]:
         """Yield fn()'s chunks under the breaker and what call has left of its deadline.
 

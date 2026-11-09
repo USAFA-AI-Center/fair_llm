@@ -347,6 +347,20 @@ def test_a_refusal_that_is_not_typed_is_named() -> None:
     assert "not a FairlibError" in detail
 
 
+class _RefusesEveryAdd(MinimalJobStore):
+    async def add(self, record: JobRecord) -> None:
+        raise ConfigurationError("The suite's store refuses every add.")
+
+
+def test_a_row_whose_step_fails_reads_not_observed_naming_the_step() -> None:
+    report = _check(_RefusesEveryAdd)
+    (finding,) = [f for f in report.findings if f.check == "add_then_get_round_trips"]
+    assert finding.status is CheckStatus.NOT_OBSERVED
+    assert finding.detail.startswith(
+        "a step the row stands on failed: add of suite-full raised ConfigurationError"
+    )
+
+
 def test_the_case_takes_make_alone() -> None:
     with pytest.raises(TypeError):
         JobStoreCase(make=MinimalJobStore, max_attempts=3)  # type: ignore[call-arg]

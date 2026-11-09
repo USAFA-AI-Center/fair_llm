@@ -7,10 +7,11 @@ Overview:
     demand, which a live model cannot produce, so it runs on copies of the
     adapter whose generation is the demo's stand-ins: the real tokenizer and
     chat template render every prompt the rows read, and only the replies are
-    scripted. The same suite then runs on a twin, a copy whose prepare
-    drop_system_turns replaces, so system turns are dropped. Last,
-    probe_live_adapter makes three real calls on the model, which is all that
-    runs on it.
+    scripted. The stand-in replaces the model only a HuggingFaceAdapter
+    holds, so it is written for this adapter alone. The same suite then runs
+    on a twin, a copy whose prepare drop_system_turns replaces, so system
+    turns are dropped. Last, probe_live_adapter makes three real calls on the
+    model, which is all that runs on it.
 
 Teaches:
     - ModelAdapterCase: make wires an adapter for each ModelScenario, here a
@@ -45,7 +46,7 @@ import copy
 import dataclasses
 import os
 import time
-from typing import Any, Callable, List
+from typing import Any, Callable
 
 from fairlib import (
     AbstractModelAdapter,
@@ -95,15 +96,40 @@ def finish_generation(
         criterion(ids, None)
 
 
-class StandInPipeline:
-    """Stands in for the text-generation pipeline, as one scenario says."""
+class StandInModel:
+    """Stands in for the model's generate, as one scenario says.
+
+    A whole reply returns its ids for the adapter to decode with the real
+    tokenizer; a stream feeds the adapter's real streamer.
+    """
+
+    device = "cpu"
 
     def __init__(self, scenario: ModelScenario, tokenizer: Any) -> None:
         self._scenario = scenario
         self._tokenizer = tokenizer
         self._hung = False
 
-    def __call__(self, prompt: str, **keywords: Any) -> List[dict]:
+    def generate(
+        self,
+        input_ids: Any,
+        stopping_criteria: Any,
+        streamer: Any = None,
+        **keywords: Any,
+    ) -> Any:
+        if streamer is not None:
+            streamer.on_finalized_text(STAND_IN_REPLY[:6])
+            streamer.on_finalized_text(STAND_IN_REPLY[6:])
+            end_id = self._tokenizer.eos_token_id
+            finish_generation(stopping_criteria, input_ids, STAND_IN_TOKENS, end_id)
+            streamer.end()
+            return input_ids
+        text = self.whole_reply(input_ids, stopping_criteria, keywords)
+        reply = self._tokenizer(text, add_special_tokens=False)["input_ids"]
+        return input_ids.new_tensor([input_ids[0].tolist() + reply])
+
+    def whole_reply(self, input_ids: Any, criteria: Any, keywords: Any) -> str:
+        """The text of a whole reply, or the failure the scenario raises."""
         if self._scenario is ModelScenario.CONTEXT_OVERFLOW:
             # The exception type a real exhausted GPU raises, so the adapter's
             # classification is exercised against the genuine failure shape.
@@ -118,43 +144,20 @@ class StandInPipeline:
                 "the device is busy (stand-in)",
                 provider="huggingface",
             )
-        input_ids = self._tokenizer(
-            prompt,
-            return_tensors="pt",
-            add_special_tokens=keywords["add_special_tokens"],
-        )["input_ids"]
-        criteria = keywords["stopping_criteria"]
         if self._scenario is ModelScenario.HANGS and not self._hung:
             # The first call hangs until the cancelled call's stop criterion ends
             # it, and a later call answers.
             self._hung = True
             while not any(criterion(None, None) for criterion in criteria):
                 time.sleep(0.001)
-            return [{"generated_text": STAND_IN_REPLY}]
+            return STAND_IN_REPLY
         end_id = self._tokenizer.eos_token_id
         if self._scenario is ModelScenario.CUT_OFF:
             budget = keywords["generation_config"].max_new_tokens
             finish_generation(criteria, input_ids, budget, end_id + 1)
-            return [{"generated_text": "cut"}]
+            return "cut"
         finish_generation(criteria, input_ids, STAND_IN_TOKENS, end_id)
-        return [{"generated_text": STAND_IN_REPLY}]
-
-
-class StandInModel:
-    """Stands in for the model under a stream: it feeds the adapter's real streamer."""
-
-    device = "cpu"
-
-    def __init__(self, end_id: int) -> None:
-        self._end_id = end_id
-
-    def generate(
-        self, input_ids: Any, streamer: Any, stopping_criteria: Any, **_keywords: Any
-    ) -> None:
-        streamer.on_finalized_text(STAND_IN_REPLY[:6])
-        streamer.on_finalized_text(STAND_IN_REPLY[6:])
-        finish_generation(stopping_criteria, input_ids, STAND_IN_TOKENS, self._end_id)
-        streamer.end()
+        return STAND_IN_REPLY
 
 
 def stand_in_adapter(
@@ -162,8 +165,7 @@ def stand_in_adapter(
 ) -> HuggingFaceAdapter:
     """A copy of the real adapter that holds its tokenizer and scripts its generation."""
     stand_in = copy.copy(real)
-    stand_in.generator = StandInPipeline(scenario, real.tokenizer)
-    stand_in.model = StandInModel(real.tokenizer.eos_token_id)
+    stand_in.model = StandInModel(scenario, real.tokenizer)
     return stand_in
 
 

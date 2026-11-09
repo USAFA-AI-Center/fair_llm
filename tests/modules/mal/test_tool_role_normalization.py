@@ -190,7 +190,7 @@ def test_huggingface_tool_message_is_refused_when_the_probe_says_false():
                 ChatModel(adapter).ainvoke(_history_with_tool(keyed=True)), 30
             )
         )
-    assert not mocks["generator"].called
+    assert not mocks["whole"].called
 
 
 def _multi_tool_history():

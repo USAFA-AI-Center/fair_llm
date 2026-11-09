@@ -483,25 +483,32 @@ def test_an_empty_settings_overlay_changes_nothing(restore_settings) -> None:
 
 
 @pytest.mark.parametrize(
-    "overlay",
+    "overlay, quoted",
     [
-        {"nope.timeout": 30},
-        {"llm": 30},
-        {"llm.not_a_field": 1},
-        {"llm.timeout": "not a number"},
-        {"llm.timeout": 1},
-        {"llm.timeout": 45, "llm.not_a_field": 1},
+        ({"nope.timeout": 30}, "'nope.timeout'"),
+        ({"llm": 30}, "'llm'"),
+        ({"llm.not_a_field": 1}, "'llm.not_a_field'"),
+        ({"llm.timeout": "not a number"}, "'llm.timeout'"),
+        ({"llm.timeout": 1}, "'llm.timeout'"),
+        ({"llm.timeout": 45, "llm.not_a_field": 1}, "'llm.not_a_field'"),
+        ({"llm.timeout.deeper": 1}, "'llm.timeout.deeper'"),
+        (
+            {"limits.observation.max_result_char": 400},
+            "'limits.observation.max_result_char' names no settings field: "
+            "'limits.observation' has no field 'max_result_char'",
+        ),
     ],
 )
 def test_a_refused_settings_overlay_is_a_configuration_error_and_changes_nothing(
-    overlay, restore_settings
+    overlay, quoted, restore_settings
 ) -> None:
     from fairlib.core.config import settings_overlay
 
     before = config_mod.settings.model_dump()
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationError) as refused:
         with settings_overlay(overlay):
             pass
+    assert quoted in str(refused.value)
     assert config_mod.settings.model_dump() == before
 
 

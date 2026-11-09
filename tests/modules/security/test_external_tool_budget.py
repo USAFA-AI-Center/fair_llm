@@ -64,6 +64,11 @@ async def test_external_ceiling_blocks_third_call():
             await executor.aexecute("ping_external", {})
     assert exc_info.value.scope == BudgetScope.EXTERNAL_TOOL
     assert len(events) == 1
+    for refusal in (exc_info.value, events[0]):
+        assert (type(refusal.limit), type(refusal.observed)) == (int, int)
+        assert f"limit={refusal.limit} observed={refusal.observed}" == (
+            "limit=2 observed=2"
+        )
 
 
 @pytest.mark.asyncio

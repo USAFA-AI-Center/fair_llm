@@ -30,6 +30,7 @@ __all__ = [
     "SUMMARY_BANNER_CLOSE",
     "SUMMARY_BANNER_OPEN",
     "clean_untrusted_body",
+    "cut_marker",
     "neutralize_compaction_banners",
     "scrub_untrusted_body",
 ]
@@ -206,14 +207,19 @@ def scrub_untrusted_body(text: str) -> str:
     return neutralize_compaction_banners(strip_invisible_text(text or ""))
 
 
+def cut_marker(omitted: int, unit: str = "chars") -> str:
+    """The marker that stands where a cut left out omitted units of a text."""
+    return f"...[{omitted} {unit} not shown]..."
+
+
 def clean_untrusted_body(text: str, max_chars: int) -> str:
     """Bound, then clean, an untrusted body the way scrub_untrusted_body does.
 
-    A body over max_chars keeps its head and ends with an ASCII marker naming
-    how many characters were dropped. A max_chars of 0 is unbounded.
+    A body over max_chars keeps its head and ends with the cut_marker naming
+    how many characters were left out. A max_chars of 0 is unbounded.
     """
     raw = text or ""
     if max_chars <= 0 or len(raw) <= max_chars:
         return scrub_untrusted_body(raw)
     omitted = len(raw) - max_chars
-    return f"{scrub_untrusted_body(raw[:max_chars])}...[truncated {omitted} chars]..."
+    return scrub_untrusted_body(raw[:max_chars]) + cut_marker(omitted)

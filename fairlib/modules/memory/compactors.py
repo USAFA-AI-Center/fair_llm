@@ -39,6 +39,7 @@ from fairlib.modules.memory._compaction_text import (
     SUMMARY_BANNER_CLOSE,
     SUMMARY_BANNER_OPEN,
     clean_untrusted_body,
+    cut_marker,
 )
 
 _logger = get_logger(__name__)
@@ -94,8 +95,8 @@ _PINNING_WARNING_FRACTION = 0.8
 # alternate, and the acknowledgement that follows a summary the newest
 # groups would otherwise meet as two assistant turns in a row.
 _SUMMARY_USER_PROMPT = (
-    "Please provide a brief recap of our earlier conversation turns "
-    "that were compacted above."
+    "Please provide a brief recap of our earlier conversation turns, "
+    "which were compacted."
 )
 _SUMMARY_ACK_PROMPT = "Understood, continuing from the compacted summary above."
 
@@ -111,8 +112,10 @@ _STEPS_SUMMARY_ACK_PROMPT = (
 )
 
 _SUMMARIZER_INSTRUCTION = (
-    "You are a conversation summarizer. Please provide a concise summary of "
-    "the following exchange."
+    "You are a conversation summarizer. Summarize the following exchange "
+    "concisely, in plain sentences with no markup or math notation. Keep each "
+    "number exactly as the exchange states it; do not work out a new one, such "
+    "as a total or a remainder the exchange does not state."
 )
 
 
@@ -138,15 +141,15 @@ def _snip_text(content: str, keep_chars: int) -> str:
     """Return content with its middle snipped when longer than keep_chars.
 
     A head and a tail stay, so a tool result's status line and final value
-    survive; the middle becomes an ASCII marker naming how many characters
-    went.
+    survive; the middle becomes the cut_marker naming how many characters
+    were left out.
     """
     if keep_chars < 1 or len(content) <= keep_chars:
         return content
     head = keep_chars // 2
     tail = keep_chars - head
     omitted = len(content) - keep_chars
-    return f"{content[:head]}...[snipped {omitted} chars]...{content[-tail:]}"
+    return content[:head] + cut_marker(omitted) + content[-tail:]
 
 
 def _summary_refusal(reply: Message) -> Optional[DegradedResponse]:
@@ -584,25 +587,31 @@ class SummarizingCompactor(Compactor):
             )
 
     def _degrade(self, call: _Call, plugin: str, exc: BaseException) -> None:
-        """Publish, once per call, that plugin failed and its fallback ran."""
+        """Report, once per call, that plugin failed and its fallback ran.
+
+        The event says it on the bound bus; with no bus bound a WARNING does.
+        """
         if plugin in call.degraded:
             return
         call.degraded.add(plugin)
-        if self._events is not None:
-            self._events.emit(
-                DegradedResponseEvent(
-                    kind=DegradedResponse.Kind.UNKNOWN.value,
-                    provider=None,
-                    retryable=False,
-                    should_compress=False,
-                    retry_after=None,
-                    status_code=None,
-                    message=(
-                        f"SummarizingCompactor {plugin} failed and its fallback "
-                        f"ran: {exception_text(exc)}"
-                    ),
-                )
+        message = (
+            f"SummarizingCompactor {plugin} failed and its fallback ran: "
+            f"{exception_text(exc)}"
+        )
+        if self._events is None:
+            _logger.warning("%s", message)
+            return
+        self._events.emit(
+            DegradedResponseEvent(
+                kind=DegradedResponse.Kind.UNKNOWN.value,
+                provider=None,
+                retryable=False,
+                should_compress=False,
+                retry_after=None,
+                status_code=None,
+                message=message,
             )
+        )
 
     def _check_pinning(self, history: Sequence[Message]) -> None:
         """Warn once when the pinned messages reach 80 percent of max_history_length."""
@@ -621,10 +630,6 @@ class SummarizingCompactor(Compactor):
         try:
             estimated = int(self.llm.estimate_token_count(text))
         except Exception as exc:
-            _logger.warning(
-                "estimate_token_count failed (%s); using len//4 fallback.",
-                exception_text(exc),
-            )
             self._degrade(call, "estimate_token_count", exc)
             return len(text) // 4
         if estimated < 0:

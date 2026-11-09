@@ -58,6 +58,9 @@ class _Tokenizer:
     def encode(self, text: str, **_keywords: Any) -> List[str]:
         return text.split()
 
+    def decode(self, ids: Any, **_keywords: Any) -> str:
+        return ids.text
+
     def __call__(self, text: str, **_keywords: Any) -> _Encoded:
         length = len(self.encode(text))
         return _Encoded(
@@ -78,7 +81,7 @@ def _observe(criteria: Any, prompt_length: int, generated: int, last_id: int) ->
 
 
 class _Model:
-    """A fake model: its generate streams text through the real async streamer."""
+    """A fake model: generate gives a whole reply, or streams one through the real streamer."""
 
     device = "cpu"
 
@@ -102,40 +105,39 @@ class _Model:
         return iter(())
 
     def generate(
-        self, input_ids: Any, _prompt: str, streamer: Any, **keywords: Any
-    ) -> None:
+        self, input_ids: Any, _prompt: str, streamer: Any = None, **keywords: Any
+    ) -> Any:
         self.run_scenario(keywords["stopping_criteria"])
+        if streamer is None:
+            return _Generated(self._whole(input_ids.shape[-1], _prompt, keywords))
         text = _reply_text(_prompt)
         streamer.on_finalized_text(text[:3])
         streamer.on_finalized_text(text[3:])
         _observe(keywords["stopping_criteria"], input_ids.shape[-1], 2, _END_ID)
         streamer.end()
 
-
-class _Pipeline:
-    """A fake text-generation pipeline, one whole reply per call."""
-
-    def __init__(self, model: _Model, tokenizer: _Tokenizer) -> None:
-        self.model = model
-        self._tokenizer = tokenizer
-
-    def __call__(self, prompt: str, **keywords: Any) -> List[Dict[str, str]]:
-        scenario = self.model.scenario
-        self.model.run_scenario(keywords["stopping_criteria"])
-        if scenario is ModelScenario.CONTEXT_OVERFLOW:
+    def _whole(self, length: int, prompt: str, keywords: Mapping[str, Any]) -> str:
+        """The text of one whole reply, its ids observed as generate observes them."""
+        if self.scenario is ModelScenario.CONTEXT_OVERFLOW:
             # A prompt past what the GPU holds ends here: a local model has no
             # provider to word the refusal, and the recovery is the same.
             raise RuntimeError("CUDA out of memory: tried to allocate 40 GiB")
-        length = len(self._tokenizer.encode(prompt))
-        if scenario is ModelScenario.CUT_OFF:
-            config = keywords.get("generation_config")
-            budget = (
-                keywords["max_new_tokens"] if config is None else config.max_new_tokens
-            )
+        if self.scenario is ModelScenario.CUT_OFF:
+            budget = keywords["generation_config"].max_new_tokens
             _observe(keywords["stopping_criteria"], length, budget, 7)
-            return [{"generated_text": "cut"}]
+            return "cut"
         _observe(keywords["stopping_criteria"], length, 2, _END_ID)
-        return [{"generated_text": _reply_text(prompt)}]
+        return _reply_text(prompt)
+
+
+class _Generated:
+    """A whole reply's ids: the reply's text, under any index or slice of them."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __getitem__(self, _index: Any) -> "_Generated":
+        return self
 
 
 def _make(scenario: ModelScenario, do_sample: bool = True) -> HuggingFaceAdapter:
@@ -144,7 +146,6 @@ def _make(scenario: ModelScenario, do_sample: bool = True) -> HuggingFaceAdapter
     with (
         patch(f"{_MODULE}.AutoTokenizer") as tokenizer_class,
         patch(f"{_MODULE}.AutoModelForCausalLM") as model_class,
-        patch(f"{_MODULE}.pipeline", return_value=_Pipeline(model, tokenizer)),
     ):
         tokenizer_class.from_pretrained.return_value = tokenizer
         model_class.from_pretrained.return_value = model

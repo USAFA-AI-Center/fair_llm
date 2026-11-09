@@ -19,12 +19,16 @@ def _ignore(event):
 
 def _whole(guard, fn):
     """Await fn under guard, on a whole call's deadline."""
-    return guard.invoke_async(fn, call=guard.call(per_wait=False))
+    return guard.invoke_async(
+        fn, call=guard.call(per_wait=False), operation="the request"
+    )
 
 
 def _per_chunk(guard, fn):
     """Read fn's generator under guard, on a stream's deadline."""
-    return guard.stream_async(fn, call=guard.call(per_wait=True))
+    return guard.stream_async(
+        fn, call=guard.call(per_wait=True), operation="the streamed request"
+    )
 
 
 def _timeout_of(value):

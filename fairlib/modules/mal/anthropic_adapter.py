@@ -87,12 +87,6 @@ def _snapshot_usage(stream: Any) -> Optional[Usage]:
     return usage_from_anthropic_response(snapshot)
 
 
-# anthropic SDK >=1.x dropped temperature/top_p/top_k as typed kwargs on
-# messages.create/stream; the Messages API still accepts them in the JSON
-# body. Route through extra_body so chat()/grading callers keep working.
-_SAMPLING_KWARGS = ("temperature", "top_k", "top_p")
-
-
 def _degraded(exc: Exception) -> DegradedResponse:
     """The typed failure of a raw one; the API words an overflow on a plain 400."""
     failure = DegradedResponse.classify(exc, provider="anthropic")
@@ -240,9 +234,6 @@ class AnthropicAdapter(AbstractModelAdapter):
         }
         if "stop" in options:
             options["stop_sequences"] = options.pop("stop")
-        sampling = {key: options.pop(key) for key in _SAMPLING_KWARGS if key in options}
-        if sampling:
-            arguments["extra_body"] = sampling
         arguments.update(options)
         if request.response_schema is not None:
             arguments["output_config"] = {
@@ -323,7 +314,9 @@ class AnthropicAdapter(AbstractModelAdapter):
         """Describe the model's known capabilities.
 
         guaranteed_concurrent_calls is 1000, the connection pool of each
-        anthropic SDK client the adapter builds.
+        anthropic SDK client the adapter builds. The Messages API refuses the
+        sampling options (temperature, top_p, top_k) on current models, so
+        none is declared.
         """
         return ModelCapabilities(
             streaming=True,
@@ -332,16 +325,7 @@ class AnthropicAdapter(AbstractModelAdapter):
             max_context_window=200000,
             # The Messages API has no seed or penalty fields; stop is
             # carried under the API's own name, stop_sequences.
-            generation_options=frozenset(
-                {
-                    "max_tokens",
-                    "response_schema",
-                    "stop",
-                    "temperature",
-                    "top_k",
-                    "top_p",
-                }
-            ),
+            generation_options=frozenset({"max_tokens", "response_schema", "stop"}),
             tool_results=False,
             # The Messages API states no stop-sequence limit.
             max_stop_sequences=None,

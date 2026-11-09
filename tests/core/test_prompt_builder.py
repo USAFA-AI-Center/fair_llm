@@ -793,8 +793,8 @@ def test_a_recursive_type_alias_renders_its_name_where_it_recurs() -> None:
     from fairlib.core.prompts import render_schema_hint
 
     assert render_schema_hint(_Recursive) == (
-        "    v (array of integer or Nested, required): no description\n"
-        "    w (array of Later or integer, required): no description\n"
+        "    v (array of integer or Nested, required)\n"
+        "    w (array of Later or integer, required)\n"
         '    Example input: {"v": [0], "w": [[]]}'
     )
 
@@ -803,8 +803,7 @@ def test_a_recursive_type_alias_renders_its_name_where_it_recurs() -> None:
 # renderer read the input JSON Schema; the rendering must not drift.
 _SHIPPED_HINTS = {
     ("fairlib.core.types", "StringInput"): (
-        "    input (string, required): no description\n"
-        '    Example input: {"input": "[input]"}'
+        '    input (string, required)\n    Example input: {"input": "[input]"}'
     ),
     ("fairlib.modules.action.tools.advanced_calculus_tool", "CalculusInput"): (
         "    operation (one of 'derivative', 'integral', required): What to compute.\n"
@@ -828,7 +827,7 @@ _SHIPPED_HINTS = {
     ("fairlib.modules.action.tools.builtin_tools.grep_tool", "GrepInput"): (
         "    pattern (string, required): Regular expression to search for in file contents.\n"
         "    path (string, default ''): File or directory within the root to search; empty searches the whole root.\n"
-        "    glob (string, optional): Optional glob to restrict which files are searched, e.g. '*.py'.\n"
+        "    glob (string, optional): Optional glob to restrict which files are searched, matched at any depth below path, so '*.py' chooses every .py file, those directly in path included. One pattern per call; leave it out to search every file.\n"
         "    ignore_case (boolean, default false): Match case-insensitively when true.\n"
         "    max_matches (integer, default 200): Maximum number of matching lines to return.\n"
         '    Example input: {"pattern": "[pattern]", "path": "", "ignore_case": false, "max_matches": 200}'
@@ -905,6 +904,19 @@ def test_every_shipped_input_schema_renders_its_captured_hint(module, name) -> N
 
     schema = getattr(importlib.import_module(module), name)
     assert render_schema_hint(schema) == _SHIPPED_HINTS[(module, name)]
+
+
+def test_only_a_described_field_carries_a_description() -> None:
+    from fairlib.core.prompts import render_schema_fields
+
+    class _Mixed(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        a: str = Field(description="d")
+        b: str
+
+    assert render_schema_fields(_Mixed) == (
+        "    a (string, required): d\n    b (string, required)"
+    )
 
 
 def _observation_message(text: str) -> Message:

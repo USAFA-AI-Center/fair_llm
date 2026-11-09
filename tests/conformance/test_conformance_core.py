@@ -942,6 +942,24 @@ def test_a_body_raising_wrong_ends_its_check_with_what_is_wrong() -> None:
     assert raised.detail == "the call raised ConfigurationError: refused"
 
 
+@pytest.mark.parametrize(
+    ("observed", "status", "detail"),
+    [
+        ("it returned 3", "passed", "it returned 3"),
+        ("", "failed", "the check reported nothing it observed"),
+    ],
+)
+def test_a_body_returns_what_it_observed_and_a_silent_body_fails(
+    observed: str, status: str, detail: str
+) -> None:
+    async def body(case: Any, subject: Any) -> str:
+        return observed
+
+    case = fairlib.conformance.VectorStoreCase(make=MinimalVectorStore)
+    finding = asyncio.run(body_check("row", "Duty.member", body).run(case, None))
+    assert (finding.status.value, finding.detail) == (status, detail)
+
+
 def test_every_split_of_a_reply_joins_to_it_and_a_quote_is_bounded() -> None:
     reply = "ANSWER\nforty-two, give or take"
     named = splits(reply)

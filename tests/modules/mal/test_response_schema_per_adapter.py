@@ -49,7 +49,7 @@ _SENT: Dict[str, Any] = {
 # A schema no dialect takes: an unknown keyword.
 _INEXPRESSIBLE: Dict[str, Any] = {
     "type": "object",
-    "properties": {"answer": {"type": "string", "x-note": "kept out"}},
+    "properties": {"answer": {"type": "string", "contains": "kept out"}},
     "additionalProperties": False,
 }
 
@@ -169,7 +169,7 @@ def _huggingface():
     model._patcher = SimpleNamespace(stop=lambda: (patcher.stop(), processor.stop()))
 
     def wire():
-        call = adapter.generator.call_args
+        call = adapter.model.generate.call_args
         return {"compiled": compiled[-1], "processors": call.kwargs["logits_processor"]}
 
     return model, sent, wire
@@ -238,7 +238,9 @@ def test_the_schema_reaches_the_provider_field_in_the_dialect(built, request):
 @pytest.mark.parametrize("built", sorted(_WITH_SCHEMA), indirect=True)
 def test_a_schema_the_dialect_cannot_express_is_refused_before_the_transport(built):
     adapter, sent, _ = built
-    with pytest.raises(ConfigurationError, match="cannot express the keyword 'x-note'"):
+    with pytest.raises(
+        ConfigurationError, match="cannot express the keyword 'contains'"
+    ):
         _bounded(adapter.ainvoke(_MESSAGES, response_schema=_INEXPRESSIBLE))
     assert not sent()
     assert adapter.response_schema_refusal(_INEXPRESSIBLE) is not None

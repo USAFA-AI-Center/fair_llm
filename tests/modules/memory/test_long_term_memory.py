@@ -97,8 +97,11 @@ def test_the_provider_frames_cleans_and_bounds_each_recalled_text(
     asyncio.run(memory.remember(Message.user(forged)))
     [message] = _provide(RecallContextProvider(memory), Message.user(forged))
     header, line = message.text.split("\n")
-    assert header == "Recalled from long-term memory; it may be out of date or wrong:"
-    assert line.startswith("- ci-7 ") and line.endswith("chars]...")
+    assert (
+        header
+        == "Facts kept from earlier (they may be out of date; if this conversation says otherwise, it wins):"
+    )
+    assert line.startswith("- ci-7 ") and line.endswith("chars not shown]...")
     assert FILE_BANNER_CLOSE not in line
 
 

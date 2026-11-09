@@ -24,11 +24,28 @@ async def test_division_by_zero_is_a_tool_invocation_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_valid_expression_still_evaluates() -> None:
+@pytest.mark.parametrize(
+    ("expression", "value", "kind", "shown"),
+    [
+        ("10 / 2", 5, int, "5"),
+        ("1024 / 256", 4, int, "4"),
+        ("144 / 12 + 50", 62, int, "62"),
+        ("2.0 * 3", 6, int, "6"),
+        ("7 / 2", 3.5, float, "3.5"),
+        ("1e300 * 1", 1e300, float, "1e+300"),
+        ("9007199254740992 / 1", 2.0**53, float, "9007199254740992.0"),
+        ("-8 / 2", -4, int, "-4"),
+        ("1e308 * 10", float("inf"), float, "inf"),
+    ],
+)
+async def test_a_whole_number_result_is_an_int_and_any_other_a_float(
+    expression: str, value: float, kind: type, shown: str
+) -> None:
     result = await SafeCalculatorTool().acall(
-        CalculatorInput(expression="10 / 2"), call_context(SafeCalculatorTool())
+        CalculatorInput(expression=expression), call_context(SafeCalculatorTool())
     )
-    assert result.render() == "The result of '10 / 2' is 5.0"
+    assert result.value == value and type(result.value) is kind
+    assert result.render() == f"The result of '{expression}' is {shown}"
 
 
 @pytest.mark.asyncio

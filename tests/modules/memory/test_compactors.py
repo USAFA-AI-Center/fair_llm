@@ -229,7 +229,7 @@ class TestTheSummarizingCompactor:
         texts = _texts(log)
         assert long in texts
         assert texts.count(long) == 1
-        assert any("snipped" in text for text in texts)
+        assert any("chars not shown]" in text for text in texts)
 
     @pytest.mark.parametrize(
         "reply", [_cut("The earlier turns wer"), Message.assistant("   ")]

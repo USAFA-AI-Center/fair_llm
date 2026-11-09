@@ -129,11 +129,12 @@ def _row(name: str, duty: str, body: _Body, *needs: str) -> Check:
     return Check(name=name, duty=duty, run=run)
 
 
-async def _answer_problem(case: AgentCase, answer: object, what: str) -> str:
+async def _answer(case: AgentCase, answer: object, what: str) -> str:
+    """How arun answered what; Wrong unless it is a non-empty str."""
     if exact_isinstance(answer, str) and exact_str(answer).strip():
-        return ""
+        return f"arun answered {what} with {quoted(exact_str(answer))}"
     shown = await touch(case, lambda: type_name(answer))
-    return f"arun answered {what} with a {shown}, not a non-empty str"
+    raise Wrong(f"arun answered {what} with a {shown}, not a non-empty str")
 
 
 async def _declared_members(case: AgentCase, subject: AbstractAgent) -> str:
@@ -141,32 +142,33 @@ async def _declared_members(case: AgentCase, subject: AbstractAgent) -> str:
         first = await touch(case, partial(getattr, subject, name))
         if first is not None and not exact_isinstance(first, kind):
             shown = await touch(case, lambda: type_name(first))
-            return f"{name} is a {shown}, not None or a {kind.__name__}"
+            raise Wrong(f"{name} is a {shown}, not None or a {kind.__name__}")
         if await touch(case, partial(getattr, subject, name)) is not first:
-            return f"{name} reads a different object on a second read"
-    return ""
+            raise Wrong(f"{name} reads a different object on a second read")
+    names = ", ".join(name for name, _ in _DECLARED)
+    return f"{names} each read None or its type, the same object twice"
 
 
 async def _answers_its_goal(case: AgentCase, subject: AbstractAgent) -> str:
     answer = await answered(case, lambda: subject.arun(case.goal))
-    return await _answer_problem(case, answer, "its goal")
+    return await _answer(case, answer, "its goal")
 
 
 async def _refuses_typed(case: AgentCase, subject: AbstractAgent) -> str:
     """Answers to nothing are refused; any object is a turn taken or refused typed."""
-    problem = await _refused(case, subject, "with nothing paused")
-    if problem:
-        return problem
+    refused = await _refused(case, subject, "with nothing paused")
     try:
         outcome = await answered(case, lambda: subject.arun(object()))
     except Exception as exc:
         if exact_isinstance(exc, InvalidAgentInputError):
-            return ""
-        return f"an object turn raised {await failure_text(case, exc)}, not a refusal"
+            return f"{refused}, and an object turn raised InvalidAgentInputError"
+        raise Wrong(
+            f"an object turn raised {await failure_text(case, exc)}, not a refusal"
+        )
     if exact_isinstance(outcome, (str, NeedsInput)):
-        return ""
+        return f"{refused}, and an object turn was taken as a {type_name(outcome)}"
     shown = await touch(case, lambda: type_name(outcome))
-    return f"an object turn gave a {shown}, not a str or NeedsInput"
+    raise Wrong(f"an object turn gave a {shown}, not a str or NeedsInput")
 
 
 async def _steps_numbered(case: AgentCase, subject: AbstractAgent) -> str:
@@ -179,8 +181,8 @@ async def _steps_numbered(case: AgentCase, subject: AbstractAgent) -> str:
         and all(type(step) is int for step in steps)
         and steps == list(range(len(steps)))
     ):
-        return ""
-    return (
+        return f"the run's AgentStepEvent steps read {steps}"
+    raise Wrong(
         "the run's AgentStepEvent steps are not one per step, numbered 0, 1, 2 and on"
     )
 
@@ -203,9 +205,11 @@ async def _user_turn_first(case: AgentCase, subject: AbstractAgent) -> str:
         ModelRequestEvent,
         lambda e: at_first_call.append(logged()),
     )
-    if (at_first_call or [logged()])[0]:
-        return ""
-    return "session_log held no user turn at the first model call, or after the run"
+    if not (at_first_call or [logged()])[0]:
+        raise Wrong(
+            "session_log held no user turn at the first model call, or after the run"
+        )
+    return "session_log held the user turn at the first model call"
 
 
 async def _idle_bus_hears_nothing(case: AgentCase, subject: AbstractAgent) -> str:
@@ -225,10 +229,12 @@ async def _idle_bus_hears_nothing(case: AgentCase, subject: AbstractAgent) -> st
     finally:
         bus.unsubscribe(handle)
     if heard:
-        return (
+        raise Wrong(
             "a call on its model made after its run, outside every run, reached its bus"
         )
-    return ""
+    return (
+        "a call on its model outside every run reached no ModelRequestEvent on its bus"
+    )
 
 
 async def _paused(case: AgentCase, subject: AbstractAgent) -> NeedsInput:
@@ -242,7 +248,7 @@ async def _paused(case: AgentCase, subject: AbstractAgent) -> NeedsInput:
 
 
 async def _finished(case: AgentCase, subject: AbstractAgent, outcome: object) -> str:
-    """What is wrong when every request answered allowed does not end in an answer."""
+    """How the run ended once every request is answered allowed; Wrong unless in an answer."""
     for _ in range(MOST_PAUSES):
         if not exact_isinstance(outcome, NeedsInput):
             break
@@ -250,7 +256,7 @@ async def _finished(case: AgentCase, subject: AbstractAgent, outcome: object) ->
             tuple(InputResponse(r.request_id, allowed=True) for r in outcome.requests)
         )
         outcome = await answered(case, lambda: subject.arun(answers))
-    return await _answer_problem(case, outcome, "the answers to its requests")
+    return await _answer(case, outcome, "the answers to its requests")
 
 
 async def _answers_continue(case: AgentCase, subject: AbstractAgent) -> str:
@@ -262,22 +268,21 @@ async def _refused(case: AgentCase, subject: AbstractAgent, when: str) -> str:
         outcome = await answered(case, lambda: subject.arun(_STRAY))
     except Exception as exc:
         if exact_isinstance(exc, PauseRefused):
-            return ""
-        return f"an answer to no request {when} raised {await failure_text(case, exc)}"
+            return f"an answer to no request {when} raised PauseRefused"
+        shown = await failure_text(case, exc)
+        raise Wrong(f"an answer to no request {when} raised {shown}") from None
     shown = await touch(case, lambda: type_name(outcome))
-    return f"an answer to no request {when} gave a {shown}, not PauseRefused"
+    raise Wrong(f"an answer to no request {when} gave a {shown}, not PauseRefused")
 
 
 async def _answers_refused(case: AgentCase, subject: AbstractAgent) -> str:
     paused = await _paused(case, subject)
     log = await touch(case, lambda: subject.session_log)
     before = await touch(case, lambda: None if log is None else log.position)
-    problem = await _refused(case, subject, "during a pause")
-    if problem:
-        return problem
+    refused = await _refused(case, subject, "during a pause")
     if await touch(case, lambda: None if log is None else log.position) != before:
-        return "a refused answer wrote to session_log"
-    return await _finished(case, subject, paused)
+        raise Wrong("a refused answer wrote to session_log")
+    return f"{refused} and wrote nothing; {await _finished(case, subject, paused)}"
 
 
 class _Steps(ToolSource):
@@ -302,9 +307,11 @@ async def _sources_each_step(case: AgentCase, subject: AbstractAgent) -> str:
         case, subject, case.tool_goal, AgentStepEvent, lambda e: steps.add(e.step)
     )
     unread = steps - source.steps
-    if not unread:
-        return ""
-    return f"the tool sources were not read for {len(unread)} of the run's steps"
+    if unread:
+        raise Wrong(
+            f"the tool sources were not read for {len(unread)} of the run's steps"
+        )
+    return "the tool sources were read for each of the run's steps"
 
 
 class _EndsTheRun(Authorizer):
@@ -324,17 +331,18 @@ async def _refusal_ends_the_run(case: AgentCase, subject: AbstractAgent) -> str:
         outcome = await answered(case, lambda: subject.arun(case.tool_goal))
     except Exception as exc:
         if exact_isinstance(exc, AuthorizationDeniedError):
-            return ""
-        return f"a run whose call was denied raised {await failure_text(case, exc)}"
+            return "a run whose call was denied with ends_run raised AuthorizationDeniedError"
+        shown = await failure_text(case, exc)
+        raise Wrong(f"a run whose call was denied raised {shown}") from None
     shown = await touch(case, lambda: type_name(outcome))
-    return f"a run whose call was denied with ends_run went on and gave a {shown}"
+    raise Wrong(f"a run whose call was denied with ends_run went on and gave a {shown}")
 
 
 async def _runs_as_a_worker(case: AgentCase, subject: AbstractAgent) -> str:
     post = await delegated(case, subject, case.goal)
     if post.succeeded:
-        return ""
-    return f"the delegation of goal failed: {post.observation}"
+        return f"a manager's delegation of goal settled with {quoted(post.observation)}"
+    raise Wrong(f"the delegation of goal failed: {post.observation}")
 
 
 async def _pause_in_a_delegation(case: AgentCase, subject: AbstractAgent) -> str:
@@ -344,8 +352,9 @@ async def _pause_in_a_delegation(case: AgentCase, subject: AbstractAgent) -> str
     through fairlib's executor answers, and one that returns NeedsInput fails
     the call; delegated fails the row when the call does not settle.
     """
-    await delegated(case, subject, case.pause_goal)
-    return ""
+    post = await delegated(case, subject, case.pause_goal)
+    settled = "answered" if post.succeeded else "failed"
+    return f"the delegated pause_goal settled as a {settled} call"
 
 
 async def _runs_in_a_cell(case: AgentCase, subject: AbstractAgent) -> str:
@@ -361,8 +370,8 @@ async def _runs_as_a_job(case: AgentCase, subject: AbstractAgent) -> str:
         record = None if goal is None else await as_a_job(case, subject, goal=goal)
         if goal is not None and (record is None or not record.result):
             shown = "no record" if record is None else record.status.value
-            return f"a job of the turn {quoted(goal)} ended with {shown}"
-    return ""
+            raise Wrong(f"a job of the turn {quoted(goal)} ended with {shown}")
+    return "each turn the case declares ran as a job to its answer"
 
 
 SUITE: Suite[AgentCase, AbstractAgent] = Suite(

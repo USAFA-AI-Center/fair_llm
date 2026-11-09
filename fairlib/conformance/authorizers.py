@@ -44,9 +44,7 @@ from pydantic import BaseModel
 
 from fairlib.conformance._report import (
     ConformanceFinding,
-    failed,
     not_observed,
-    passed,
 )
 from fairlib.conformance._runner import (
     ECHO,
@@ -58,7 +56,10 @@ from fairlib.conformance._runner import (
     Echo,
     EchoInput,
     Suite,
+    Unmet,
+    Wrong,
     answered,
+    body_check,
     bound,
     failure_text,
     members_cooperate,
@@ -134,14 +135,6 @@ class AuthorizerCase(ConformanceCase[Authorizer]):
     built as a SecurityManager or a run would hold it. The suite builds every
     request and every chain it needs, so the case needs nothing more.
     """
-
-
-class _Unmet(FairlibError):
-    """A step a row stands on, the duty of another row, did not hold."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
 
 
 class _PolicyFailure(FairlibError):
@@ -533,7 +526,7 @@ async def _witness(
 def _once(witness: _Witness) -> _Heard:
     """The one request the case's authorizer was asked in the row's chain."""
     if len(witness.heard) != 1:
-        raise _Unmet(
+        raise Unmet(
             f"the executor asked the case's authorizer {len(witness.heard)} "
             "times about one call"
         )
@@ -672,11 +665,17 @@ def _decision_problem(answer: object) -> str:
 
 
 async def _check_name(case: AuthorizerCase, authorizer: Authorizer) -> str:
-    return await touch(case, lambda: _name_problem(authorizer))
+    problem = await touch(case, lambda: _name_problem(authorizer))
+    if problem:
+        raise Wrong(problem)
+    return "name is a non-empty str"
 
 
 async def _check_coroutine(case: AuthorizerCase, authorizer: Authorizer) -> str:
-    return await touch(case, lambda: _coroutine_problem(authorizer))
+    problem = await touch(case, lambda: _coroutine_problem(authorizer))
+    if problem:
+        raise Wrong(problem)
+    return "authorize is a coroutine function"
 
 
 async def _check_cooperates(
@@ -708,14 +707,14 @@ async def _check_returns_a_decision(
                 case, lambda request=request: authorizer.authorize(request)
             )
         except Exception as exc:
-            return (
+            raise Wrong(
                 f"for a request with {label}, authorize raised "
                 f"{await failure_text(case, exc)}"
             )
         problem = await touch(case, lambda answer=answer: _decision_problem(answer))
         if problem:
-            return f"for a request with {label}, authorize returned {problem}"
-    return ""
+            raise Wrong(f"for a request with {label}, authorize returned {problem}")
+    return f"a Decision in wire form for each of {len(_requests())} requests"
 
 
 async def _check_honoured(case: AuthorizerCase, authorizer: Authorizer) -> str:
@@ -730,18 +729,18 @@ async def _check_honoured(case: AuthorizerCase, authorizer: Authorizer) -> str:
     effect, ran = await _effect_of(case, heard)
     problem = _settled_as_given(heard, effect, ran, action, result, witness.name)
     if problem:
-        return f"the authorizer gave {effect}, and {problem}"
+        raise Wrong(f"the authorizer gave {effect}, and {problem}")
     if len(events) != 1:
-        return f"one decided call emitted {len(events)} AuthorizationEvents"
+        raise Wrong(f"one decided call emitted {len(events)} AuthorizationEvents")
     kind = {"rewrite": "allow", "end": "deny"}.get(effect, effect)
     event = events[0]
     decided_by = "" if kind == "allow" else witness.name
     if event.kind != kind or event.decided_by != decided_by:
-        return (
+        raise Wrong(
             f"the authorizer gave {effect}, and the AuthorizationEvent reads "
             f"{event.kind} by {event.decided_by!r}"
         )
-    return ""
+    return "the call settled as the decision says, with one AuthorizationEvent"
 
 
 # The rows on the executor, with the case's authorizer in its chain.
@@ -759,22 +758,25 @@ async def _check_one_at_a_time(case: AuthorizerCase, authorizer: Authorizer) -> 
         if not met or met[-1] != call_id:
             met.append(call_id)
     if met != list(_CALLS):
-        return (
+        raise Wrong(
             f"the chain met three parallel calls as {met}, not one at a time "
             f"in call order {list(_CALLS)}"
         )
     if quota.used != len(_CALLS):
-        return f"the quota was asked {quota.used} times about {len(_CALLS)} calls"
+        raise Wrong(f"the quota was asked {quota.used} times about {len(_CALLS)} calls")
     asked = [heard.request.call_id for heard in witness.heard]
     if asked != list(_CALLS[:2]):
-        return (
+        raise Wrong(
             f"the case's authorizer was asked about {asked}, not the two calls "
             "the quota allowed"
         )
     problem = _denied_as_given(calls[-1], results[-1])
     if problem:
-        return f"for the call the quota denied, {problem}"
-    return ""
+        raise Wrong(f"for the call the quota denied, {problem}")
+    return (
+        "three parallel calls met an awaiting quota and the authorizer "
+        "one at a time, in call order"
+    )
 
 
 async def _check_first_deny(case: AuthorizerCase, authorizer: Authorizer) -> str:
@@ -786,29 +788,37 @@ async def _check_first_deny(case: AuthorizerCase, authorizer: Authorizer) -> str
     action = _call()
     (result,) = await _batch(case, executor, [action], [asks, witness, denies, after])
     if len(asks.asked) != 1:
-        return f"the first authorizer, which asks, was asked {len(asks.asked)} times"
+        raise Wrong(
+            f"the first authorizer, which asks, was asked {len(asks.asked)} times"
+        )
     if not witness.heard:
-        return "the pass stopped at an Ask and never reached the case's authorizer"
+        raise Wrong(
+            "the pass stopped at an Ask and never reached the case's authorizer"
+        )
     heard = _once(witness)
     effect, _ = await _effect_of(case, heard)
     if after.asked:
-        return "the pass went on past a Deny"
+        raise Wrong("the pass went on past a Deny")
     if not _passes_on(effect):
         if denies.asked:
-            return f"the case's authorizer gave {effect}, and the pass went on past it"
+            raise Wrong(
+                f"the case's authorizer gave {effect}, and the pass went on past it"
+            )
         if effect == "deny":
             problem = _denied_as_given(action, result)
         else:
             problem = _ended_as_given(heard, action, result, witness.name)
-        return f"the case's authorizer gave {effect}, and {problem}" if problem else ""
+        if problem:
+            raise Wrong(f"the case's authorizer gave {effect}, and {problem}")
+        return f"the case's authorizer gave {effect}, and the pass stopped there"
     if len(denies.asked) != 1:
-        return (
+        raise Wrong(
             f"the case's authorizer gave {effect}, and the Deny after it was not asked"
         )
     problem = _denied_as_given(action, result)
     if problem:
-        return f"after an Ask, {problem}; the Deny wins over the Ask"
-    return ""
+        raise Wrong(f"after an Ask, {problem}; the Deny wins over the Ask")
+    return "the pass went on past an Ask and stopped at the first Deny"
 
 
 async def _check_derived_manager(case: AuthorizerCase, authorizer: Authorizer) -> str:
@@ -822,23 +832,27 @@ async def _check_derived_manager(case: AuthorizerCase, authorizer: Authorizer) -
     copy = await touch(case, derived)
     held = copy.authorizers
     if len(held) != 2 or held[0] is not witness or held[1] is not after:
-        return "a manager derived with with_capability_bag does not hold the chain"
+        raise Wrong(
+            "a manager derived with with_capability_bag does not hold the chain"
+        )
     executor = await touch(case, lambda: _executor(Echo(), manager=copy))
     action = _call()
     (result,) = await _batch(case, executor, [action])
     if not witness.heard:
-        return "a dispatch under the derived manager never met its chain"
+        raise Wrong("a dispatch under the derived manager never met its chain")
     heard = _once(witness)
     effect, ran = await _effect_of(case, heard)
     if _passes_on(effect) and len(after.asked) != 1:
-        return (
+        raise Wrong(
             f"the case's authorizer gave {effect}, and the derived manager's "
             "next authorizer was not asked"
         )
     problem = _settled_as_given(heard, effect, ran, action, result, witness.name)
     if problem:
-        return f"under the derived manager the authorizer gave {effect}, and {problem}"
-    return ""
+        raise Wrong(
+            f"under the derived manager the authorizer gave {effect}, and {problem}"
+        )
+    return "a manager from with_capability_bag held the chain, and its dispatch met it"
 
 
 async def _worker_ends_the_run(
@@ -846,7 +860,7 @@ async def _worker_ends_the_run(
     authorizer: Authorizer,
     ender: _Scripted,
     expected: Callable[[FairlibError], str],
-) -> str:
+) -> None:
     """Delegate one call to a worker run whose chain holds ender, then the case's authorizer.
 
     ender reaches the worker from the manager's run with no parameter, and
@@ -862,19 +876,20 @@ async def _worker_ends_the_run(
     executor, delegate = await touch(case, built)
     (result,) = await _batch(case, executor, [_call(tool=delegate.name)], [ender])
     if not delegate.refusals:
-        return (
+        raise Wrong(
             "the worker's call did not end the worker's run; it settled "
             f"{'succeeded' if result.succeeded else 'failed'} in the manager's run"
         )
     raised = delegate.refusals[0]
     problem = expected(raised)
     if problem:
-        return problem
+        raise Wrong(problem)
     if result.security_refusal is not raised:
-        return "the worker's refusal did not end the manager's run as it was raised"
+        raise Wrong(
+            "the worker's refusal did not end the manager's run as it was raised"
+        )
     if witness.heard:
-        return "the worker's chain went on past the authorizer that ended its run"
-    return ""
+        raise Wrong("the worker's chain went on past the authorizer that ended its run")
 
 
 async def _check_worker_deny(case: AuthorizerCase, authorizer: Authorizer) -> str:
@@ -900,7 +915,8 @@ async def _check_worker_deny(case: AuthorizerCase, authorizer: Authorizer) -> st
             )
         return ""
 
-    return await _worker_ends_the_run(case, authorizer, ender, expected)
+    await _worker_ends_the_run(case, authorizer, ender, expected)
+    return "a worker's Deny(ends_run=True) ended the manager's run as raised"
 
 
 async def _check_worker_raise(case: AuthorizerCase, authorizer: Authorizer) -> str:
@@ -920,7 +936,8 @@ async def _check_worker_raise(case: AuthorizerCase, authorizer: Authorizer) -> s
             return "the worker's run did not end with the FairlibError its authorizer raised"
         return ""
 
-    return await _worker_ends_the_run(case, authorizer, ender, expected)
+    await _worker_ends_the_run(case, authorizer, ender, expected)
+    return "a worker's raising authorizer ended the manager's run as raised"
 
 
 async def _check_confinement(case: AuthorizerCase, authorizer: Authorizer) -> str:
@@ -936,13 +953,13 @@ async def _check_confinement(case: AuthorizerCase, authorizer: Authorizer) -> st
     heard = _once(witness)
     confinement = heard.request.confinement
     if confinement is not IsolationLevel.BOUNDED:
-        return (
+        raise Wrong(
             f"the request reported confinement {confinement!r} for a call "
             "bounded_tools= runs in a BOUNDED child"
         )
     if result.dispatched:
-        return "a call the chain refused reached its tool"
-    return ""
+        raise Wrong("a call the chain refused reached its tool")
+    return "the request reported BOUNDED for a tool bounded_tools= routes"
 
 
 async def _check_silent_loop(case: AuthorizerCase, authorizer: Authorizer) -> str:
@@ -953,25 +970,30 @@ async def _check_silent_loop(case: AuthorizerCase, authorizer: Authorizer) -> st
     (result,) = await _batch(case, executor, [action], [witness, policy])
     heard = _once(witness)
     if heard.request.taint is not Taint.UNKNOWN:
-        return (
+        raise Wrong(
             f"a loop that passed no taint read {heard.request.taint.name}, not UNKNOWN"
         )
     effect, ran = await _effect_of(case, heard)
     if not _passes_on(effect):
         problem = _settled_as_given(heard, effect, ran, action, result, witness.name)
-        return f"the case's authorizer gave {effect}, and {problem}" if problem else ""
+        if problem:
+            raise Wrong(f"the case's authorizer gave {effect}, and {problem}")
+        return f"a loop that passed no taint read UNKNOWN, and the case's authorizer gave {effect}"
     if len(policy.asked) != 1:
-        return (
+        raise Wrong(
             f"the case's authorizer gave {effect}, and the example policy after "
             f"it was asked {len(policy.asked)} times"
         )
     problem = _denied_as_given(action, result)
     if problem:
-        return (
+        raise Wrong(
             "the example policy refuses a mutating call a loop that passed no "
             f"taint makes, and {problem}"
         )
-    return ""
+    return (
+        "a loop that passed no taint read UNKNOWN, and the example "
+        "policy refused its mutating call"
+    )
 
 
 async def _check_nested_loop(case: AuthorizerCase, authorizer: Authorizer) -> str:
@@ -985,20 +1007,20 @@ async def _check_nested_loop(case: AuthorizerCase, authorizer: Authorizer) -> st
     executor, delegate = await touch(case, built)
     await _batch(case, executor, [_call(tool=delegate.name)], taint=Taint.UNTRUSTED)
     if not delegate.calls:
-        raise _Unmet("the delegating call never reached its tool")
+        raise Unmet("the delegating call never reached its tool")
     heard = _once(witness)
     if heard.request.taint is not Taint.UNTRUSTED:
-        return (
+        raise Wrong(
             "a loop passing CLEAN inside a dispatch under UNTRUSTED read "
             f"{heard.request.taint.name} at its chain"
         )
     weaker = [taint.name for taint in echo.taints if taint < Taint.UNTRUSTED]
     if weaker:
-        return (
+        raise Wrong(
             "a loop passing CLEAN inside a dispatch under UNTRUSTED handed its "
             f"tool a context of taint {weaker[0]}"
         )
-    return ""
+    return "a loop passing CLEAN inside a dispatch under UNTRUSTED read UNTRUSTED"
 
 
 async def _check_run_policy_reaches_a_worker(
@@ -1017,9 +1039,9 @@ async def _check_run_policy_reaches_a_worker(
     executor, delegate = await touch(case, built)
     await _batch(case, executor, [_call(tool=delegate.name)], [_ForTheWorker(witness)])
     if not delegate.calls:
-        raise _Unmet("the delegating call never reached its tool")
+        raise Unmet("the delegating call never reached its tool")
     if not witness.heard:
-        return "the run's policy never met the worker's call"
+        raise Wrong("the run's policy never met the worker's call")
     heard = _once(witness)
     effect, ran = await _effect_of(case, heard)
     (action,) = delegate.calls
@@ -1031,7 +1053,7 @@ async def _check_run_policy_reaches_a_worker(
     if _passes_on(effect):
         expected.append(own.name)
     if met != expected:
-        return (
+        raise Wrong(
             f"the worker's call met its chain as {met}, not the worker's "
             "manager's chain, then the run's policy, then the worker run's own "
             f"{expected}"
@@ -1041,8 +1063,11 @@ async def _check_run_policy_reaches_a_worker(
         heard, effect, ran, action, result, witness.name, delegated=True
     )
     if problem:
-        return f"the run's policy gave {effect} at the worker, and {problem}"
-    return ""
+        raise Wrong(f"the run's policy gave {effect} at the worker, and {problem}")
+    return (
+        "the worker's call met its manager's chain, the run's policy, "
+        "then the worker run's own"
+    )
 
 
 # The table.
@@ -1054,9 +1079,10 @@ async def _check_runs_with_partners(
     """The authorizer passed to arun: the run settles its call as the answer says."""
     witness = await _witness(case, authorizer)
     ran = await runs_with_partners(case, arun=dict(authorizers=[witness]))
-    return await settled_as_answered(
+    await settled_as_answered(
         case, ran, witness.heard, lambda heard: _effect_of(case, heard), "authorizer"
     )
+    return "the run settled its call as the authorizer answered"
 
 
 def _row(
@@ -1065,29 +1091,20 @@ def _row(
     body: Callable[[AuthorizerCase, Authorizer], Awaitable[str]],
     *,
     stands_on: Optional[bool] = None,
-    detail: str = "",
 ) -> Check[AuthorizerCase, Authorizer]:
-    """A check whose body returns what is wrong; what the body raises is wrong too.
+    """A body_check; stands_on False first needs the coroutine row, and True the name row as well.
 
-    stands_on None runs the body as it is; False first needs the coroutine
-    row, and True the name row as well, reading not observed naming the row
-    that fails. A step the body stands on that fails reads not observed too.
+    A row that stands on a row that fails reads not observed, naming it.
     """
+    check = body_check(name, duty, body)
+    if stands_on is None:
+        return check
 
     async def run(case: AuthorizerCase, authorizer: Authorizer) -> ConformanceFinding:
-        if stands_on is not None:
-            blocked = await _blocked(case, authorizer, chain=stands_on)
-            if blocked:
-                return not_observed(name, blocked)
-        try:
-            problem = await body(case, authorizer)
-        except _Unmet as unmet:
-            return not_observed(
-                name, f"a step the row stands on failed: {unmet.reason}"
-            )
-        except Exception as exc:
-            return failed(name, f"the call raised {await failure_text(case, exc)}")
-        return failed(name, problem) if problem else passed(name, detail)
+        blocked = await _blocked(case, authorizer, chain=stands_on)
+        if blocked:
+            return not_observed(name, blocked)
+        return await check.run(case, authorizer)
 
     return Check(name=name, duty=duty, run=run)
 
@@ -1095,7 +1112,7 @@ def _row(
 SUITE: Suite[AuthorizerCase, Authorizer] = Suite(
     interface="Authorizer",
     checks=(
-        _row("name", _DUTY_NAME, _check_name, detail="a non-empty str"),
+        _row("name", _DUTY_NAME, _check_name),
         _row(
             "authorize_is_a_coroutine_function",
             _DUTY_AUTHORIZE,
@@ -1111,88 +1128,66 @@ SUITE: Suite[AuthorizerCase, Authorizer] = Suite(
             _DUTY_AUTHORIZE,
             _check_returns_a_decision,
             stands_on=False,
-            detail=f"a Decision in wire form for each of {len(_requests())} requests",
         ),
         _row(
             "decision_is_honoured",
             _DUTY_AUTHORIZE,
             _check_honoured,
             stands_on=True,
-            detail="the call settled as the decision says, with one AuthorizationEvent",
         ),
         _row(
             "chain_one_at_a_time_per_run",
             _DUTY_CHAIN,
             _check_one_at_a_time,
             stands_on=True,
-            detail=(
-                "three parallel calls met an awaiting quota and the authorizer "
-                "one at a time, in call order"
-            ),
         ),
         _row(
             "stops_at_the_first_deny_and_goes_past_an_ask",
             _DUTY_CHAIN,
             _check_first_deny,
             stands_on=True,
-            detail="the pass went on past an Ask and stopped at the first Deny",
         ),
         _row(
             "derived_manager_keeps_the_chain",
             _DUTY_CHAIN,
             _check_derived_manager,
             stands_on=True,
-            detail="a manager from with_capability_bag held the chain, and its dispatch met it",
         ),
         _row(
             "worker_deny_ends_the_managers_run",
             _DUTY_CHAIN,
             _check_worker_deny,
             stands_on=True,
-            detail="a worker's Deny(ends_run=True) ended the manager's run as raised",
         ),
         _row(
             "worker_raise_ends_the_managers_run",
             _DUTY_CHAIN,
             _check_worker_raise,
             stands_on=True,
-            detail="a worker's raising authorizer ended the manager's run as raised",
         ),
         _row(
             "confinement_of_a_tool_bounded_tools_routes",
             _DUTY_CHAIN,
             _check_confinement,
             stands_on=True,
-            detail="the request reported BOUNDED for a tool bounded_tools= routes",
         ),
         _row(
             "silent_loop_reads_unknown_and_the_example_refuses_a_mutating_call",
             _DUTY_CHAIN,
             _check_silent_loop,
             stands_on=True,
-            detail=(
-                "a loop that passed no taint read UNKNOWN, and the example "
-                "policy refused its mutating call"
-            ),
         ),
         _row(
             "nested_loop_reads_no_weaker_than_its_dispatch",
             _DUTY_CHAIN,
             _check_nested_loop,
             stands_on=True,
-            detail=(
-                "a loop passing CLEAN inside a dispatch under UNTRUSTED read UNTRUSTED"
-            ),
         ),
         _row(
             "run_policy_reaches_a_worker_between_its_managers_chain_and_its_own",
             _DUTY_CHAIN,
             _check_run_policy_reaches_a_worker,
             stands_on=True,
-            detail=(
-                "the worker's call met its manager's chain, the run's policy, "
-                "then the worker run's own"
-            ),
         ),
         _row(
             RUNS_WITH_PARTNERS,

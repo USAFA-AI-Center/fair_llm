@@ -7,15 +7,15 @@ keyword of each schema node: a keyword the provider enforces (the dialect's
 carried set) is sent; a value constraint the provider cannot enforce but
 validation still judges (a numeric or length bound, an item count, a
 pattern, a format, propertyNames) or an annotation (title, default,
-examples) is left out of what is sent; any other keyword is refused, naming
-the keyword and its JSON pointer, so a provider never receives a schema it
-would reject or silently enforce only in part. The keywords covered are the
-ones fairlib.core.tool_input_schema.input_json_schema writes for the tool
-input shapes it accepts. Beside the keyword rule a dialect refuses the
-structures its provider cannot express: an open object (additionalProperties
-not false, a map included) and a schema with no type on OpenAI strict and
-Anthropic, a recursive schema on Anthropic, and on OpenAI strict a field
-that admits null and has a default other than null.
+examples, any key starting "x-") is left out of what is sent; any other
+keyword is refused, naming the keyword and its JSON pointer, so a provider
+never receives a schema it would reject or silently enforce only in part.
+The keywords covered are the ones tool_input_schema.input_json_schema
+writes for the tool input shapes it accepts. Beside the keyword rule a
+dialect refuses the structures its provider cannot express: an open object
+(additionalProperties not false, a map included) and a schema with no type
+on OpenAI strict and Anthropic, a recursive schema on Anthropic, and on
+OpenAI strict a field that admits null and has a default other than null.
 
 OpenAI strict mode requires every property of an object: an optional field
 that does not admit null is sent as required and nullable, and the null the
@@ -443,7 +443,7 @@ class _Walk:
         for key, value in schema.items():
             if type(key) is not str:
                 raise self.refuse("a keyword that is not text", pointer)
-            if key in self.dropped:
+            if key in self.dropped or key.startswith("x-"):
                 continue
             if key not in self.carried:
                 raise self.refuse(f"the keyword {_quoted(key)}", pointer)

@@ -26,6 +26,7 @@ from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
+    Wrong,
     bind_takes_a_bus_and_none,
     blew_the_bound,
     body_check,
@@ -216,7 +217,7 @@ def _change_row(
     """
 
     async def run(case: CompactorCase, subject: Compactor) -> ConformanceFinding:
-        unseen = ""
+        unseen, seen = "", []
         for written in views:
             log = await written()
             view = view_of(log)
@@ -231,9 +232,10 @@ def _change_row(
             problem = await judge(before, answer, log)
             if problem:
                 return failed(name, problem)
+            seen.append(f"groups {answer.start} to {answer.stop} of {len(before)}")
         if unseen:
             return not_observed(name, f"{unseen}, so no change was seen")
-        return passed(name)
+        return passed(name, f"the change over {' and '.join(seen)} held once recorded")
 
     return Check(name=name, duty="Compactor.compact", run=run)
 
@@ -349,19 +351,19 @@ async def _a_compaction_or_none(case: CompactorCase, subject: Compactor) -> str:
     groups = len(view.groups)
     started = await started_call(case, lambda: subject.compact(view))
     if started is None:
-        return ""
+        return "compact gave nothing to await, so no answer was read"
     answer = await bound(case, started)
     if answer is None:
-        return ""
+        return "compact answered None"
     if not exact_isinstance(answer, Compaction):
         shown = await touch(case, lambda: type_name(answer))
-        return f"compact answered a {shown}, not a Compaction or None"
+        raise Wrong(f"compact answered a {shown}, not a Compaction or None")
     if answer.stop > groups:
-        return (
+        raise Wrong(
             f"the Compaction spans groups {answer.start} to {answer.stop} "
             f"of a view of {groups}"
         )
-    return ""
+    return f"compact answered a Compaction over groups {answer.start} to {answer.stop} of {groups}"
 
 
 async def _cooperates(case: CompactorCase, subject: Compactor) -> ConformanceFinding:
@@ -385,15 +387,19 @@ async def _runs_with_partners(
         agent={"compactor": subject, "session_log": log},
     )
     refused = ran.of(CompactionFailedEvent)
-    problem = await missed(case, ran) or (refused[0].reason if refused else "")
+    try:
+        observed = await missed(case, ran)
+    except Wrong as wrong:
+        return failed(RUNS_WITH_PARTNERS, exact_str(wrong.args[0]))
+    if refused:
+        return failed(RUNS_WITH_PARTNERS, refused[0].reason)
     named = sorted({event.compactor_id for event in ran.of(MemorySummarizedEvent)})
-    if not problem and not named:
+    if not named:
         return not_observed(RUNS_WITH_PARTNERS, "the compactor compacted nothing")
-    if not problem and named != [await touch(case, lambda: subject.id)]:
+    if named != [await touch(case, lambda: subject.id)]:
         problem = f"the run's compactions name {named}, not the compactor's id alone"
-    return (
-        failed(RUNS_WITH_PARTNERS, problem) if problem else passed(RUNS_WITH_PARTNERS)
-    )
+        return failed(RUNS_WITH_PARTNERS, problem)
+    return passed(RUNS_WITH_PARTNERS, f"{observed}, every compaction named {named[0]}")
 
 
 SUITE: Suite[CompactorCase, Compactor] = Suite(

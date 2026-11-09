@@ -990,8 +990,9 @@ class BudgetExceededError(FairlibError):
 
     Attributes:
         scope: Which ceiling failed (BudgetScope member).
-        limit: The configured ceiling.
-        observed: Spend or call count already recorded.
+        limit: The configured ceiling: USD (a float) for SESSION and DAY, a
+            call count (an int) for EXTERNAL_TOOL.
+        observed: Spend or call count already recorded, in the same unit.
         estimate: Estimated additional cost of the refused call, or
             None when the refusal is a hard count (EXTERNAL tools).
     """
@@ -1001,8 +1002,8 @@ class BudgetExceededError(FairlibError):
         message: str,
         *,
         scope: "BudgetScope",
-        limit: float,
-        observed: float,
+        limit: Union[int, float],
+        observed: Union[int, float],
         estimate: Optional[float] = None,
     ) -> None:
         super().__init__(message)

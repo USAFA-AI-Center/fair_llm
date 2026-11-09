@@ -6,9 +6,7 @@ Overview:
     One tool, convert_temperature, declares its input as a Pydantic model.
     On an Ollama route and a Hugging Face route the demo runs one planner
     step by hand, then the full agent. A contrast run on the Hugging Face
-    route turns constrained decoding off. A last run gives the tool's input
-    field a vendor annotation keyword the route's schema dialect cannot
-    express, so the planner declines to constrain the call and says why.
+    route turns constrained decoding off.
 
 Teaches:
     - ReActPlanner(constrained_decoding=True): sends an action schema built
@@ -16,15 +14,12 @@ Teaches:
         the response_schema generation option
     - ModelRequestEvent.response_schema_digest: set when a call carried a
         schema
-    - ConstrainedDecodingDeclinedEvent: a tool schema the model cannot
-        express sends the call down the text path, with the model's reason
 
 You will see:
     Per route: the schema digest the call carried, the raw reply (one JSON
     object), the executor accepting the tool input, and the final answer.
     In the contrast run no schema is carried and the model writes the
-    key-value text shape. In the last run each model call declines, naming
-    the keyword and where it sits, and no call carries the schema.
+    key-value text shape.
 
 Prerequisites:
     - Packages: pip install "fair-llm[grammar]"
@@ -48,7 +43,6 @@ from fairlib import (
     AbstractTool,
     AgentEventBus,
     ChatModel,
-    ConstrainedDecodingDeclinedEvent,
     FairlibError,
     FinalAnswer,
     HuggingFaceAdapter,
@@ -105,22 +99,6 @@ class ConvertTemperatureTool(AbstractTool):
         return TextResult(result=f"{tool_input.value} C is {converted:.1f} F.")
 
 
-class LabeledTemperatureInput(ConvertTemperatureInput):
-    """The same input, its value carrying a hint a form-building UI reads."""
-
-    # x-ui-widget is a vendor annotation keyword. It constrains nothing, but
-    # it is not a keyword the grammar dialect knows, so the route refuses
-    # to compile the schema.
-    value: float = Field(
-        description="The temperature to convert.",
-        json_schema_extra={"x-ui-widget": "slider"},
-    )
-
-
-class LabeledTemperatureTool(ConvertTemperatureTool):
-    input_schema = LabeledTemperatureInput
-
-
 def build_routes() -> List[Tuple[str, ChatModel]]:
     """The only place a provider is named; everything below is blind to it."""
     ollama = ChatModel(
@@ -135,11 +113,9 @@ def build_routes() -> List[Tuple[str, ChatModel]]:
     return [("ollama", ollama), ("huggingface", hf)]
 
 
-def build_parts(
-    llm: ChatModel, constrained: bool, tool: AbstractTool
-) -> Tuple[ReActPlanner, ToolExecutor]:
+def build_parts(llm: ChatModel, constrained: bool) -> Tuple[ReActPlanner, ToolExecutor]:
     registry = ToolRegistry()
-    registry.register_tool(tool)
+    registry.register_tool(ConvertTemperatureTool())
     # reply_format decides the text path the constrained_decoding=False run takes.
     planner = ReActPlanner(
         llm,
@@ -156,7 +132,7 @@ def build_parts(
 
 async def one_step(llm: ChatModel, constrained: bool) -> None:
     """One planner step by hand: what was sent, what came back, what ran."""
-    planner, executor = build_parts(llm, constrained, ConvertTemperatureTool())
+    planner, executor = build_parts(llm, constrained)
     bus = AgentEventBus()
     requests: List[ModelRequestEvent] = []
     bus.subscribe(ModelRequestEvent, requests.append)
@@ -184,9 +160,9 @@ async def one_step(llm: ChatModel, constrained: bool) -> None:
                 print(f"  refused: {type(exc).__name__}: {exc}")
 
 
-async def full_run(llm: ChatModel, constrained: bool, tool: AbstractTool) -> None:
+async def full_run(llm: ChatModel, constrained: bool) -> None:
     """The same planner inside the agent loop, to the answer."""
-    planner, executor = build_parts(llm, constrained, tool)
+    planner, executor = build_parts(llm, constrained)
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
@@ -195,16 +171,9 @@ async def full_run(llm: ChatModel, constrained: bool, tool: AbstractTool) -> Non
     )
     requests: List[ModelRequestEvent] = []
     calls: List[ToolCallPreEvent] = []
-    declines: List[ConstrainedDecodingDeclinedEvent] = []
     agent.events.subscribe(ModelRequestEvent, requests.append)
     agent.events.subscribe(ToolCallPreEvent, calls.append)
-    agent.events.subscribe(ConstrainedDecodingDeclinedEvent, declines.append)
     answer = await agent.arun(QUESTION)
-    for decline in declines:
-        print(
-            f"  declined at step {decline.step} ({decline.provider}, "
-            f"{decline.model_name}): {decline.reason}"
-        )
     with_schema = sum(1 for r in requests if r.response_schema_digest is not None)
     print(f"  model calls in the run: {len(requests)}, with the schema: {with_schema}")
     for call in calls:
@@ -223,15 +192,12 @@ async def main() -> int:
         declared = "response_schema" in llm.get_model_capabilities().generation_options
         print(f"\n=== {name}: constrained (declares response_schema: {declared}) ===")
         await one_step(llm, constrained=True)
-        await full_run(llm, constrained=True, tool=ConvertTemperatureTool())
+        await full_run(llm, constrained=True)
 
     name, llm = routes[-1]
     print(f"\n=== {name}: contrast run, constrained_decoding=False ===")
     await one_step(llm, constrained=False)
-    await full_run(llm, constrained=False, tool=ConvertTemperatureTool())
-
-    print(f"\n=== {name}: constrained, a schema keyword the route cannot express ===")
-    await full_run(llm, constrained=True, tool=LabeledTemperatureTool())
+    await full_run(llm, constrained=False)
     return 0
 
 

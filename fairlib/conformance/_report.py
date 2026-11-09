@@ -35,7 +35,7 @@ class ConformanceFinding:
 
     check: str
     status: CheckStatus
-    detail: str = ""
+    detail: str
 
     def render(self) -> str:
         # The detail can carry subject-authored text (a name, a capability, an
@@ -45,7 +45,7 @@ class ConformanceFinding:
         return f"{line}: {log_safe(self.detail, 0)}" if self.detail else line
 
 
-def passed(check: str, detail: str = "") -> ConformanceFinding:
+def passed(check: str, detail: str) -> ConformanceFinding:
     return ConformanceFinding(check, CheckStatus.PASSED, detail)
 
 

@@ -122,20 +122,22 @@ def _script(steps: Sequence[_Step]) -> _Body:
     """A row body invoking each step's activity and holding its awaits and its answer."""
 
     async def body(case: DurableExecutorCase, subject: AbstractDurableExecutor) -> str:
+        observed = []
         for activity, outcome, awaits, expected in steps:
             seen, answer = await _invoked(case, subject, activity, outcome)
             member = activity[0]
             if seen != awaits:
-                return f"{member} awaited its call {seen} time(s), not {awaits}"
+                raise Wrong(f"awaits of the call {member} made: {seen}, not {awaits}")
+            wanted = (
+                "the error its call raised"
+                if expected is _FAILS
+                else f"the value {quoted(cast(str, expected))}"
+            )
             if not _matches(answer, expected):
-                wanted = (
-                    "the error its call raised"
-                    if expected is _FAILS
-                    else f"the value {quoted(cast(str, expected))}"
-                )
                 shown = await touch(case, lambda: type_name(answer))
-                return f"{member} gave back a {shown}, not {wanted}"
-        return ""
+                raise Wrong(f"{member} gave back a {shown}, not {wanted}")
+            observed.append(f"{member} gave {wanted}, with awaits of its call: {seen}")
+        return "; ".join(observed)
 
     return body
 
@@ -169,10 +171,12 @@ async def _replays_is_a_stable_bool(
 ) -> str:
     first = await touch(case, lambda: subject.replays)
     if not exact_isinstance(first, bool):
-        return f"replays is a {await touch(case, lambda: type_name(first))}, not a bool"
+        raise Wrong(
+            f"replays is a {await touch(case, lambda: type_name(first))}, not a bool"
+        )
     if await touch(case, lambda: subject.replays) is not first:
-        return "replays reads differently on a second read"
-    return ""
+        raise Wrong("replays reads differently on a second read")
+    return f"replays read {first} twice"
 
 
 async def _answer() -> str:
@@ -190,7 +194,7 @@ def _members(
 async def _cancelled(
     case: DurableExecutorCase, subject: AbstractDurableExecutor, activity: _Activity
 ) -> str:
-    """What is wrong when the task awaiting a member is cancelled while its call waits."""
+    """member, once the task awaiting it is cancelled while its call waits; Wrong unless the cancel passed through."""
     member, begin = activity
     entered, reached = asyncio.Event(), []
 
@@ -205,7 +209,7 @@ async def _cancelled(
 
     started = await started_call(case, lambda: begin(subject, call))
     if started is None:
-        return f"calling {member} did not give an awaitable"
+        raise Wrong(f"calling {member} did not give an awaitable")
     running = asyncio.ensure_future(started)
     running.add_done_callback(read_outcome)
     try:
@@ -214,22 +218,23 @@ async def _cancelled(
         running.cancel()
     await asyncio.wait({running}, timeout=case.timeout_seconds)
     if not running.done():
-        return f"{member} kept running after its cancel"
+        raise Wrong(f"{member} kept running after its cancel")
     if not reached:
-        return f"{member} did not pass the cancel on to its call"
+        raise Wrong(f"{member} did not pass the cancel on to its call")
     if not running.cancelled():
-        return f"{member} ended after its cancel without raising it"
-    return ""
+        raise Wrong(f"{member} ended after its cancel without raising it")
+    return member
 
 
 async def _a_cancel_propagates(
     case: DurableExecutorCase, subject: AbstractDurableExecutor
 ) -> str:
-    for activity in (_model(), _tool()):
-        problem = await _cancelled(case, subject, activity)
-        if problem:
-            return problem
-    return ""
+    members = [
+        await _cancelled(case, subject, activity) for activity in (_model(), _tool())
+    ]
+    return (
+        f"{' and '.join(members)} each passed the cancel on to its call and raised it"
+    )
 
 
 def _twice(first: _Outcome, replayed: bool) -> Sequence[_Step]:
@@ -297,10 +302,11 @@ async def _runs_with_partners(
     """The run answers, having called both members of the executor it was given."""
     watched = _Watched(subject)
     ran = await runs_with_partners(case, agent={"durable_executor": watched})
-    problem = await missed(case, ran)
-    if problem or watched.called == {"model_call", "tool_call"}:
-        return problem
-    return f"the run called {sorted(watched.called)} of the executor, not both members"
+    observed = await missed(case, ran)
+    if watched.called != {"model_call", "tool_call"}:
+        called = sorted(watched.called)
+        raise Wrong(f"the run called {called} of the executor, not both members")
+    return f"{observed}, calling model_call and tool_call"
 
 
 SUITE: Suite[DurableExecutorCase, AbstractDurableExecutor] = Suite(

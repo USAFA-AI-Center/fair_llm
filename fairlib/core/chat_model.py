@@ -726,7 +726,8 @@ class ChatModel:
             try:
                 await self._guard.invoke_async(
                     self._adapter_settle,
-                    operation="settle",
+                    operation="the model call, before its request was sent, "
+                    "while the adapter read what the model declares",
                     call=call,
                     counted=not self._settle_read,
                 )
@@ -909,7 +910,7 @@ class ChatModel:
             while True:
                 attempt = self._guard.stream_async(
                     lambda: self._attempt(prepared.payload, request, joined, publish),
-                    operation="astream" if stream else "ainvoke",
+                    operation="the streamed request" if stream else "the request",
                     call=call,
                 )
                 try:

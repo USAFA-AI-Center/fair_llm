@@ -23,8 +23,8 @@ class CalculatorInput(BaseModel):
 class CalculatorResult(ToolOutput):
     """The value an expression evaluated to, with the expression itself.
 
-    value is an int when the arithmetic stayed in whole numbers and a float
-    otherwise, so the rendering shows 495 for an int result, never 495.0.
+    value is an int when the result is a whole number and a float otherwise,
+    so 1024 / 256 renders 4, never 4.0.
     """
 
     expression: str
@@ -78,6 +78,8 @@ class SafeCalculatorTool(AbstractTool):
                 tool_name=self.name,
                 raw_output=reason,
             ) from e
+        if isinstance(result, float) and result.is_integer() and abs(result) < 2**53:
+            result = int(result)
         return CalculatorResult(expression=expression, value=result)
 
     def _eval(self, node):

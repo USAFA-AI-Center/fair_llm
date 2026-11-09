@@ -87,6 +87,7 @@ async def test_a_read_over_limit_summarizes_and_formats_correctly():
     # 2) The summary is a user/assistant exchange (role-faithful reinjection)
     assert out[0].role == "user"
     assert "brief recap" in out[0].text.lower()
+    assert "above" not in out[0].text
     summary_msg = out[1]
     assert summary_msg.role == "assistant"
     assert summary_msg.text.startswith("--- Start of Summarized Conversation ---")
@@ -102,7 +103,10 @@ async def test_a_read_over_limit_summarizes_and_formats_correctly():
     assert len(adapter.requests) == 1
     assert len(adapter.requests[-1].messages) == 2
     assert adapter.requests[-1].messages[0].role == "system"
-    assert "concise summary" in adapter.requests[-1].messages[0].text.lower()
+    assert (
+        "summarize the following exchange"
+        in adapter.requests[-1].messages[0].text.lower()
+    )
     # The user content is the joined middle section
     user_block = adapter.requests[-1].messages[1].text
     # Verify that some middle messages appear in the prompt
@@ -773,7 +777,10 @@ async def test_the_summarizer_request_is_system_then_one_user_turn():
     for m in _mk_msgs(n_user_assistant_pairs=4):
         await mem.commit(m)
     await mem.read()
+    system, _ = adapter.requests[-1].messages
     assert [m.role for m in adapter.requests[-1].messages] == ["system", "user"]
+    assert "in plain sentences with no markup" in system.text
+    assert "do not work out a new one" in system.text
 
 
 @pytest.mark.asyncio

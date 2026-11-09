@@ -104,12 +104,12 @@ def on_compaction(event: MemorySummarizedEvent) -> None:
         f"dropped={len(event.dropped)} in their place={len(event.messages)}"
     )
     verb = "snipped" if event.cause == "snip" else "dropped"
-    for message in event.dropped[:1]:
-        print(
-            f"               {verb} message was {len(message.text)} chars ({message.role})"
-        )
+    total = sum(len(message.text) for message in event.dropped)
+    print(
+        f"               {verb} {len(event.dropped)} message(s), {total} chars in all"
+    )
     for message in event.messages:
-        if event.cause == "snip" and "[snipped" in message.text:
+        if event.cause == "snip" and "not shown]" in message.text:
             print(f"               snipped observation now:\n{message.text}")
         elif message.provenance is Provenance.SUMMARY:
             print(f"               summary exchange ({message.role}):\n{message.text}")
@@ -202,15 +202,15 @@ async def main() -> None:
             max_context_tokens=budget,
             overhead_token_count=overhead,
             observation_snip_chars=600,
-            # The summary body is cut to 100 characters, so a long summary
-            # loses its end: the cap trades recall for budget.
-            max_summary_chars=100,
+            # The summary body is cut to 160 characters, which keeps the
+            # summary's first sentence, so the fact the last turn needs survives.
+            max_summary_chars=160,
             generation_options={"max_tokens": 160},
         )
         print(
             f"Compactor: max_history_length=10, max_context_tokens={budget} "
             f"(overhead {overhead} measured from the system prompt), "
-            "observation_snip_chars=600, max_summary_chars=100, summarizer "
+            "observation_snip_chars=600, max_summary_chars=160, summarizer "
             "max_tokens=160\n"
         )
 

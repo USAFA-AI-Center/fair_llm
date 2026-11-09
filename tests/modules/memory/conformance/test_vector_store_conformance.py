@@ -120,6 +120,7 @@ def test_the_suite_fails_a_store_that_accepts_a_callable():
 
     failed = {f.check for f in report.failures}
     assert failed == {"refuses_callable"}
+    assert "<function _never>" in report.failures[0].detail
 
 
 def test_each_check_holds_its_own_store_given_the_minimal_embedder():

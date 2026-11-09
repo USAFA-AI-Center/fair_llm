@@ -194,12 +194,13 @@ def _field_qualifier(schema: _Schema, key: str, raw: Mapping[str, Any]) -> str:
 def render_schema_fields(schema: object) -> str:
     """Render one indented "key (type, requiredness): description" line per input property.
 
-    Each line names the property by its wire key, in declaration order. A
-    schema with no properties renders one directive line instead: the
-    closed line (send the empty object) when its input JSON Schema states
-    additionalProperties false, the unlisted line when it is an
-    UnlistedKeysInput, and the open line (the tool did not define fields)
-    for any other schema that allows other keys.
+    Each line names the property by its wire key, in declaration order; the
+    description follows only when the field has one. A schema with no
+    properties renders one directive line instead: the closed line (send
+    the empty object) when its input JSON Schema states additionalProperties
+    false, the unlisted line when it is an UnlistedKeysInput, and the open
+    line (the tool did not define fields) for any other schema that allows
+    other keys.
 
     Raises:
         ConfigurationError: when the schema has no input JSON Schema
@@ -216,11 +217,8 @@ def render_schema_fields(schema: object) -> str:
     for key, value in read.properties.items():
         raw = value if isinstance(value, dict) else {}
         described = raw.get("description")
-        description = described if isinstance(described, str) and described else None
-        lines.append(
-            f"{_HINT_INDENT}{key} ({_field_qualifier(read, key, raw)}): "
-            f"{description or 'no description'}"
-        )
+        tail = f": {described}" if isinstance(described, str) and described else ""
+        lines.append(f"{_HINT_INDENT}{key} ({_field_qualifier(read, key, raw)}){tail}")
     return "\n".join(lines)
 
 

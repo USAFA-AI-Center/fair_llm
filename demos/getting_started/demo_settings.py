@@ -135,9 +135,6 @@ def show_settings(label: str, current: AppSettings) -> None:
     print(f"  default_model: {current.default_model}")
     print(f"  models: {sorted(current.models)}")
     print(
-        f"  tool_dispatch.max_actions_per_turn: {current.tool_dispatch.max_actions_per_turn}"
-    )
-    print(
         "  limits.observation.max_result_chars: "
         f"{current.limits.observation.max_result_chars}"
     )

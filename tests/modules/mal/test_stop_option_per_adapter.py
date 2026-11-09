@@ -45,7 +45,7 @@ def _huggingface():
     from tests.modules.mal.test_huggingface_adapter import _make_adapter
 
     adapter, mocks = _make_adapter()
-    return ChatModel(adapter), lambda: bool(mocks["generator"].called)
+    return ChatModel(adapter), lambda: bool(mocks["whole"].called)
 
 
 def _ollama():

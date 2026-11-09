@@ -19,6 +19,7 @@ from fairlib.conformance._runner import (
     ConformanceCase,
     Members,
     Suite,
+    Wrong,
     answered,
     body_check,
     bound,
@@ -126,11 +127,11 @@ async def _next_mail(
     agent_id: str,
     wanted: Optional[str],
 ) -> str:
-    """What is wrong with agent_id's next receive, or nothing."""
+    """What agent_id's next receive gave; Wrong when it is not wanted."""
     got = await _received_text(case, communicator, agent_id)
-    if got == wanted:
-        return ""
-    return f"the next receive for {agent_id} gave {got!r}, not {wanted!r}"
+    if got != wanted:
+        raise Wrong(f"the next receive for {agent_id} gave {got!r}, not {wanted!r}")
+    return f"the next receive for {agent_id} gave {got!r}"
 
 
 async def _next_mails(
@@ -139,12 +140,10 @@ async def _next_mails(
     agent_id: str,
     *wanted: Optional[str],
 ) -> str:
-    """What is wrong with agent_id's next receives, in order, or nothing."""
+    """What agent_id's next receives gave, in order; Wrong when one is not wanted."""
     for text in wanted:
-        problem = await _next_mail(case, communicator, agent_id, text)
-        if problem:
-            return problem
-    return ""
+        await _next_mail(case, communicator, agent_id, text)
+    return f"the next receives for {agent_id} gave {list(wanted)!r}"
 
 
 def _members(communicator: AbstractCommunicator) -> Members:
@@ -176,12 +175,10 @@ async def _register_then_deliver(
     """An id registering after mail has begun to flow is a recipient too."""
     await _register(case, communicator, _ALICE)
     await _send(case, communicator, _ALICE, Message.user("delivered"))
-    problem = await _next_mail(case, communicator, _ALICE, "delivered")
-    if problem:
-        return problem
+    first = await _next_mail(case, communicator, _ALICE, "delivered")
     await _register(case, communicator, _BOB)
     await _send(case, communicator, _BOB, Message.user("delivered later"))
-    return await _next_mail(case, communicator, _BOB, "delivered later")
+    return f"{first}; {await _next_mail(case, communicator, _BOB, 'delivered later')}"
 
 
 async def _fifo_per_recipient(
@@ -196,9 +193,12 @@ async def _fifo_per_recipient(
         (_ALICE, "alice three"),
     ):
         await _send(case, communicator, recipient, Message.user(text))
-    return await _next_mails(
+    alice = await _next_mails(
         case, communicator, _ALICE, "alice one", "alice two", "alice three"
-    ) or await _next_mails(case, communicator, _BOB, "bob one", "bob two")
+    )
+    return (
+        f"{alice}; {await _next_mails(case, communicator, _BOB, 'bob one', 'bob two')}"
+    )
 
 
 async def _at_most_once(
@@ -213,9 +213,8 @@ async def _empty_receive_is_none(
     case: CommunicatorCase, communicator: AbstractCommunicator
 ) -> str:
     await _register(case, communicator, _ALICE)
-    return await _next_mail(case, communicator, _ALICE, None) or await _next_mail(
-        case, communicator, _NOBODY, None
-    )
+    alice = await _next_mail(case, communicator, _ALICE, None)
+    return f"{alice}; {await _next_mail(case, communicator, _NOBODY, None)}"
 
 
 async def _other_agents_see_nothing(
@@ -223,9 +222,8 @@ async def _other_agents_see_nothing(
 ) -> str:
     await _register(case, communicator, _ALICE, _BOB)
     await _send(case, communicator, _ALICE, Message.user("for alice"))
-    return await _next_mail(case, communicator, _BOB, None) or await _next_mail(
-        case, communicator, _ALICE, "for alice"
-    )
+    bob = await _next_mail(case, communicator, _BOB, None)
+    return f"{bob}; {await _next_mail(case, communicator, _ALICE, 'for alice')}"
 
 
 async def _message_unchanged(
@@ -236,8 +234,10 @@ async def _message_unchanged(
         await _send(case, communicator, _ALICE, sent)
         delivered = await _received(case, communicator, _ALICE)
         if not await touch(case, lambda given=delivered: given == sent):
-            return "a delivered message does not hold the fields of the one sent"
-    return ""
+            raise Wrong("a delivered message does not hold the fields of the one sent")
+    return (
+        f"each of {len(_UNCHANGED_MESSAGES)} messages came back holding the fields sent"
+    )
 
 
 async def _broadcast_reaches_every_registered(
@@ -246,10 +246,8 @@ async def _broadcast_reaches_every_registered(
     await _register(case, communicator, _ALICE, _BOB, _CAROL)
     await _broadcast(case, communicator, Message.user("to all"), _NOBODY)
     for agent_id in (_ALICE, _BOB, _CAROL):
-        problem = await _next_mail(case, communicator, agent_id, "to all")
-        if problem:
-            return problem
-    return ""
+        await _next_mail(case, communicator, agent_id, "to all")
+    return f"the next receive for each of {_ALICE}, {_BOB} and {_CAROL} gave 'to all'"
 
 
 async def _broadcast_excludes_the_sender(
@@ -259,9 +257,8 @@ async def _broadcast_excludes_the_sender(
     await _register(case, communicator, _ALICE, _BOB)
     message = Message.user("from alice", metadata={"sender_id": _BOB})
     await _broadcast(case, communicator, message, _ALICE)
-    return await _next_mail(case, communicator, _ALICE, None) or await _next_mail(
-        case, communicator, _BOB, "from alice"
-    )
+    alice = await _next_mail(case, communicator, _ALICE, None)
+    return f"{alice}; {await _next_mail(case, communicator, _BOB, 'from alice')}"
 
 
 async def _unregistered_recipient_is_refused(
@@ -282,17 +279,13 @@ async def _register_twice_is_once(
     """A second registration doubles no delivery and loses no waiting mail."""
     await _register(case, communicator, _ALICE, _ALICE, _BOB, _BOB)
     await _broadcast(case, communicator, Message.user("to all"), _BOB)
-    problem = await _next_mails(case, communicator, _ALICE, "to all", None)
-    if problem:
-        return problem
+    await _next_mails(case, communicator, _ALICE, "to all", None)
     await _send(case, communicator, _ALICE, Message.user("sent once"))
-    problem = await _next_mails(case, communicator, _ALICE, "sent once", None)
-    if problem:
-        return problem
+    await _next_mails(case, communicator, _ALICE, "sent once", None)
     await _send(case, communicator, _ALICE, Message.user("waiting"))
     await _register(case, communicator, _ALICE)
-    problem = await _next_mail(case, communicator, _ALICE, "waiting")
-    return f"after a second registration, {problem}" if problem else ""
+    await _next_mail(case, communicator, _ALICE, "waiting")
+    return "registered twice, each mail came once and the waiting mail stayed"
 
 
 async def _concurrent_sends_lost_none(
@@ -318,11 +311,11 @@ async def _concurrent_sends_lost_none(
     ]
     if Counter(drained) != Counter(texts):
         count = sum(1 for text in drained if text is not None)
-        return (
+        raise Wrong(
             f"{len(texts)} sends at once delivered {count} messages, "
             f"{len(set(drained) - {None})} of them distinct"
         )
-    return ""
+    return f"{len(texts)} sends at once delivered {len(texts)} distinct messages"
 
 
 async def _runs_with_partners(
@@ -331,10 +324,12 @@ async def _runs_with_partners(
     """A manager's run that delegates once gets the worker's summary on the communicator."""
     post = await delegated(case, MinimalAgent(), GOAL, communicator)
     if not post.succeeded:
-        return f"the delegation failed: {post.observation}"
+        raise Wrong(f"the delegation failed: {post.observation}")
     # The id build_worker_manager gives the manager by default.
     summary = await bound(case, communicator.areceive_message("manager"))
-    return "" if summary is not None else "the manager received no worker summary"
+    if summary is None:
+        raise Wrong("the manager received no worker summary")
+    return "the delegation succeeded and the manager received the worker summary"
 
 
 SUITE: Suite[CommunicatorCase, AbstractCommunicator] = Suite(

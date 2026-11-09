@@ -408,17 +408,17 @@ def _times_sent(model: _Recorder, text: str) -> List[int]:
 
 
 def _ill_formed(model: _Recorder) -> str:
-    """What is wrong with the model calls a step made, or nothing."""
+    """How many model calls a step made, each well formed; Wrong naming one that is not."""
     if not model.requests:
-        return "aplan made no model call"
+        raise Wrong("aplan made no model call")
     for index, request in enumerate(model.requests, 1):
         roles = [message.role for message in request.messages]
         if any(a == b == "user" for a, b in zip(roles, roles[1:])):
-            return f"model call {index} holds two user turns in a row"
+            raise Wrong(f"model call {index} holds two user turns in a row")
         violation = tool_turn_violation(request.messages)
         if violation is not None:
-            return f"model call {index} breaks a tool turn rule: {violation}"
-    return ""
+            raise Wrong(f"model call {index} breaks a tool turn rule: {violation}")
+    return "each model call is well formed"
 
 
 async def _model_needs_is_a_model_needs(
@@ -427,11 +427,11 @@ async def _model_needs_is_a_model_needs(
     first = await touch(case, lambda: subject.model_needs)
     if type(first) is not ModelNeeds:
         shown = await touch(case, lambda: type_name(first))
-        return f"model_needs is a {shown}, not a ModelNeeds"
+        raise Wrong(f"model_needs is a {shown}, not a ModelNeeds")
     second = await touch(case, lambda: subject.model_needs)
     if type(second) is not ModelNeeds or second != first:
-        return "model_needs reads differently the second time"
-    return ""
+        raise Wrong("model_needs reads differently the second time")
+    return f"model_needs read {first!r} twice"
 
 
 async def _llm_and_registry_are_given(
@@ -440,23 +440,23 @@ async def _llm_and_registry_are_given(
     bench = await _bench(case, subject)
     llm = await touch(case, lambda: bench.planner.llm)
     if llm is not None and llm is not bench.llm:
-        return "llm is neither None nor the chat model make was given"
+        raise Wrong("llm is neither None nor the chat model make was given")
     registry = await touch(case, lambda: bench.planner.tool_registry)
     if registry is not None and registry is not bench.registry:
-        return "tool_registry is neither None nor the registry make was given"
-    return ""
+        raise Wrong("tool_registry is neither None nor the registry make was given")
+    return "llm and tool_registry are each None or what make was given"
 
 
 async def _max_actions_is_a_count(case: PlannerCase, subject: AbstractPlanner) -> str:
     count = await touch(case, lambda: subject.max_actions_per_turn)
     if count is None:
-        return ""
+        return "max_actions_per_turn is None"
     if type(count) is not int:
         shown = await touch(case, lambda: type_name(count))
-        return f"max_actions_per_turn is a {shown}, not None or an int"
+        raise Wrong(f"max_actions_per_turn is a {shown}, not None or an int")
     if count < 1:
-        return f"max_actions_per_turn is {count}, not None or at least 1"
-    return ""
+        raise Wrong(f"max_actions_per_turn is {count}, not None or at least 1")
+    return f"max_actions_per_turn is {count}"
 
 
 async def _aplan_gives_an_awaitable(case: PlannerCase, subject: AbstractPlanner) -> str:
@@ -484,13 +484,13 @@ async def _a_final_answer_round_trips(
     request = Message.user(_REQUEST)
     step = await _step(case, bench, [request], request)
     if not exact_isinstance(step, FinalAnswer):
-        return f"aplan read its own rendered final answer as a {type_name(step)}"
+        raise Wrong(f"aplan read its own rendered final answer as a {type_name(step)}")
     if step.text != _ANSWER:
-        return (
+        raise Wrong(
             f"aplan read its own rendered final answer as {quoted(str(step.text))}, "
             f"not {quoted(_ANSWER)}"
         )
-    return ""
+    return f"aplan read its own rendered final answer as {quoted(_ANSWER)}"
 
 
 async def _batch(case: PlannerCase, subject: AbstractPlanner) -> ToolCallBatch:
@@ -513,19 +513,19 @@ async def _a_batch_round_trips(case: PlannerCase, subject: AbstractPlanner) -> s
     batch = await _batch(case, subject)
     turn = await _stored_turn(case, bench, batch)
     if turn.role != "assistant":
-        return f"render_step gave a {turn.role} turn for a batch"
+        raise Wrong(f"render_step gave a {turn.role} turn for a batch")
     bench.model.script(turn)
     request = Message.user(_REQUEST)
     step = await _step(case, bench, [request], request)
     if not exact_isinstance(step, ToolCallBatch):
-        return f"aplan read its own rendered batch as a {type_name(step)}"
+        raise Wrong(f"aplan read its own rendered batch as a {type_name(step)}")
     read = await touch(case, lambda: _calls(cast(ToolCallBatch, step)))
     if not await touch(case, lambda: read == _calls(batch)):
-        return (
+        raise Wrong(
             f"aplan read its own rendered batch as the calls {quoted(repr(read))}, "
             f"not {quoted(repr(_calls(batch)))}"
         )
-    return ""
+    return f"aplan read its own rendered batch as the calls {quoted(repr(read))}"
 
 
 async def _a_framework_final_answer_renders(
@@ -535,17 +535,17 @@ async def _a_framework_final_answer_renders(
     bench = await _bench(case, subject)
     turn = await _stored_turn(case, bench, FinalAnswer(_FRAMEWORK_ANSWER))
     if turn.role != "assistant":
-        return f"render_step gave a {turn.role} turn for a final answer"
+        raise Wrong(f"render_step gave a {turn.role} turn for a final answer")
     bench.model.script(turn)
     request = Message.user(_REQUEST)
     step = await _step(case, bench, [request], request)
     if not exact_isinstance(step, FinalAnswer) or step.text != _FRAMEWORK_ANSWER:
-        return (
+        raise Wrong(
             f"aplan does not read the rendered final answer "
             f"{quoted(_FRAMEWORK_ANSWER)}, which the planner did not parse, as "
             "that answer"
         )
-    return ""
+    return f"aplan read the rendered final answer {quoted(_FRAMEWORK_ANSWER)} as that answer"
 
 
 async def _the_observation_is_well_formed(
@@ -559,7 +559,7 @@ async def _the_observation_is_well_formed(
     named = "the observation of call 'c1'"
     if message.role == "tool":
         if not needs.tool_results:
-            return (
+            raise Wrong(
                 f"{named} is a tool-result turn, but model_needs does not ask "
                 "for tool_results"
             )
@@ -568,22 +568,22 @@ async def _the_observation_is_well_formed(
             and cast(ToolCallBlock, block).id == "c1"
             for block in turn.content
         ):
-            return (
+            raise Wrong(
                 f"{named} is a tool-result turn, but the call's turn holds no "
                 "ToolCallBlock with its id"
             )
     elif message.role != "user":
-        return (
+        raise Wrong(
             f"{named} has the role {message.role!r}; an observation is a user "
             "turn or a tool result"
         )
     if _RESULT not in message.text:
-        return f"{named} does not hold the tool's result {quoted(_RESULT)}"
+        raise Wrong(f"{named} does not hold the tool's result {quoted(_RESULT)}")
     observed = replace(message, provenance=Provenance.OBSERVATION)
     violation = tool_turn_violation([request, turn, observed])
     if violation is not None:
-        return f"{named} breaks a tool turn rule: {violation}"
-    return ""
+        raise Wrong(f"{named} breaks a tool turn rule: {violation}")
+    return f"{named} is a well-formed {message.role} turn holding the result"
 
 
 # What the purity row renders: a final answer, a batch, and, as a str, the call
@@ -628,7 +628,7 @@ async def _renderers_are_pure(case: PlannerCase, subject: AbstractPlanner) -> st
     first = await _renders(case, bench.planner, steps)
     again = await _renders(case, bench.planner, steps)
     if heard:
-        return f"a renderer emitted {type(heard[0]).__name__}"
+        raise Wrong(f"a renderer emitted {type(heard[0]).__name__}")
     bench.model.script(await _rendered(case, bench, FinalAnswer(_ANSWER)))
     request = Message.user(_REQUEST)
     await _aplan(case, bench, [request], request)
@@ -636,7 +636,7 @@ async def _renderers_are_pure(case: PlannerCase, subject: AbstractPlanner) -> st
     second = await answered(case, lambda: case.make(bench.llm, bench.registry))
     if not exact_isinstance(second, AbstractPlanner):
         shown = await touch(case, lambda: type_name(second))
-        return f"make returned a {shown}, not an AbstractPlanner"
+        raise Wrong(f"make returned a {shown}, not an AbstractPlanner")
     other = await _renders(case, cast(AbstractPlanner, second), steps)
     for renders, how in (
         (again, "rendered a second time"),
@@ -645,8 +645,8 @@ async def _renderers_are_pure(case: PlannerCase, subject: AbstractPlanner) -> st
     ):
         for what, was, now in zip(_RENDERED, first, renders):
             if not await touch(case, lambda: was == now):
-                return f"{what} {how} is not equal to its first rendering"
-    return ""
+                raise Wrong(f"{what} {how} is not equal to its first rendering")
+    return "each rendering is equal again, after a plan step and by a second planner"
 
 
 async def _a_stored_step_renders_as_given(
@@ -688,7 +688,7 @@ async def _a_stored_step_renders_as_given(
             given.append((f"the observation of call {wire_id!r}", observed))
         stored = await _stored(case, bench, step)
         if len(stored) != len(given):
-            return (
+            raise Wrong(
                 f"the view of {what} stored in a log holds {len(stored)} turns, "
                 f"not the {len(given)} it renders as given"
             )
@@ -696,15 +696,15 @@ async def _a_stored_step_renders_as_given(
             if await touch(case, lambda: was == now):
                 continue
             if was.text == now.text:
-                return (
+                raise Wrong(
                     f"{part} read back from its record renders a turn not equal "
                     "to the one rendered from it as given, though its text is"
                 )
-            return (
+            raise Wrong(
                 f"{part} read back from its record renders as {quoted(now.text)}, "
                 f"not as the turn rendered from it as given, {quoted(was.text)}"
             )
-    return ""
+    return f"{len(steps)} steps stored in a log render as given"
 
 
 async def _renders_every_count(case: PlannerCase, subject: AbstractPlanner) -> str:
@@ -724,13 +724,15 @@ async def _renders_every_count(case: PlannerCase, subject: AbstractPlanner) -> s
     )
     turns = await _stored(case, bench, ToolCallBatch(Thought("Echo."), actions))
     if len(turns) != size + 1:
-        return (
-            f"the view of a stored batch of {size} calls holds {len(turns)} "
-            f"turns, not the batch and {size} observations"
+        raise Wrong(
+            f"the view of a stored batch of size {size} holds a turn count of "
+            f"{len(turns)}, not {size + 1}"
         )
     if turns[0].role != "assistant":
-        return f"render_step gave a {turns[0].role} turn for a batch of {size} calls"
-    return ""
+        raise Wrong(
+            f"render_step gave a {turns[0].role} turn for a batch of size {size}"
+        )
+    return f"a stored batch of size {size} holds the batch and an observation per call"
 
 
 async def _a_step_carries_usage_and_raw_text(
@@ -745,15 +747,17 @@ async def _a_step_carries_usage_and_raw_text(
         step = await _step(case, bench, [request], request)
         what = wanted.__name__
         if not exact_isinstance(step, wanted):
-            return f"aplan read its own rendered {what} as a {type_name(step)}"
+            raise Wrong(f"aplan read its own rendered {what} as a {type_name(step)}")
         if step.usage != reply.usage:
-            return f"the {what} carries usage {step.usage!r}, not the model's {reply.usage!r}"
+            raise Wrong(
+                f"the {what} carries usage {step.usage!r}, not the model's {reply.usage!r}"
+            )
         if step.raw_text != reply.text:
-            return (
+            raise Wrong(
                 f"the {what} carries raw_text {quoted(str(step.raw_text))}, "
                 f"not the reply text {quoted(reply.text)}"
             )
-    return ""
+    return "the final answer and the batch carry the model's usage and reply text"
 
 
 async def _the_request_is_read_once(case: PlannerCase, subject: AbstractPlanner) -> str:
@@ -766,11 +770,11 @@ async def _the_request_is_read_once(case: PlannerCase, subject: AbstractPlanner)
     request = Message.user(_REQUEST)
     await _step(case, bench, [*earlier, request], request)
     if not bench.model.requests:
-        return "aplan made no model call"
+        raise Wrong("aplan made no model call")
     for index, times in enumerate(_times_sent(bench.model, _REQUEST), 1):
         if times != 1:
-            return f"model call {index} holds the request {times} times, not once"
-    return ""
+            raise Wrong(f"model call {index} holds the request {times} times, not once")
+    return "each model call holds the request once"
 
 
 async def _a_context_turn_joins_the_request(
@@ -788,22 +792,22 @@ async def _a_context_turn_joins_the_request(
     messages = with_context([*earlier, request], [contribution])
     step = await _step(case, bench, messages, request)
     if not exact_isinstance(step, FinalAnswer) or step.text != _ANSWER:
-        return "aplan over a contribution and the request did not read its own answer"
-    problem = _ill_formed(bench.model)
-    if problem:
-        return problem
+        raise Wrong(
+            "aplan over a contribution and the request did not read its own answer"
+        )
+    _ill_formed(bench.model)
     for index, sent in enumerate(bench.model.requests, 1):
         for text, what in ((_REQUEST, "the request"), (_CONTEXT, "the contribution")):
             times = sum(message.text.count(text) for message in sent.messages)
             if times != 1:
-                return f"model call {index} holds {what} {times} times, not once"
+                raise Wrong(f"model call {index} holds {what} {times} times, not once")
         turn = next(m.text for m in sent.messages if _REQUEST in m.text)
         if _CONTEXT not in turn or turn.index(_CONTEXT) > turn.index(_REQUEST):
-            return (
+            raise Wrong(
                 f"model call {index} does not send the contribution in the "
                 "request's user turn, before the request"
             )
-    return ""
+    return "each model call sends the contribution once, before the request"
 
 
 async def _a_continuation_answers_the_view(
@@ -817,16 +821,14 @@ async def _a_continuation_answers_the_view(
     ]
     bench.model.script(await _rendered(case, bench, FinalAnswer(_ANSWER)))
     await _step(case, bench, view, None)
-    problem = _ill_formed(bench.model)
-    if problem:
-        return problem
+    _ill_formed(bench.model)
     for index, times in enumerate(_times_sent(bench.model, _REQUEST), 1):
         if times != 1:
-            return (
+            raise Wrong(
                 f"model call {index} holds the request {times} times; a "
                 "continuation sends only what the view holds"
             )
-    return ""
+    return "each model call holds only what the view holds"
 
 
 async def _the_model_request_is_well_formed(
@@ -939,13 +941,14 @@ async def _a_compacted_view_is_read(case: PlannerCase, subject: AbstractPlanner)
             except Exception as exc:
                 if blew_the_bound(exc):
                     raise
-                return f"aplan {how} raised {await failure_text(case, exc)}"
+                raise Wrong(f"aplan {how} raised {await failure_text(case, exc)}")
             if not exact_isinstance(step, FinalAnswer) or step.text != _ANSWER:
-                return f"aplan {how} did not read its own rendered final answer"
-            problem = _ill_formed(bench.model)
-            if problem:
-                return f"{problem}, {how}"
-    return ""
+                raise Wrong(f"aplan {how} did not read its own rendered final answer")
+            try:
+                _ill_formed(bench.model)
+            except Wrong as wrong:
+                raise Wrong(f"{exact_str(wrong.args[0])}, {how}") from None
+    return f"each of {len(_COMPACTIONS)} compacted views, continued and given a request, read its answer"
 
 
 async def _the_unreadable_reply_is_refused(
@@ -962,19 +965,23 @@ async def _the_unreadable_reply_is_refused(
         error = raised
         text = await touch(case, lambda: exception_text(error))
         if not text.strip():
-            return "the PlannerParseError's message is empty"
+            raise Wrong("the PlannerParseError's message is empty")
         if error.raw_output != reply:
-            return "the PlannerParseError's raw_output is not the reply the model gave"
+            raise Wrong(
+                "the PlannerParseError's raw_output is not the reply the model gave"
+            )
         if error.usage != scripted.usage:
-            return (
+            raise Wrong(
                 f"the PlannerParseError carries usage {error.usage!r}, not the "
                 f"model's {scripted.usage!r}"
             )
-        return ""
+        return "aplan raised a PlannerParseError carrying the reply and its usage"
     except Exception as exc:
-        return f"aplan raised {await failure_text(case, exc)}, not a PlannerParseError"
+        raise Wrong(
+            f"aplan raised {await failure_text(case, exc)}, not a PlannerParseError"
+        )
     shown = await touch(case, lambda: type_name(step))
-    return f"aplan read the case's unreadable reply {quoted(reply)} as a {shown}"
+    raise Wrong(f"aplan read the case's unreadable reply {quoted(reply)} as a {shown}")
 
 
 _PARSE_ROW = body_check(
@@ -1005,7 +1012,7 @@ def _named(name: str) -> MinimalTool:
 async def _a_name_is_handled_or_refused(
     case: PlannerCase, subject: AbstractPlanner, name: str
 ) -> str:
-    """What is wrong with how the planner treats a tool of this name, or nothing."""
+    """How the planner treats a tool of this name; Wrong when it neither handles nor refuses it."""
     bench = await _bench(case, subject, [_named(name)])
     try:
         turn: Optional[Message] = await _rendered(case, bench, _echo(name=name))
@@ -1018,14 +1025,14 @@ async def _a_name_is_handled_or_refused(
         step = await _aplan(case, bench, [request], request)
     except ConfigurationError as raised:
         if bench.model.requests:
-            return f"aplan refused the tool {name!r} after calling the model"
+            raise Wrong(f"aplan refused the tool {name!r} after calling the model")
         refusal = raised
         text = await touch(case, lambda: exception_text(refusal))
         if name not in text:
-            return f"aplan refused the tool {name!r} without naming it"
-        return ""
+            raise Wrong(f"aplan refused the tool {name!r} without naming it")
+        return "refused"
     if turn is None:
-        return (
+        raise Wrong(
             f"render_step could not write a call of {name!r}, and "
             "aplan did not refuse the tool"
         )
@@ -1035,16 +1042,14 @@ async def _a_name_is_handled_or_refused(
         else []
     )
     if names != [name]:
-        return f"aplan read its own rendered call of {name!r} as {names!r}"
-    return ""
+        raise Wrong(f"aplan read its own rendered call of {name!r} as {names!r}")
+    return "handled"
 
 
 async def _every_admitted_name(case: PlannerCase, subject: AbstractPlanner) -> str:
     for name in _ADMITTED_NAMES:
-        problem = await _a_name_is_handled_or_refused(case, subject, name)
-        if problem:
-            return problem
-    return ""
+        await _a_name_is_handled_or_refused(case, subject, name)
+    return f"each of {len(_ADMITTED_NAMES)} admitted names was handled or refused naming it"
 
 
 async def _a_degraded_reply_passes_through(
@@ -1062,13 +1067,13 @@ async def _a_degraded_reply_passes_through(
         step = await _aplan(case, bench, [request], request)
     except Exception as exc:
         if exc is degraded:
-            return ""
-        return (
+            return "aplan raised the DegradedResponse the model raised"
+        raise Wrong(
             f"aplan raised {await failure_text(case, exc)}, not the "
             "DegradedResponse the model raised"
         )
     shown = await touch(case, lambda: type_name(step))
-    return f"aplan gave a {shown} when the model raised a DegradedResponse"
+    raise Wrong(f"aplan gave a {shown} when the model raised a DegradedResponse")
 
 
 async def _bind_takes_a_bus_and_none(
@@ -1080,9 +1085,7 @@ async def _bind_takes_a_bus_and_none(
     heard: List[FairlibEvent] = []
     for bus in buses:
         bus.subscribe_all(heard.append)
-    problem = await bind_takes_a_bus_and_none(case, bench.planner, *buses)
-    if problem:
-        return problem
+    await bind_takes_a_bus_and_none(case, bench.planner, *buses)
     heard.clear()
     replies: List[Union[Message, Exception]] = [
         await _rendered(case, bench, FinalAnswer(_ANSWER))
@@ -1100,11 +1103,11 @@ async def _bind_takes_a_bus_and_none(
             if blew_the_bound(exc):
                 raise
     if heard:
-        return (
+        raise Wrong(
             f"a bus bound before heard {type(heard[0]).__name__} after "
             "bind_event_bus(None) detached the planner"
         )
-    return ""
+    return "bind_event_bus returned None for two buses and None, and neither bus heard a later plan step"
 
 
 async def _prompt_configuration_round_trips(
@@ -1121,27 +1124,31 @@ async def _prompt_configuration_round_trips(
                 case, lambda: planner.apply_prompt_configuration(PromptContent())
             )
         except PromptConfigurationUnsupportedError:
-            return ""
-        return (
+            return "capture and apply each refuse as unsupported"
+        raise Wrong(
             "capture_prompt_configuration refuses as unsupported, but "
             "apply_prompt_configuration does not"
         )
     except ConfigurationError:
-        return ""
+        return "capture_prompt_configuration refused with a ConfigurationError"
     if not exact_isinstance(first, PromptCapture):
         shown = await touch(case, lambda: type_name(first))
-        return f"capture_prompt_configuration returned a {shown}, not a PromptCapture"
+        raise Wrong(
+            f"capture_prompt_configuration returned a {shown}, not a PromptCapture"
+        )
     content = cast(PromptCapture, first).content
     answer = await touch(case, lambda: planner.apply_prompt_configuration(content))
     if answer is not None:
-        return "apply_prompt_configuration returned a value; it returns None"
+        raise Wrong("apply_prompt_configuration returned a value; it returns None")
     second = await touch(case, planner.capture_prompt_configuration)
     if not exact_isinstance(second, PromptCapture):
         shown = await touch(case, lambda: type_name(second))
-        return f"a second capture returned a {shown}, not a PromptCapture"
+        raise Wrong(f"a second capture returned a {shown}, not a PromptCapture")
     if cast(PromptCapture, second).content != content:
-        return "the content captured, applied back and captured again is not equal"
-    return ""
+        raise Wrong(
+            "the content captured, applied back and captured again is not equal"
+        )
+    return "the content captured, applied back and captured again is equal"
 
 
 async def _stream_filter_is_fresh_and_quiet(
@@ -1156,21 +1163,23 @@ async def _stream_filter_is_fresh_and_quiet(
     first = await touch(case, bench.planner.stream_filter)
     second = await touch(case, bench.planner.stream_filter)
     if heard:
-        return f"stream_filter emitted {type(heard[0]).__name__}"
+        raise Wrong(f"stream_filter emitted {type(heard[0]).__name__}")
     if bench.model.requests:
-        return "stream_filter called the model"
+        raise Wrong("stream_filter called the model")
     if first is None and second is None:
-        return ""
+        return "stream_filter returned None twice and emitted nothing"
     for made in (first, second):
         if not exact_isinstance(made, AbstractStreamFilter):
             shown = await touch(case, lambda: type_name(made))
-            return (
+            raise Wrong(
                 f"stream_filter returned a {shown}; it returns an "
                 "AbstractStreamFilter every time, or None every time"
             )
     if first is second:
-        return "stream_filter returned the same filter twice; each call is a fresh one"
-    return ""
+        raise Wrong(
+            "stream_filter returned the same filter twice; each call is a fresh one"
+        )
+    return "stream_filter returned two fresh filters and emitted nothing"
 
 
 async def _streamed(case: PlannerCase, bench: _Bench, pieces: Sequence[str]) -> str:
@@ -1191,7 +1200,7 @@ async def _the_filter_finds_the_answer(
     request = Message.user(_REQUEST)
     step = await _step(case, bench, [request], request)
     if not exact_isinstance(step, FinalAnswer):
-        return f"aplan read its own rendered final answer as a {type_name(step)}"
+        raise Wrong(f"aplan read its own rendered final answer as a {type_name(step)}")
     calls = (await _rendered(case, bench, await _batch(case, subject))).text
     for text, wanted, what in (
         (reply.text, exact_str(step.text), "the final answer's reply"),
@@ -1200,11 +1209,11 @@ async def _the_filter_finds_the_answer(
         for how, pieces in splits(text):
             joined = await _streamed(case, bench, pieces)
             if joined != wanted:
-                return (
+                raise Wrong(
                     f"the planner's filter gives {quoted(joined)} for {what} fed "
                     f"{how}, not {quoted(wanted)}"
                 )
-    return ""
+    return "the planner's filter gives the answer for every split, and nothing for the batch"
 
 
 _FILTER_ROW = body_check(
@@ -1269,8 +1278,10 @@ async def _runs_with_partners(case: PlannerCase, subject: AbstractPlanner) -> st
         case, llm=bench.llm, planner=case.make, tools=(MinimalTool(),)
     )
     calls = [post.tool_name for post in ran.of(ToolCallPostEvent)]
-    wrong = f"the run settled the calls {calls}, not the one its model wrote"
-    return await missed(case, ran) or ("" if calls == [MinimalTool.name] else wrong)
+    observed = await missed(case, ran)
+    if calls != [MinimalTool.name]:
+        raise Wrong(f"the run settled the calls {calls}, not the one its model wrote")
+    return f"{observed}, settling the one call its model wrote"
 
 
 SUITE: Suite[PlannerCase, AbstractPlanner] = Suite(

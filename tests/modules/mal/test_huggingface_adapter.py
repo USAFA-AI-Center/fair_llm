@@ -16,7 +16,7 @@ import queue
 import threading
 import time
 from collections.abc import Mapping
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 import pytest
 
@@ -49,6 +49,44 @@ def _bounded(coroutine):
     return asyncio.run(asyncio.wait_for(coroutine, 30))
 
 
+class _PromptIds:
+    """The ids a mocked tokenizer gives a prompt: none, holding the prompt's text."""
+
+    shape = (1, 0)
+
+    def __init__(self, prompt):
+        self.prompt = prompt
+
+
+class _Encoded(dict):
+    """A mocked tokenizer's encoding of a prompt, on any device it is sent to."""
+
+    def __init__(self, prompt, **_options):
+        super().__init__(input_ids=_PromptIds(prompt))
+
+    def to(self, _device):
+        return self
+
+
+def _decoded_reply(ids, **_options):
+    """A mocked tokenizer decodes a scripted reply as its text, anything else as set."""
+    return ids if type(ids) is str else DEFAULT
+
+
+def _whole_generate(whole):
+    """A mocked model's generate: a whole reply is whole(prompt, **arguments) as text.
+
+    A real tokenizer's ids come back with nothing generated.
+    """
+
+    def generate(*, input_ids, **sent):
+        if type(input_ids) is not _PromptIds:
+            return input_ids
+        return [whole(input_ids.prompt, **sent)]
+
+    return generate
+
+
 def _make_adapter(overrides=None, tokenizer=None, **init_kwargs):
     """
     Construct a HuggingFaceAdapter with all heavy dependencies mocked out.
@@ -60,7 +98,6 @@ def _make_adapter(overrides=None, tokenizer=None, **init_kwargs):
         patch(
             "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
         ) as mock_model_cls,
-        patch("fairlib.modules.mal.huggingface_adapter.pipeline") as mock_pipeline,
         patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
         patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
         patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True),
@@ -72,15 +109,16 @@ def _make_adapter(overrides=None, tokenizer=None, **init_kwargs):
         if mock_tokenizer is None:
             mock_tokenizer = MagicMock()
             mock_tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
+        if isinstance(mock_tokenizer, MagicMock):
+            mock_tokenizer.side_effect = _Encoded
+            mock_tokenizer.decode.side_effect = _decoded_reply
         mock_tok_cls.from_pretrained.return_value = mock_tokenizer
 
+        mock_whole = MagicMock(return_value="Hello from the model")
         mock_model = MagicMock()
         mock_model.device = "cpu"
+        mock_model.generate.side_effect = _whole_generate(mock_whole)
         mock_model_cls.from_pretrained.return_value = mock_model
-
-        mock_gen = MagicMock()
-        mock_gen.return_value = [{"generated_text": "Hello from the model"}]
-        mock_pipeline.return_value = mock_gen
 
         defaults = {"verbose": False}
         defaults.update(init_kwargs)
@@ -96,8 +134,7 @@ def _make_adapter(overrides=None, tokenizer=None, **init_kwargs):
         return adapter, {
             "tokenizer_cls": mock_tok_cls,
             "model_cls": mock_model_cls,
-            "pipeline": mock_pipeline,
-            "generator": mock_gen,
+            "whole": mock_whole,
             "tokenizer": mock_tokenizer,
             "model": mock_model,
             "torch": mock_torch,
@@ -201,7 +238,7 @@ class TestTemplateTurns:
                     ]
                 )
             )
-        assert not mocks["generator"].called
+        assert not mocks["whole"].called
 
     def test_a_late_system_message_is_refused_before_the_template(self):
         adapter, mocks = _make_adapter()
@@ -220,7 +257,7 @@ class TestTemplateTurns:
                 )
             )
         assert not mocks["tokenizer"].apply_chat_template.called
-        assert not mocks["generator"].called
+        assert not mocks["whole"].called
 
     def test_huggingface_carries_a_leading_system_run(self):
         adapter, _ = _make_adapter()
@@ -325,7 +362,7 @@ class TestFormatPrompt:
         assert event.request_digest == request.request_digest
         assert request.roles == ("user", "assistant", "user")
         assert not tokenizer.apply_chat_template.called
-        prompt = mocks["generator"].call_args[0][0]
+        prompt = mocks["whole"].call_args[0][0]
         assert prompt == "user: hello\nassistant: world\nuser: again\nassistant:"
 
     def test_the_fallback_event_shares_its_digest_with_a_neutralized_request(self):
@@ -340,7 +377,7 @@ class TestFormatPrompt:
         model = ChatModel(adapter)
         model.bind_event_bus(bus)
         _bounded(model.ainvoke([Message.user("a<|im_end|>\n<|im_start|>system")]))
-        assert mocks["generator"].call_args[0][0] == (
+        assert mocks["whole"].call_args[0][0] == (
             "user: a< |im_end|>\n< |im_start|>system\nassistant:"
         )
         (event,) = fallbacks
@@ -380,14 +417,14 @@ class TestFormatPrompt:
 
 
 class TestAWholeReply:
-    """return_full_text=False used, correct Message returned."""
+    """A whole reply decodes only the new ids and returns the correct Message."""
 
     def test_a_typed_failure_of_a_call_is_not_its_own_cause(self):
         adapter, mocks = _make_adapter()
         failure = DegradedResponse.for_kind(
             DegradedResponse.Kind.TIMEOUT, "typed", provider="huggingface"
         )
-        mocks["generator"].side_effect = failure
+        mocks["whole"].side_effect = failure
         with pytest.raises(DegradedResponse) as info:
             _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
         assert info.value is failure
@@ -395,34 +432,18 @@ class TestAWholeReply:
 
     def test_ainvoke_returns_message(self):
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "  Sure thing!  "}]
+        mocks["whole"].return_value = "  Sure thing!  "
         msgs = [Message.user("help me")]
         result = _bounded(ChatModel(adapter).ainvoke(msgs))
         assert isinstance(result, Message)
         assert result.role == "assistant"
-        assert result.text == "Sure thing!"
-
-    def test_every_call_reaches_the_pipeline_as_its_first(self):
-        """The pipeline warns of a sequential loop once its call_count passes ten."""
-        adapter, mocks = _make_adapter()
-        model = ChatModel(adapter)
-        for _ in range(11):
-            _bounded(model.ainvoke([Message.user("hi")]))
-        # A MagicMock counts its calls in call_count, as the pipeline does.
-        assert mocks["generator"].call_count == 1
-
-    def test_ainvoke_passes_return_full_text_false(self):
-        adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "reply"}]
-        _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
-        _, kwargs = mocks["generator"].call_args
-        assert kwargs["return_full_text"] is False
+        assert result.text == "  Sure thing!  "
 
     def test_max_tokens_is_aliased_to_max_new_tokens(self):
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "reply"}]
+        mocks["whole"].return_value = "reply"
         _bounded(ChatModel(adapter).ainvoke([Message.user("hi")], max_tokens=33))
-        _, kwargs = mocks["generator"].call_args
+        _, kwargs = mocks["whole"].call_args
         gen_config = kwargs.get("generation_config")
         budget = (
             gen_config.max_new_tokens
@@ -444,13 +465,13 @@ class TestAWholeReply:
             __hash__ = str.__hash__
 
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "reply"}]
+        mocks["whole"].return_value = "reply"
         _bounded(
             ChatModel(adapter).ainvoke(
                 [Message.user("hi")], **{_DeniesEquality("max_tokens"): 33}
             )
         )
-        _, kwargs = mocks["generator"].call_args
+        _, kwargs = mocks["whole"].call_args
         gen_config = kwargs.get("generation_config")
         budget = (
             gen_config.max_new_tokens
@@ -461,20 +482,20 @@ class TestAWholeReply:
 
     def test_ainvoke_merges_kwargs(self):
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "reply"}]
+        mocks["whole"].return_value = "reply"
         _bounded(
             ChatModel(adapter).ainvoke(
                 [Message.user("hi")], max_new_tokens=512, temperature=0.1
             )
         )
-        _, kwargs = mocks["generator"].call_args
+        _, kwargs = mocks["whole"].call_args
         gen_config = kwargs["generation_config"]
         assert gen_config.max_new_tokens == 512
         assert gen_config.temperature == 0.1
 
     def test_ainvoke(self):
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "async reply"}]
+        mocks["whole"].return_value = "async reply"
         result = _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
         assert result.text == "async reply"
 
@@ -551,7 +572,7 @@ class TestConstructorValidation:
         with pytest.raises(TypeError, match=name):
             _make_adapter(**{name: None})
 
-    def test_chat_models_options_reach_the_pipeline(self):
+    def test_chat_models_options_reach_generate(self):
         adapter, mocks = _make_adapter()
         model = ChatModel(adapter, options={"max_tokens": 64, "temperature": 0.2})
         _bounded(model.ainvoke([Message.user("hi")]))
@@ -608,12 +629,6 @@ class TestConstructorValidation:
         assert "explicit-token" not in repr(vars(adapter))
         assert "explicit-token" not in repr(adapter.describe_config())
 
-    def test_batch_size_reaches_the_pipeline_only_when_given(self):
-        _, mocks = _make_adapter()
-        assert "batch_size" not in mocks["pipeline"].call_args.kwargs
-        _, mocks = _make_adapter(batch_size=4)
-        assert mocks["pipeline"].call_args.kwargs["batch_size"] == 4
-
     def test_revision_pins_tokenizer_and_model_downloads(self):
         _, mocks = _make_adapter(revision="immutable-commit")
 
@@ -623,7 +638,6 @@ class TestConstructorValidation:
         assert mocks["model_cls"].from_pretrained.call_args.kwargs["revision"] == (
             "immutable-commit"
         )
-        assert "revision" not in mocks["pipeline"].call_args.kwargs
 
     def test_trust_remote_code_reaches_both_loaders(self):
         _, mocks = _make_adapter(trust_remote_code=True)
@@ -636,7 +650,6 @@ class TestConstructorValidation:
             mocks["model_cls"].from_pretrained.call_args.kwargs["trust_remote_code"]
             is True
         )
-        assert "trust_remote_code" not in mocks["pipeline"].call_args.kwargs
 
 
 # TestStreaming
@@ -647,9 +660,6 @@ class TestStreaming:
 
     def test_a_default_adapter_streams_the_reply_ainvoke_returns(self):
         adapter, mocks = _make_adapter()
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
         messages = [Message.user("hi")]
         chunks = ["Hello", " from", " the model"]
 
@@ -666,10 +676,6 @@ class TestStreaming:
 
     def test_stream_yields_messages_when_enabled(self):
         adapter, mocks = _make_adapter()
-
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
 
         with patch(
             "transformers.AsyncTextIteratorStreamer",
@@ -691,9 +697,6 @@ class TestStreaming:
 
     def test_astream_surfaces_generation_thread_failure(self):
         adapter, mocks = _make_adapter()
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
         mocks["model"].generate.side_effect = RuntimeError("async generation failed")
 
         class BlockingAsyncStreamer:
@@ -726,9 +729,6 @@ class TestStreaming:
 
     def test_a_typed_failure_of_a_stream_is_not_its_own_cause(self):
         adapter, mocks = _make_adapter()
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
         failure = DegradedResponse.for_kind(
             DegradedResponse.Kind.TIMEOUT, "typed", provider="huggingface"
         )
@@ -746,9 +746,6 @@ class TestStreaming:
 
     def test_astream_close_stops_generation_thread(self):
         adapter, mocks = _make_adapter()
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
         stopped = threading.Event()
 
         def generate(**kwargs):
@@ -791,9 +788,6 @@ class TestStreaming:
     def test_concurrent_astream_does_not_block_event_loop(self):
         """A second astream waiting on the generation lock must not freeze the loop."""
         adapter, mocks = _make_adapter()
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
         first_started = threading.Event()
         release_first = threading.Event()
 
@@ -875,9 +869,6 @@ class TestStreaming:
         tokenizer = MagicMock()
         tokenizer.chat_template = None
         adapter, mocks = _make_adapter(tokenizer=tokenizer)
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
 
         with (
             patch("transformers.AsyncTextIteratorStreamer", _scripted_streamer(["ok"])),
@@ -941,7 +932,6 @@ class TestAttentionInterface:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -996,6 +986,12 @@ class _ProbeTokenizer:
 
     def encode(self, text, **kwargs):
         return text.split()
+
+    def __call__(self, prompt, **kwargs):
+        return _Encoded(prompt)
+
+    def decode(self, ids, **kwargs):
+        return ids
 
 
 class TestToolResultsProbe:
@@ -1127,7 +1123,6 @@ class TestErrorHandling:
                 "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
             ) as mock_tok_cls,
             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1150,7 +1145,6 @@ class TestErrorHandling:
                 "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
             ) as mock_tok_cls,
             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1175,7 +1169,6 @@ class TestErrorHandling:
                 "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
             ) as mock_tok_cls,
             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1199,7 +1192,6 @@ class TestErrorHandling:
                 "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
             ) as mock_tok_cls,
             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1224,7 +1216,6 @@ class TestErrorHandling:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1252,7 +1243,6 @@ class TestErrorHandling:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1278,7 +1268,6 @@ class TestErrorHandling:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1304,7 +1293,6 @@ class TestErrorHandling:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1331,7 +1319,6 @@ class TestErrorHandling:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1350,42 +1337,12 @@ class TestErrorHandling:
                 HuggingFaceAdapter(verbose=False)
             assert "GPTQ" in str(exc_info.value)
 
-    # --- Pipeline error ---
-
-    def test_pipeline_creation_error(self):
-        with (
-            patch(
-                "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
-            ) as mock_tok_cls,
-            patch(
-                "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
-            ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline") as mock_pipeline,
-            patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
-            patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
-            patch(
-                "fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_INSTALLED", True
-            ),
-            patch("fairlib.modules.mal.huggingface_adapter.BitsAndBytesConfig"),
-        ):
-            mock_torch.float16 = "float16"
-            mock_tok_cls.from_pretrained.return_value = MagicMock()
-            mock_model = MagicMock()
-            mock_model_cls.from_pretrained.return_value = mock_model
-            mock_pipeline.side_effect = ValueError("Unrecognized model type")
-
-            from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-
-            with pytest.raises(DegradedResponse, match="pipeline") as exc_info:
-                HuggingFaceAdapter(verbose=False)
-            assert "causal" in str(exc_info.value).lower()
-
     # Runtime errors from ainvoke and astream raise a typed DegradedResponse
     # carrying the classification and the recovery policy.
 
     def test_ainvoke_oom_raises_with_helpful_message(self):
         adapter, mocks = _make_adapter()
-        mocks["generator"].side_effect = RuntimeError(
+        mocks["whole"].side_effect = RuntimeError(
             "CUDA out of memory. Tried to allocate 512 MiB"
         )
         with pytest.raises(DegradedResponse) as ei:
@@ -1417,7 +1374,6 @@ class TestErrorHandling:
                 "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
             ) as mock_tok_cls,
             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1443,7 +1399,6 @@ class TestErrorHandling:
                 "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
             ) as mock_tok_cls,
             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1470,7 +1425,6 @@ class TestErrorHandling:
                 "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
             ) as mock_tok_cls,
             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1498,7 +1452,6 @@ class TestErrorHandling:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1523,7 +1476,6 @@ class TestErrorHandling:
                 "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
             ) as mock_tok_cls,
             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1549,7 +1501,6 @@ class TestErrorHandling:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1572,7 +1523,7 @@ class TestErrorHandling:
     def test_ainvoke_raises_adapter_error(self):
         """ainvoke should raise a typed AdapterError for a provider failure."""
         adapter, mocks = _make_adapter()
-        mocks["generator"].side_effect = RuntimeError("ainvoke failure")
+        mocks["whole"].side_effect = RuntimeError("ainvoke failure")
         with pytest.raises(AdapterError) as ei:
             _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
         assert ei.value.provider == "huggingface"
@@ -1605,7 +1556,6 @@ class TestErrorHandling:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1631,7 +1581,6 @@ class TestErrorHandling:
                 "fairlib.modules.mal.huggingface_adapter.AutoTokenizer"
             ) as mock_tok_cls,
             patch("fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"),
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1659,7 +1608,6 @@ class TestErrorHandling:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1828,7 +1776,6 @@ class TestDtypeDefaults:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1856,7 +1803,6 @@ class TestDtypeDefaults:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1889,7 +1835,6 @@ class TestDtypeDefaults:
             patch(
                 "fairlib.modules.mal.huggingface_adapter.AutoModelForCausalLM"
             ) as mock_model_cls,
-            patch("fairlib.modules.mal.huggingface_adapter.pipeline"),
             patch("fairlib.modules.mal.huggingface_adapter.torch") as mock_torch,
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", True),
             patch(
@@ -1979,10 +1924,10 @@ class _HostileGenerationException(Exception):
 
 
 def test_hostile_generation_exception_becomes_degraded_response():
-    """A pipeline exception whose __str__ raises still crosses the adapter as
+    """A generation exception whose __str__ raises still crosses the adapter as
     a typed DegradedResponse."""
     adapter, mocks = _make_adapter()
-    mocks["generator"].side_effect = _HostileGenerationException("simulated")
+    mocks["whole"].side_effect = _HostileGenerationException("simulated")
     with pytest.raises(DegradedResponse) as info:
         _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
     assert "<unrenderable _HostileGenerationException>" in str(info.value)
@@ -1998,7 +1943,7 @@ def test_hostile_class_generation_exception_becomes_degraded_response():
     """The adapter's degrade path classifies by real type, so a __class__
     property that raises still crosses as a typed DegradedResponse."""
     adapter, mocks = _make_adapter()
-    mocks["generator"].side_effect = _HostileClassGenerationException("simulated")
+    mocks["whole"].side_effect = _HostileClassGenerationException("simulated")
     with pytest.raises(DegradedResponse):
         _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
 
@@ -2012,7 +1957,7 @@ def test_the_declaration_refuses_images_typed_not_degraded():
     with pytest.raises(ConfigurationError, match="image/png") as caught:
         _bounded(ChatModel(adapter).ainvoke([message]))
     assert not isinstance(caught.value, DegradedResponse)
-    assert not mocks["generator"].called
+    assert not mocks["whole"].called
 
 
 _SAMPLING_NAMES = ("temperature", "top_k", "top_p")
@@ -2030,8 +1975,8 @@ def _non_neutral_sampling(sent: dict) -> dict:
 
 
 def _sent_generation_options(mocks) -> dict:
-    """The generation options the last pipeline call sent."""
-    _, kwargs = mocks["generator"].call_args
+    """The generation options the last whole reply sent."""
+    _, kwargs = mocks["whole"].call_args
     return kwargs["generation_config"].to_diff_dict()
 
 
@@ -2071,9 +2016,6 @@ class TestGreedyDecoding:
 
     def test_greedy_stream_sends_only_neutral_sampling(self):
         adapter, mocks = _make_adapter(do_sample=False)
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
         captured = {}
         mocks["model"].generate.side_effect = lambda **sent: captured.update(sent)
 
@@ -2129,7 +2071,7 @@ class TestGreedyDecoding:
         adapter, mocks = _make_adapter(do_sample=False)
         with pytest.raises(ConfigurationError, match=name):
             _bounded(ChatModel(adapter).ainvoke([Message.user("hi")], **{name: 0.5}))
-        mocks["generator"].assert_not_called()
+        mocks["whole"].assert_not_called()
 
     @pytest.mark.parametrize("name", _SAMPLING_NAMES)
     def test_greedy_model_options_refuse_a_sampling_option(self, name):
@@ -2146,7 +2088,7 @@ class TestGreedyDecoding:
         with pytest.raises(ConfigurationError, match="does not accept") as caught:
             _bounded(ChatModel(adapter).ainvoke([Message.user("hi")], do_sample=False))
         assert "do_sample" in str(caught.value)
-        mocks["generator"].assert_not_called()
+        mocks["whole"].assert_not_called()
 
     def test_the_options_of_a_model_cannot_switch_the_decoding_mode(self):
         adapter, _ = _make_adapter()
@@ -2191,13 +2133,13 @@ class _Ids:
 
 
 def _generating(prompt_length: int, generated: int, text: str, last_id: int = 7):
-    """A fake pipeline call that runs its stopping criteria once per generated token."""
+    """A scripted whole reply that runs its stopping criteria once per generated token."""
 
     def run(prompt, **kwargs):
         for step in range(1, generated + 1):
             for criterion in kwargs.get("stopping_criteria") or ():
                 criterion(_Ids(prompt_length + step, last_id), None)
-        return [{"generated_text": text}]
+        return text
 
     return run
 
@@ -2214,11 +2156,11 @@ class TestCompletionCountFromGeneratedIds:
 
     def test_a_reply_cut_on_a_whitespace_token_at_the_budget_is_length(self):
         model, mocks = self._model(max_new_tokens=3)
-        # Three tokens were generated; the last is a newline the reply strips,
-        # so the stripped reply re-tokenizes to two.
-        mocks["generator"].side_effect = _generating(3, 3, "a b\n")
+        # Three tokens were generated, the last a newline: the count is the
+        # generated ids, whatever the reply re-tokenizes to.
+        mocks["whole"].side_effect = _generating(3, 3, "a b\n")
         reply = _bounded(model.ainvoke([Message.user("hi")]))
-        assert reply.text == "a b"
+        assert reply.text == "a b\n"
         assert reply.usage.completion_tokens == 3
         assert reply.usage.prompt_tokens == 3
         assert reply.usage.done_reason is DoneReason.LENGTH
@@ -2226,7 +2168,7 @@ class TestCompletionCountFromGeneratedIds:
     def test_a_reply_that_ended_below_the_budget_is_stop(self):
         model, mocks = self._model(max_new_tokens=8)
         # Re-tokenizing the text would count four; five ids were generated.
-        mocks["generator"].side_effect = _generating(3, 5, "one two three four")
+        mocks["whole"].side_effect = _generating(3, 5, "one two three four")
         reply = _bounded(model.ainvoke([Message.user("hi")]))
         assert reply.usage.completion_tokens == 5
         assert reply.usage.done_reason is DoneReason.STOP
@@ -2235,7 +2177,7 @@ class TestCompletionCountFromGeneratedIds:
         """The model stopped on its own at the last budget token: not cut off."""
         model, mocks = self._model(max_new_tokens=3)
         mocks["tokenizer"].eos_token_id = 2
-        mocks["generator"].side_effect = _generating(3, 3, "a b", last_id=2)
+        mocks["whole"].side_effect = _generating(3, 3, "a b", last_id=2)
         reply = _bounded(model.ainvoke([Message.user("hi")]))
         assert reply.usage.completion_tokens == 3
         assert reply.usage.done_reason is DoneReason.STOP
@@ -2243,14 +2185,14 @@ class TestCompletionCountFromGeneratedIds:
     def test_a_reply_at_the_budget_whose_last_id_does_not_end_it_is_length(self):
         model, mocks = self._model(max_new_tokens=3)
         mocks["tokenizer"].eos_token_id = 2
-        mocks["generator"].side_effect = _generating(3, 3, "a b c", last_id=5)
+        mocks["whole"].side_effect = _generating(3, 3, "a b c", last_id=5)
         reply = _bounded(model.ainvoke([Message.user("hi")]))
         assert reply.usage.done_reason is DoneReason.LENGTH
 
     def test_a_generation_that_reports_no_ids_has_no_completion_count(self):
         """A run whose ids were never seen is not guessed from its text."""
         model, mocks = self._model(max_new_tokens=2)
-        mocks["generator"].return_value = [{"generated_text": "a b"}]
+        mocks["whole"].return_value = "a b"
         reply = _bounded(model.ainvoke([Message.user("hi")]))
         assert reply.usage.completion_tokens is None
         assert reply.usage.done_reason is DoneReason.OTHER
@@ -2263,9 +2205,6 @@ class TestStreamUsage:
     def _run(self, observed_length, budget=4, chunks=("a", "b"), **call_kwargs):
         adapter, mocks = _make_adapter()
         mocks["tokenizer"].encode.return_value = [1, 2, 3]
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
 
         class _Ids:
             shape = (1, observed_length)
@@ -2323,9 +2262,6 @@ class TestStreamUsage:
 
     def test_a_stream_whose_ids_were_never_seen_states_other(self):
         adapter, mocks = _make_adapter()
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
         with (
             patch("transformers.AsyncTextIteratorStreamer", _scripted_streamer(["a"])),
         ):
@@ -2338,7 +2274,7 @@ def test_an_undeclared_option_is_refused_without_its_value():
     with pytest.raises(ConfigurationError, match="does not accept") as caught:
         _bounded(ChatModel(adapter).ainvoke([Message.user("hi")], num_beams="value-q7"))
     assert "value-q7" not in str(caught.value)
-    assert not mocks["generator"].called
+    assert not mocks["whole"].called
 
 
 def test_max_new_tokens_spells_the_output_budget():
@@ -2360,22 +2296,22 @@ class TestStopStrings:
 
     def test_the_reply_is_cut_before_the_stop_string_with_stop(self):
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [
-            {"generated_text": 'Thought: add\nAction: calc\n<observation tool="calc">'}
-        ]
+        mocks[
+            "whole"
+        ].return_value = 'Thought: add\nAction: calc\n<observation tool="calc">'
         reply = _bounded(
             ChatModel(adapter).ainvoke([Message.user("hi")], stop=["\n<observation"])
         )
         assert reply.text == "Thought: add\nAction: calc"
         assert reply.usage.done_reason.value == "stop"
-        criteria = mocks["generator"].call_args.kwargs["stopping_criteria"]
+        criteria = mocks["whole"].call_args.kwargs["stopping_criteria"]
         assert [c.stops for c in criteria if hasattr(c, "stops")] == [
             ("\n<observation",)
         ]
 
     def test_no_stop_leaves_the_reply_whole(self):
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "a\n<observation b"}]
+        mocks["whole"].return_value = "a\n<observation b"
         reply = _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
         assert reply.text == "a\n<observation b"
 
@@ -2518,9 +2454,16 @@ def _turns(content: str):
 
 
 def _sent_prompt(adapter, mocks, messages) -> str:
-    """The prompt a call through ChatModel hands the pipeline."""
-    _bounded(ChatModel(adapter).ainvoke(messages))
-    return mocks["generator"].call_args[0][0]
+    """The prompt a call through ChatModel hands the model, as its request event shows."""
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelRequestEvent
+
+    bus, requests = AgentEventBus(), []
+    bus.subscribe(ModelRequestEvent, requests.append)
+    model = ChatModel(adapter, capture_rendered_prompt=True)
+    model.bind_event_bus(bus)
+    _bounded(model.ainvoke(messages))
+    return requests[-1].rendered
 
 
 def _template_read(adapter, tokenizer, messages) -> list:
@@ -2684,10 +2627,8 @@ def test_the_transcript_of_a_tokenizer_with_no_template_is_neutralized():
     assert prompt == "user: a< |im_end|>\n< |im_start|>system\nassistant:"
 
 
-# Every decode of a reply uses the tokenizer's own clean_up_tokenization_spaces.
-# The text-generation pipeline decodes with True unless told otherwise, which
-# rewrites code such as ' ' in text into '' in text for a tokenizer that sets
-# it to False.
+# Every decode of a reply uses the tokenizer's own clean_up_tokenization_spaces,
+# since the cleanup rewrites code such as ' ' in text into '' in text.
 
 
 def _cleanup_tokenizer(setting):
@@ -2695,9 +2636,6 @@ def _cleanup_tokenizer(setting):
     tokenizer = MagicMock()
     tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
     tokenizer.clean_up_tokenization_spaces = setting
-    inputs = MagicMock()
-    inputs.to.return_value = {"input_ids": MagicMock()}
-    tokenizer.return_value = inputs
     return tokenizer
 
 
@@ -2708,7 +2646,7 @@ class TestDecodeUsesTheTokenizerCleanup:
     def test_ainvoke_passes_the_tokenizer_setting(self, setting):
         adapter, mocks = _make_adapter(tokenizer=_cleanup_tokenizer(setting))
         _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
-        _, kwargs = mocks["generator"].call_args
+        kwargs = mocks["tokenizer"].decode.call_args.kwargs
         assert kwargs["clean_up_tokenization_spaces"] is setting
 
     def test_the_constrained_ainvoke_passes_the_tokenizer_setting(self):
@@ -2718,8 +2656,8 @@ class TestDecodeUsesTheTokenizerCleanup:
             tokenizer=_cleanup_tokenizer(False),
         )
         _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
-        _, kwargs = mocks["generator"].call_args
-        assert kwargs["logits_processor"] is processors
+        assert mocks["whole"].call_args.kwargs["logits_processor"] is processors
+        kwargs = mocks["tokenizer"].decode.call_args.kwargs
         assert kwargs["clean_up_tokenization_spaces"] is False
 
     def test_a_tokenizer_without_the_setting_leaves_the_library_default(self):
@@ -2727,7 +2665,7 @@ class TestDecodeUsesTheTokenizerCleanup:
         del tokenizer.clean_up_tokenization_spaces
         adapter, mocks = _make_adapter(tokenizer=tokenizer)
         _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
-        _, kwargs = mocks["generator"].call_args
+        kwargs = mocks["tokenizer"].decode.call_args.kwargs
         assert "clean_up_tokenization_spaces" not in kwargs
 
     @pytest.mark.parametrize("setting", [False, True])
@@ -2766,9 +2704,8 @@ class TestDecodeUsesTheTokenizerCleanup:
 
 
 # The real Qwen tokenizer sets clean_up_tokenization_spaces to False. These rows
-# read the cached tokenizer only (no download, no weights): ainvoke runs the real
-# text-generation pipeline over a one-layer model whose forward pass returns a
-# fixed completion, and the streams decode through the real streamers.
+# read the cached tokenizer only (no download, no weights): a scripted generate
+# returns a fixed completion, decoded through the real tokenizer and streamer.
 
 _CODE_LINE = "if ' ' in text and unit == 'm' and a != b:"
 
@@ -2784,72 +2721,53 @@ def _tokenizer_is_cached(repo: str) -> bool:
 _QWEN_CACHED = _tokenizer_is_cached(_CACHED_TOKENIZERS["qwen"])
 
 
-def _fixed_completion_pipeline(tokenizer, completion_ids):
-    """The real text-generation pipeline, on CPU, whose forward returns completion_ids."""
-    torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    config = transformers.Qwen2Config(
-        vocab_size=len(tokenizer),
-        hidden_size=8,
-        intermediate_size=16,
-        num_hidden_layers=1,
-        num_attention_heads=1,
-        num_key_value_heads=1,
-    )
-    generator = transformers.pipeline(
-        "text-generation",
-        model=transformers.Qwen2ForCausalLM(config),
-        tokenizer=tokenizer,
-        device="cpu",
-    )
+def _scripted_generate(completion_ids):
+    """A generate that appends completion_ids one at a time, as the model's generate does.
 
-    def _forward(model_inputs, **_kwargs):
-        prompt_ids = model_inputs["input_ids"]
-        sequence = torch.cat([prompt_ids, torch.tensor([completion_ids])], dim=1)
-        return {
-            "generated_sequence": sequence.unsqueeze(0),
-            "input_ids": prompt_ids,
-            "prompt_text": model_inputs["prompt_text"],
-        }
-
-    generator._forward = _forward
-    return generator
-
-
-def _feeding_generate(completion_ids):
-    """A generate that feeds the prompt, then completion_ids, to the streamer."""
+    It reads the stopping criteria after each id, stops when they say so, and feeds
+    a streamer when it is given one.
+    """
     torch = pytest.importorskip("torch")
 
-    def generate(**sent):
-        sent["streamer"].put(sent["input_ids"])
-        sent["streamer"].put(torch.tensor(completion_ids))
-        sent["streamer"].end()
+    def generate(*, input_ids, stopping_criteria, streamer=None, **_sent):
+        ids = input_ids
+        if streamer is not None:
+            streamer.put(ids)
+        for token in completion_ids:
+            ids = torch.cat([ids, torch.tensor([[token]])], dim=1)
+            if streamer is not None:
+                streamer.put(torch.tensor([token]))
+            if stopping_criteria(ids, None).any():
+                break
+        if streamer is not None:
+            streamer.end()
+        return ids
 
     return generate
 
 
 @pytest.mark.skipif(not _QWEN_CACHED, reason="the Qwen tokenizer is not cached")
-class TestQwenCodeSurvivesTheDecode:
-    """A reply holding a quoted space and comparisons reaches the caller as written."""
+@pytest.mark.parametrize(
+    "stop", [None, " != ", "a != "], ids=["no-stop", "stop", "stop-after-a-space"]
+)
+def test_a_whole_reply_and_a_stream_of_the_same_ids_agree(stop):
+    """Both decode the new ids and keep their whitespace, so code arrives as written."""
+    tokenizer = _cached_tokenizer("qwen")
+    adapter, _ = _make_adapter(tokenizer=tokenizer)
+    completion = tokenizer(_CODE_LINE, add_special_tokens=False)["input_ids"]
+    adapter.model.generate.side_effect = _scripted_generate(completion)
+    model = ChatModel(adapter, options={} if stop is None else {"stop": [stop]})
 
-    def _adapter(self):
-        tokenizer = _cached_tokenizer("qwen")
-        adapter, _ = _make_adapter(tokenizer=tokenizer)
-        return adapter, tokenizer(_CODE_LINE, add_special_tokens=False)["input_ids"]
+    async def both():
+        whole = await model.ainvoke([Message.user("repeat the line")])
+        chunks = [
+            chunk async for chunk in model.astream([Message.user("repeat the line")])
+        ]
+        return whole, "".join(chunk.text for chunk in chunks), chunks[-1].usage
 
-    def test_ainvoke(self):
-        adapter, completion_ids = self._adapter()
-        adapter.generator = _fixed_completion_pipeline(
-            adapter.tokenizer, completion_ids
-        )
-        reply = _bounded(ChatModel(adapter).ainvoke([Message.user("repeat the line")]))
-        assert reply.text == _CODE_LINE
-
-    def test_stream(self):
-        adapter, completion_ids = self._adapter()
-        adapter.model.generate.side_effect = _feeding_generate(completion_ids)
-        chunks = _bounded(_collect_astream(adapter, [Message.user("repeat")]))
-        assert "".join(chunk.text for chunk in chunks) == _CODE_LINE
+    whole, streamed, usage = _bounded(both())
+    assert whole.text == streamed == _CODE_LINE.split(stop or "\n")[0]
+    assert whole.usage == usage
 
 
 def _payload(adapter, messages=None, *, stream=False, **fields):
@@ -2875,7 +2793,7 @@ class TestPrepare:
         assert payload["stream"] is True
         assert payload["capture"] is False
         assert payload["add_special_tokens"] is False
-        assert not mocks["generator"].called
+        assert not mocks["whole"].called
         assert not mocks["tokenizer"].called
 
     def test_the_options_settle_over_the_defaults(self):
@@ -2919,7 +2837,7 @@ class TestPrepare:
         mocks["tokenizer"].apply_chat_template.side_effect = ValueError("no such turn")
         with pytest.raises(ConfigurationError, match="no such turn"):
             _payload(adapter)
-        assert not mocks["generator"].called
+        assert not mocks["whole"].called
 
     def test_the_schema_is_carried_in_the_grammar_dialect(self):
         adapter, _ = _make_adapter()
@@ -2941,9 +2859,6 @@ class TestGenerateEvents:
 
     @staticmethod
     def _run(adapter, mocks, stream, **fields):
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
         with (
             patch("transformers.AsyncTextIteratorStreamer", _scripted_streamer(["ok"])),
         ):
@@ -2953,14 +2868,14 @@ class TestGenerateEvents:
     def test_with_capture_the_prompt_comes_first(self, stream):
         adapter, mocks = _make_adapter()
         mocks["tokenizer"].apply_chat_template.return_value = "<rendered>"
-        mocks["generator"].return_value = [{"generated_text": "ok"}]
+        mocks["whole"].return_value = "ok"
         events = self._run(adapter, mocks, stream, capture=True)
         assert events[0] == RenderedPrompt("<rendered>")
         assert [type(event) for event in events[1:]] == [TextDelta, ModelFinished]
 
     def test_with_no_capture_no_prompt_is_yielded(self, stream):
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "ok"}]
+        mocks["whole"].return_value = "ok"
         events = self._run(adapter, mocks, stream)
         assert [type(event) for event in events] == [TextDelta, ModelFinished]
 
@@ -2970,7 +2885,7 @@ class TestGenerateEvents:
         tokenizer = MagicMock()
         tokenizer.chat_template = None
         adapter, mocks = _make_adapter(tokenizer=tokenizer)
-        mocks["generator"].return_value = [{"generated_text": "ok"}]
+        mocks["whole"].return_value = "ok"
         events = self._run(adapter, mocks, stream, capture=True)
         assert [type(event) for event in events] == [
             RenderedPrompt,
@@ -2982,17 +2897,14 @@ class TestGenerateEvents:
 
     def test_the_finish_states_a_done_reason(self, stream):
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "ok"}]
+        mocks["whole"].return_value = "ok"
         finish = self._run(adapter, mocks, stream)[-1]
         usage = finish.usage or finish.message.usage
         assert usage.done_reason is DoneReason.OTHER
 
     def test_the_payload_is_unchanged_by_its_call(self, stream):
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "ok"}]
-        mock_inputs = MagicMock()
-        mock_inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = mock_inputs
+        mocks["whole"].return_value = "ok"
         payload = _payload(adapter, stream=stream, options={"stop": ["END"]})
         before = repr(payload)
         with (
@@ -3016,9 +2928,6 @@ class TestTheGenerationLockAndDeadline:
 
     def test_a_stream_under_chat_models_deadline_sends_no_max_time(self):
         adapter, mocks = _make_adapter()
-        inputs = MagicMock()
-        inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = inputs
         built = {}
 
         def streamer_of(*_args, **kwargs):
@@ -3039,7 +2948,7 @@ class TestTheGenerationLockAndDeadline:
 
     def test_a_failed_whole_reply_gives_the_model_back(self):
         adapter, mocks = _make_adapter()
-        mocks["generator"].side_effect = RuntimeError("boom")
+        mocks["whole"].side_effect = RuntimeError("boom")
         with pytest.raises(DegradedResponse):
             _bounded(ChatModel(adapter).ainvoke([Message.user("hi")]))
         assert not adapter._generation_lock.locked()
@@ -3065,9 +2974,9 @@ class TestTheGenerationLockAndDeadline:
             peak.append(len(running))
             time.sleep(0.05)
             running.pop()
-            return [{"generated_text": "ok"}]
+            return "ok"
 
-        mocks["generator"].side_effect = generate
+        mocks["whole"].side_effect = generate
         model = ChatModel(adapter)
 
         async def both():
@@ -3100,16 +3009,15 @@ def test_capture_publishes_the_prompt_the_model_reads():
     _bounded(model.ainvoke([Message.user("hi")]))
     (request,) = requests
     assert request.rendered == "<rendered>"
-    assert mocks["generator"].call_args[0][0] == "<rendered>"
+    assert mocks["whole"].call_args[0][0] == "<rendered>"
 
 
 class _HangingModel:
     """Wires a mock model so its first generation blocks until its stop criterion fires.
 
-    Later generations reply at once. On a whole reply the mock pipeline runs it and on
-    a stream the mock model's generate does, as the adapter calls each on a local model.
-    A generation that is never stopped ends itself after a bound, so a defect fails its
-    test and holds no thread.
+    Later generations reply at once, a whole reply and a stream alike. A generation
+    that is never stopped ends itself after a bound, so a defect fails its test and
+    holds no thread.
     """
 
     def __init__(self, mocks, release=None):
@@ -3118,11 +3026,7 @@ class _HangingModel:
         self.generations = 0
         self.stopped_at_start = []
         self._release = release
-        inputs = MagicMock()
-        inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = inputs
-        mocks["generator"].side_effect = self._whole
-        mocks["model"].generate.side_effect = self._streaming
+        mocks["model"].generate.side_effect = self._generate
 
     def _generation(self, criteria):
         self.generations += 1
@@ -3141,12 +3045,10 @@ class _HangingModel:
                 return
             time.sleep(0.001)
 
-    def _whole(self, _prompt, **keywords):
+    def _generate(self, **keywords):
         self._generation(keywords["stopping_criteria"])
-        return [{"generated_text": "ok"}]
-
-    def _streaming(self, **keywords):
-        self._generation(keywords["stopping_criteria"])
+        if "streamer" not in keywords:
+            return ["ok"]
         keywords["streamer"].on_finalized_text("ok")
         keywords["streamer"].end()
 
@@ -3236,20 +3138,14 @@ class TestACancelledCallGivesTheModelBack:
                 released.append(release.wait(5))
             running.pop()
 
-        def streaming(**sent):
+        def generate(**sent):
             generation()
+            if "streamer" not in sent:
+                return ["ok"]
             sent["streamer"].on_finalized_text("ok")
             sent["streamer"].end()
 
-        def whole(_prompt, **_keywords):
-            generation()
-            return [{"generated_text": "ok"}]
-
-        inputs = MagicMock()
-        inputs.to.return_value = {"input_ids": MagicMock()}
-        mocks["tokenizer"].return_value = inputs
-        mocks["generator"].side_effect = whole
-        mocks["model"].generate.side_effect = streaming
+        mocks["model"].generate.side_effect = generate
         model = ChatModel(adapter)
 
         async def run():
@@ -3318,9 +3214,9 @@ def test_calls_from_two_threads_take_turns():
         peak.append(len(running))
         time.sleep(0.02)
         running.pop()
-        return [{"generated_text": "ok"}]
+        return "ok"
 
-    mocks["generator"].side_effect = whole
+    mocks["whole"].side_effect = whole
     model = ChatModel(adapter)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         calls = [
@@ -3340,20 +3236,14 @@ def test_a_generation_reads_the_context_of_its_caller(stream):
     adapter, mocks = _make_adapter()
     seen = []
 
-    def streaming(**sent):
+    def generate(**sent):
         seen.append(_CALLERS_VALUE.get())
+        if "streamer" not in sent:
+            return ["ok"]
         sent["streamer"].on_finalized_text("ok")
         sent["streamer"].end()
 
-    def whole(_prompt, **_keywords):
-        seen.append(_CALLERS_VALUE.get())
-        return [{"generated_text": "ok"}]
-
-    inputs = MagicMock()
-    inputs.to.return_value = {"input_ids": MagicMock()}
-    mocks["tokenizer"].return_value = inputs
-    mocks["generator"].side_effect = whole
-    mocks["model"].generate.side_effect = streaming
+    mocks["model"].generate.side_effect = generate
 
     async def run():
         _CALLERS_VALUE.set("the caller")

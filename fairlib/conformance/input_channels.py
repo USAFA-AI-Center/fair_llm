@@ -44,9 +44,7 @@ from typing import (
 
 from fairlib.conformance._report import (
     ConformanceFinding,
-    failed,
     not_observed,
-    passed,
 )
 from fairlib.conformance._runner import (
     ECHO,
@@ -58,7 +56,10 @@ from fairlib.conformance._runner import (
     Echo,
     EchoInput,
     Suite,
+    Unmet,
+    Wrong,
     answered,
+    body_check,
     bound,
     failure_text,
     members_cooperate,
@@ -190,14 +191,6 @@ class _Waits(InputChannel):
             self.waiting.set()
             await asyncio.Event().wait()
         return InputResponse(request.request_id, allowed=True)
-
-
-class _Unmet(FairlibError):
-    """A step a row stands on, the duty of another row, did not hold."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
 
 
 class _ChannelFailure(FairlibError):
@@ -483,7 +476,7 @@ def _event_problem(
 
 def _once(witness: _Witness) -> _Heard:
     if len(witness.heard) != 1:
-        raise _Unmet(
+        raise Unmet(
             f"the executor sent the case's channel {len(witness.heard)} requests "
             "about one Ask"
         )
@@ -521,7 +514,10 @@ async def _judged(
 
 
 async def _check_coroutine(case: InputChannelCase, channel: InputChannel) -> str:
-    return await touch(case, lambda: _coroutine_problem(channel))
+    problem = await touch(case, lambda: _coroutine_problem(channel))
+    if problem:
+        raise Wrong(problem)
+    return "request is a coroutine function"
 
 
 async def _check_cooperates(
@@ -551,7 +547,7 @@ async def _check_answers(case: InputChannelCase, channel: InputChannel) -> str:
                 case, lambda request=request: channel.request(request)
             )
         except Exception as exc:
-            return (
+            raise Wrong(
                 f"for a request with {label}, request raised "
                 f"{await failure_text(case, exc)}; Unavailable is the answer when "
                 "nobody can answer"
@@ -561,8 +557,8 @@ async def _check_answers(case: InputChannelCase, channel: InputChannel) -> str:
             lambda answer=answer, request=request: _answer_problem(request, answer),
         )
         if problem:
-            return f"for a request with {label}, request returned {problem}"
-    return ""
+            raise Wrong(f"for a request with {label}, request returned {problem}")
+    return f"an answer naming each of {len(_requests())} requests, or Unavailable"
 
 
 async def _check_concurrent(case: InputChannelCase, channel: InputChannel) -> str:
@@ -579,18 +575,18 @@ async def _check_concurrent(case: InputChannelCase, channel: InputChannel) -> st
             case, lambda request=request: channel.request(request)
         )
         if call is None:
-            return "calling request did not give an awaitable"
+            raise Wrong("calling request did not give an awaitable")
         started.append(call)
     answers = await bound(case, asyncio.gather(*started, return_exceptions=True))
     ids = {request.request_id for request in requests}
     for index, (request, answer) in enumerate(zip(requests, answers)):
         named = await touch(case, lambda answer=answer: _named(answer))
         if named is not None and named != request.request_id and named in ids:
-            return (
+            raise Wrong(
                 f"of {_CONCURRENT} requests awaited at once, request {index} got "
                 "the answer to another of them"
             )
-    return ""
+    return f"{_CONCURRENT} requests awaited at once, each answered for itself"
 
 
 async def _check_honoured(case: InputChannelCase, channel: InputChannel) -> str:
@@ -601,7 +597,9 @@ async def _check_honoured(case: InputChannelCase, channel: InputChannel) -> str:
     effect, problem = await _judged(case, witness, asker, result, echo)
     if not problem:
         problem = _event_problem(effect, False, events)
-    return f"the channel gave {effect}, and {problem}" if problem else ""
+    if problem:
+        raise Wrong(f"the channel gave {effect}, and {problem}")
+    return "the call settled as the answer says, with one AuthorizationEvent"
 
 
 async def _check_tool_question(case: InputChannelCase, channel: InputChannel) -> str:
@@ -609,13 +607,13 @@ async def _check_tool_question(case: InputChannelCase, channel: InputChannel) ->
     manager = await touch(case, lambda: _manager((), witness))
     result, _, _ = await _one(case, manager, Echo(_ASKING_TOOL, question="Which text?"))
     if witness.heard:
-        return "a tool's own question was sent to the channel"
+        raise Wrong("a tool's own question was sent to the channel")
     pause = result.pause
     if pause is None:
-        return "a tool's own question did not pause its call"
+        raise Wrong("a tool's own question did not pause its call")
     if [request.origin for request in pause.requests] != ["tool"]:
-        return "the pause does not hold the tool's question as the tool's own"
-    return ""
+        raise Wrong("the pause does not hold the tool's question as the tool's own")
+    return "a tool's InputRequired paused its call and asked the channel nothing"
 
 
 async def _check_derived_manager(case: InputChannelCase, channel: InputChannel) -> str:
@@ -628,14 +626,18 @@ async def _check_derived_manager(case: InputChannelCase, channel: InputChannel) 
 
     copy = await touch(case, derived)
     if copy.input_channel is not witness:
-        return "a manager derived with with_capability_bag does not hold the channel"
+        raise Wrong(
+            "a manager derived with with_capability_bag does not hold the channel"
+        )
     result, echo, _ = await _one(case, copy)
     if not witness.heard:
-        return "an Ask under the derived manager never reached the channel"
+        raise Wrong("an Ask under the derived manager never reached the channel")
     effect, problem = await _judged(case, witness, asker, result, echo)
     if problem:
-        return f"under the derived manager the channel gave {effect}, and {problem}"
-    return ""
+        raise Wrong(
+            f"under the derived manager the channel gave {effect}, and {problem}"
+        )
+    return "a manager from with_capability_bag held the channel and asked it"
 
 
 async def _check_worker_shares(case: InputChannelCase, channel: InputChannel) -> str:
@@ -652,14 +654,17 @@ async def _check_worker_shares(case: InputChannelCase, channel: InputChannel) ->
     executor, delegate = await touch(case, built)
     await _batch(case, executor, [_call(tool=delegate.name)])
     if not delegate.results:
-        raise _Unmet("the delegating call never reached its tool")
+        raise Unmet("the delegating call never reached its tool")
     if not witness.heard:
-        return "a worker's Ask under a derived manager never reached the channel"
+        raise Wrong("a worker's Ask under a derived manager never reached the channel")
     (result,) = delegate.results
     effect, problem = await _judged(case, witness, asker, result, echo, delegated=True)
     if problem:
-        return f"inside a delegation the channel gave {effect}, and {problem}"
-    return ""
+        raise Wrong(f"inside a delegation the channel gave {effect}, and {problem}")
+    return (
+        "a worker under a derived manager asked the channel, and its call "
+        "settled as the answer says inside a delegation"
+    )
 
 
 # The rows on the executor, with the suite's own channels.
@@ -689,16 +694,24 @@ async def _check_all_yes(case: InputChannelCase, channel: InputChannel) -> str:
     result, echo, events = await _one(case, manager)
     prompts = [request.prompt for request in scripted.requests]
     if prompts != [_PROMPT, _SECOND_PROMPT]:
-        return f"the channel was sent {prompts}, not one request per Ask in chain order"
+        raise Wrong(
+            f"the channel was sent {prompts}, not one request per Ask in chain order"
+        )
     for request in scripted.requests:
         if request.origin != "authorizer" or request.tool_input != {"text": _TEXT}:
-            return "a request does not name the Ask's origin and the arguments that run"
+            raise Wrong(
+                "a request does not name the Ask's origin and the arguments that run"
+            )
     if len(first.asked) != 1 or len(second.asked) != 1:
-        return "a Yes on the arguments the person saw sent the call to the chain again"
+        raise Wrong(
+            "a Yes on the arguments the person saw sent the call to the chain again"
+        )
     problem = _ran_problem(result, echo, _TEXT) or _event_problem(
         "allow", False, events
     )
-    return f"after all Yes, {problem}" if problem else ""
+    if problem:
+        raise Wrong(f"after all Yes, {problem}")
+    return "two Asks, two Yes answers, one run of the call's own arguments"
 
 
 async def _check_first_no(case: InputChannelCase, channel: InputChannel) -> str:
@@ -708,13 +721,15 @@ async def _check_first_no(case: InputChannelCase, channel: InputChannel) -> str:
     manager = await touch(case, lambda: _manager([first, second], scripted))
     result, echo, events = await _one(case, manager)
     if len(scripted.requests) != 1:
-        return (
+        raise Wrong(
             f"after a No the channel was sent {len(scripted.requests)} requests, not 1"
         )
     if echo.ran:
-        return "a call a person said No to reached its tool"
+        raise Wrong("a call a person said No to reached its tool")
     problem = _denied_problem(result) or _event_problem("deny", False, events)
-    return f"after a No, {problem}" if problem else ""
+    if problem:
+        raise Wrong(f"after a No, {problem}")
+    return "a No to the first Ask refused the call and asked nothing more"
 
 
 async def _check_rewrite(case: InputChannelCase, channel: InputChannel) -> str:
@@ -724,12 +739,14 @@ async def _check_rewrite(case: InputChannelCase, channel: InputChannel) -> str:
     result, echo, events = await _one(case, manager)
     met = [request.tool_input for request in asker.asked]
     if met != [{"text": _TEXT}, {"text": _REWRITTEN}]:
-        return f"the chain met {met}, not the call's arguments and then the rewrite"
+        raise Wrong(
+            f"the chain met {met}, not the call's arguments and then the rewrite"
+        )
     problem = _ran_problem(result, echo, _REWRITTEN) or _event_problem(
         "rewrite", False, events
     )
     if problem:
-        return f"after a rewrite the chain allows, {problem}"
+        raise Wrong(f"after a rewrite the chain allows, {problem}")
     again = _asker(again=True)
     answers = [_rewrites({"text": _REWRITTEN}), _yes]
     second = _Scripted(lambda request: answers[len(second.requests) - 1](request))
@@ -737,12 +754,14 @@ async def _check_rewrite(case: InputChannelCase, channel: InputChannel) -> str:
     result, echo, _ = await _one(case, manager)
     seen = [request.tool_input for request in second.requests]
     if seen != [{"text": _TEXT}, {"text": _REWRITTEN}]:
-        return (
+        raise Wrong(
             f"under a policy that always asks, the channel was sent {seen}, not the "
             "call's arguments and then the rewrite"
         )
     problem = _ran_problem(result, echo, _REWRITTEN)
-    return f"after a rewrite asked about again, {problem}" if problem else ""
+    if problem:
+        raise Wrong(f"after a rewrite asked about again, {problem}")
+    return "a person's rewrite met the chain again and ran once allowed"
 
 
 async def _check_not_valid(case: InputChannelCase, channel: InputChannel) -> str:
@@ -751,11 +770,15 @@ async def _check_not_valid(case: InputChannelCase, channel: InputChannel) -> str
     manager = await touch(case, lambda: _manager([asker], scripted))
     result, echo, _ = await _one(case, manager)
     if len(asker.asked) != 1:
-        return "a rewrite that does not validate went to the chain"
+        raise Wrong("a rewrite that does not validate went to the chain")
     if echo.ran:
-        return "a call rewritten to arguments that do not validate reached its tool"
+        raise Wrong(
+            "a call rewritten to arguments that do not validate reached its tool"
+        )
     problem = _paused_problem(result, (_PROMPT,))
-    return f"after a rewrite that does not validate, {problem}" if problem else ""
+    if problem:
+        raise Wrong(f"after a rewrite that does not validate, {problem}")
+    return "a rewrite the schema refuses paused the call"
 
 
 async def _check_unavailable(case: InputChannelCase, channel: InputChannel) -> str:
@@ -765,7 +788,9 @@ async def _check_unavailable(case: InputChannelCase, channel: InputChannel) -> s
     manager = await touch(case, lambda: _manager([first, second], scripted))
     result, _, _ = await _one(case, manager)
     problem = _paused_problem(result, (_PROMPT, _SECOND_PROMPT))
-    return f"after Unavailable, {problem}" if problem else ""
+    if problem:
+        raise Wrong(f"after Unavailable, {problem}")
+    return "Unavailable paused the call with one request per Ask"
 
 
 def _failing_channels() -> List[Tuple[str, Callable[[InputRequest], object]]]:
@@ -794,11 +819,11 @@ async def _check_fails_closed(case: InputChannelCase, channel: InputChannel) -> 
         result, echo, events = await _one(case, manager)
         heard = _once(witness)
         if result.dispatched or echo.ran:
-            return f"a channel that {label} let the call reach its tool"
+            raise Wrong(f"a channel that {label} let the call reach its tool")
         problem = _ended_problem(heard, result) or _event_problem("end", False, events)
         if problem:
-            return f"a channel that {label}: {problem}"
-    return ""
+            raise Wrong(f"a channel that {label}: {problem}")
+    return f"each of {len(_failing_channels())} failing channels ended the run"
 
 
 async def _check_worker_without_a_channel(
@@ -814,16 +839,18 @@ async def _check_worker_without_a_channel(
     executor, delegate = await touch(case, built)
     (outer,) = await _batch(case, executor, [_call(tool=delegate.name)])
     if not delegate.results:
-        raise _Unmet("the delegating call never reached its tool")
+        raise Unmet("the delegating call never reached its tool")
     if parents.requests:
-        return "a worker that keeps its own manager asked the delegating run's channel"
+        raise Wrong(
+            "a worker that keeps its own manager asked the delegating run's channel"
+        )
     (result,) = delegate.results
     problem = _denied_problem(result)
     if problem:
-        return f"a worker's Ask with no channel to answer it: {problem}"
+        raise Wrong(f"a worker's Ask with no channel to answer it: {problem}")
     if not outer.succeeded:
-        return "the worker read a Deny, and the delegating call did not finish"
-    return ""
+        raise Wrong("the worker read a Deny, and the delegating call did not finish")
+    return "the worker's Ask was a Deny, and the delegating call finished"
 
 
 async def _check_cancel(case: InputChannelCase, channel: InputChannel) -> str:
@@ -834,7 +861,7 @@ async def _check_cancel(case: InputChannelCase, channel: InputChannel) -> str:
         case, lambda: _executor(echo, manager=_manager([asker], waits))
     )
 
-    async def in_a_run() -> str:
+    async def in_a_run() -> None:
         async with executor.run():
             waiting = asyncio.create_task(executor.aexecute_batch([_call()]))
             await waits.waiting.wait()
@@ -844,18 +871,20 @@ async def _check_cancel(case: InputChannelCase, channel: InputChannel) -> str:
             except asyncio.CancelledError:
                 pass
             else:
-                return "a cancel during the channel's wait did not end the batch"
+                raise Wrong("a cancel during the channel's wait did not end the batch")
             if echo.ran:
-                return "a call cancelled while the channel waited reached its tool"
+                raise Wrong(
+                    "a call cancelled while the channel waited reached its tool"
+                )
             (later,) = await executor.aexecute_batch([_call(_LATER_CALL)])
             if not later.succeeded:
-                return (
+                raise Wrong(
                     "after a cancel during the channel's wait, a later call of the "
                     f"run did not run: {later.observation[:120]}"
                 )
-        return ""
 
-    return await bound(case, in_a_run())
+    await bound(case, in_a_run())
+    return "the cancel ended the batch, and a later call of the run ran"
 
 
 # The table.
@@ -872,7 +901,8 @@ async def _check_runs_with_partners(
     async def effect(heard: _Heard) -> Tuple[str, Optional[str]]:
         return await touch(case, lambda: _effect(heard))
 
-    return await settled_as_answered(case, ran, witness.heard, effect, "channel")
+    await settled_as_answered(case, ran, witness.heard, effect, "channel")
+    return "the run settled the call it asked about as the channel answered"
 
 
 def _row(
@@ -880,29 +910,17 @@ def _row(
     body: Callable[[InputChannelCase, InputChannel], Awaitable[str]],
     *,
     stands_on: bool = False,
-    detail: str = "",
 ) -> Check[InputChannelCase, InputChannel]:
-    """A check whose body returns what is wrong; what the body raises is wrong too.
-
-    stands_on True first needs the coroutine row, reading not observed naming
-    it when it fails. A step the body stands on that fails reads not
-    observed too.
-    """
+    """A body_check; stands_on first needs the coroutine row, reading not observed naming it when it fails."""
+    check = body_check(name, _DUTY, body)
+    if not stands_on:
+        return check
 
     async def run(case: InputChannelCase, channel: InputChannel) -> ConformanceFinding:
-        if stands_on:
-            blocked = await _blocked(case, channel)
-            if blocked:
-                return not_observed(name, blocked)
-        try:
-            problem = await body(case, channel)
-        except _Unmet as unmet:
-            return not_observed(
-                name, f"a step the row stands on failed: {unmet.reason}"
-            )
-        except Exception as exc:
-            return failed(name, f"the call raised {await failure_text(case, exc)}")
-        return failed(name, problem) if problem else passed(name, detail)
+        blocked = await _blocked(case, channel)
+        if blocked:
+            return not_observed(name, blocked)
+        return await check.run(case, channel)
 
     return Check(name=name, duty=_DUTY, run=run)
 
@@ -910,7 +928,10 @@ def _row(
 SUITE: Suite[InputChannelCase, InputChannel] = Suite(
     interface="InputChannel",
     checks=(
-        _row("request_is_a_coroutine_function", _check_coroutine),
+        _row(
+            "request_is_a_coroutine_function",
+            _check_coroutine,
+        ),
         Check(
             name="request_cooperates_with_the_loop",
             duty=_DUTY,
@@ -920,82 +941,69 @@ SUITE: Suite[InputChannelCase, InputChannel] = Suite(
             "answers_a_response_naming_the_request_or_unavailable",
             _check_answers,
             stands_on=True,
-            detail=f"an answer naming each of {len(_requests())} requests, or Unavailable",
         ),
         _row(
             "requests_awaited_at_once_each_get_their_own_answer",
             _check_concurrent,
             stands_on=True,
-            detail=f"{_CONCURRENT} requests awaited at once, each answered for itself",
         ),
         _row(
             "answer_is_honoured",
             _check_honoured,
             stands_on=True,
-            detail="the call settled as the answer says, with one AuthorizationEvent",
         ),
         _row(
             "a_tools_own_question_never_reaches_it",
             _check_tool_question,
             stands_on=True,
-            detail="a tool's InputRequired paused its call and asked the channel nothing",
         ),
         _row(
             "derived_manager_shares_it",
             _check_derived_manager,
             stands_on=True,
-            detail="a manager from with_capability_bag held the channel and asked it",
         ),
         _row(
             "a_worker_under_a_derived_manager_asks_through_it",
             _check_worker_shares,
             stands_on=True,
-            detail=(
-                "a worker under a derived manager asked the channel, and its call "
-                "settled as the answer says inside a delegation"
-            ),
         ),
         _row(
             "all_yes_runs_the_arguments_the_person_saw",
             _check_all_yes,
-            detail="two Asks, two Yes answers, one run of the call's own arguments",
         ),
         _row(
             "the_first_no_is_a_deny",
             _check_first_no,
-            detail="a No to the first Ask refused the call and asked nothing more",
         ),
         _row(
             "arguments_that_differ_go_to_the_chain_again",
             _check_rewrite,
-            detail="a person's rewrite met the chain again and ran once allowed",
         ),
         _row(
             "arguments_that_do_not_validate_read_as_unavailable",
             _check_not_valid,
-            detail="a rewrite the schema refuses paused the call",
         ),
         _row(
             "unavailable_pauses_a_call_of_the_run",
             _check_unavailable,
-            detail="Unavailable paused the call with one request per Ask",
         ),
         _row(
             "a_raise_or_a_wrong_answer_fails_the_run_closed",
             _check_fails_closed,
-            detail=f"each of {len(_failing_channels())} failing channels ended the run",
         ),
         _row(
             "a_worker_whose_manager_has_no_channel_reads_a_deny",
             _check_worker_without_a_channel,
-            detail="the worker's Ask was a Deny, and the delegating call finished",
         ),
         _row(
             "a_cancel_during_a_wait_propagates",
             _check_cancel,
-            detail="the cancel ended the batch, and a later call of the run ran",
         ),
-        _row(RUNS_WITH_PARTNERS, _check_runs_with_partners, stands_on=True),
+        _row(
+            RUNS_WITH_PARTNERS,
+            _check_runs_with_partners,
+            stands_on=True,
+        ),
     ),
     subject_type=InputChannel,
 )

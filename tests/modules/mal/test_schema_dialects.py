@@ -67,10 +67,10 @@ def test_value_constraints_and_annotations_are_left_out_never_refused(dialect):
 
 @pytest.mark.parametrize("dialect", _DIALECTS)
 def test_an_unknown_keyword_is_refused_naming_it_and_where(dialect):
-    schema = _closed({"a": {"type": "string", "x-note": "v"}})
+    schema = _closed({"a": {"type": "string", "contains": "v"}})
     reason = schema_refusal(schema, dialect)
     assert reason == (
-        f"the {dialect} schema dialect cannot express the keyword 'x-note' at "
+        f"the {dialect} schema dialect cannot express the keyword 'contains' at "
         "'#/properties/a'"
     )
     assert "v'" not in reason.split("at")[-1]
@@ -118,6 +118,17 @@ def test_a_pattern_keyed_map_keeps_its_values_and_drops_its_key_pattern(dialect)
         "type": "object",
         "additionalProperties": {"type": "string"},
     }
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_an_x_key_is_an_annotation_left_out_at_every_level(dialect):
+    schema = {
+        **_closed({"a": {"$ref": "#/$defs/A", "x-ui": "p"}}),
+        "x-ui": "root",
+        "$defs": {"A": {"type": "string", "x-ui": "def"}},
+    }
+    assert schema_refusal(schema, dialect) is None
+    assert "x-ui" not in json.dumps(prepared_schema(schema, dialect).schema)
 
 
 @pytest.mark.parametrize(

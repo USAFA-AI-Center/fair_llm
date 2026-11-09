@@ -63,6 +63,8 @@ from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
+    Unmet,
+    Wrong,
     answered,
     bound,
     failure_text,
@@ -89,7 +91,12 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
-from fairlib.core.limits import exact_isinstance, exception_type_name, type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_type_name,
+    type_name,
+)
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
     Bound,
@@ -220,20 +227,8 @@ print(json.dumps([top, held]))
 """
 
 
-class _Unmet(FairlibError):
-    """What a row stands on cannot be seen here, so the row reads not observed."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
-
-
-class _Broken(FairlibError):
-    """The backend broke the row's duty; the reason is the row's failure."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
+class _Broken(Wrong):
+    """The backend broke the row's duty; the message is the row's failure."""
 
 
 class _Inapplicable(FairlibError):
@@ -356,10 +351,10 @@ async def _isolation(case: WorkspaceCase, backend: AbstractWorkspace) -> Isolati
     try:
         answer = await touch(case, lambda: backend.isolation)
     except Exception as exc:
-        raise _Unmet(f"isolation raised {await failure_text(case, exc)}") from exc
+        raise Unmet(f"isolation raised {await failure_text(case, exc)}") from exc
     if not exact_isinstance(answer, Isolation):
         shown = await touch(case, lambda: type_name(answer))
-        raise _Unmet(f"isolation answered a {shown}, not an Isolation")
+        raise Unmet(f"isolation answered a {shown}, not an Isolation")
     return answer
 
 
@@ -428,7 +423,7 @@ async def _refused(
     """How typed_refusal reads a refusal, its message included; a run that returns is wrong."""
     try:
         result = await run
-    except (_Broken, _Unmet):
+    except (_Broken, Unmet):
         raise
     except Exception as exc:
         verdict = await typed_refusal(case, check, "exec", exc)
@@ -451,8 +446,8 @@ def _at_each_level(
     ) -> ConformanceFinding:
         try:
             declared = await _isolation(case, backend)
-        except _Unmet as unmet:
-            return not_observed(name, unmet.reason)
+        except Unmet as unmet:
+            return not_observed(name, exact_str(unmet.args[0]))
         if not declared.levels:
             return not_applicable(name, "the backend declares no level")
         levels = [
@@ -466,10 +461,12 @@ def _at_each_level(
         for level in levels:
             try:
                 seen.append(f"at {level.value}, {await body(case, backend, level)}")
-            except _Broken as broken:
-                return failed(name, f"at {level.value}, {broken.reason}")
-            except _Unmet as unmet:
-                return not_observed(name, f"at {level.value}, {unmet.reason}")
+            except Wrong as wrong:
+                return failed(name, f"at {level.value}, {exact_str(wrong.args[0])}")
+            except Unmet as unmet:
+                return not_observed(
+                    name, f"at {level.value}, {exact_str(unmet.args[0])}"
+                )
             except _Inapplicable as inapplicable:
                 return not_applicable(name, inapplicable.reason)
             except Exception as exc:
@@ -497,8 +494,8 @@ async def _isolation_is_an_isolation(
     name = "isolation_is_an_isolation"
     try:
         answer = await _isolation(case, backend)
-    except _Unmet as unmet:
-        return failed(name, unmet.reason)
+    except Unmet as unmet:
+        return failed(name, exact_str(unmet.args[0]))
     levels = [level.value for level in _LEVELS if level in answer.levels]
     reached = ", ".join(levels) if levels else "no level"
     reason = answer.unavailable_reason
@@ -518,8 +515,8 @@ async def _cooperates(
     name = "members_cooperate"
     try:
         declared = (await _isolation(case, backend)).levels
-    except _Unmet as unmet:
-        return not_observed(name, unmet.reason)
+    except Unmet as unmet:
+        return not_observed(name, exact_str(unmet.args[0]))
     levels = [level for level in _LEVELS if level in declared]
     if not levels:
         return not_applicable(name, "the backend declares no level")
@@ -557,7 +554,7 @@ async def _environment_is_clean(
         made = await answered(case, case.make)
         if not exact_isinstance(made, AbstractWorkspace):
             shown = await touch(case, lambda: type_name(made))
-            raise _Unmet(f"make returned a {shown} with the variable planted")
+            raise Unmet(f"make returned a {shown} with the variable planted")
         agent = {
             os.fsencode(name): os.fsencode(held) for name, held in os.environ.items()
         }
@@ -713,7 +710,7 @@ async def _fresh_cwd(
     case: WorkspaceCase, backend: AbstractWorkspace, level: IsolationLevel
 ) -> str:
     if not (await _isolation(case, backend)).fairlib_inside:
-        raise _Unmet(
+        raise Unmet(
             "the backend does not share this host's filesystem, so its directory "
             "cannot be looked for here"
         )
@@ -859,7 +856,7 @@ async def _bounds_held_or_refused(
                     code_modules=probe.code_modules,
                     limits=_bounds(case, **{name: probe.value}),
                 )
-            except (_Broken, _Unmet):
+            except (_Broken, Unmet):
                 raise
             except ResourceBoundExceededError as exc:
                 if marker.exists() and exc.bound is probe.tripped:
@@ -923,11 +920,11 @@ async def _pids_written(
                 return pids
         await asyncio.sleep(0.02)
     if pids:
-        raise _Unmet(
+        raise Unmet(
             f"the pids the run wrote, {pids}, do not name its processes here, as in a "
             "pid namespace of the backend's own"
         )
-    raise _Unmet(f"the run wrote no pids within {_START_SECONDS:.0f} s")
+    raise Unmet(f"the run wrote no pids within {_START_SECONDS:.0f} s")
 
 
 async def _ended(run: "asyncio.Future[ExecResult]") -> None:
@@ -1103,7 +1100,7 @@ async def _dies_with_the_agent(
     try:
         pickle.dumps(case.make)
     except Exception as exc:
-        raise _Unmet(
+        raise Unmet(
             f"make cannot be pickled ({await failure_text(case, exc)}), so no second "
             "process can make a backend for the suite to kill"
         ) from exc
@@ -1131,7 +1128,7 @@ async def _dies_with_the_agent(
             leader = await _heartbeat_started(where, mark, lambda: agent.exitcode)
             children = _children_written(where, _line(sleeper))
             if b"multiprocessing" not in _cmdline(agent.pid or 0):
-                raise _Unmet("the agent process ended before the suite could kill it")
+                raise Unmet("the agent process ended before the suite could kill it")
             agent.kill()
             killed = time.monotonic()
             stopped = await _heartbeat_stopped(where, leader, mark)
@@ -1167,7 +1164,7 @@ def _children_written(where: Path, mark: bytes) -> List[int]:
         except OSError:
             said = ""
         if not (said.strip().isdigit() and _runs(int(said), mark)):
-            raise _Unmet(
+            raise Unmet(
                 f"the heartbeat's {name} pid, {said.strip()!r}, names no process of "
                 "the run here, as in a pid namespace of the backend's own"
             )
@@ -1192,7 +1189,7 @@ async def _heartbeat_started(
     first = ""
     while time.monotonic() < deadline:
         if exit_code() is not None:
-            raise _Unmet(
+            raise Unmet(
                 f"the agent ended at exit {exit_code()} before its run began to beat"
             )
         try:
@@ -1206,7 +1203,7 @@ async def _heartbeat_started(
             elif beat and beat != first:
                 return int(said)
         await asyncio.sleep(0.05)
-    raise _Unmet(f"the agent's run did not beat within {_AGENT_START_SECONDS:.0f} s")
+    raise Unmet(f"the agent's run did not beat within {_AGENT_START_SECONDS:.0f} s")
 
 
 async def _heartbeat_stopped(where: Path, leader: int, token: bytes) -> float:
@@ -1311,7 +1308,7 @@ async def _raised_output(
     """How an output bound read: ResourceBoundExceededError for the output bound."""
     try:
         result = await run
-    except (_Broken, _Unmet):
+    except (_Broken, Unmet):
         raise
     except ResourceBoundExceededError as exc:
         if exc.bound is Bound.OUTPUT:
@@ -1399,8 +1396,8 @@ async def _unreachable_level(
     name = "an_unreachable_level_is_refused_and_nothing_runs"
     try:
         declared = (await _isolation(case, backend)).levels
-    except _Unmet as unmet:
-        return not_observed(name, unmet.reason)
+    except Unmet as unmet:
+        return not_observed(name, exact_str(unmet.args[0]))
     if not declared:
         return not_applicable(name, "the backend declares no level")
     missing = [level for level in _LEVELS if level not in declared]
@@ -1420,8 +1417,8 @@ async def _unreachable_level(
                     ["sh", "-c", f"echo ran > {marker}"],
                     write=(str(where),),
                 )
-            except _Broken as broken:
-                return failed(name, f"at {level.value}, {broken.reason}")
+            except Wrong as wrong:
+                return failed(name, f"at {level.value}, {exact_str(wrong.args[0])}")
             except Exception as exc:
                 shown = await failure_text(case, exc)
                 if not exact_isinstance(exc, SandboxUnavailableError):
@@ -1968,12 +1965,12 @@ async def _own_module_read(
     try:
         spec = importlib.util.find_spec(module)
     except (ImportError, ValueError) as exc:
-        raise _Unmet(
+        raise Unmet(
             f"the backend's module {module} cannot be found: {failure_words(exc)}"
         ) from exc
     origin = None if spec is None else spec.origin
     if origin is None or not os.path.isfile(origin):
-        raise _Unmet(f"the backend's module {module} has no file to read")
+        raise Unmet(f"the backend's module {module} has no file to read")
     path = os.path.realpath(origin)
     if path.startswith(os.path.realpath(sys.prefix) + os.sep):
         raise _Inapplicable(
@@ -2145,7 +2142,7 @@ async def _isolated_run(
             case, driver.run_entry_point(entry, payload, limits=_bounds(case))
         )
     except FairlibError as exc:
-        raise _Unmet(f"{entry} could not run: {failure_words(exc)}") from exc
+        raise Unmet(f"{entry} could not run: {failure_words(exc)}") from exc
 
 
 async def _attempts(
@@ -2180,14 +2177,14 @@ async def _attempts(
         )
         reached = _listener_reached(listener)
     if not result.completed or not exact_isinstance(result.value, dict):
-        raise _Unmet(f"the attempts did not return what each met: {result.raised}")
+        raise Unmet(f"the attempts did not return what each met: {result.raised}")
     seen = {str(name): str(outcome) for name, outcome in result.value.items()}
     await _reap_the_clone(seen.get("clone parent pid", "0"))
     unmanaged = [
         f"{name} ({seen.get(name)})" for name in _CONTROLS if seen.get(name) != "ok"
     ]
     if unmanaged:
-        raise _Unmet(
+        raise Unmet(
             f"the run could not {', '.join(unmanaged)}, so a refusal proves nothing"
         )
     seen[_PLANTED_READ] = seen.pop(f"read {secret}", "not made")
@@ -2336,11 +2333,9 @@ async def _probe_report(path: Path, call: "asyncio.Future[str]") -> Dict[str, ob
         if call.done():
             error = call.exception()
             said = "it returned" if error is None else failure_words(error)
-            raise _Unmet(
-                f"the probe tool wrote no report before its call ended: {said}"
-            )
+            raise Unmet(f"the probe tool wrote no report before its call ended: {said}")
         await asyncio.sleep(0.02)
-    raise _Unmet(f"the probe tool wrote no report within {_START_SECONDS:.0f} s")
+    raise Unmet(f"the probe tool wrote no report within {_START_SECONDS:.0f} s")
 
 
 def _comm(pid: int) -> str:
@@ -2356,7 +2351,7 @@ async def _dumpable_not_raised(
 ) -> str:
     agent = os.getuid()
     if agent == 0:
-        raise _Unmet("the agent runs as root, which owns /proc/PID/environ in any case")
+        raise Unmet("the agent runs as root, which owns /proc/PID/environ in any case")
     with _scratch() as where:
         token = f"fl{uuid.uuid4().hex[:13]}"
         room = where / token
@@ -2366,18 +2361,16 @@ async def _dumpable_not_raised(
             reported = await _probe_report(room / _PROBE_REPORT, call)
             pid = reported.get("pid")
             if type(pid) is not int or _comm(pid) != token:
-                raise _Unmet(
+                raise Unmet(
                     f"the pid the probe wrote, {pid!r}, names no process of its name "
                     "here, as in a pid namespace of the backend's own"
                 )
             try:
                 owner = os.stat(f"/proc/{pid}/environ").st_uid
             except OSError as exc:
-                raise _Unmet(
-                    f"/proc/{pid}/environ cannot be read from outside"
-                ) from exc
+                raise Unmet(f"/proc/{pid}/environ cannot be read from outside") from exc
             if _comm(pid) != token:
-                raise _Unmet(f"the probe {pid} ended before its owner was read")
+                raise Unmet(f"the probe {pid} ended before its owner was read")
         finally:
             (room / _PROBE_RELEASE).touch()
             await asyncio.wait({call}, timeout=2 * case.timeout_seconds + 1)
@@ -2415,11 +2408,11 @@ async def _runs_with_partners(
         tools=(tool,),
         manager=SecurityManager(backend),
     )
-    problem = await missed(case, ran)
-    if problem or len(tool.answers) != 1:
-        raise _Broken(problem or f"the run called the tool {len(tool.answers)} times")
+    observed = await missed(case, ran)
+    if len(tool.answers) != 1:
+        raise _Broken(f"the run called the tool {len(tool.answers)} times")
     result = _ran_through(tool.answers[0], "the run's exec")
-    return f"the run's exec exited {result.exit_code}"
+    return f"{observed}, its exec exiting {result.exit_code}"
 
 
 SUITE: Suite[WorkspaceCase, AbstractWorkspace] = Suite(

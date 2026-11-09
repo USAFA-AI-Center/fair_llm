@@ -2250,7 +2250,7 @@ def test_the_catalog_check_matches_whole_lines_not_a_substring(monkeypatch):
     real = conformance_tools.render_schema_fields
 
     def partial(schema):
-        return real(schema).splitlines()[0].split(":")[0]
+        return real(schema).splitlines()[0][:-1]
 
     monkeypatch.setattr(conformance_tools, "render_schema_fields", partial)
     report = _report(ToolCase(make=_fresh(EchoTool())))

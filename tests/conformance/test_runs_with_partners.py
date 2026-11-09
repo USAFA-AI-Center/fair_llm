@@ -194,6 +194,12 @@ def test_the_last_row_runs_the_subject_with_minimal_partners(
     assert finding.status is CheckStatus.PASSED, finding.render()
 
 
+@pytest.mark.parametrize("case", _CASES, ids=_name)
+def test_every_row_of_a_suite_says_what_it_observed(case: ConformanceCase) -> None:
+    report = asyncio.run(run_suite(_SUITES[type(case)], case))
+    assert [f.render() for f in report.findings if not f.detail] == []
+
+
 def test_every_suite_has_a_case_here() -> None:
     assert {type(case) for case in _CASES} == set(_SUITES)
 

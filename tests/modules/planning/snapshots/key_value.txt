@@ -8,7 +8,7 @@
         tool_name: pair_tool
         tool_input: {"a": "[a]", "b": "[b]"}
 - echo_tool: Echoes the input string.
-    input (string, required): no description
+    input (string, required)
     Example call:
         tool_name: echo_tool
         tool_input: {"input": "[input]"}

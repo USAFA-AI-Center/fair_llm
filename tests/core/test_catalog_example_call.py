@@ -73,6 +73,18 @@ def test_a_schema_with_no_fields_renders_its_directive_field_line(schema, line) 
     assert render_schema_fields(schema) == line
 
 
+class _HalfDescribed(BaseModel):
+    country: str = Field(description="The country to look up.")
+    year: int
+
+
+def test_a_field_line_carries_a_description_only_when_the_field_has_one() -> None:
+    assert render_schema_fields(_HalfDescribed) == (
+        "    country (string, required): The country to look up.\n"
+        "    year (integer, required)"
+    )
+
+
 @pytest.mark.parametrize(
     ("schema", "hint"),
     [

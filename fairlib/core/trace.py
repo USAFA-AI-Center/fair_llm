@@ -174,10 +174,12 @@ class TraceEventRecord:
 class TraceStepRecord:
     """Causal view of events grouped by agent step.
 
+    run_id is the run the step belongs to, the run_id its records carry;
     step is the agent step the events belong to; events holds its records in
     sequence order.
     """
 
+    run_id: Optional[str]
     step: int
     events: tuple[TraceEventRecord, ...] = ()
 
@@ -196,10 +198,12 @@ class AgentRunTrace:
     the caller's data stored with the trace.
 
     events is the full append-only record in sequence order. steps groups
-    the same records by agent step, and before_first_step holds the records
-    that precede the loop's first step (for example a compaction of the
-    input before the loop starts), so every record appears in exactly one
-    of the two.
+    the same records by run and agent step, so the runs of a with block and
+    a delegated worker inside a run keep their steps apart. before_first_step
+    holds the records of a run before its first step (for example a
+    compaction of the input before the loop starts) and the records
+    delivered outside every run after a step, so every record appears in
+    exactly one of the two.
 
     The document to_dict writes and save stores holds format_version and
     the events, not the grouping, which from_dict and load rebuild from
@@ -612,33 +616,33 @@ class TraceRecorder:
 def _group_steps(
     records: Iterable[TraceEventRecord],
 ) -> tuple[tuple[TraceEventRecord, ...], list[TraceStepRecord]]:
-    """Group records by agent step; return (before_first_step, steps).
+    """Group records by run and agent step; return (before_first_step, steps).
 
-    A record whose payload carries an int step belongs to that step. A
-    record without one belongs to the step open at its sequence: the step of
-    the latest AgentStepEvent recorded before it, since that event fires as
-    the loop starts a step and nothing but the next one ends it, so a record
-    after the last AgentStepEvent belongs to the last step. A step-less
-    record before any AgentStepEvent belongs to no step and is returned in
-    before_first_step. Records keep their sequence order in every group.
+    A record whose payload carries an int step belongs to that step of its
+    own run. A record without one belongs to the step open in its run at its
+    sequence: the step of the latest AgentStepEvent its run recorded before
+    it, since that event fires as the loop starts a step and nothing but the
+    next one ends it. A step-less record of a run with no step open belongs
+    to no step and is returned in before_first_step. Steps are ordered by
+    their first record, and records keep their sequence order in every group.
     """
     step_event_type = AgentStepEvent.__name__
     before_first_step: list[TraceEventRecord] = []
-    by_step: dict[int, list[TraceEventRecord]] = {}
-    open_step: Optional[int] = None
+    by_step: dict[tuple[Optional[str], int], list[TraceEventRecord]] = {}
+    open_step: dict[Optional[str], int] = {}
     for record in records:
         step = record.payload.get("step")
         if type(step) is int:
             if record.event_type == step_event_type:
-                open_step = step
-            by_step.setdefault(step, []).append(record)
-        elif open_step is not None:
-            by_step[open_step].append(record)
+                open_step[record.run_id] = step
+            by_step.setdefault((record.run_id, step), []).append(record)
+        elif record.run_id in open_step:
+            by_step[(record.run_id, open_step[record.run_id])].append(record)
         else:
             before_first_step.append(record)
     steps = [
-        TraceStepRecord(step=step, events=tuple(events))
-        for step, events in sorted(by_step.items())
+        TraceStepRecord(run_id=run_id, step=step, events=tuple(events))
+        for (run_id, step), events in by_step.items()
     ]
     return tuple(before_first_step), steps
 

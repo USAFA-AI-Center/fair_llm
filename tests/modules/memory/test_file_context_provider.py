@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any, List, Optional, Sequence
@@ -37,7 +38,9 @@ from fairlib.modules.memory._compaction_text import (
     FILE_BANNER_OPEN_PREFIX,
     SUMMARY_BANNER_CLOSE,
     SUMMARY_BANNER_OPEN,
+    clean_untrusted_body,
 )
+from fairlib.modules.memory.compactors import _snip_text
 from fairlib.modules.memory.file_context import FileContextProvider
 from tests.core.log_view import TEXT
 
@@ -214,7 +217,7 @@ class TestTheCaps:
         path = tmp_path / "big.txt"
         path.write_text("A" * 500 + "MID" + "B" * 500, encoding="utf-8")
         (message,) = _provided(FileContextProvider([path], max_chars_per_file=100))
-        assert "[truncated" in message.text
+        assert "bytes not shown]" in message.text
         assert "MID" not in message.text
 
     def test_a_file_over_the_byte_cap_names_the_omitted_bytes(
@@ -223,7 +226,7 @@ class TestTheCaps:
         path = tmp_path / "big.txt"
         path.write_text("H" * 5 + "M" * 990 + "T" * 5, encoding="utf-8")
         (message,) = _provided(FileContextProvider([path], max_chars_per_file=10))
-        assert _body(message) == "HHHHH...[truncated 990 bytes]...TTTTT"
+        assert _body(message) == "HHHHH...[990 bytes not shown]...TTTTT"
 
     def test_a_cut_through_a_multibyte_character_keeps_whole_characters(
         self, tmp_path: Path
@@ -232,7 +235,7 @@ class TestTheCaps:
         path.write_bytes(("\u4e2d" * 400).encode("utf-8"))
         (message,) = _provided(FileContextProvider([path], max_chars_per_file=10))
         assert _body(message) == (
-            "\u4e2d" * 5 + "...[truncated 1170 bytes]..." + "\u4e2d" * 5
+            "\u4e2d" * 5 + "...[1170 bytes not shown]..." + "\u4e2d" * 5
         )
 
     def test_a_cut_at_the_byte_cap_inside_a_character_keeps_the_file(
@@ -249,7 +252,7 @@ class TestTheCaps:
         path = tmp_path / "accents.txt"
         path.write_text("\u00e9" * 20, encoding="utf-8")
         (message,) = _provided(FileContextProvider([path], max_chars_per_file=10))
-        assert _body(message) == "\u00e9" * 5 + "...[truncated 20 bytes]..." + (
+        assert _body(message) == "\u00e9" * 5 + "...[20 bytes not shown]..." + (
             "\u00e9" * 5
         )
 
@@ -268,7 +271,7 @@ class TestTheCaps:
         path.write_text("H" * 5 + "M" * 94 + "T" * 5, encoding="utf-8")
         assert path.stat().st_size == 104
         (message,) = _provided(FileContextProvider([path], max_chars_per_file=10))
-        assert _body(message) == "HHHHH...[truncated 94 bytes]...TTTTT"
+        assert _body(message) == "HHHHH...[94 bytes not shown]...TTTTT"
         assert calls == []
 
     def test_a_file_one_byte_over_the_cap_is_read_at_both_ends(
@@ -286,7 +289,7 @@ class TestTheCaps:
         path.write_text("H" * 5 + "M" * 95 + "T" * 5, encoding="utf-8")
         assert path.stat().st_size == 105
         (message,) = _provided(FileContextProvider([path], max_chars_per_file=10))
-        assert _body(message) == "HHHHH...[truncated 95 bytes]...TTTTT"
+        assert _body(message) == "HHHHH...[95 bytes not shown]...TTTTT"
         assert len(calls) == 1
 
     def test_the_cap_reads_its_setting(
@@ -297,7 +300,7 @@ class TestTheCaps:
         config_mod.settings.limits.memory.max_file_chars = 20
         (tmp_path / "notes.txt").write_text("n" * 100, encoding="utf-8")
         (message,) = _provided(FileContextProvider(["notes.txt"], root=tmp_path))
-        assert _body(message) == "n" * 10 + "...[truncated 80 bytes]..." + "n" * 10
+        assert _body(message) == "n" * 10 + "...[80 bytes not shown]..." + "n" * 10
 
 
 def test_file_text_is_stripped_of_invisibles_and_its_banners_neutralized(
@@ -427,3 +430,30 @@ class TestThroughTheAgent:
             asyncio.run(asyncio.wait_for(agent.arun("go"), 5))
         assert raised.value.provider_id == "files"
         assert isinstance(raised.value.__cause__, FileNotFoundError)
+
+
+def _file_cut(text: str) -> str:
+    """The body FileContextProvider answers for text capped at 10 characters."""
+    with tempfile.TemporaryDirectory() as root:
+        path = Path(root) / "cut.txt"
+        path.write_text(text, encoding="utf-8")
+        (message,) = _provided(FileContextProvider([path], max_chars_per_file=10))
+    return _body(message)
+
+
+@pytest.mark.parametrize(
+    ("produce", "expected"),
+    [
+        (
+            lambda text: clean_untrusted_body(text, 10),
+            "hhhhhmmmmm...[90 chars not shown]...",
+        ),
+        (lambda text: _snip_text(text, 10), "hhhhh...[90 chars not shown]...ttttt"),
+        (_file_cut, "hhhhh...[90 bytes not shown]...ttttt"),
+    ],
+    ids=["summary body cap", "observation snip", "file cap"],
+)
+def test_every_cut_names_what_it_left_out_in_one_form(
+    produce: Any, expected: str
+) -> None:
+    assert produce("h" * 5 + "m" * 90 + "t" * 5) == expected

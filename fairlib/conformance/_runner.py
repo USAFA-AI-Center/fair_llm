@@ -273,22 +273,33 @@ class Wrong(FairlibError):
     """What a check's body found wrong part-way through, raised to end that check."""
 
 
+class Unmet(FairlibError):
+    """A step a check's body stands on, the duty of another row, did not hold."""
+
+
 def body_check(
     name: str, duty: str, body: Callable[[_C, _S], Awaitable[str]]
 ) -> Check[_C, _S]:
-    """A check whose body returns what is wrong; what the subject raises is wrong too.
+    """A check whose body returns what it observed and raises Wrong with what is wrong.
 
-    A body may end early by raising Wrong with what is wrong.
+    What the subject raises is wrong too, a body that observed nothing fails,
+    and a body that raises Unmet reads not observed, naming the step.
     """
 
     async def run(case: _C, subject: _S) -> ConformanceFinding:
         try:
-            problem = await body(case, subject)
+            observed = await body(case, subject)
         except Wrong as wrong:
-            problem = exact_str(wrong.args[0])
+            return failed(name, exact_str(wrong.args[0]))
+        except Unmet as unmet:
+            return not_observed(
+                name, f"a step the row stands on failed: {exact_str(unmet.args[0])}"
+            )
         except Exception as exc:
             return failed(name, f"the call raised {await failure_text(case, exc)}")
-        return failed(name, problem) if problem else passed(name)
+        if not observed:
+            return failed(name, "the check reported nothing it observed")
+        return passed(name, observed)
 
     return Check(name=name, duty=duty, run=run)
 
@@ -361,13 +372,15 @@ async def started_call(
 
 
 async def members_give_awaitables(case: ConformanceCase, members: Members) -> str:
-    """Call each member and await it under the bound; what is wrong, or nothing."""
+    """Call each member and await it under the bound; Wrong naming one that gives none."""
+    names = []
     for member, begin in members:
         started = await started_call(case, begin)
         if started is None:
-            return f"calling {member} did not give an awaitable"
+            raise Wrong(f"calling {member} did not give an awaitable")
         await bound(case, started)
-    return ""
+        names.append(member)
+    return f"{', '.join(names)}: each call gave an awaitable that finished in time"
 
 
 async def members_cooperate(
@@ -446,8 +459,8 @@ async def bind_takes_a_bus_and_none(
     for given in (*(buses or (AgentEventBus(),)), None):
         answer = await touch(case, lambda: subject.bind_event_bus(given))
         if answer is not None:
-            return "bind_event_bus returned a value; it returns None"
-    return ""
+            raise Wrong("bind_event_bus returned a value; it returns None")
+    return "bind_event_bus returned None for a bus and for None"
 
 
 async def id_is_a_stable_name(
@@ -457,7 +470,7 @@ async def id_is_a_stable_name(
     first = await touch(case, lambda: subject.id)
     if not exact_isinstance(first, str) or not exact_str(first).strip():
         shown = await touch(case, lambda: type_name(first))
-        return f"id is a {shown} that holds no name"
+        raise Wrong(f"id is a {shown} that holds no name")
     started = await started_call(case, call)
     if started is not None:
         try:
@@ -467,8 +480,8 @@ async def id_is_a_stable_name(
                 raise
     second = await touch(case, lambda: subject.id)
     if not exact_isinstance(second, str) or exact_str(second) != exact_str(first):
-        return f"id reads differently after a second read and a {member}"
-    return ""
+        raise Wrong(f"id reads differently after a second read and a {member}")
+    return f"id read {quoted(exact_str(first))} before and after a {member}"
 
 
 async def _subject_raised(case: ConformanceCase, exc: BaseException) -> str:

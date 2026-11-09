@@ -71,19 +71,19 @@ async def _fresh(case: StreamFilterCase) -> AbstractStreamFilter:
     return made
 
 
-def _off_the_answer(case: StreamFilterCase, how: str, joined: str) -> str:
-    """What is wrong when joined is not the case's answer, or nothing."""
-    if joined == case.answer:
-        return ""
-    return (
-        f"the reply fed {how} joins to {quoted(joined)}, "
-        f"not the answer {quoted(case.answer)}"
-    )
+def _joins(case: StreamFilterCase, how: str, joined: str) -> str:
+    """That the reply fed how joins to the case's answer; Wrong when it does not."""
+    if joined != case.answer:
+        raise Wrong(
+            f"the reply fed {how} joins to {quoted(joined)}, "
+            f"not the answer {quoted(case.answer)}"
+        )
+    return f"the reply fed {how} joins to the answer {quoted(case.answer)}"
 
 
 async def _gives_text(case: StreamFilterCase, subject: AbstractStreamFilter) -> str:
-    await streamed(case, subject, [case.reply])
-    return ""
+    joined = await streamed(case, subject, [case.reply])
+    return f"feed and finish gave str pieces joining to {quoted(joined)}"
 
 
 async def _an_empty_delta_gives_nothing(
@@ -93,56 +93,53 @@ async def _an_empty_delta_gives_nothing(
     for piece in ("", *(part for char in case.reply for part in (char, ""))):
         text = await fed(case, subject, piece)
         if not piece and text:
-            return f"feed('') gave {quoted(text)}; an empty delta gives nothing"
+            raise Wrong(f"feed('') gave {quoted(text)}; an empty delta gives nothing")
         joined.append(text)
     joined.append(await finished(case, subject))
-    return _off_the_answer(
-        case, "one character at a time between empty deltas", "".join(joined)
-    )
+    return _joins(case, "one character at a time between empty deltas", "".join(joined))
 
 
 async def _every_split_joins(
     case: StreamFilterCase, subject: AbstractStreamFilter
 ) -> str:
-    for index, (how, pieces) in enumerate(splits(case.reply)):
+    cuts = splits(case.reply)
+    for index, (how, pieces) in enumerate(cuts):
         piece = subject if index == 0 else await _fresh(case)
-        problem = _off_the_answer(case, how, await streamed(case, piece, pieces))
-        if problem:
-            return problem
-    return ""
+        _joins(case, how, await streamed(case, piece, pieces))
+    return f"each of {len(cuts)} splits of the reply joins to the answer"
 
 
 async def _refuses(case: StreamFilterCase, who: str, call: Callable[[], object]) -> str:
-    """What is wrong unless call refuses with ConfigurationError in time."""
+    """What call raised; Wrong unless it refuses with ConfigurationError in time."""
     try:
         await touch(case, call)
     except Exception as exc:
         finding = await typed_refusal(case, "spent_after_finish", who, exc)
         if finding.status is CheckStatus.FAILED:
-            return finding.detail
+            raise Wrong(finding.detail) from None
         if not exact_isinstance(exc, ConfigurationError):
             shown = await failure_text(case, exc)
-            return f"{who} raised {shown}, not a ConfigurationError"
-        return ""
-    return f"{who} returned instead of refusing with ConfigurationError"
+            raise Wrong(f"{who} raised {shown}, not a ConfigurationError") from None
+        return finding.detail
+    raise Wrong(f"{who} returned instead of refusing with ConfigurationError")
 
 
 async def _spent_after_finish(
     case: StreamFilterCase, subject: AbstractStreamFilter
 ) -> str:
     await streamed(case, subject, [case.reply])
-    for who, call in (
-        ("a feed after finish", lambda: subject.feed(case.reply)),
-        ("a second finish", subject.finish),
-    ):
-        problem = await _refuses(case, who, call)
-        if problem:
-            return problem
+    refused = [
+        await _refuses(case, who, call)
+        for who, call in (
+            ("a feed after finish", lambda: subject.feed(case.reply)),
+            ("a second finish", subject.finish),
+        )
+    ]
     unfed = await _fresh(case)
     await finished(case, unfed)
-    return await _refuses(
-        case, "a feed after a finish with nothing fed", lambda: unfed.feed(case.reply)
-    )
+    who = "a feed after a finish with nothing fed"
+    refused.append(await _refuses(case, who, lambda: unfed.feed(case.reply)))
+    return "; ".join(refused)
 
 
 async def _instances_share_nothing(
@@ -161,9 +158,8 @@ async def _instances_share_nothing(
     for char in reply[half:]:
         theirs.append(await fed(case, other, char))
     theirs.append(await finished(case, other))
-    return _off_the_answer(
-        case, "beside a second filter", "".join(mine)
-    ) or _off_the_answer(case, "after a second filter finished", "".join(theirs))
+    beside = _joins(case, "beside a second filter", "".join(mine))
+    return f"{beside}; {_joins(case, 'after the first finished', ''.join(theirs))}"
 
 
 async def _runs_with_partners(
@@ -176,8 +172,8 @@ async def _runs_with_partners(
         planner=lambda llm, registry: ReplyIsTheAnswer(llm, subject),
     )
     joined = "".join(event.text for event in ran.of(ModelStreamAnswerEvent))
-    problem = await missed(case, ran, answer=case.reply)
-    return problem or _off_the_answer(case, "in a run", joined)
+    observed = await missed(case, ran, answer=case.reply)
+    return f"{observed}; {_joins(case, 'in a run', joined)}"
 
 
 SUITE: Suite[StreamFilterCase, AbstractStreamFilter] = Suite(

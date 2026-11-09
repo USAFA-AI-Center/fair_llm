@@ -37,7 +37,10 @@ from fairlib.core.message import (
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
+from fairlib.core.types import SideEffect
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.agent.worker_tool import WorkerAgentTool
+from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.core.settable_planner import SettablePlanner
 from tests.evaluation.conftest import scripted_chat_model
 
@@ -252,3 +255,83 @@ def test_a_chat_template_fallback_is_traced_beside_its_request():
     payload = trace.steps[0].events[1].payload
     assert payload["reason"] == "no_chat_template"
     assert payload["request_digest"] == "cd" * 16
+
+
+def _answer(text: str) -> str:
+    return json.dumps(
+        {
+            "thought": "t",
+            "action": {"tool_name": "final_answer", "tool_input": {"text": text}},
+        }
+    )
+
+
+def _agent(replies, registry=None, events=None) -> SimpleAgent:
+    registry = registry or ToolRegistry()
+    llm = scripted_chat_model(replies)
+    return SimpleAgent(
+        llm,
+        ReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry),
+        events=events,
+        max_steps=3,
+    )
+
+
+async def _two_runs_in_one_block():
+    agent = _agent([_answer("a"), _answer("b")])
+    with TraceRecorder(agent.events) as recorder:
+        await agent.arun("a")
+        await agent.arun("b")
+    return recorder.finish(input_text="a / b")
+
+
+async def _a_worker_inside_one_run():
+    bus = AgentEventBus()
+    registry = ToolRegistry()
+    worker = WorkerAgentTool(
+        _agent([_answer("w")], events=bus),
+        name="delegate",
+        description="Delegates.",
+        side_effect=SideEffect.READ_ONLY,
+    )
+    registry.register_tool(worker)
+    call = {"tool_name": "delegate", "tool_input": {"subtask": "s"}}
+    manager = _agent(
+        [json.dumps({"thought": "t", "action": call}), _answer("m")],
+        registry=registry,
+        events=bus,
+    )
+    recorder = TraceRecorder(bus)
+    await recorder.arun(manager, "go")
+    return recorder.trace
+
+
+async def _a_record_outside_every_run_after_a_step():
+    agent = _agent([_answer("a")])
+    with TraceRecorder(agent.events) as recorder:
+        await agent.arun("a")
+        agent.events.emit(_invocation("outside"))
+    return recorder.finish(input_text="a")
+
+
+@pytest.mark.parametrize(
+    "record, steps, outside",
+    [
+        (_two_runs_in_one_block, [(0, 0), (1, 0)], 0),
+        (_a_worker_inside_one_run, [(0, 0), (1, 0), (0, 1)], 0),
+        (_a_record_outside_every_run_after_a_step, [(0, 0)], 1),
+    ],
+)
+def test_each_run_keeps_its_own_steps(record, steps, outside):
+    """A step holds one run's records, and no run's records sit in another's."""
+    trace = asyncio.run(record())
+    runs = list(dict.fromkeys(e.run_id for e in trace.events if e.run_id))
+    assert [(runs.index(s.run_id), s.step) for s in trace.steps] == steps
+    for step in trace.steps:
+        assert {e.run_id for e in step.events} == {step.run_id}
+    starts = [e for e in trace.events if e.event_type == "AgentRunStartEvent"]
+    assert len(starts) == len(runs) and all(
+        e in trace.before_first_step for e in starts
+    )
+    assert [e.run_id for e in trace.before_first_step].count(None) == outside

@@ -20,6 +20,7 @@ from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
+    Wrong,
     bound,
     failure_text,
     started_call,
@@ -173,7 +174,7 @@ async def _names_are_unique(
     repeated = sorted({name for name in names if names.count(name) > 1})
     if repeated:
         return failed(check, f"it lists {repeated[0]!r} more than once")
-    return passed(check)
+    return passed(check, "its names are each listed once")
 
 
 async def _a_listed_tool_resolves(
@@ -189,7 +190,7 @@ async def _a_listed_tool_resolves(
                 name = await touch(case, lambda: exact_str(tool.name))
                 if registry.get_by_name(name) is not tool:
                     return failed(check, f"{name!r} resolves to another object")
-        return passed(check)
+        return passed(check, "each listed tool resolves to itself")
 
     return await bound(case, in_a_run())
 
@@ -210,7 +211,7 @@ async def _same_object_within_a_step(
     for name, tool in earlier.items():
         if later.get(name) is not tool:
             return failed(check, f"a second read of the step changes {name!r}")
-    return passed(check)
+    return passed(check, "a second read of the step gave the same objects")
 
 
 async def _open_and_close_bracket_a_run(
@@ -229,7 +230,7 @@ async def _open_and_close_bracket_a_run(
     if watched.close_failure is not None:
         shown = await failure_text(case, watched.close_failure)
         return failed(check, f"close raised {shown}")
-    return passed(check)
+    return passed(check, "two runs each opened and closed the source")
 
 
 async def _close_runs_after_an_error(
@@ -255,7 +256,7 @@ async def _close_runs_after_an_error(
         shown = await failure_text(case, watched.close_failure)
         return failed(check, f"close raised {shown}")
     await bound(case, later_run())
-    return passed(check)
+    return passed(check, "close ran after a run that failed, and a later run went on")
 
 
 async def _a_per_step_change_is_honored(
@@ -307,10 +308,13 @@ async def _runs_with_partners(case: ToolSourceCase, subject: ToolSource) -> str:
     calls = watched.calls
     steps = len(ran.of(AgentStepEvent))
     held = calls[:1] == ["open"] and calls[-1:] == ["close"]
-    wrong = f"a run of {steps} steps called the source {calls}, not open, tools each step and close"
-    return await missed(case, ran) or (
-        "" if held and calls.count("tools") >= steps else wrong
-    )
+    observed = await missed(case, ran)
+    if not held or calls.count("tools") < steps:
+        raise Wrong(
+            f"a run of {steps} steps called the source {calls}, not open, tools "
+            "each step and close"
+        )
+    return f"{observed}, calling the source {calls} over {steps} steps"
 
 
 SUITE: Suite[ToolSourceCase, ToolSource] = Suite(

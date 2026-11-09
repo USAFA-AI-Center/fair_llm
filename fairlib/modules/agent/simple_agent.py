@@ -1121,8 +1121,9 @@ class SimpleAgent(AbstractAgent):
                 tool-calling step whose model call reports done_reason LENGTH
                 counts as such a failure and is never dispatched; so does a
                 final answer cut off that way while the length-retry policy
-                (limits.agent.length_retry_*) is on. With the policy off a cut
-                final answer is returned and TruncatedFinalAnswerEvent fires.
+                (limits.agent.length_retry_*) is on. With the policy off a
+                final answer whose call stopped on LENGTH is returned and
+                TruncatedFinalAnswerEvent fires.
                 A step whose model call reports no usage cannot be judged.
             AdapterError: when the LLM provider itself fails (timeout,
                 quota, malformed response) on any attempt.

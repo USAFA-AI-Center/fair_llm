@@ -26,6 +26,9 @@ Teaches:
         which code branches on without reading the provider's own wording
     - TruncatedFinalAnswerEvent: a final answer returned although its model
         call stopped on LENGTH, with the step, the text and the usage
+    - PlannerParseErrorEvent(truncated=True): a turn the planner could not
+        read because its call stopped on LENGTH, with the budget its retry
+        runs with (retry_max_tokens)
     - limits.agent.length_retry_max_tokens_step and
         length_retry_max_tokens_ceiling: the length-retry policy, off (0) by
         default; set here for one run with settings_overlay
@@ -35,8 +38,9 @@ You will see:
     done_reason=stop and the agent answers. In the second run the call reads
     done_reason=length, TruncatedFinalAnswerEvent prints the answer, and that
     answer is what arun returns. In the third run the first call is cut off
-    at 40 tokens, the next call runs with the budget the policy raised it to
-    and stops on its own, and the whole answer is returned.
+    at 40 tokens, PlannerParseErrorEvent reports that turn with
+    truncated=True and the raised budget, the next call runs with that
+    budget and stops on its own, and the whole answer is returned.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -58,6 +62,7 @@ from fairlib import (
     HuggingFaceAdapter,
     ModelInvocationEvent,
     ModelInvocationOutcome,
+    PlannerParseErrorEvent,
     ReActPlanner,
     SimpleAgent,
     TruncatedFinalAnswerEvent,
@@ -111,6 +116,14 @@ def report_truncated(event: TruncatedFinalAnswerEvent) -> None:
     print(f"    output: '{event.output}'")
 
 
+def report_parse_error(event: PlannerParseErrorEvent) -> None:
+    """Print a turn the planner could not read, and whether a LENGTH stop cut it."""
+    print(
+        f"  PlannerParseErrorEvent: step={event.step}, truncated={event.truncated}, "
+        f"retry_max_tokens={event.retry_max_tokens}"
+    )
+
+
 async def main() -> None:
     llm = ChatModel(
         HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
@@ -126,6 +139,7 @@ async def main() -> None:
     agent.events.subscribe(ModelInvocationEvent, calls.append)
     agent.events.subscribe(ModelInvocationEvent, describe)
     agent.events.subscribe(TruncatedFinalAnswerEvent, report_truncated)
+    agent.events.subscribe(PlannerParseErrorEvent, report_parse_error)
 
     print("--- the adapter's own budget of 512 tokens ---")
     answer = await agent.arun(QUESTION)

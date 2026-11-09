@@ -24,6 +24,7 @@ from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
+    Wrong,
     answered,
     blew_the_bound,
     body_check,
@@ -112,8 +113,8 @@ async def _members_are_async(case: EmbedderCase, embedder: AbstractEmbedder) -> 
 async def _one_vector_per_text(case: EmbedderCase, embedder: AbstractEmbedder) -> str:
     vectors = await _documents(case, embedder, _TEXTS)
     if len(vectors) != len(_TEXTS):
-        return f"{len(_TEXTS)} texts gave {len(vectors)} vectors"
-    return ""
+        raise Wrong(f"{len(_TEXTS)} texts gave {len(vectors)} vectors")
+    return f"{len(_TEXTS)} texts gave {len(vectors)} vectors"
 
 
 def _close(first: Sequence[float], second: Sequence[float]) -> bool:
@@ -139,7 +140,9 @@ async def _order_kept(
         )
     if not all(_close(a, b) for a, b in zip(batch, alone)):
         return failed(check, "a text's place in a batch does not hold its own vector")
-    return passed(check)
+    return passed(
+        check, f"each of {len(_TEXTS)} places in a batch holds its text's vector"
+    )
 
 
 async def _query_shares_the_space(
@@ -148,43 +151,42 @@ async def _query_shares_the_space(
     (document,) = await _documents(case, embedder, _TEXTS[:1])
     query = await _query(case, embedder, _TEXTS[0])
     if len(query) != len(document):
-        return (
+        raise Wrong(
             f"a query has {len(query)} dimensions and a document {len(document)}, "
             "so no store can compare them"
         )
-    return ""
+    return f"a query and a document each have {len(query)} dimensions"
 
 
 async def _one_dimension(case: EmbedderCase, embedder: AbstractEmbedder) -> str:
     vectors = await _documents(case, embedder, _TEXTS)
     lengths = {len(vector) for vector in vectors}
     if len(lengths) != 1 or 0 in lengths:
-        return f"the vectors of one batch have lengths {sorted(lengths)}"
-    return ""
+        raise Wrong(f"the vectors of one batch have lengths {sorted(lengths)}")
+    return f"every vector of one batch has {lengths.pop()} dimensions"
 
 
-def _not_finite_floats(vector: Sequence[object]) -> str:
+def _finite_floats_in(vector: Sequence[object]) -> None:
     for index, value in enumerate(vector):
         if not exact_isinstance(value, float):
-            return f"member {index} is a {type_name(value)}, not a float"
+            raise Wrong(f"member {index} is a {type_name(value)}, not a float")
         if not math.isfinite(cast(float, value)):
-            return f"member {index} is {value!r}, not finite"
-    return ""
+            raise Wrong(f"member {index} is {value!r}, not finite")
 
 
 async def _finite_floats(case: EmbedderCase, embedder: AbstractEmbedder) -> str:
     vectors = await _documents(case, embedder, _TEXTS)
     vectors.append(await _query(case, embedder, _TEXTS[0]))
     for vector in vectors:
-        problem = await touch(case, lambda given=vector: _not_finite_floats(given))
-        if problem:
-            return problem
-    return ""
+        await touch(case, lambda given=vector: _finite_floats_in(given))
+    return f"every member of {len(vectors)} vectors is a finite float"
 
 
 async def _empty_batch_is_empty(case: EmbedderCase, embedder: AbstractEmbedder) -> str:
     vectors = await _documents(case, embedder, ())
-    return f"no texts gave {len(vectors)} vectors" if vectors else ""
+    if vectors:
+        raise Wrong(f"no texts gave {len(vectors)} vectors")
+    return "no texts gave no vectors"
 
 
 async def _unless_refused(
@@ -205,21 +207,21 @@ async def _unicode_and_long_text(case: EmbedderCase, embedder: AbstractEmbedder)
     wanted = len((await _documents(case, embedder, _TEXTS[:1]))[0])
     answers = await _documents(case, embedder, (_UNICODE, _TEXTS[0]))
     if len(answers) != 2:
-        return f"two texts, one of them unicode, gave {len(answers)} vectors"
+        raise Wrong(f"two texts, one of them unicode, gave {len(answers)} vectors")
     answers.append(await _query(case, embedder, _UNICODE))
     batch = await _unless_refused(
         lambda: _documents(case, embedder, (_TEXTS[0], _LONG))
     )
     if batch is not None:
         if len(batch) != 2:
-            return f"two texts, one of them long, gave {len(batch)} vectors"
+            raise Wrong(f"two texts, one of them long, gave {len(batch)} vectors")
         answers.extend(batch)
     query = await _unless_refused(lambda: _query(case, embedder, _LONG))
     if query is not None:
         answers.append(query)
     if any(len(vector) != wanted for vector in answers):
-        return f"a vector did not hold the {wanted} dimensions of the others"
-    return ""
+        raise Wrong(f"a vector did not hold the {wanted} dimensions of the others")
+    return f"{len(answers)} answers each hold {wanted} dimensions"
 
 
 async def _cooperates(
@@ -255,7 +257,10 @@ async def _failure_is_typed(
                 return refusal
             continue
         return failed(check, f"{member} of the failing embedder answered")
-    return passed(check)
+    return passed(
+        check,
+        "aembed_documents and aembed_query of the failing embedder raised FairlibErrors",
+    )
 
 
 SUITE: Suite[EmbedderCase, AbstractEmbedder] = Suite(

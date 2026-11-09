@@ -66,7 +66,9 @@ from fairlib.conformance._runner import (
     ConformanceCase,
     Members,
     Suite,
+    Wrong,
     answered,
+    body_check,
     failure_text,
     members_cooperate,
     members_give_awaitables,
@@ -307,13 +309,14 @@ def _same_records(written: Sequence[LogRecord], back: object) -> str:
 
 async def _not_typed(
     case: SessionStoreCase, exc: Optional[BaseException], what: str
-) -> str:
-    """Why exc is not a typed refusal of what, or nothing."""
+) -> None:
+    """Wrong unless exc is a typed refusal of what."""
     if exc is None:
-        return f"{what} was not refused"
+        raise Wrong(f"{what} was not refused")
     if not exact_isinstance(exc, FairlibError):
-        return f"{what} raised {await failure_text(case, exc)}, not a FairlibError"
-    return ""
+        raise Wrong(
+            f"{what} raised {await failure_text(case, exc)}, not a FairlibError"
+        )
 
 
 async def _not_a_conflict(
@@ -321,20 +324,20 @@ async def _not_a_conflict(
     exc: Optional[BaseException],
     what: str,
     fields: Optional[Tuple[str, int, int]] = None,
-) -> str:
-    """Why exc is not a PositionConflict, with fields when given, or nothing."""
-    problem = await _not_typed(case, exc, what)
-    if problem or exc is None:
-        return problem
+) -> None:
+    """Wrong unless exc is a PositionConflict, with fields when given."""
+    await _not_typed(case, exc, what)
     if exact_isinstance(exc, PositionConflict):
         found = (exc.session_id, exc.expected, exc.actual)
         if fields is not None and found != fields:
-            return (
+            raise Wrong(
                 f"{what} raised PositionConflict{found}, not "
                 f"PositionConflict{fields} (session_id, expected, actual)"
             )
-        return ""
-    return f"{what} raised {await failure_text(case, exc)}, not PositionConflict"
+        return
+    if exact_isinstance(exc, FairlibError):
+        shown = await failure_text(case, exc)
+        raise Wrong(f"{what} raised {shown}, not PositionConflict")
 
 
 async def _members(
@@ -375,7 +378,12 @@ async def _round_trip(
     session_id = sessions.new("types")
     written = _one_of_each(session_id, 0)
     await _call(case, lambda: store.append(session_id, written, expected_position=0))
-    return _same_records(written, await _call(case, lambda: store.read(session_id)))
+    problem = _same_records(written, await _call(case, lambda: store.read(session_id)))
+    if problem:
+        raise Wrong(problem)
+    return (
+        f"one record of each of the {len(SESSION_RECORD_TYPES)} types read back equal"
+    )
 
 
 async def _key_order(
@@ -401,14 +409,14 @@ async def _key_order(
     back = await _call(case, lambda: store.read(session_id))
     problem = _same_records(written, back)
     if problem:
-        return problem
+        raise Wrong(problem)
     for i, (wrote, read) in enumerate(zip(written, back)):
         if json.dumps(wrote.to_dict()) != json.dumps(read.to_dict()):
-            return (
+            raise Wrong(
                 f"record {i} ({type_name(wrote)}) read back with its keys in another "
                 f"order: {json.dumps(read.to_dict())}"
             )
-    return ""
+    return "nested metadata read back with its keys in the order written"
 
 
 async def _stale_position(
@@ -423,16 +431,18 @@ async def _stale_position(
             case,
             lambda: store.append(session_id, late, expected_position=expected),
         )
-        problem = await _not_a_conflict(
+        await _not_a_conflict(
             case,
             exc,
             f"an append at {expected} with the session at 2",
             (session_id, expected, 2),
         )
-        if problem:
-            return problem
     problem = _same_records(written, await _call(case, lambda: store.read(session_id)))
-    return f"after the refused appends, {problem}" if problem else ""
+    if problem:
+        raise Wrong(f"after the refused appends, {problem}")
+    return (
+        "appends at 0 and 5 with the session at 2 raised PositionConflict naming both"
+    )
 
 
 async def _all_or_none(
@@ -457,15 +467,13 @@ async def _all_or_none(
         exc = await _refusal(
             case, lambda: store.append(session_id, batch, expected_position=1)
         )
-        problem = await _not_typed(case, exc, what)
-        if problem:
-            return problem
+        await _not_typed(case, exc, what)
         problem = _same_records(
             written, await _call(case, lambda: store.read(session_id))
         )
         if problem:
-            return f"{what} was refused and changed the session: {problem}"
-    return ""
+            raise Wrong(f"{what} was refused and changed the session: {problem}")
+    return "a batch with a wrong position, with another session's id, and an empty one were refused with nothing written"
 
 
 async def _boundary_on_the_last(
@@ -493,15 +501,13 @@ async def _boundary_on_the_last(
         exc = await _refusal(
             case, lambda: store.append(session_id, batch, expected_position=1)
         )
-        problem = await _not_typed(case, exc, what)
-        if problem:
-            return problem
+        await _not_typed(case, exc, what)
         problem = _same_records(
             written, await _call(case, lambda: store.read(session_id))
         )
         if problem:
-            return f"{what} was refused and changed the session: {problem}"
-    return ""
+            raise Wrong(f"{what} was refused and changed the session: {problem}")
+    return "batches with no boundary, with it on the first record alone, and with it on both records were refused with nothing written"
 
 
 async def _never_reused(
@@ -515,16 +521,14 @@ async def _never_reused(
     exc = await _refusal(
         case, lambda: store.append(session_id, late, expected_position=1)
     )
-    problem = await _not_a_conflict(case, exc, "an append at the dropped position 1")
-    if problem:
-        return problem
+    await _not_a_conflict(case, exc, "an append at the dropped position 1")
     back = await _call(case, lambda: store.read(session_id))
     if _positions(back) != (0, 2):
-        return (
+        raise Wrong(
             f"after the refused append the session holds positions {_positions(back)}, "
             "not (0, 2)"
         )
-    return ""
+    return "an append at a dropped position raised PositionConflict and wrote nothing"
 
 
 async def _read_from(
@@ -536,19 +540,21 @@ async def _read_from(
     whole = await _call(case, lambda: store.read(session_id))
     problem = _same_records(written, whole)
     if problem:
-        return problem
+        raise Wrong(problem)
     from_two = await _call(case, lambda: store.read(session_id, start=2))
     problem = _same_records(written[2:], from_two)
     if problem:
-        return f"read from 2: {problem}"
+        raise Wrong(f"read from 2: {problem}")
     from_zero = await _call(case, lambda: store.read(session_id, start=0))
     problem = _same_records(written, from_zero)
     if problem:
-        return f"read from 0: {problem}"
+        raise Wrong(f"read from 0: {problem}")
     past = await _call(case, lambda: store.read(session_id, start=10))
     if not exact_isinstance(past, tuple) or past:
-        return f"read from 10 of a session at 4 returned {_positions(past)}, not ()"
-    return ""
+        raise Wrong(
+            f"read from 10 of a session at 4 returned {_positions(past)}, not ()"
+        )
+    return "read from 2 gave positions 2 and 3, from 0 everything, from 10 nothing"
 
 
 async def _non_int_refused(
@@ -580,17 +586,15 @@ async def _non_int_refused(
     )
     for what, begin in attempts:
         exc = await _refusal(case, begin)
-        problem = await _not_typed(case, exc, what)
-        if problem:
-            return problem
+        await _not_typed(case, exc, what)
         if exact_isinstance(exc, PositionConflict):
-            return f"{what} raised PositionConflict, which names a stale position"
+            raise Wrong(f"{what} raised PositionConflict, which names a stale position")
     problem = _same_records(written, await _call(case, lambda: store.read(session_id)))
     if problem:
-        return f"after the refused calls, {problem}"
+        raise Wrong(f"after the refused calls, {problem}")
     if await _call(case, lambda: store.exists(copy)):
-        return "a fork at position True was refused and wrote a copy"
-    return ""
+        raise Wrong("a fork at position True was refused and wrote a copy")
+    return "an expected position, a read start, a fork position, a dropped position and a search limit given as a str, None or a bool were each refused with nothing written"
 
 
 async def _unknown_reads_empty(
@@ -599,11 +603,11 @@ async def _unknown_reads_empty(
     session_id = sessions.new("unknown")
     back = await _call(case, lambda: store.read(session_id))
     if not exact_isinstance(back, tuple) or back:
-        return (
+        raise Wrong(
             f"read of a session never written returned a {type_name(back)} "
             f"of {_positions(back)}, not an empty tuple"
         )
-    return ""
+    return "a session never written read an empty tuple"
 
 
 async def _fork_copies(
@@ -617,18 +621,20 @@ async def _fork_copies(
     expected = tuple(replace(record, session_id=copy) for record in first)
     problem = _same_records(expected, await _call(case, lambda: store.read(copy)))
     if problem:
-        return f"the copy at 2: {problem}"
+        raise Wrong(f"the copy at 2: {problem}")
     if await _call(case, lambda: store.exists(copy)) is not True:
-        return "exists reads False for the copy"
+        raise Wrong("exists reads False for the copy")
     exc = await _refusal(
         case, lambda: store.append(copy, _commits(copy, 2, 1), expected_position=2)
     )
     if exc is not None:
-        return (
+        raise Wrong(
             "an append to the copy at its position 2 was refused: "
             f"{await failure_text(case, exc)}"
         )
-    return ""
+    return (
+        "the copy held the two records below 2 under its own id and took an append at 2"
+    )
 
 
 async def _fork_refuses_a_held_id(
@@ -641,11 +647,11 @@ async def _fork_refuses_a_held_id(
     )
     await _call(case, lambda: store.append(taken, held, expected_position=0))
     exc = await _refusal(case, lambda: store.fork(source, taken, 1))
-    problem = await _not_typed(case, exc, "a fork onto an id already held")
-    if problem:
-        return problem
+    await _not_typed(case, exc, "a fork onto an id already held")
     problem = _same_records(held, await _call(case, lambda: store.read(taken)))
-    return f"a refused fork onto {taken!r} changed it: {problem}" if problem else ""
+    if problem:
+        raise Wrong(f"a refused fork onto {taken!r} changed it: {problem}")
+    return "a fork onto a held id was refused and left it as it was"
 
 
 async def _fork_refuses_unreached(
@@ -664,12 +670,10 @@ async def _fork_refuses_unreached(
         ),
     )
     for what, begin in attempts:
-        problem = await _not_typed(case, await _refusal(case, begin), what)
-        if problem:
-            return problem
+        await _not_typed(case, await _refusal(case, begin), what)
         if await _call(case, lambda: store.exists(copy)):
-            return f"{what} was refused and wrote a copy"
-    return ""
+            raise Wrong(f"{what} was refused and wrote a copy")
+    return "forks at 9 of a source at 3 and at 2 past a dropped 1 were refused with nothing written"
 
 
 async def _fork_refuses_zero(
@@ -680,12 +684,10 @@ async def _fork_refuses_zero(
         case, lambda: store.append(source, _commits(source, 0, 2), expected_position=0)
     )
     exc = await _refusal(case, lambda: store.fork(source, copy, 0))
-    problem = await _not_typed(case, exc, "a fork at 0")
-    if problem:
-        return problem
+    await _not_typed(case, exc, "a fork at 0")
     if await _call(case, lambda: store.exists(copy)):
-        return "a fork at 0 was refused and wrote a copy"
-    return ""
+        raise Wrong("a fork at 0 was refused and wrote a copy")
+    return "a fork at 0 was refused with nothing written"
 
 
 async def _fork_refuses_a_missing_source(
@@ -693,12 +695,10 @@ async def _fork_refuses_a_missing_source(
 ) -> str:
     missing, copy = sessions.new("missing"), sessions.new("copy")
     exc = await _refusal(case, lambda: store.fork(missing, copy, 1))
-    problem = await _not_typed(case, exc, "a fork of a source never written")
-    if problem:
-        return problem
+    await _not_typed(case, exc, "a fork of a source never written")
     if await _call(case, lambda: store.exists(copy)):
-        return "a fork of a source never written was refused and wrote a copy"
-    return ""
+        raise Wrong("a fork of a source never written was refused and wrote a copy")
+    return "a fork of a session never written was refused with nothing written"
 
 
 async def _fork_leaves_the_source(
@@ -710,14 +710,14 @@ async def _fork_leaves_the_source(
     await _call(case, lambda: store.fork(source, copy, 2))
     problem = _same_records(written, await _call(case, lambda: store.read(source)))
     if problem:
-        return f"the fork changed the source: {problem}"
+        raise Wrong(f"the fork changed the source: {problem}")
     copied = await _call(case, lambda: store.read(copy))
     at = copied[-1].position + 1 if copied else 0
     grown = _commits(copy, at, 1)
     await _call(case, lambda: store.append(copy, grown, expected_position=at))
     problem = _same_records(written, await _call(case, lambda: store.read(source)))
     if problem:
-        return f"an append to the copy reached the source: {problem}"
+        raise Wrong(f"an append to the copy reached the source: {problem}")
     await _call(
         case, lambda: store.append(source, _commits(source, 3, 1), expected_position=3)
     )
@@ -725,8 +725,8 @@ async def _fork_leaves_the_source(
         (*copied, *grown), await _call(case, lambda: store.read(copy))
     )
     if problem:
-        return f"an append to the source reached the copy: {problem}"
-    return ""
+        raise Wrong(f"an append to the source reached the copy: {problem}")
+    return "the fork, an append to the copy and an append to the source each left the other as it was"
 
 
 async def _exists_follows(
@@ -748,10 +748,10 @@ async def _exists_follows(
         await _call(case, act)
         answer = await _call(case, lambda: store.exists(session_id))
         if not exact_isinstance(answer, bool):
-            return f"exists returned a {type_name(answer)} {when}, not a bool"
+            raise Wrong(f"exists returned a {type_name(answer)} {when}, not a bool")
         if answer is not wanted:
-            return f"exists reads {answer} {when}"
-    return ""
+            raise Wrong(f"exists reads {answer} {when}")
+    return "False, then True after an append, then False after a delete"
 
 
 async def _delete_idempotent(
@@ -760,7 +760,7 @@ async def _delete_idempotent(
     never, held = sessions.new("never"), sessions.new("held")
     exc = await _refusal(case, lambda: store.delete(never))
     if exc is not None:
-        return (
+        raise Wrong(
             f"delete of a session never written raised {await failure_text(case, exc)}"
         )
     await _call(
@@ -769,8 +769,10 @@ async def _delete_idempotent(
     for time_ in ("first", "second"):
         exc = await _refusal(case, lambda: store.delete(held))
         if exc is not None:
-            return f"the {time_} delete of a session raised {await failure_text(case, exc)}"
-    return ""
+            raise Wrong(
+                f"the {time_} delete of a session raised {await failure_text(case, exc)}"
+            )
+    return "a delete of a session never written, and a second delete, raised nothing"
 
 
 async def _drop_atomic(
@@ -780,13 +782,11 @@ async def _drop_atomic(
     written = _commits(session_id, 0, 4)
     await _call(case, lambda: store.append(session_id, written, expected_position=0))
     exc = await _refusal(case, lambda: store.drop(session_id, (1, 9)))
-    problem = await _not_typed(case, exc, "a drop naming the unheld position 9")
-    if problem:
-        return problem
+    await _not_typed(case, exc, "a drop naming the unheld position 9")
     problem = _same_records(written, await _call(case, lambda: store.read(session_id)))
-    return (
-        f"the refused drop of (1, 9) changed the session: {problem}" if problem else ""
-    )
+    if problem:
+        raise Wrong(f"the refused drop of (1, 9) changed the session: {problem}")
+    return "a drop naming an unheld position was refused with nothing dropped"
 
 
 async def _drop_keeps_the_last(
@@ -798,19 +798,21 @@ async def _drop_keeps_the_last(
     for positions in ((3,), (1, 3)):
         exc = await _refusal(case, lambda: store.drop(session_id, positions))
         what = f"a drop of {positions}, which names the last record"
-        problem = await _not_typed(case, exc, what)
-        if problem:
-            return problem
+        await _not_typed(case, exc, what)
         problem = _same_records(
             written, await _call(case, lambda: store.read(session_id))
         )
         if problem:
-            return f"{what} was refused and changed the session: {problem}"
+            raise Wrong(f"{what} was refused and changed the session: {problem}")
     await _call(case, lambda: store.drop(session_id, (0, 1, 2)))
     problem = _same_records(
         written[3:], await _call(case, lambda: store.read(session_id))
     )
-    return f"after dropping all but the last record, {problem}" if problem else ""
+    if problem:
+        raise Wrong(f"after dropping all but the last record, {problem}")
+    return (
+        "drops naming the last record were refused, and one of all the others left it"
+    )
 
 
 async def _drop_never_lowers(
@@ -824,20 +826,22 @@ async def _drop_never_lowers(
         written[2:], await _call(case, lambda: store.read(session_id))
     )
     if problem:
-        return f"after dropping positions 0 and 1, {problem}"
+        raise Wrong(f"after dropping positions 0 and 1, {problem}")
     grown = _commits(session_id, 3, 1)
     exc = await _refusal(
         case, lambda: store.append(session_id, grown, expected_position=3)
     )
     if exc is not None:
-        return (
+        raise Wrong(
             "an append at 3 after dropping positions 0 and 1 was refused: "
             f"{await failure_text(case, exc)}"
         )
     problem = _same_records(
         (*written[2:], *grown), await _call(case, lambda: store.read(session_id))
     )
-    return f"after the append at 3, {problem}" if problem else ""
+    if problem:
+        raise Wrong(f"after the append at 3, {problem}")
+    return "after dropping positions 0 and 1, the record at 2 stayed and an append landed at 3"
 
 
 async def _list_sorted(
@@ -855,15 +859,15 @@ async def _list_sorted(
     if not exact_isinstance(listed, tuple) or not all(
         exact_isinstance(item, str) for item in listed
     ):
-        return f"list_sessions returned a {type_name(listed)}, not a tuple of str"
+        raise Wrong(f"list_sessions returned a {type_name(listed)}, not a tuple of str")
     if list(listed) != sorted(listed):
-        return f"list_sessions is not sorted: {listed}"
+        raise Wrong(f"list_sessions is not sorted: {listed}")
     if not set(ids) <= set(listed):
-        return f"list_sessions leaves out {sorted(set(ids) - set(listed))}"
+        raise Wrong(f"list_sessions leaves out {sorted(set(ids) - set(listed))}")
     await _call(case, lambda: store.delete(ids[0]))
     if ids[0] in await _call(case, lambda: store.list_sessions()):
-        return "a deleted session is still listed"
-    return ""
+        raise Wrong("a deleted session is still listed")
+    return "a sorted tuple of ids holding the three written, less the one deleted"
 
 
 async def _search_finds(
@@ -896,13 +900,13 @@ async def _search_finds(
     for query, how in ((needle, "as written"), (needle.upper(), "in upper case")):
         found = await _call(case, lambda: store.search(query))
         if not exact_isinstance(found, tuple):
-            return f"search returned a {type_name(found)}, not a tuple"
+            raise Wrong(f"search returned a {type_name(found)}, not a tuple")
         if found != wanted:
-            return f"search for the needle {how} found {found}, not {wanted}"
+            raise Wrong(f"search for the needle {how} found {found}, not {wanted}")
     found = await _call(case, lambda: store.search(""))
     if found:
-        return f"an empty query matched {found}"
-    return ""
+        raise Wrong(f"an empty query matched {found}")
+    return "the sessions holding the needle in a Commit's text and in a Status's metadata, in either case; an empty query found nothing"
 
 
 async def _search_limit(
@@ -919,14 +923,16 @@ async def _search_limit(
         )
     found = await _call(case, lambda: store.search(needle, limit=None))
     if not exact_isinstance(found, tuple) or set(found) != ids:
-        return f"search with limit None found {found}, not all of {sorted(ids)}"
+        raise Wrong(f"search with limit None found {found}, not all of {sorted(ids)}")
     for limit in (2, 1):
         found = await _call(case, lambda: store.search(needle, limit=limit))
         if not exact_isinstance(found, tuple) or len(found) != limit:
-            return f"search with limit {limit} found {found}"
+            raise Wrong(f"search with limit {limit} found {found}")
         if not set(found) <= ids:
-            return f"search with limit {limit} found {found}, outside {sorted(ids)}"
-    return ""
+            raise Wrong(
+                f"search with limit {limit} found {found}, outside {sorted(ids)}"
+            )
+    return "limit None found all three, limits 2 and 1 that many"
 
 
 # The crash row.
@@ -1102,22 +1108,17 @@ async def _scrub(
             continue
 
 
-def _row(name: str, duty: str, body: Body, *, detail: str = "") -> Check:
-    """A check whose body returns what is wrong; what the body raises is wrong too."""
+def _row(name: str, duty: str, body: Body) -> Check:
+    """A body_check over body, given the sessions it names, which are deleted after."""
 
-    async def run(
-        case: SessionStoreCase, store: AbstractSessionStore
-    ) -> ConformanceFinding:
+    async def scrubbed(case: SessionStoreCase, store: AbstractSessionStore) -> str:
         sessions = _Sessions()
         try:
-            problem = await body(case, store, sessions)
-        except Exception as exc:
-            return failed(name, f"the call raised {await failure_text(case, exc)}")
+            return await body(case, store, sessions)
         finally:
             await _scrub(case, store, sessions)
-        return failed(name, problem) if problem else passed(name, detail)
 
-    return Check(name=name, duty=duty, run=run)
+    return body_check(name, duty, scrubbed)
 
 
 async def _check_crash(
@@ -1153,11 +1154,12 @@ async def _runs_with_partners(
     """A run on a log opened over the store, which then reads every record the run wrote."""
     session_id = sessions.new("run")
     log = await _call(case, lambda: SessionLog.open(store, session_id))
-    problem = await missed(
-        case, await runs_with_partners(case, agent={"session_log": log})
-    )
+    await missed(case, await runs_with_partners(case, agent={"session_log": log}))
     held = await _call(case, lambda: store.read(session_id))
-    return problem or _same_records(log.records, held)
+    problem = _same_records(log.records, held)
+    if problem:
+        raise Wrong(problem)
+    return "the run answered, and the store read back every record it wrote"
 
 
 SUITE: Suite[SessionStoreCase, AbstractSessionStore] = Suite(
@@ -1167,151 +1169,131 @@ SUITE: Suite[SessionStoreCase, AbstractSessionStore] = Suite(
             "gives_awaitables",
             "AbstractSessionStore",
             _gives_awaitables,
-            detail="each of the eight members gave an awaitable",
         ),
         _row(
             "append_then_read_round_trips_every_record_type",
             _READ,
             _round_trip,
-            detail=f"one record of each of the {len(SESSION_RECORD_TYPES)} types read back equal",
         ),
         _row(
             "key_order_survives",
             _READ,
             _key_order,
-            detail="nested metadata read back with its keys in the order written",
         ),
         _row(
             "stale_position_writes_nothing",
             _APPEND,
             _stale_position,
-            detail="appends at 0 and 5 with the session at 2 raised PositionConflict naming both",
         ),
         _row(
             "an_append_is_all_or_none",
             _APPEND,
             _all_or_none,
-            detail="a batch with a wrong position, with another session's id, and an empty one were refused with nothing written",
         ),
         _row(
             "boundary_is_on_the_last_record_alone",
             _APPEND,
             _boundary_on_the_last,
-            detail="batches with no boundary, with it on the first record alone, and with it on both records were refused with nothing written",
         ),
         _row(
             "positions_are_never_reused_after_drop",
             _APPEND,
             _never_reused,
-            detail="an append at a dropped position raised PositionConflict and wrote nothing",
         ),
         _row(
             "read_from_a_position",
             _READ,
             _read_from,
-            detail="read from 2 gave positions 2 and 3, from 0 everything, from 10 nothing",
         ),
         _row(
             "unknown_session_reads_empty",
             _READ,
             _unknown_reads_empty,
-            detail="a session never written read an empty tuple",
         ),
         _row(
             "a_position_or_limit_that_is_not_an_int_is_refused",
             "AbstractSessionStore",
             _non_int_refused,
-            detail="an expected position, a read start, a fork position, a dropped position and a search limit given as a str, None or a bool were each refused with nothing written",
         ),
         _row(
             "fork_copies_the_prefix",
             _FORK,
             _fork_copies,
-            detail="the copy held the two records below 2 under its own id and took an append at 2",
         ),
         _row(
             "fork_refuses_an_id_already_held",
             _FORK,
             _fork_refuses_a_held_id,
-            detail="a fork onto a held id was refused and left it as it was",
         ),
         _row(
             "fork_refuses_a_position_the_source_does_not_reach",
             _FORK,
             _fork_refuses_unreached,
-            detail="forks at 9 of a source at 3 and at 2 past a dropped 1 were refused with nothing written",
         ),
         _row(
             "fork_refuses_position_zero",
             _FORK,
             _fork_refuses_zero,
-            detail="a fork at 0 was refused with nothing written",
         ),
         _row(
             "fork_refuses_a_source_never_written",
             _FORK,
             _fork_refuses_a_missing_source,
-            detail="a fork of a session never written was refused with nothing written",
         ),
         _row(
             "fork_leaves_the_source_as_it_was",
             _FORK,
             _fork_leaves_the_source,
-            detail="the fork, an append to the copy and an append to the source each left the other as it was",
         ),
         _row(
             "exists_follows_append_and_delete",
             _EXISTS,
             _exists_follows,
-            detail="False, then True after an append, then False after a delete",
         ),
         _row(
             "delete_is_idempotent",
             _DELETE,
             _delete_idempotent,
-            detail="a delete of a session never written, and a second delete, raised nothing",
         ),
         _row(
             "drop_is_atomic",
             _DROP,
             _drop_atomic,
-            detail="a drop naming an unheld position was refused with nothing dropped",
         ),
         _row(
             "drop_keeps_the_last_record",
             _DROP,
             _drop_keeps_the_last,
-            detail="drops naming the last record were refused, and one of all the others left it",
         ),
         _row(
             "drop_never_lowers_the_position",
             _DROP,
             _drop_never_lowers,
-            detail="after dropping positions 0 and 1, the record at 2 stayed and an append landed at 3",
         ),
         _row(
             "list_sessions_is_sorted",
             _LIST,
             _list_sorted,
-            detail="a sorted tuple of ids holding the three written, less the one deleted",
         ),
         _row(
             "search_finds_commit_text",
             _SEARCH,
             _search_finds,
-            detail="the sessions holding the needle in a Commit's text and in a Status's metadata, in either case; an empty query found nothing",
         ),
         _row(
             "search_honours_limit",
             _SEARCH,
             _search_limit,
-            detail="limit None found all three, limits 2 and 1 that many",
         ),
         Check(name=_CRASH_ROW, duty=_APPEND, run=_check_crash),
         Check(
             name="members_cooperate", duty="AbstractSessionStore", run=_check_cooperate
         ),
-        _row(RUNS_WITH_PARTNERS, _APPEND, _runs_with_partners),
+        _row(
+            RUNS_WITH_PARTNERS,
+            _APPEND,
+            _runs_with_partners,
+        ),
     ),
     subject_type=AbstractSessionStore,
 )

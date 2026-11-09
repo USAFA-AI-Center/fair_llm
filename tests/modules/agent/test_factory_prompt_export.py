@@ -738,11 +738,8 @@ async def test_load_multi_agent_non_object_agent_raises_typed(tmp_path):
 
 def test_resolved_settings_from_capture_attribute_error_raises_typed(monkeypatch):
     class _BrokenSettings:
-        default_model = "demo"
-        models = {}
-
         @property
-        def streaming(self):
+        def tool_dispatch(self):
             raise AttributeError("schema drift")
 
     import fairlib.core.config as config_mod
@@ -1945,7 +1942,7 @@ async def test_saved_agents_are_version_1_4_and_keep_entry_names(tmp_path):
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.5"
+    assert raw["version"] == "1.6"
     assert {"name": "tone", "text": "Be brief."} in raw["prompts"]["content"][
         "format_instructions"
     ]
@@ -2182,7 +2179,7 @@ async def test_content_temporal_context_round_trips_at_1_4(tmp_path):
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.5"
+    assert raw["version"] == "1.6"
     assert raw["prompts"]["content"]["temporal_context"] is True
     fresh = _build_agent()
     await load_prompts_into_agent(str(path), fresh)
@@ -2235,7 +2232,7 @@ def test_a_planner_without_a_prompt_builder_exports_no_prompts_record():
     )
     config = _export_config(agent)
     assert config["resolved_settings"]["prompts"] is None
-    assert config["version"] == "1.5"
+    assert config["version"] == "1.6"
 
 
 @pytest.mark.asyncio
@@ -2317,9 +2314,9 @@ async def test_saved_multi_agent_documents_are_version_1_4(tmp_path):
     path = tmp_path / "team.json"
     await save_multi_agent_config(manager, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.5"
-    assert raw["manager"]["version"] == "1.5"
-    assert raw["manager"]["workers"]["alpha"]["version"] == "1.5"
+    assert raw["version"] == "1.6"
+    assert raw["manager"]["version"] == "1.6"
+    assert raw["manager"]["workers"]["alpha"]["version"] == "1.6"
     assert (await load_multi_agent(str(path), llm)).planner is not None
 
 
@@ -2470,7 +2467,7 @@ async def test_the_decoding_switches_round_trip_as_the_values_the_planner_resolv
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.5"
+    assert raw["version"] == "1.6"
     assert raw["prompts"]["content"]["constrained_decoding"] is False
     assert raw["resolved_settings"]["planner"] == {"constrained_decoding": False}
     # The settings at load time do not move what the exported agent resolved.
@@ -2804,9 +2801,6 @@ def test_resolved_settings_from_capture_renders_a_hostile_settings_error_typed(
             raise RuntimeError("hostile __str__")
 
     class _BrokenSettings:
-        default_model = "demo"
-        models = {}
-
         @property
         def tool_dispatch(self):
             raise _UnrenderableAttributeError("schema drift")
@@ -3170,7 +3164,7 @@ async def test_a_planner_s_keywords_reach_its_class_at_load(tmp_path):
     await factory.save(source, str(path))
 
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.5"
+    assert raw["version"] == "1.6"
     assert raw["agent"]["planner_keywords"] == keywords
     assert "reply_format" not in raw["agent"]
     loaded = await factory.load(str(path))
@@ -3460,16 +3454,17 @@ class TestAToolClassAtLoad:
 
 
 # stateless is a retired key of the agent document: dropped from 1.0-1.4,
-# refused at 1.5, never written.
+# refused from 1.5 on, never written.
 
 
-def test_the_agent_record_has_no_stateless_field_and_documents_are_1_5():
-    from fairlib.core.agent_config import MultiAgentConfigDocument
+def test_the_agent_record_has_no_stateless_field_and_documents_are_1_6():
+    from fairlib.core.agent_config import MultiAgentConfigDocument, ResolvedSettings
 
     assert "stateless" not in AgentSpec.model_fields
-    assert AgentConfigDocument().version == "1.5"
+    assert "default_model" not in ResolvedSettings.model_fields
+    assert AgentConfigDocument().version == "1.6"
     assert "version" in MultiAgentConfigDocument.model_fields
-    assert MultiAgentConfigDocument.model_fields["version"].default == "1.5"
+    assert MultiAgentConfigDocument.model_fields["version"].default == "1.6"
 
 
 def _with_stateless(version, value=True) -> dict:
@@ -3500,8 +3495,8 @@ def test_a_manager_stateless_before_1_5_is_dropped(value):
     assert "stateless" not in document.manager.agent.model_fields_set
 
 
-@pytest.mark.parametrize("version", ["1.5", None])
-def test_a_stateless_at_1_5_is_refused_by_its_path(version):
+@pytest.mark.parametrize("version", ["1.5", "1.6", None])
+def test_a_stateless_from_1_5_on_is_refused_by_its_path(version):
     from fairlib.core.agent_config import (
         parse_agent_document,
         parse_multi_agent_document,
@@ -3521,13 +3516,71 @@ def test_a_stateless_at_1_5_is_refused_by_its_path(version):
 
 
 @pytest.mark.asyncio
-async def test_an_export_writes_1_5_and_no_stateless(tmp_path):
+async def test_an_export_writes_1_6_and_no_stateless_or_default_model(tmp_path):
     llm = ChatModel(ScriptedAdapter([]))
     planner = ReActPlanner(llm, ToolRegistry())
     agent = SimpleAgent(llm, planner, tool_executor=_real_executor(planner=planner))
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.5"
+    assert raw["version"] == "1.6"
     assert "stateless" not in raw["agent"]
+    assert "default_model" not in raw["resolved_settings"]
     assert (await load_agent(str(path), llm)).max_steps == agent.max_steps
+
+
+# resolved_settings.default_model is a retired key of the agent document:
+# dropped from 1.0-1.5, refused at 1.6, never written.
+
+
+def _with_default_model(version, **nodes) -> dict:
+    document = {"type": "agent", "resolved_settings": _resolved(), **nodes}
+    if version is not None:
+        document["version"] = version
+    return document
+
+
+def _team_with_default_model(version) -> dict:
+    team = _team_document({"tools": []})
+    team["version"] = team["manager"]["workers"]["w"]["version"] = version
+    team["manager"]["resolved_settings"] = _resolved()
+    return team
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"])
+def test_a_default_model_record_before_1_6_is_dropped(version):
+    from fairlib.core.agent_config import (
+        parse_agent_document,
+        parse_multi_agent_document,
+    )
+
+    worker = _with_default_model(None)
+    parsed = parse_agent_document(_with_default_model(version, workers={"w": worker}))
+    team = parse_multi_agent_document(_team_with_default_model(version))
+    for node in (parsed, parsed.workers["w"], team.manager):
+        assert "default_model" not in node.resolved_settings.model_dump()
+
+
+@pytest.mark.parametrize("version", ["1.6", None])
+def test_a_default_model_record_at_1_6_is_refused_by_its_path(version):
+    from fairlib.core.agent_config import (
+        parse_agent_document,
+        parse_multi_agent_document,
+    )
+
+    refused = r"'{}resolved_settings\.default_model' is a 1\.0-1\.5 key"
+    for document, parse, path in (
+        (_with_default_model(version), parse_agent_document, ""),
+        (
+            {
+                "version": "1.6",
+                "type": "agent",
+                "workers": {"w": _with_default_model(None)},
+            },
+            parse_agent_document,
+            r"workers\.w\.",
+        ),
+        (_team_with_default_model("1.6"), parse_multi_agent_document, r"manager\."),
+    ):
+        with pytest.raises(ConfigurationError, match=refused.format(path)):
+            parse(document)

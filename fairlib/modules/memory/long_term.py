@@ -20,12 +20,14 @@ if TYPE_CHECKING:
 
 
 def recalled_text(messages: Sequence[Message]) -> str:
-    """A header saying the texts may be wrong, then each text on one line, bounded and cleaned as untrusted."""
+    """A header telling the model what the facts are and which wins, then each text on one line, bounded and cleaned as untrusted."""
     cap = limit("limits", "observation", "max_result_chars")
     lines = [clean_untrusted_body(" ".join(m.text.split()), cap) for m in messages]
-    return "\n- ".join(
-        ["Recalled from long-term memory; it may be out of date or wrong:", *lines]
+    header = (
+        "Facts kept from earlier (they may be out of date; "
+        "if this conversation says otherwise, it wins):"
     )
+    return "\n- ".join([header, *lines])
 
 
 class VectorLongTermMemory(AbstractLongTermMemory):
@@ -61,7 +63,8 @@ class RecallContextProvider(ContextProvider):
     """Adds what a long-term memory recalls for the turn's request to each model request.
 
     It recalls by the request's text and answers one user message: a line
-    saying what follows was recalled and may be wrong, then one line per
+    saying what follows are facts kept from earlier, which may
+    be out of date and give way to this conversation, then one line per
     recalled text, bounded to limits.observation.max_result_chars and cleaned
     as untrusted text. With no request or nothing recalled it adds nothing.
     The agent counts the message untrusted, so a run that recalls anything is

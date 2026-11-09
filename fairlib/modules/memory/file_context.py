@@ -37,6 +37,7 @@ from fairlib.core.message import Message
 from fairlib.modules.memory._compaction_text import (
     FILE_BANNER_CLOSE,
     FILE_BANNER_OPEN_PREFIX,
+    cut_marker,
     scrub_untrusted_body,
 )
 
@@ -78,10 +79,11 @@ class FileContextProvider(ContextProvider):
             path resolves against root when root is set, otherwise against
             the process's working directory.
         max_chars_per_file: The characters kept of a file's body; a longer
-            file keeps its head and its tail around a marker naming the
-            bytes left out, [truncated N bytes]. A file over the byte cap
-            (four bytes per character plus a margin) is read at its two ends
-            only, and its count comes from the file's size. None reads
+            file keeps its head and its tail around the marker
+            ...[N bytes not shown]..., which names the bytes left out. A
+            file over the byte cap (four bytes per character plus a margin)
+            is read at its two ends only, and its count comes from the
+            file's size. None reads
             limits.memory.max_file_chars; 0 keeps the whole file.
         root: The directory every path must resolve under, when set.
         id: The provider's name on its events and its errors.
@@ -201,7 +203,7 @@ class FileContextProvider(ContextProvider):
         head = body[:head_chars]
         tail = body[-tail_chars:] if tail_chars else ""
         omitted = len(raw_bytes) - len(head.encode("utf-8")) - len(tail.encode("utf-8"))
-        return f"{head}...[truncated {omitted} bytes]...{tail}"
+        return head + cut_marker(omitted, "bytes") + tail
 
     def _read_over_cap(self, fh: BinaryIO, head_bytes: bytes) -> str:
         """The head and tail of a file larger than the byte cap, with the cut marked.
@@ -228,4 +230,4 @@ class FileContextProvider(ContextProvider):
         tail = tail_bytes[skip:].decode("utf-8")
         tail = tail[-tail_chars:] if tail_chars else ""
         omitted = size - len(head.encode("utf-8")) - len(tail.encode("utf-8"))
-        return f"{head}...[truncated {omitted} bytes]...{tail}"
+        return head + cut_marker(omitted, "bytes") + tail

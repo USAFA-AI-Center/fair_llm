@@ -533,8 +533,8 @@ class SecurityManager:
                 self._external_run.crossed = True
                 event = BudgetExceededEvent(
                     scope=BudgetScope.EXTERNAL_TOOL,
-                    limit=float(ceiling),
-                    observed=float(self._external_run.count),
+                    limit=ceiling,
+                    observed=self._external_run.count,
                     estimate=None,
                 )
             label = f" for tool '{tool_name}'" if tool_name else ""
@@ -544,8 +544,8 @@ class SecurityManager:
                     f"{self._external_run.count} calls, ceiling {ceiling}."
                 ),
                 scope=BudgetScope.EXTERNAL_TOOL,
-                limit=float(ceiling),
-                observed=float(self._external_run.count),
+                limit=ceiling,
+                observed=self._external_run.count,
                 estimate=None,
             )
             return event, error

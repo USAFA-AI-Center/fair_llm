@@ -367,9 +367,50 @@ def test_a_definition_that_only_refers_to_itself_is_refused_as_a_custom_schema_h
 
         x: int
 
-    assert "_Loop has a json_schema_extra that is callable or sets a structural" in (
+    assert "_Loop has a json_schema_extra that is callable or sets a keyword" in (
         _refusal(_Loop)
     )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"title": "T"},
+        {"description": "d"},
+        {"examples": [1]},
+        {"x-ui-widget": "slider"},
+    ],
+)
+def test_a_json_schema_extra_of_annotations_is_published(extra):
+    schema = input_json_schema(_named("_Note", t=(int, Field(json_schema_extra=extra))))
+    assert schema["properties"]["t"].items() >= extra.items()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"contains": {"type": "integer"}},
+        {"minContains": 1},
+        {"dependentRequired": {"a": ["b"]}},
+        {"unevaluatedItems": False},
+        {"minimum": 3},
+        {"pattern": "a+"},
+        {"type": "string"},
+        lambda schema: None,
+    ],
+)
+@pytest.mark.parametrize("level", ["field", "model"])
+def test_a_json_schema_extra_validation_does_not_read_is_refused(extra, level):
+    if level == "field":
+        schema = _named("_Unread", t=(int, Field(json_schema_extra=extra)))
+    else:
+        config = ConfigDict(json_schema_extra=extra)
+        schema = _named("_Unread", __config__=config, t=(int, ...))
+    assert (
+        "has a json_schema_extra that is callable or sets a keyword validation "
+        "does not read; declare it on the field (Field(ge=...), a type) or "
+        "describe it with Field(description=...)"
+    ) in _refusal(schema)
 
 
 def test_the_schema_is_a_copy_the_caller_may_change():

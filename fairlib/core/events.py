@@ -11,9 +11,9 @@ SubscriptionHandle, what a bus returns from subscribe, lives here too.
 import copy
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Literal, Optional, Tuple, Union
 
-from fairlib.core.errors import EventBusError, FairlibError
+from fairlib.core.errors import EventBusError, ToolInvocationError
 from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import Message, Role, Usage
 from fairlib.core.prompts.models import PromptContent
@@ -886,15 +886,16 @@ class BudgetExceededEvent(FairlibEvent):
 
     Attributes:
         scope: BudgetScope member naming the crossed ceiling.
-        limit: The configured ceiling.
-        observed: Spend or call count already recorded.
+        limit: The configured ceiling: USD (a float) for SESSION and DAY, a
+            call count (an int) for EXTERNAL_TOOL.
+        observed: Spend or call count already recorded, in the same unit.
         estimate: Estimated additional cost of the refused call, or None for
             hard EXTERNAL call counts.
     """
 
     scope: "BudgetScope"
-    limit: float
-    observed: float
+    limit: Union[int, float]
+    observed: Union[int, float]
     estimate: Optional[float] = None
 
 
@@ -1227,7 +1228,7 @@ class ToolCallPostEvent(FairlibEvent):
     succeeded: bool
     observation: str
     call_index: int
-    error: Optional[FairlibError] = None
+    error: Optional[ToolInvocationError] = None
     paused: bool = False
     output: Optional[ToolOutput] = None
 
@@ -1459,11 +1460,16 @@ class TruncatedFinalAnswerEvent(FairlibEvent):
     """Fired when the agent returns a final answer whose model call stopped on LENGTH.
 
     Detection only: with the length-retry policy off (the
-    limits.agent.length_retry_* settings at 0) the answer the output budget
-    cut off is still returned, so a consumer can flag or discard an answer
-    that may end mid-sentence. With the policy on the answer is re-planned
-    (a validator rewrite is asked again) instead and this event does not
-    fire. An approved validator rewrite cut off the same way fires it too.
+    limits.agent.length_retry_* settings at 0) the answer is still returned,
+    so a consumer can flag or discard it. A planner that reads its answer as
+    plain text (a native tool-calling planner's text reply, a line format)
+    may return an answer cut mid-sentence. ReActPlanner's answer sits inside
+    a JSON object, so a cut inside the answer is a PlannerParseError, which
+    PlannerParseErrorEvent reports with truncated True; this event fires for
+    it only when the reply was whole and the budget ran out on its end. With
+    the policy on the answer is re-planned (a validator rewrite is asked
+    again) instead and this event does not fire. An approved validator
+    rewrite that stopped the same way fires it too.
 
     Attributes:
         step: The step at which the final answer was produced; for a

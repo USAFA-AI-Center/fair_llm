@@ -213,8 +213,7 @@ _HF = "fairlib.modules.mal.huggingface_adapter"
 def _hf_adapter():
     with contextlib.ExitStack() as stack:
         mock_tok_cls = stack.enter_context(patch(f"{_HF}.AutoTokenizer"))
-        stack.enter_context(patch(f"{_HF}.AutoModelForCausalLM"))
-        mock_pipeline = stack.enter_context(patch(f"{_HF}.pipeline"))
+        mock_model_cls = stack.enter_context(patch(f"{_HF}.AutoModelForCausalLM"))
         mock_torch = stack.enter_context(patch(f"{_HF}.torch"))
         stack.enter_context(patch(f"{_HF}.TORCH_INSTALLED", True))
         stack.enter_context(patch(f"{_HF}.TRANSFORMERS_INSTALLED", True))
@@ -223,19 +222,20 @@ def _hf_adapter():
         tokenizer = MagicMock()
         tokenizer.apply_chat_template.return_value = "one two three"
         tokenizer.encode.side_effect = lambda text, **kwargs: list(text.split())
+        prompt_ids = SimpleNamespace(shape=(1, 3))
+        tokenizer.return_value.to.return_value = {"input_ids": prompt_ids}
+        tokenizer.decode.return_value = "four five"
         mock_tok_cls.from_pretrained.return_value = tokenizer
-        generator = MagicMock()
 
-        def generate(prompt, **kwargs):
+        def generate(**kwargs):
             # The prompt is three ids; two are generated, one criteria
             # call after each, as transformers' generate makes them.
             for length in (4, 5):
                 for criterion in kwargs.get("stopping_criteria") or ():
                     criterion(SimpleNamespace(shape=(1, length)), None)
-            return [{"generated_text": "four five"}]
+            return [[1, 2, 3, 4, 5]]
 
-        generator.side_effect = generate
-        mock_pipeline.return_value = generator
+        mock_model_cls.from_pretrained.return_value.generate.side_effect = generate
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 

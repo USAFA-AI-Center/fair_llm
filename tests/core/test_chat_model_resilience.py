@@ -1125,3 +1125,29 @@ def test_the_guard_modules_are_not_exported_at_the_root() -> None:
         "GuardedCall",
     ):
         assert name not in fairlib.__all__
+
+
+@pytest.mark.parametrize(
+    "call, adapter, phrase",
+    [
+        (
+            _ainvoke,
+            lambda: _Reads([], settle_hangs=True),
+            "the model call, before its request was sent, while the adapter "
+            "read what the model declares",
+        ),
+        (_ainvoke, lambda: _Transport(hangs=1), "the request"),
+        (
+            lambda model: _astream(model)[1],
+            lambda: _Transport(hangs=1),
+            "the streamed request",
+        ),
+    ],
+)
+def test_a_deadline_names_the_phase_it_cut_in_plain_words(
+    call: Callable[[ChatModel], Any], adapter: Callable[[], Any], phrase: str
+) -> None:
+    failure, _ = _timed(lambda: call(ChatModel(adapter(), timeout=SHORT)))
+    text = str(failure)
+    assert f"scripted: {phrase} exceeded its {SHORT}s wall-clock deadline" in text
+    assert not [word for word in ("settle", "ainvoke", "astream") if word in text]

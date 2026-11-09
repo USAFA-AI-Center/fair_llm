@@ -140,7 +140,6 @@ def _huggingface() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]]
         raise _Recorded("recorded")
 
     adapter._grammar_compiler = lambda: _Compiler()
-    adapter.generator.side_effect = generation
     adapter.model.generate.side_effect = generation
     patchers = [
         patch.object(
@@ -240,7 +239,9 @@ def test_every_entry_point_refuses_an_inexpressible_schema_before_the_transport(
     built, entry
 ):
     adapter, seen, _ = built
-    with pytest.raises(ConfigurationError, match="cannot express the keyword 'x-note'"):
+    with pytest.raises(
+        ConfigurationError, match="cannot express the keyword 'contains'"
+    ):
         _call(adapter, entry, response_schema=_INEXPRESSIBLE)
     assert seen == []
 

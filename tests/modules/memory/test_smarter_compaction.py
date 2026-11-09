@@ -94,7 +94,7 @@ async def test_cheap_pass_sufficient_skips_llm_on_token_budget():
     assert events[0].cause == "snip"
     # Snipped observation survived in history with the snip marker.
     joined = "\n".join(m.text for m in out)
-    assert "[snipped" in joined
+    assert "chars not shown]" in joined
     assert await _reads_settled(mem)
 
 
@@ -189,7 +189,7 @@ async def test_token_snip_covers_observation_in_verbatim_tail():
     await mem.commit(_obs("Y" * 4000))  # sits in tail when keep=3
     out = await mem.read()
     assert len(adapter.requests) == 0
-    assert any("[snipped" in m.text for m in out)
+    assert any("chars not shown]" in m.text for m in out)
     assert await _reads_settled(mem)
 
 
@@ -416,6 +416,35 @@ async def test_plugin_degraded_emitted_when_nothing_compacts():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [True, False], ids=["a-bus", "no-bus"])
+async def test_a_failed_estimate_is_reported_once_by_its_event_or_a_warning(
+    bound, caplog
+):
+    """With a bus the event says it; with none the one warning does."""
+
+    class FailEstimatorLLM(FakeAdapter):
+        def estimate_token_count(self, text: str) -> int:
+            raise RuntimeError("estimator down")
+
+    events: list[DegradedResponseEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(DegradedResponseEvent, events.append)
+    mem = summarizing_log(
+        ChatModel(FailEstimatorLLM(_SUMMARY)),
+        max_history_length=50,
+        messages_to_keep_at_end=2,
+        max_context_tokens=10_000,
+        events=bus if bound else None,
+    )
+    await mem.commit(Message.user("short"))
+    await mem.commit(Message.assistant("reply"))
+    with caplog.at_level("WARNING", logger=comp_mod._logger.name):
+        await mem.read()
+    warned = [r for r in caplog.records if "estimate_token_count" in r.getMessage()]
+    assert (len(events), len(warned)) == ((1, 0) if bound else (0, 1))
+
+
+@pytest.mark.asyncio
 async def test_plugin_degraded_emitted_when_estimator_fails_after_first_pass():
     """An estimator that fails only on snipped text publishes one fallback."""
 
@@ -423,7 +452,7 @@ async def test_plugin_degraded_emitted_when_estimator_fails_after_first_pass():
         def estimate_token_count(self, text: str) -> int:
             # Succeed through budget probes on un-snipped content; fail only
             # after cheap snip mutates observations (post-commit re-check).
-            if "[snipped" in text:
+            if "chars not shown]" in text:
                 raise RuntimeError("late estimator failure")
             return len(text) // 4
 
@@ -565,7 +594,7 @@ def test_clean_untrusted_body_strips_invisible_then_neutralizes_split_banner(
 def test_clean_untrusted_body_caps_length_with_marker():
     out = clean_untrusted_body("a" * 100, max_chars=10)
     assert out.startswith("a" * 10)
-    assert "...[truncated 90 chars]..." in out
+    assert "...[90 chars not shown]..." in out
     assert clean_untrusted_body("short", max_chars=10) == "short"
 
 
@@ -603,7 +632,7 @@ async def test_llm_summary_body_is_bounded_stripped_and_banner_neutralized(hygie
     assert "End-of-Summarized-Conversation" in body
     # Bounded: cap + marker + banners, nowhere near the 500k payload.
     assert len(body) < 1000 + 200
-    assert "...[truncated" in body
+    assert "not shown]..." in body
     # The compaction actually shrank the history it replaced.
     assert sum(len(m.text) for m in history) < len(payload)
 
@@ -917,7 +946,7 @@ async def test_a_reused_list_address_never_skips_the_cheap_pass_event(
     history = await mem.read()
 
     assert [event.cause for event in events] == ["snip"]
-    assert any("[snipped" in m.text for m in history)
+    assert any("chars not shown]" in m.text for m in history)
 
 
 @pytest.mark.asyncio
@@ -952,5 +981,5 @@ async def test_the_llm_path_event_drops_the_original_messages_not_their_snipped_
     assert llm_events
     dropped = [m for e in llm_events for m in e.dropped]
     assert long_observation in dropped
-    assert all("[snipped" not in m.text for m in dropped)
+    assert all("chars not shown]" not in m.text for m in dropped)
     assert all(m in history for m in dropped)

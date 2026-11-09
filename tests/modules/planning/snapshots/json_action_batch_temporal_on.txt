@@ -11,7 +11,7 @@ Calls run in the order you list them; adjacent calls to tools whose effect is re
     Example call: {"tool_name": "pair_tool", "tool_input": {"a": "[a]", "b": "[b]"}}
     Effect: read_only; may run at the same time as adjacent calls.
 - echo_tool: Echoes the input string.
-    input (string, required): no description
+    input (string, required)
     Example call: {"tool_name": "echo_tool", "tool_input": {"input": "[input]"}}
     Effect: mutating; runs by itself, after the calls before it in the turn, still in that turn.
 - clock_tool: Returns the current time (a closed tool with no fields).

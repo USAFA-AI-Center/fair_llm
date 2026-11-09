@@ -39,7 +39,12 @@ class GrepInput(BaseModel):
     )
     glob: Optional[Annotated[str, AfterValidator(checked_relative_pattern)]] = Field(
         default=None,
-        description="Optional glob to restrict which files are searched, e.g. '*.py'.",
+        description=(
+            "Optional glob to restrict which files are searched, matched at any "
+            "depth below path, so '*.py' chooses every .py file, those directly "
+            "in path included. One pattern per call; leave it out to search "
+            "every file."
+        ),
     )
     ignore_case: bool = Field(
         default=False, description="Match case-insensitively when true."

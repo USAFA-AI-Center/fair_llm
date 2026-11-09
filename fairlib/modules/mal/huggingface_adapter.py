@@ -53,7 +53,6 @@ if TYPE_CHECKING:
         AutoTokenizer,
         BitsAndBytesConfig,
         GenerationConfig,
-        pipeline,
     )
 
     TRANSFORMERS_INSTALLED = True
@@ -65,7 +64,6 @@ else:
             AutoTokenizer,
             BitsAndBytesConfig,
             GenerationConfig,
-            pipeline,
         )
 
         TRANSFORMERS_INSTALLED = True
@@ -73,7 +71,6 @@ else:
         transformers = None
         AutoModelForCausalLM = None
         AutoTokenizer = None
-        pipeline = None
         BitsAndBytesConfig = None
         GenerationConfig = None
         TRANSFORMERS_INSTALLED = False
@@ -273,12 +270,11 @@ def _cut_at_stop(text: str, stops: Sequence[str]) -> Tuple[str, bool]:
 def _decode_options(tokenizer: Any) -> Dict[str, bool]:
     """The tokenizer's own clean_up_tokenization_spaces, for every decode here.
 
-    The text-generation pipeline decodes with clean_up_tokenization_spaces
-    set to True unless told otherwise, overriding a tokenizer that sets it to
-    False (Qwen2.5 does), and the cleanup rewrites code: ' ' in text becomes
-    '' in text and a != b becomes a!= b. Every decode passes the tokenizer's
-    own setting, so the pipeline and the streamers agree with it. A tokenizer
-    that states no such setting leaves the library default in place.
+    The cleanup rewrites code (' ' in text becomes '' in text and a != b
+    becomes a!= b), so a tokenizer that sets it to False (Qwen2.5 does) is
+    decoded that way: every decode passes the tokenizer's own setting. A
+    tokenizer that states no such setting leaves the library default in
+    place.
     """
     setting = getattr(tokenizer, "clean_up_tokenization_spaces", None)
     if exact_isinstance(setting, bool):
@@ -513,7 +509,6 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         *,
         do_sample: bool = True,
         verbose: bool = True,
-        batch_size: Optional[int] = None,
         device_map: Any = "auto",
         dtype: Any = "auto",
         trust_remote_code: Optional[bool] = None,
@@ -527,7 +522,6 @@ class HuggingFaceAdapter(AbstractModelAdapter):
             revision: The repository revision to load.
             do_sample: Sample when True, decode greedily when False.
             verbose: Log the load and its failures.
-            batch_size: Passed to the text-generation pipeline when given.
             device_map: Where the weights go, as from_pretrained takes it.
             dtype: The weights' dtype, as from_pretrained takes it.
             trust_remote_code: Passed to from_pretrained when given. Only for a
@@ -536,8 +530,7 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         Raises:
             ConfigurationError: If do_sample is not a bool.
             MissingExtraError: If torch or transformers is not installed.
-            DegradedResponse: If the tokenizer, the model or the pipeline fails
-                to load.
+            DegradedResponse: If the tokenizer or the model fails to load.
         """
         if type(do_sample) is not bool:
             raise ConfigurationError(
@@ -607,29 +600,6 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         # Some FP8 checkpoints keep Float8 weights on GPUs without native FP8
         # support, which crashes later forward passes with a dtype mismatch.
         self._reconcile_model_dtypes()
-
-        pipeline_options: Dict[str, Any] = (
-            {} if batch_size is None else {"batch_size": batch_size}
-        )
-        try:
-            self.generator = pipeline(
-                "text-generation",
-                model=self.model,
-                tokenizer=self.tokenizer,
-                **pipeline_options,
-            )
-        except Exception as e:
-            self._log_and_raise(
-                f"Failed to create text-generation pipeline for '{self.model_name}': {exception_text(e)}\n\n"
-                "The model and tokenizer loaded successfully, but the generation pipeline "
-                "could not be initialized. Possible causes:\n"
-                "  - The model may not be a causal (text-generation) model. Models like\n"
-                "    BERT, T5, or BART use different architectures and are not supported\n"
-                "    by this adapter.\n"
-                "  - A version mismatch between 'transformers' and 'torch'. Try:\n"
-                "      pip install --upgrade transformers torch",
-                cause=e,
-            )
 
         # One generate at a time per adapter. A call takes it on the event loop and
         # its worker thread gives it back, so a cancelled call never overlaps a next.
@@ -1209,35 +1179,32 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         yield ModelFinished(reply)
 
     def _whole_reply(self, prepared: Mapping[str, Any], stop: Event) -> Message:
-        """Run the pipeline once, on the worker thread, and build the reply and its usage.
+        """Run generate once, on the worker thread, and build the reply and its usage.
 
-        return_full_text=False makes the pipeline return only the completion,
-        which stays correct when the tokenizer re-encodes the prompt differently.
+        Only the new ids are decoded, as the streamer decodes them, which stays
+        correct when the tokenizer re-encodes the prompt differently.
         """
-        processors = self._schema_processors(prepared["schema"])
         stops = prepared["stop"]
         observed = _GeneratedLength()
-        call_args: Dict[str, Any] = {
-            "return_full_text": False,
-            "add_special_tokens": prepared["add_special_tokens"],
-            "stopping_criteria": self._criteria(stops, observed, stop),
-            **_decode_options(self.tokenizer),
-        }
-        if processors is not None:
-            call_args["logits_processor"] = processors
-        call_args["generation_config"] = GenerationConfig(
-            **prepared["generation"], max_length=None
+        inputs = self._model_inputs(prepared)
+        output = self.model.generate(
+            **inputs,
+            generation_config=GenerationConfig(
+                **prepared["generation"], max_length=None
+            ),
+            stopping_criteria=self._criteria(stops, observed, stop),
+            logits_processor=self._schema_processors(prepared["schema"]),
         )
-        # Each call is one chat request, so the pipeline's count of calls, which
-        # warns of a sequential loop past ten, starts again at every call.
-        self.generator.call_count = 0
-        result = self.generator(prepared["prompt"], **call_args)
+        text = self.tokenizer.decode(
+            output[0][inputs["input_ids"].shape[-1] :],
+            skip_special_tokens=True,
+            **_decode_options(self.tokenizer),
+        )
         # A stop string ends the reply before it: generation stops just after the
         # string, so the text is cut at its start.
-        assistant_reply, stopped = _cut_at_stop(result[0]["generated_text"], stops)
+        assistant_reply, stopped = _cut_at_stop(text, stops)
         return Message.assistant(
-            assistant_reply.strip(),
-            usage=self._usage_of(prepared, observed, stopped),
+            assistant_reply, usage=self._usage_of(prepared, observed, stopped)
         )
 
     async def _stream(
@@ -1358,8 +1325,7 @@ class HuggingFaceAdapter(AbstractModelAdapter):
     def _end_ids(self) -> frozenset[int]:
         """The ids that end a reply: the tokenizer's and the model's end-of-sequence ids."""
         ids: set[int] = set()
-        model = getattr(self.generator, "model", None)
-        config = getattr(model, "generation_config", None)
+        config = getattr(self.model, "generation_config", None)
         for value in (
             getattr(self.tokenizer, "eos_token_id", None),
             getattr(config, "eos_token_id", None),

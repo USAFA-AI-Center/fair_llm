@@ -17,6 +17,7 @@ from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
+    Wrong,
     answered,
     bind_takes_a_bus_and_none,
     body_check,
@@ -94,15 +95,15 @@ async def _recalled(
 async def _each_first(
     case: LongTermMemoryCase, memory: AbstractLongTermMemory, messages: _Remembered
 ) -> str:
-    """What is wrong when a message is not recalled first, whole, by its own text."""
+    """That each message is recalled first, whole, by its own text; Wrong when one is not."""
     for text, metadata in messages:
         got = await _recalled(case, memory, text)
         if not got or got[0] != (text, checked_document_metadata(metadata)):
-            return (
+            raise Wrong(
                 f"recall({text!r}) did not give that message first with its "
                 "text and metadata whole"
             )
-    return ""
+    return f"recall gave each of {len(messages)} messages back first, whole"
 
 
 def _members(
@@ -141,10 +142,10 @@ async def _user_messages(
     answer = await answered(case, lambda: memory.recall(_FIRST, len(_MESSAGES)))
     problem = await touch(case, lambda: contribution_problem(answer))
     if problem:
-        return f"recall {problem}"
+        raise Wrong(f"recall {problem}")
     if not await touch(case, lambda: len(cast(Sequence[Message], answer))):
-        return "recall answered nothing for a remembered text"
-    return ""
+        raise Wrong("recall answered nothing for a remembered text")
+    return "recall answered well-formed user messages for a remembered text"
 
 
 async def _top_k_ceiling(
@@ -154,20 +155,20 @@ async def _top_k_ceiling(
     for top_k in range(1, len(_MESSAGES)):
         count = len(await _recalled(case, memory, _FIRST, top_k))
         if count > top_k:
-            return f"recall with top_k {top_k} gave {count} messages"
-    return ""
+            raise Wrong(f"recall with top_k {top_k} gave {count} messages")
+    return f"recall with top_k 1 to {len(_MESSAGES) - 1} gave no more than top_k"
 
 
 async def _nothing_answers_nothing(
     case: LongTermMemoryCase, memory: AbstractLongTermMemory
 ) -> str:
     if await _recalled(case, memory, _FIRST):
-        return "recall over an empty memory gave messages"
+        raise Wrong("recall over an empty memory gave messages")
     await _remember_all(case, memory, _MESSAGES)
     for query, top_k in (("", len(_MESSAGES)), (_FIRST, 0), (_FIRST, -1)):
         if await _recalled(case, memory, query, top_k):
-            return f"recall({query!r}, {top_k}) gave messages; it answers none"
-    return ""
+            raise Wrong(f"recall({query!r}, {top_k}) gave messages; it answers none")
+    return "an empty memory, an empty query and a top_k of 0 or -1 recalled nothing"
 
 
 async def _forget_removes(
@@ -177,14 +178,14 @@ async def _forget_removes(
     for metadata_filter, wanted in (({"topic": "absent"}, 0), ({"count": 3}, 2)):
         count = await answered(case, lambda given=metadata_filter: memory.forget(given))
         if type(count) is not int or count != wanted:
-            return f"forget({metadata_filter!r}) did not return {wanted}"
+            raise Wrong(f"forget({metadata_filter!r}) did not return {wanted}")
     for text, metadata in _MESSAGES:
         if metadata.get("count") == 3 and any(
             got == text for got, _ in await _recalled(case, memory, text)
         ):
-            return f"{text!r} was forgotten and recalled after"
+            raise Wrong(f"{text!r} was forgotten and recalled after")
     kept = [(text, metadata) for text, metadata in _MESSAGES if "count" not in metadata]
-    return await _each_first(case, memory, kept)
+    return f"forget counted 0 and 2, and {await _each_first(case, memory, kept)}"
 
 
 def _refusal_row(
@@ -201,14 +202,15 @@ def _refusal_row(
             except Exception as exc:
                 refusal = await typed_refusal(case, name, member, exc)
                 if refusal.status is CheckStatus.FAILED:
-                    return refusal.detail
+                    raise Wrong(refusal.detail) from None
             else:
-                return f"{member} answered; it refuses with a FairlibError"
+                raise Wrong(f"{member} answered; it refuses with a FairlibError")
         if len(await _recalled(case, memory, _REFUSED, len(_MESSAGES) + 1)) > len(
             _MESSAGES
         ):
-            return f"a refused {member} kept a message"
-        return await _each_first(case, memory, _MESSAGES)
+            raise Wrong(f"a refused {member} kept a message")
+        kept = await _each_first(case, memory, _MESSAGES)
+        return f"each {member} call raised a FairlibError, and {kept}"
 
     return body_check(name, duty, body)
 

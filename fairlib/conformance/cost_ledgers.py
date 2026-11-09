@@ -35,6 +35,7 @@ from fairlib.conformance._runner import (
     ConformanceCase,
     Members,
     Suite,
+    Wrong,
     answered,
     body_check,
     bound,
@@ -166,16 +167,18 @@ async def _applied(
     return await touch(case, lambda: _read_totals(answer))
 
 
-async def _wrong_total(
+async def _total_is(
     case: CostLedgerCase,
     ledger: AbstractCostLedger,
     wanted: float,
     when: str,
     day: str = _DAY,
 ) -> str:
-    """What is wrong with day's total, or nothing."""
+    """What day's total reads; Wrong when it is not wanted."""
     got = await _spent(case, ledger, day)
-    return "" if _same(got, wanted) else f"{when}, spent({day}) is {got}, not {wanted}"
+    if not _same(got, wanted):
+        raise Wrong(f"{when}, spent({day}) is {got}, not {wanted}")
+    return f"{when}, spent({day}) is {got}"
 
 
 def _members(ledger: AbstractCostLedger) -> Members:
@@ -199,7 +202,7 @@ async def _cooperates(
 async def _an_unwritten_day_totals_zero(
     case: CostLedgerCase, ledger: AbstractCostLedger
 ) -> str:
-    return await _wrong_total(case, ledger, 0.0, "with nothing written")
+    return await _total_is(case, ledger, 0.0, "with nothing written")
 
 
 async def _reserve_answers_the_new_total(
@@ -211,11 +214,9 @@ async def _reserve_answers_the_new_total(
         total += usd
         answer = await _reserved(case, ledger, usd, _FAR_CEILING)
         if answer is None or not _same(answer, total):
-            return f"a reserve to a total of {total} answered {answer}"
-        problem = await _wrong_total(case, ledger, total, "after a reserve")
-        if problem:
-            return problem
-    return ""
+            raise Wrong(f"a reserve to a total of {total} answered {answer}")
+        await _total_is(case, ledger, total, "after a reserve")
+    return f"two reserves answered the totals 1.5 and {total}, and spent read each back"
 
 
 async def _a_total_equal_to_the_ceiling_is_allowed(
@@ -223,8 +224,8 @@ async def _a_total_equal_to_the_ceiling_is_allowed(
 ) -> str:
     await _reserved(case, ledger, 2.0, 3.0)
     if await _reserved(case, ledger, 1.0, 3.0) is None:
-        return "a reserve to a total of exactly the ceiling answered None"
-    return await _wrong_total(case, ledger, 3.0, "at the ceiling")
+        raise Wrong("a reserve to a total of exactly the ceiling answered None")
+    return await _total_is(case, ledger, 3.0, "at the ceiling")
 
 
 async def _a_reserve_over_the_ceiling_changes_nothing(
@@ -233,14 +234,12 @@ async def _a_reserve_over_the_ceiling_changes_nothing(
     """Refused for what the day holds, and refused for being over the ceiling alone."""
     await _reserved(case, ledger, 2.0, 3.0)
     if await _reserved(case, ledger, 2.0, 3.0) is not None:
-        return "a reserve over the ceiling did not answer None"
-    problem = await _wrong_total(case, ledger, 2.0, "after a reserve over the ceiling")
-    if problem:
-        return problem
+        raise Wrong("a reserve over the ceiling did not answer None")
+    await _total_is(case, ledger, 2.0, "after a reserve over the ceiling")
     before = await _spent(case, ledger, _OTHER_DAY)
     if await _reserved(case, ledger, 10.0, 3.0, _OTHER_DAY) is not None:
-        return "a reserve of more than the whole ceiling did not answer None"
-    return await _wrong_total(
+        raise Wrong("a reserve of more than the whole ceiling did not answer None")
+    return await _total_is(
         case, ledger, before, "after a reserve of more than the ceiling", _OTHER_DAY
     )
 
@@ -249,8 +248,8 @@ async def _a_ceiling_of_zero_means_none(
     case: CostLedgerCase, ledger: AbstractCostLedger
 ) -> str:
     if await _reserved(case, ledger, 1_000.0, 0.0) is None:
-        return "a reserve with a ceiling of 0 answered None"
-    return await _wrong_total(case, ledger, 1_000.0, "with a ceiling of 0")
+        raise Wrong("a reserve with a ceiling of 0 answered None")
+    return await _total_is(case, ledger, 1_000.0, "with a ceiling of 0")
 
 
 async def _reserves_are_atomic(case: CostLedgerCase, ledger: AbstractCostLedger) -> str:
@@ -269,11 +268,11 @@ async def _reserves_are_atomic(case: CostLedgerCase, ledger: AbstractCostLedger)
             raise cast(BaseException, answer)
     fitted = sum(1 for answer in answers if answer is not None)
     if fitted != _RACE_FITS:
-        return (
+        raise Wrong(
             f"{_RACERS} reserves at once against room for {_RACE_FITS}: "
             f"{fitted} were answered"
         )
-    return await _wrong_total(case, ledger, float(_RACE_FITS), "after the race")
+    return await _total_is(case, ledger, float(_RACE_FITS), "after the race")
 
 
 async def _wave(
@@ -339,7 +338,7 @@ async def _calls_from_two_event_loops_lose_no_update(
         raise cast(BaseException, failures[0])
     calls = 2 * _LOOP_ROUNDS
     wanted = calls * (_LOOP_WAVE * _LOOP_APPLY_USD + _LOOP_RESERVE_USD)
-    return await _wrong_total(case, ledger, wanted, "after the calls of two loops")
+    return await _total_is(case, ledger, wanted, "after the calls of two loops")
 
 
 async def _apply_adds_and_answers_the_touched_days(
@@ -347,17 +346,16 @@ async def _apply_adds_and_answers_the_touched_days(
 ) -> str:
     first = await _applied(case, ledger, {_DAY: 1.0, _OTHER_DAY: 2.0})
     if set(first) != {_DAY, _OTHER_DAY}:
-        return f"an apply to two days answered the days {sorted(first)}"
+        raise Wrong(f"an apply to two days answered the days {sorted(first)}")
     if not _same(first[_DAY], 1.0) or not _same(first[_OTHER_DAY], 2.0):
-        return f"an apply to two days answered {first}"
+        raise Wrong(f"an apply to two days answered {first}")
     second = await _applied(case, ledger, {_DAY: 0.5})
     if set(second) != {_DAY}:
-        return f"an apply to one day answered the days {sorted(second)}"
+        raise Wrong(f"an apply to one day answered the days {sorted(second)}")
     if not _same(second[_DAY], 1.5):
-        return f"an apply to a total of 1.5 answered {second[_DAY]}"
-    return await _wrong_total(
-        case, ledger, 1.5, "after two applies"
-    ) or await _wrong_total(case, ledger, 2.0, "after one apply", _OTHER_DAY)
+        raise Wrong(f"an apply to a total of 1.5 answered {second[_DAY]}")
+    await _total_is(case, ledger, 1.5, "after two applies")
+    return await _total_is(case, ledger, 2.0, "after one apply", _OTHER_DAY)
 
 
 async def _a_delta_never_takes_a_day_below_zero(
@@ -366,12 +364,10 @@ async def _a_delta_never_takes_a_day_below_zero(
     await _applied(case, ledger, {_DAY: 3.0})
     totals = await _applied(case, ledger, {_DAY: -5.0})
     if not _same(totals.get(_DAY, -1.0), 0.0):
-        return f"a delta past the day's total answered {totals}"
-    problem = await _wrong_total(case, ledger, 0.0, "after a delta past the total")
-    if problem:
-        return problem
+        raise Wrong(f"a delta past the day's total answered {totals}")
+    await _total_is(case, ledger, 0.0, "after a delta past the total")
     await _applied(case, ledger, {_DAY: 1.0})
-    return await _wrong_total(case, ledger, 1.0, "the floor is not a debt, and")
+    return await _total_is(case, ledger, 1.0, "the floor is not a debt, and")
 
 
 async def _days_are_independent(
@@ -379,13 +375,9 @@ async def _days_are_independent(
 ) -> str:
     before = await _spent(case, ledger, _NEXT_DAY)
     await _reserved(case, ledger, 1.0, _FAR_CEILING)
-    problem = await _wrong_total(
-        case, ledger, before, f"after a reserve on {_DAY}", _NEXT_DAY
-    )
-    if problem:
-        return problem
+    await _total_is(case, ledger, before, f"after a reserve on {_DAY}", _NEXT_DAY)
     await _applied(case, ledger, {_NEXT_DAY: 2.0})
-    return await _wrong_total(case, ledger, 1.0, f"after an apply on {_NEXT_DAY}")
+    return await _total_is(case, ledger, 1.0, f"after an apply on {_NEXT_DAY}")
 
 
 async def _an_empty_apply_changes_nothing(
@@ -394,8 +386,8 @@ async def _an_empty_apply_changes_nothing(
     await _applied(case, ledger, {_DAY: 1.0})
     totals = await _applied(case, ledger, {})
     if totals:
-        return f"an empty apply answered {totals}"
-    return await _wrong_total(case, ledger, 1.0, "after an empty apply")
+        raise Wrong(f"an empty apply answered {totals}")
+    return await _total_is(case, ledger, 1.0, "after an empty apply")
 
 
 async def _read_if_available(
@@ -408,19 +400,19 @@ async def _read_if_available(
         return None
 
 
-async def _unavailable_problem(
+async def _unavailable_refuses(
     case: CostLedgerCase, ledger: AbstractCostLedger, before: Optional[float]
 ) -> str:
-    """Reserve must refuse, and apply must refuse or land where a later read finds it."""
+    """Reserve refuses, and apply refuses or lands where a later read finds it; Wrong when not."""
     try:
         await answered(case, lambda: ledger.reserve(_DAY, 1.0, _FAR_CEILING))
     except DayLedgerBusyError:
         pass
     else:
-        return "reserve answered on the ledger make_unavailable gave"
+        raise Wrong("reserve answered on the ledger make_unavailable gave")
     after = await _read_if_available(case, ledger)
     if before is not None and after is not None and not _same(after, before):
-        return f"a refused reserve moved the day's total from {before} to {after}"
+        raise Wrong(f"a refused reserve moved the day's total from {before} to {after}")
     try:
         await _applied(case, ledger, {_DAY: 1.0})
     except DayLedgerBusyError:
@@ -428,10 +420,14 @@ async def _unavailable_problem(
     else:
         added = 1.0
     after = await _read_if_available(case, ledger)
+    ended = "refused" if added == 0.0 else "answered"
     if before is not None and after is not None and not _same(after, before + added):
-        ended = "refused" if added == 0.0 else "answered"
-        return f"an apply that {ended} left the day's total at {after}, from {before}"
-    return ""
+        raise Wrong(
+            f"an apply that {ended} left the day's total at {after}, from {before}"
+        )
+    return (
+        f"reserve refused, and apply {ended} with the day's total where a read finds it"
+    )
 
 
 async def _unavailable_body(case: CostLedgerCase, _ledger: AbstractCostLedger) -> str:
@@ -439,9 +435,9 @@ async def _unavailable_body(case: CostLedgerCase, _ledger: AbstractCostLedger) -
     unavailable = await answered(case, make)
     if not exact_isinstance(unavailable, AbstractCostLedger):
         shown = type_name(unavailable)
-        return f"make_unavailable returned a {shown}, not an AbstractCostLedger"
+        raise Wrong(f"make_unavailable returned a {shown}, not an AbstractCostLedger")
     before = await _read_if_available(case, unavailable)
-    return await _unavailable_problem(case, unavailable, before)
+    return await _unavailable_refuses(case, unavailable, before)
 
 
 _UNAVAILABLE = "refuses_while_unavailable"
@@ -482,31 +478,23 @@ async def _budgets_see_one_total(
     )
 
     async def total_is(wanted: float, when: str) -> str:
-        return await _wrong_total(case, ledger, wanted, when, today)
+        return await _total_is(case, ledger, wanted, when, today)
 
     await bound(case, first.reserve_before_call(4.0))
-    problem = await total_is(4.0, "after one budget's reserve")
-    if problem:
-        return problem
+    await total_is(4.0, "after one budget's reserve")
     await bound(case, second.reserve_before_call(2.0))
     charged = Usage(prompt_tokens=round(3.0 / _BUDGET_USD_PER_TOKEN))
     await bound(case, second.consume_reservation(2.0, charged))
-    problem = await total_is(7.0, "after the other budget's charge")
-    if problem:
-        return problem
+    await total_is(7.0, "after the other budget's charge")
     try:
         await bound(case, second.reserve_before_call(4.0))
     except BudgetExceededError:
         pass
     else:
-        return "the day ceiling did not bind across two budgets"
-    problem = await total_is(7.0, "after a refusal")
-    if problem:
-        return problem
+        raise Wrong("the day ceiling did not bind across two budgets")
+    await total_is(7.0, "after a refusal")
     await bound(case, first.release_reservation(4.0))
-    problem = await total_is(3.0, "after a released hold")
-    if problem:
-        return problem
+    await total_is(3.0, "after a released hold")
     await bound(case, second.reserve_before_call(4.0))
     return await total_is(7.0, "after the room a release gave back")
 
@@ -518,9 +506,9 @@ async def _runs_with_partners(case: CostLedgerCase, ledger: AbstractCostLedger) 
     )
     ran = await runs_with_partners(case, agent={"budget": budget})
     spent = budget.session_spent_usd
-    return await missed(case, ran) or await _wrong_total(
-        case, ledger, spent, "after the run", utc_day_key()
-    )
+    observed = await missed(case, ran)
+    await _total_is(case, ledger, spent, "after the run", utc_day_key())
+    return f"{observed}, and the day's total was then its spend, {spent:g}"
 
 
 def _on_one_day(row: Check[CostLedgerCase, AbstractCostLedger]) -> Check:
