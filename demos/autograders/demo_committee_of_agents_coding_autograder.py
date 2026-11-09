@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# <NOT_REVIEWED>
 """
 A committee of agents grades programming assignments against a rubric.
 

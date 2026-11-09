@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# <NOT_REVIEWED>
 """
 An action verifier checks the file an edit left on disk.
 

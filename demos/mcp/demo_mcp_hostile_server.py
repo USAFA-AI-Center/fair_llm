@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# <NOT_REVIEWED>
 """
 A hostile MCP server: what reaches the model by default, and when hardened.
 

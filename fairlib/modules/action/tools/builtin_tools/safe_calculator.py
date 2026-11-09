@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# <NOT_REVIEWED>
 # action/tools/builtin_tools/safe_calculator.py
 
 import ast

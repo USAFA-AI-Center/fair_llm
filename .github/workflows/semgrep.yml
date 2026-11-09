@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# <NOT_REVIEWED>
 name: Semgrep
 
 # Blocking SAST using a focused .semgrep.yml (ERROR severity).

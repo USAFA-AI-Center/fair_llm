@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# <NOT_REVIEWED>
 """
 A manager agent leads a researcher, an analyst and a writer, with search over MCP.
 

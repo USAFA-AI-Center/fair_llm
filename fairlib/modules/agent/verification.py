@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# <NOT_REVIEWED>
 # fairlib/modules/agent/verification.py
 """Post-action verification of one tool observation."""
 

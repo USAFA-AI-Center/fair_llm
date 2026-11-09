@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# <NOT_REVIEWED>
 """
 A committee of agents grades essays against a rubric, checking facts with RAG.
 
