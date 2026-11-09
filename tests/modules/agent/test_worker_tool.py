@@ -21,21 +21,37 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel, Field
 
-from fairlib.conformance.partners import MinimalCommunicator, ScriptedAdapter
+from fairlib.conformance.partners import (
+    MinimalCommunicator,
+    MinimalPlanner,
+    MinimalTool,
+    ScriptedAdapter,
+)
+from fairlib.core.authorization import Deny
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     ConfigurationError,
     InputRequired,
     ToolInvocationError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tool_source import ToolSource
 from fairlib.core.message import Action
+from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_records import InputRequest
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, ToolCallContext, WorkerSummaryResult
+from fairlib.core.types import (
+    FailedCall,
+    SideEffect,
+    ToolCallContext,
+    WorkerSummaryResult,
+)
+from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.core.recorded_run import _Policy
 from tests.dispatching import dispatch_batch
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 from tests.tool_context import call_context
@@ -1979,3 +1995,169 @@ def test_a_worker_run_with_no_successful_tool_call_is_reported_not_ok(text, ok):
     assert result.ok is ok
     assert result.render() == "The note is saved." + ("" if ok else note)
     assert asyncio.run(comm.areceive_message("manager")).metadata["ok"] is ok
+
+
+class _Gated(MinimalTool):
+    """Echoes after it opens an event, waits on a gate and runs an agent, each when given."""
+
+    def __init__(self, name, *, error=None, opens=None, gate=None, nested=None):
+        self.name, self._error, self._opens = name, error, opens
+        self._gate, self._nested = gate, nested
+
+    async def acall(self, tool_input, context):
+        if self._opens is not None:
+            self._opens.set()
+        if self._gate is not None:
+            await asyncio.wait_for(self._gate.wait(), 5)
+        if self._nested is not None:
+            await self._nested.arun("inner")
+        if self._error is not None:
+            raise self._error
+        return await super().acall(tool_input, context)
+
+
+def _calling(tool, bus=None, security=None):
+    """A SimpleAgent on bus whose model calls tool once, then answers."""
+    call = f'CALL\n{{"tool": "{tool.name}", "input": {{"input": "x"}}}}'
+    llm = ChatModel(ScriptedAdapter([call, "ANSWER\nDone."]))
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    executor = ToolExecutor(registry, security)
+    return SimpleAgent(
+        llm, MinimalPlanner(llm, registry), tool_executor=executor, events=bus
+    )
+
+
+class _StartsLate(AbstractAgent):
+    """A worker that runs inner on its bus once gate is set, so another run starts first."""
+
+    def __init__(self, inner, gate):
+        self.inner, self.gate, self.events = inner, gate, inner.events
+
+    async def arun(self, user_input):
+        await asyncio.wait_for(self.gate.wait(), 5)
+        return await self.inner.arun(user_input)
+
+
+_REFUSED = ToolInvocationError(
+    "Refused.", tool_name="t", kind=ToolInvocationError.Kind.REFUSED, retryable=False
+)
+
+
+@pytest.mark.parametrize(
+    "worker_error, other_error, failed",
+    [
+        (None, ToolInvocationError("No.", tool_name="t"), ()),
+        (_REFUSED, None, (FailedCall("own", ToolInvocationError.Kind.REFUSED, False),)),
+    ],
+    ids=["another-run-fails", "the-worker-is-refused"],
+)
+def test_a_delegation_reads_only_its_worker_run_on_a_shared_bus(
+    worker_error, other_error, failed
+):
+    """Another agent's run on the worker's bus, started inside the delegation, never sets its outcome."""
+    bus = AgentEventBus()
+    theirs_called, own_called, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    own = _Gated("own", error=worker_error, opens=own_called, gate=done)
+    worker = _StartsLate(_calling(own, bus), theirs_called)
+    theirs = _Gated("theirs", error=other_error, opens=theirs_called, gate=own_called)
+    other = _calling(theirs, bus)
+
+    async def other_run():
+        await other.arun("go")
+        done.set()
+
+    async def both():
+        return await asyncio.wait_for(
+            asyncio.gather(_delegate(_tool(worker, name="scribe"), "go"), other_run()),
+            5,
+        )
+
+    result, _ = asyncio.run(both())
+    assert (result.failed_calls, result.ok) == (failed, not failed)
+
+
+def _fails(kind):
+    """A minimal_echo whose call fails with a ToolInvocationError of kind."""
+    error = ToolInvocationError(
+        "No.", tool_name="t", kind=ToolInvocationError.Kind[kind]
+    )
+    return _Gated("minimal_echo", error=error)
+
+
+_DENY = SecurityManager(
+    LocalWorkspace(), authorizers=[_Policy("no", [], lambda r: Deny("Not here."))]
+)
+
+
+@pytest.mark.parametrize(
+    "tool, security, kind, retryable, note",
+    [
+        (
+            MinimalTool(),
+            _DENY,
+            "REFUSED",
+            False,
+            "was refused calling 'minimal_echo'. A refusal does not depend on how "
+            "the subtask is worded, so delegating it again is refused again.",
+        ),
+        (
+            _fails("TIMEOUT"),
+            None,
+            "TIMEOUT",
+            True,
+            "finished with no successful tool call, and its calls failed for a "
+            "reason a retry may fix, so delegating it again may succeed.",
+        ),
+        (
+            _fails("VALIDATION"),
+            None,
+            "VALIDATION",
+            False,
+            "finished with no successful tool call, so no tool result stands "
+            "behind this answer.",
+        ),
+    ],
+    ids=["denied", "timed-out", "invalid-input"],
+)
+def test_a_worker_run_with_no_successful_call_names_its_failed_calls(
+    tool, security, kind, retryable, note
+):
+    """The manager reads each failed call's kind, and a note fitting them."""
+    worker = _calling(tool, security=security)
+    result = asyncio.run(_delegate(_tool(worker, name="scribe"), "save"))
+    expected = FailedCall("minimal_echo", ToolInvocationError.Kind[kind], retryable)
+    assert set(result.failed_calls) == {expected}
+    assert result.render() == f"Done.\n(Worker 'scribe' {note})"
+
+
+def test_a_nested_run_on_the_worker_bus_is_not_the_worker_run():
+    """A run the worker's tool starts on the same bus leaves the delegation's outcome alone."""
+    bus = AgentEventBus()
+    nested = _calling(MinimalTool(), bus)
+    worker = _calling(
+        _Gated("own", error=ToolInvocationError("No.", tool_name="t"), nested=nested),
+        bus,
+    )
+    result = asyncio.run(_delegate(_tool(worker, name="scribe"), "go"))
+    unknown = ToolInvocationError.Kind.UNKNOWN
+    assert result.failed_calls == (FailedCall("own", unknown, False),)
+
+
+def test_a_subscribe_that_raises_leaves_no_subscription_behind():
+    """When the second subscribe raises, the first one's handle is unsubscribed."""
+    bus = AgentEventBus()
+    given, dropped = [], []
+    subscribe, unsubscribe = bus.subscribe, bus.unsubscribe
+
+    def once(kind, callback):
+        if given:
+            raise ConfigurationError("No second subscription.")
+        given.append(subscribe(kind, callback))
+        return given[-1]
+
+    bus.subscribe = once
+    bus.unsubscribe = lambda handle: (dropped.append(handle), unsubscribe(handle))
+    with pytest.raises(ConfigurationError):
+        asyncio.run(_delegate(_tool(_calling(MinimalTool(), bus)), "go"))
+    assert len(given) == 1 and dropped == given

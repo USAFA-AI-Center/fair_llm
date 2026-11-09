@@ -1492,12 +1492,14 @@ class UnverifiedCompletionEvent(FairlibEvent):
     screen withheld counts as a failed one, since the model got no result.
 
     Attributes:
+        run_id: The id of the executor run the agent runs in.
         tool_attempts: How many tool calls the run dispatched.
         tool_failures: How many failed; equal to tool_attempts when this fires.
         step: The step at which the final answer was produced.
         output: The final answer text.
     """
 
+    run_id: str
     tool_attempts: int
     tool_failures: int
     step: int

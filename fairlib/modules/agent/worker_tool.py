@@ -52,7 +52,12 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.event_bus import run_bus_scope
-from fairlib.core.events import UnverifiedCompletionEvent
+from fairlib.core.events import (
+    AgentRunStartEvent,
+    FairlibEvent,
+    SubscriptionHandle,
+    ToolCallPostEvent,
+)
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.tools import AbstractTool
@@ -79,6 +84,7 @@ from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_log import SessionLog
 from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
 from fairlib.core.types import (
+    FailedCall,
     SideEffect,
     ToolCallContext,
     ToolOutput,
@@ -93,6 +99,36 @@ logger = get_logger(__name__)
 _DELEGATION_CHAIN: ContextVar[FrozenSet[int]] = ContextVar(
     "worker_delegation_chain", default=frozenset()
 )
+
+# The delegation the running task is in, a fresh object per delegation. The bus
+# calls a subscriber in the context of the code that emits, and a task copies
+# the context it starts in, so only the worker's run, and the runs it starts,
+# publish while this holds a delegation's object.
+_DELEGATION: ContextVar[Optional[object]] = ContextVar(
+    "worker_delegation", default=None
+)
+
+
+def _failed_calls(heard: Sequence[FairlibEvent]) -> Tuple[FailedCall, ...]:
+    """The failed calls of the first run heard starting, if it made calls and none succeeded.
+
+    A paused call is not a failed one, and with no run heard starting there are none.
+    """
+    run_id = next((e.run_id for e in heard if isinstance(e, AgentRunStartEvent)), None)
+    posts = [
+        e
+        for e in heard
+        if isinstance(e, ToolCallPostEvent) and e.run_id == run_id and not e.paused
+    ]
+    if any(post.succeeded for post in posts):
+        return ()
+    return tuple(
+        FailedCall(post.tool_name, post.error.kind, post.error.retryable)
+        if post.error is not None
+        else FailedCall(post.tool_name, ToolInvocationError.Kind.UNKNOWN, False)
+        for post in posts
+    )
+
 
 # One delegation hold per WORKER AGENT, shared by every adapter that wraps it, so
 # wrapping one agent under two tool names cannot run it concurrently. A weak key
@@ -253,14 +289,15 @@ class WorkerAgentTool(AbstractTool):
     that wants a worker's delegations kept subscribes on the worker's bus. A
     delegation's model calls publish on the worker's declared events, and
     nowhere when it declares none, never on the manager's bus. The result's
-    ok is False when that bus carries an UnverifiedCompletionEvent during
-    the delegation, and its rendering then says no tool result stands behind
-    the answer. acall also applies capability attenuation when a parent bag
-    is set, and optionally posts the summary on an AbstractCommunicator,
-    registering the delegator and the worker on it at the start of the
-    delegation. The worker's id there is its declared agent_id, else the
-    tool name, and the summary's sender_id carries the same id, so a reader
-    can reply to it.
+    failed_calls are the failed ToolCallPostEvents (paused ones excepted) of
+    the run the first AgentRunStartEvent published from inside the delegation
+    names, when that run made calls and none succeeded; its rendering then
+    says why. acall
+    also applies capability attenuation when a parent bag is set, and
+    optionally posts the summary on an AbstractCommunicator, registering the
+    delegator and the worker on it at the start of the delegation. The
+    worker's id there is its declared agent_id, else the tool name, and the
+    summary's sender_id carries the same id, so a reader can reply to it.
 
     acall deliberately does not catch worker failures: the executor
     boundary converts any raise, typed or not, into a failed
@@ -737,18 +774,23 @@ class WorkerAgentTool(AbstractTool):
                 self.name,
                 subtask,
             )
-            # A run whose tool calls all failed says so on the worker's bus;
-            # fairlib never runs two of one agent's runs at once, so what the
-            # bus carries meanwhile is this delegation's.
+            # The worker's run start and tool calls, kept only from inside this
+            # delegation, give its outcome; another agent on the bus is not it.
             bus = self.worker.events
-            unverified: List[UnverifiedCompletionEvent] = []
-            heard = None
+            mark = object()
+            heard: List[FairlibEvent] = []
+
+            def keep(event: FairlibEvent) -> None:
+                if _DELEGATION.get() is mark:
+                    heard.append(event)
+
+            handles: List[SubscriptionHandle] = []
+            token = _DELEGATION.set(mark)
             try:
+                if bus is not None:
+                    for kind in (AgentRunStartEvent, ToolCallPostEvent):
+                        handles.append(bus.subscribe(kind, keep))
                 with run_bus_scope(bus):
-                    if bus is not None:
-                        heard = bus.subscribe(
-                            UnverifiedCompletionEvent, unverified.append
-                        )
                     answer = await self.worker.arun(subtask)
             except InputRequired as asked:
                 # Caught here, or the manager's executor would read it as
@@ -761,8 +803,10 @@ class WorkerAgentTool(AbstractTool):
                     retryable=False,
                 ) from asked
             finally:
-                if bus is not None and heard is not None:
-                    bus.unsubscribe(heard)
+                _DELEGATION.reset(token)
+                if bus is not None:
+                    for handle in handles:
+                        bus.unsubscribe(handle)
         if not exact_isinstance(answer, str):
             raise ToolInvocationError(
                 f"Worker '{self.name}' returned "
@@ -792,7 +836,7 @@ class WorkerAgentTool(AbstractTool):
         result = WorkerSummaryResult(
             summary=answer,
             worker_name=self.name,
-            ok=not unverified,
+            failed_calls=_failed_calls(heard),
             parent_agent_id=self.parent_agent_id,
             worker_agent_id=worker_agent_id,
             delegation_id=delegation_id,

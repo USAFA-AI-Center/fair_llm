@@ -15,6 +15,7 @@ PROMOTED_NAMES = [
     "TextResult",
     "MediaResult",
     "WorkerSummaryResult",
+    "FailedCall",
     "ToolOutput",
     "StringInput",
     "CapabilityBag",

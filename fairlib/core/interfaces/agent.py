@@ -42,7 +42,9 @@ class AbstractAgent(abc.ABC):
     ConfigurationError before it runs. A declared bus carries one AgentStepEvent
     per step, or an evaluation reads the run as having taken none. Run start and
     end events are optional: a trace of an agent that publishes none has run_id None.
-    So is UnverifiedCompletionEvent, for a run whose tool calls all failed.
+    A delegation reads the run's outcome from the ToolCallPostEvents carrying the run
+    id its AgentRunStartEvent names, so a worker that publishes no start event is
+    observed as ok.
 
     An agent that declares a bus gives its tool_executor that same bus and never
     binds its bus to its model: a model may serve other agents, and a bus bound to

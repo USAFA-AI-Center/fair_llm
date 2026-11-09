@@ -542,8 +542,9 @@ class SimpleAgent(AbstractAgent):
                 that is not an AgentEventBus is refused with
                 ConfigurationError before anything is bound. The bus is set
                 once: assigning agent.events a different bus later is
-                refused the same way. The agent binds this bus into the llm,
-                planner, and executor; an executor already bound to a
+                refused the same way. The agent binds this bus into the
+                planner and executor, never the llm, whose calls in the run
+                publish on it; an executor already bound to a
                 different bus is rejected with ConfigurationError, so agents
                 that share an executor must share a bus. Assigning
                 tool_executor later runs the same checks.
@@ -2338,6 +2339,7 @@ class SimpleAgent(AbstractAgent):
         if state.tool_attempts > 0 and state.tool_successes == 0:
             self.events.emit(
                 UnverifiedCompletionEvent(
+                    run_id=state.run_id,
                     tool_attempts=state.tool_attempts,
                     tool_failures=state.tool_attempts,
                     step=step,

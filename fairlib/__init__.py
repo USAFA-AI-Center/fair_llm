@@ -357,6 +357,7 @@ _LAZY_LOAD_MAP = {
     "TextResult": "fairlib.core.types",
     "MediaResult": "fairlib.core.types",
     "WorkerSummaryResult": "fairlib.core.types",
+    "FailedCall": "fairlib.core.types",
     "StringInput": "fairlib.core.types",
     "CapabilityBag": "fairlib.core.capability_bag",
     # Bounded subprocess seam
@@ -520,6 +521,7 @@ __all__ = [
     "TextResult",
     "MediaResult",
     "WorkerSummaryResult",
+    "FailedCall",
     "StringInput",
     "CapabilityBag",
     "BudgetScope",
@@ -1020,6 +1022,7 @@ if TYPE_CHECKING:
         MediaResult,
         ToolOutput,
         WorkerSummaryResult,
+        FailedCall,
     )
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.interfaces.workspace import AbstractWorkspace

@@ -199,6 +199,31 @@ class MediaResult(TextResult):
         return self.blocks
 
 
+@dataclass(frozen=True)
+class FailedCall:
+    """One failed tool call of a worker run, as WorkerSummaryResult.failed_calls holds it.
+
+    Attributes:
+        tool_name: The tool's registered name.
+        kind: The kind of the call's ToolInvocationError.
+        retryable: Whether resending the same call unchanged may succeed.
+    """
+
+    tool_name: str
+    kind: ToolInvocationError.Kind
+    retryable: bool
+
+
+# The refusals that turn on a policy, not on the call's wording.
+_POLICY_REFUSALS = frozenset(
+    {
+        ToolInvocationError.Kind.CAPABILITY_DENIED,
+        ToolInvocationError.Kind.EGRESS_DENIED,
+        ToolInvocationError.Kind.REFUSED,
+    }
+)
+
+
 class WorkerSummaryResult(ToolOutput):
     """Provenance-tagged final answer from a worker delegation.
 
@@ -206,26 +231,48 @@ class WorkerSummaryResult(ToolOutput):
     is False; provenance fields travel on the typed object (and optionally via
     the communicator). The worker's internal transcript is cleared and never
     enters the parent's context; summary is the worker's final answer string
-    (not a transcript). ok is False when the worker's declared bus published
-    UnverifiedCompletionEvent during the delegation, that is when the run made
-    tool calls and none succeeded; a worker with no bus, or one that publishes
-    no such event, is observed as ok.
+    (not a transcript). failed_calls holds the failed calls of the worker's
+    run, in order, when the run made tool calls and none succeeded, and is
+    empty otherwise; a call waiting for a person's input is not one, and a
+    call whose result the worker's loop withheld, or its verifier rejected,
+    succeeded (the tool ran). ok is True when failed_calls is empty.
     """
 
     summary: str
     worker_name: str
-    ok: bool = True
+    failed_calls: Tuple[FailedCall, ...] = ()
     parent_agent_id: str = ""
     worker_agent_id: str = ""
     delegation_id: str = ""
 
+    @property
+    def ok(self) -> bool:
+        """Whether a successful tool call, or no call, stands behind the answer."""
+        return not self.failed_calls
+
     def render(self) -> str:
-        if self.ok:
+        calls = self.failed_calls
+        if not calls:
             return self.summary
-        return (
-            f"{self.summary}\n(Worker '{self.worker_name}' finished with no "
-            "successful tool call, so no tool result stands behind this answer.)"
-        )
+        if all(c.kind in _POLICY_REFUSALS and not c.retryable for c in calls):
+            tools = ", ".join(
+                f"'{n}'" for n in dict.fromkeys(c.tool_name for c in calls)
+            )
+            note = (
+                f"was refused calling {tools}. A refusal does not depend on how "
+                "the subtask is worded, so delegating it again is refused again."
+            )
+        elif all(c.retryable for c in calls):
+            note = (
+                "finished with no successful tool call, and its calls failed for a "
+                "reason a retry may fix, so delegating it again may succeed."
+            )
+        else:
+            note = (
+                "finished with no successful tool call, so no tool result stands "
+                "behind this answer."
+            )
+        return f"{self.summary}\n(Worker '{self.worker_name}' {note})"
 
 
 class StringInput(BaseModel):

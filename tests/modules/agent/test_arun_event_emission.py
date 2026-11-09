@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fairlib import (
+    AgentRunStartEvent,
     AgentStepEvent,
     DegradedResponseEvent,
     PlannerParseErrorEvent,
@@ -407,8 +408,10 @@ class TestUnverifiedCompletionEvent:
         self, mock_components, build_agent
     ):
         events: List[UnverifiedCompletionEvent] = []
+        starts: List[AgentRunStartEvent] = []
         agent = build_agent(mock_components)
         agent.events.subscribe(UnverifiedCompletionEvent, events.append)
+        agent.events.subscribe(AgentRunStartEvent, starts.append)
         # One tool attempt, then a final answer; the executor always fails.
         _planner_returns_actions_then_final(
             mock_components,
@@ -426,6 +429,7 @@ class TestUnverifiedCompletionEvent:
         assert events[0].tool_attempts == 1
         assert events[0].tool_failures == 1
         assert events[0].output == "All set, your event is scheduled."
+        assert events[0].run_id == starts[0].run_id
 
     @pytest.mark.asyncio
     async def test_does_not_fire_when_a_tool_succeeded(
