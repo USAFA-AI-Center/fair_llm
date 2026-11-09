@@ -37,8 +37,8 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/rag/demo_two_sided_grounding.py
@@ -79,7 +79,7 @@ from fairlib import (
     extract_citations,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # The link catalog lives in demos/rag/outputs/; the run removes it at the end.
 CATALOG_PATH = Path(__file__).resolve().parent / "outputs" / "link_catalog.json"

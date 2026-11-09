@@ -21,7 +21,8 @@ Teaches:
 You will see:
     The messages after each of the three calculator turns and after the
     rewind. After the rewind, turn 2's messages (7 * 6) are out of the view
-    and turn 3 continues from turn 1: four messages, then eight.
+    and turn 3 continues from turn 1: four messages, then eight. Turn 3's last
+    result is turn 1's 15, so it answers 30.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -53,8 +54,8 @@ def show_messages(agent: SimpleAgent) -> None:
     messages = agent.transcript.messages
     print("Message count:", len(messages))
     for message in messages:
-        preview = message.text.replace("\n", " ")[:80]
-        print(f"  [{message.role}] {preview}")
+        text = message.text.replace("\n", " ")
+        print(f"  [{message.role}] {text}")
 
 
 async def main() -> None:
@@ -103,7 +104,7 @@ async def main() -> None:
 
     # Turn 3: continue from the rewound view
     print("\n--- Turn 3: new question after the rewind ---")
-    third = await agent.arun("Now calculate 20 / 4.")
+    third = await agent.arun("Now multiply the last result by 2.")
     print("Agent:", third)
     show_messages(agent)
 

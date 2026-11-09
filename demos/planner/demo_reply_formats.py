@@ -6,9 +6,9 @@ Overview:
     One agent answers the same arithmetic question twice. Between the runs
     its planner is swapped: first a ReActPlanner that asks for KEY_VALUE
     replies, then one that asks for JSON_ACTION replies. For each format the
-    demo prints the prompt the model read on the agent's first call, makes
-    that same first call directly on the planner to show the reply text and
-    the ToolCallBatch it parsed into, and prints the agent's final answer:
+    demo prints the prompt the model read on the agent's first call, prints
+    the agent's first reply as its history holds it and the ToolCallBatch
+    the session log stored for it, and prints the agent's final answer:
     the agent's last reply, in the same format, calls final_answer and
     parses into a FinalAnswer whose text arun returns. Both planners are
     built with constrained_decoding=False: a constrained call asks for
@@ -27,16 +27,14 @@ Teaches:
         registry, and the history it reads renders in its format
     - agent.session_log.reset(): run before each run, so neither run reads
         the other's turns
-    - ReActPlanner.aplan(messages, request, step=, generation_options=):
-        one reply parsed into a ToolCallBatch or a FinalAnswer, which carries
-        the reply text as raw_text; the request is the last user turn of
-        messages
+    - SimpleAgent.transcript: messages, the history rendered in the planner's
+        format, and records, the steps the session log stored
     - capture_rendered_prompt=True and ModelRequestEvent.rendered: the exact
         prompt the local model read
 
 You will see:
     For each format, the rendered prompt whose Output Format section states
-    the format, the model's reply in that format, the thought and the
+    the format, the agent's first reply in that format, the thought and the
     safe_calculator action it parsed into, and the agent's final answer.
 
 Prerequisites:
@@ -54,9 +52,9 @@ from typing import List, Union
 
 from fairlib import (
     ChatModel,
+    Commit,
     FinalAnswer,
     HuggingFaceAdapter,
-    Message,
     ModelRequestEvent,
     ReActPlanner,
     ReplyFormat,
@@ -72,9 +70,7 @@ QUESTION = "What is 4821 * 37?"
 
 
 def show_step(step: Union[ToolCallBatch, FinalAnswer]) -> None:
-    """Print the reply text a plan step was parsed from, then what it parsed into."""
-    print("--- The model's reply ---")
-    print(step.raw_text)
+    """Print what a stored plan step holds."""
     if isinstance(step, ToolCallBatch):
         print("--- Parsed into a ToolCallBatch ---")
         print(f"thought: {step.thought.text}")
@@ -132,12 +128,17 @@ async def main() -> None:
         print("--- The prompt the model read on the agent's first call ---")
         print(requests[0].rendered)
 
-        # The same first call made directly on the planner. Under greedy
-        # decoding it returns the step the agent received: the reply text
-        # and what it parsed into.
-        request = Message.user(QUESTION)
-        step = await planner.aplan([request], request, step=0, generation_options={})
-        show_step(step)
+        # The agent's first reply as its history holds it, rendered in the
+        # planner's format, then the step the session log stored for it.
+        print("--- The agent's first reply, as its history holds it ---")
+        print(next(m.text for m in agent.transcript.messages if m.role == "assistant"))
+        show_step(
+            next(
+                record.content
+                for record in agent.transcript.records
+                if isinstance(record, Commit) and record.kind == "step"
+            )
+        )
 
         print(f"--- The agent's final answer, after {len(requests)} model calls ---")
         print(answer)

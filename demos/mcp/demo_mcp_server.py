@@ -18,8 +18,7 @@ Overview:
 
 Teaches:
     - MCPServer(tool_executor): serves the tools in the executor's registry
-        and dispatches every call through that executor; an executor with
-        no security manager is refused
+        and dispatches every call through that executor
     - MCPServerConfig(transport="stdio", command=, args=): fairlib spawns the
         server as a child process and talks to it over its stdin and stdout
     - MCPToolSource: connects, lists the served tools and offers each as a

@@ -42,11 +42,13 @@ Run:
 import asyncio
 import json
 import os
+import sys
 
 from pydantic import BaseModel, Field, ValidationError
 
 from fairlib import (
     ChatModel,
+    FairlibError,
     HuggingFaceAdapter,
     ReActPlanner,
     ResponseRepeatEvent,
@@ -170,8 +172,8 @@ async def main() -> None:
     # A draft that is not the bare JSON object (prose, a fence, a missing
     # field) is rejected, and the retry arrives with the schema's error as
     # feedback. The calculator work is NOT redone - only the wrap-up changes.
-    # 13 * 17 fits the schema. 10 / 0 does not: the calculator reports a
-    # division by zero, and the schema has no float for that, so the
+    # 13 * 17 fits the schema. 10 / 0 does not: it has no value, and the
+    # schema has no float for that, so the
     # rewrites stall and every attempt is rejected.
 
     for question in ("What is 13 * 17?", "What is 10 / 0?"):
@@ -224,6 +226,8 @@ async def main() -> None:
     while True:
         try:
             user_input = input("You: ").strip()
+            if not sys.stdin.isatty():
+                print(user_input)
         except (EOFError, KeyboardInterrupt):
             print("\nGoodbye!")
             break
@@ -254,7 +258,7 @@ async def main() -> None:
                 f"feedback: {exc.last_feedback[:60]!r}). Please rephrase "
                 f"the question.\n"
             )
-        except Exception as exc:
+        except FairlibError as exc:
             print(f"Help desk could not finish: {type(exc).__name__}: {exc}\n")
 
 

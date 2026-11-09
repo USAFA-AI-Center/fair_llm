@@ -31,6 +31,9 @@ Teaches:
     - Perception: the user turn the log, the model and the trace keep
     - Message.provenance: Provenance.OBSERVATION picks the tool observations
         out of agent.transcript.messages
+    - AuthorizationEvent: each verdict, with the model's input and the input
+        it holds
+    - LoopGuardTrippedEvent: a repeated call, if the model repeats one
 
 You will see:
     Each run's user turn without the mention, its hook lines with the before
@@ -40,7 +43,9 @@ You will see:
     names that rewrite. The weather call is denied before it runs. The
     password request is answered by the pre-model hook with no model call.
     In the last run the first calculator call runs and the next is denied by
-    the quota.
+    the quota. Every authorizer line shows the input the model asked for and
+    the input the verdict holds. If the model repeats a call, a loop guard
+    line marks it.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -60,6 +65,7 @@ from pydantic import BaseModel, Field
 from fairlib import (
     AbstractTool,
     Allow,
+    AuthorizationEvent,
     AuthorizationRequest,
     Authorizer,
     ChatModel,
@@ -72,6 +78,7 @@ from fairlib import (
     LifecycleHookPoint,
     LifecycleHooks,
     LocalWorkspace,
+    LoopGuardTrippedEvent,
     Message,
     ObservationRewrite,
     PostToolHookContext,
@@ -229,6 +236,17 @@ def on_hook(event: LifecycleHookEvent) -> None:
         print(f"    after:  {event.modified_value}")
 
 
+def on_authorization(event: AuthorizationEvent) -> None:
+    print(
+        f"  [authorizer] {event.kind} {event.tool_name}: the model asked "
+        f"{event.tool_input}, the verdict holds {event.arguments}"
+    )
+
+
+def on_loop_guard(event: LoopGuardTrippedEvent) -> None:
+    print(f"  [loop guard] step={event.step}: a call made {event.count} times")
+
+
 def build_agent(llm: ChatModel) -> SimpleAgent:
     """The help desk agent: its tools, its authorizer, its perception and its hooks."""
     tool_registry = ToolRegistry()
@@ -266,6 +284,8 @@ async def main() -> None:
     )
     agent = build_agent(llm)
     agent.events.subscribe(LifecycleHookEvent, on_hook)
+    agent.events.subscribe(AuthorizationEvent, on_authorization)
+    agent.events.subscribe(LoopGuardTrippedEvent, on_loop_guard)
 
     runs = (
         (

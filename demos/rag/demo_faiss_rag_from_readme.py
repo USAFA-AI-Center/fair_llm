@@ -92,15 +92,11 @@ async def main():
     top_k = 8
     rerank_k = 15
 
-    try:
-        llm = ChatModel(
-            HuggingFaceAdapter("qwen25-7b", do_sample=False),
-            options={"max_tokens": 512},
-        )
-        embedder = SentenceTransformerEmbedder(model_name=embed_model)
-    except Exception as e:
-        print(f"Failed to initialize LLM or embedder: {e}")
-        return
+    llm = ChatModel(
+        HuggingFaceAdapter("qwen25-7b", do_sample=False),
+        options={"max_tokens": 512},
+    )
+    embedder = SentenceTransformerEmbedder(model_name=embed_model)
 
     vector_store = FaissVectorStore(
         embedder=embedder,
@@ -158,10 +154,7 @@ async def main():
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful AI assistant and an expert on the FAIR-LLM framework. "
         "You MUST use the 'search_knowledge_base' tool to answer questions about "
-        "the framework, its principles, or its architecture. Your first "
-        "action for every new question is a search_knowledge_base call made "
-        "for that question, even when earlier passages look related; never "
-        "answer a question before that search. "
+        "the framework, its principles, or its architecture. "
         "Answer only from what the returned passages say, never from memory."
     )
     rag_agent = SimpleAgent(llm, planner, tool_executor=executor)
@@ -188,7 +181,6 @@ async def main():
             print(f"Agent: {resp}")
         except FairlibError as e:
             print(f"Agent error for question '{q}': {e}")
-            print("Agent: I encountered an error and couldn't process your request.")
 
     # aadd_documents persisted the store: the directory holds the FAISS index
     # and its JSON mapping (the texts and metadata), and no pickle.
@@ -197,12 +189,8 @@ async def main():
         print(f"  {entry.name} ({entry.stat().st_size} bytes)")
 
     # remove created faiss directory
-    try:
-        if index_dir.exists() and index_dir.is_dir():
-            shutil.rmtree(index_dir)
-            print(f"Cleaned up FAISS store directory: {index_dir}")
-    except Exception as e:
-        print(f"Could not remove FAISS store directory {index_dir}: {e}")
+    shutil.rmtree(index_dir)
+    print(f"Cleaned up FAISS store directory: {index_dir}")
 
 
 if __name__ == "__main__":

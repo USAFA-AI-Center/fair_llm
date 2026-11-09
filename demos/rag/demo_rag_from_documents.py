@@ -109,7 +109,7 @@ async def overlapping_chunks(text: str, max_chars: int) -> list[str]:
             f"6; it is {max_chars}."
         )
     step = max_chars - 6
-    cuts = [text[i : i + max_chars] for i in range(0, len(text), step)]
+    cuts = [text[i : i + max_chars] for i in range(0, max(len(text) - 6, 1), step)]
     return [cut.strip() for cut in cuts if cut.strip()]
 
 
@@ -194,21 +194,17 @@ async def demo_chroma_rag_agent() -> None:
     print("\n=== Part 2: Chroma-backed RAG agent (real inference) ===")
 
     print("Initializing RAG components...")
-    try:
-        llm = ChatModel(
-            HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
-        )
-        embedder = SentenceTransformerEmbedder()
-        vector_store = ChromaDBVectorStore(
-            # Telemetry off: the client sends no usage events.
-            client=chromadb.Client(ChromaSettings(anonymized_telemetry=False)),
-            collection_name="readme_rag",
-            embedder=embedder,
-        )
-        retriever = SimpleRetriever(vector_store)
-    except Exception as exc:
-        print(f"Failed to initialize RAG components: {exc}")
-        return
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
+    )
+    embedder = SentenceTransformerEmbedder()
+    vector_store = ChromaDBVectorStore(
+        # Telemetry off: the client sends no usage events.
+        client=chromadb.Client(ChromaSettings(anonymized_telemetry=False)),
+        collection_name="readme_rag",
+        embedder=embedder,
+    )
+    retriever = SimpleRetriever(vector_store)
 
     # The repository's own README.md, found from this file's location so the
     # demo reads the same document from any working directory.
@@ -241,10 +237,7 @@ async def demo_chroma_rag_agent() -> None:
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful AI assistant and an expert on the FAIR-LLM framework. "
         "You MUST use the 'search_knowledge_base' tool to answer questions about "
-        "the framework, its principles, or its architecture. Your first "
-        "action for every new question is a search_knowledge_base call made "
-        "for that question, even when earlier passages look related; never "
-        "answer a question before that search. "
+        "the framework, its principles, or its architecture. "
         "Answer only from what the returned passages say, never from memory."
     )
     rag_agent = SimpleAgent(llm, planner, tool_executor=executor)
@@ -267,7 +260,6 @@ async def demo_chroma_rag_agent() -> None:
             print(f"Agent: {response}")
         except FairlibError as exc:
             print(f"Agent run failed for {question!r}: {exc}")
-            print("Agent: I encountered an error and could not process your request.")
 
 
 async def main() -> None:

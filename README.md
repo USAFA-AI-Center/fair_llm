@@ -591,13 +591,13 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### models
 
   * `demos/models/demo_huggingface_adapter.py`: Wrap HuggingFaceAdapter in a ChatModel and chat with it through ainvoke and astream.
-  * `demos/models/demo_ollama_adapter.py`: Build OllamaAdapter and chat with it through ainvoke and astream.
+  * `demos/models/demo_ollama_adapter.py`: Wrap OllamaAdapter in a ChatModel and chat with it through ainvoke and astream.
   * `demos/models/demo_openai_adapter.py`: Wrap OpenAIAdapter in a ChatModel and chat with it through ainvoke and astream.
   * `demos/models/demo_anthropic_adapter.py`: Wrap AnthropicAdapter in a ChatModel and chat with it through ainvoke and astream.
   * `demos/models/demo_gemini_adapter.py`: Wrap GeminiAdapter in a ChatModel and chat with it through ainvoke and astream.
-  * `demos/models/demo_load_balancer_adapter.py`: Build LoadBalancerAdapter and chat with it through ainvoke and astream.
+  * `demos/models/demo_load_balancer_adapter.py`: Wrap LoadBalancerAdapter in a ChatModel and chat with it through ainvoke and astream.
   * `demos/models/demo_custom_chat_model.py`: Write a custom `AbstractModelAdapter` over Ollama's HTTP API with httpx, prove it with `check_conformance` and a `ModelAdapterCase`, then run a `SimpleAgent` on `ChatModel(adapter)` (Ollama, llama3.1:8b).
-  * `demos/models/demo_model_manager.py`: Three role aliases (tutor, student, judge) from a temp settings YAML via `ModelManager` / `load_settings`, then the same app against a complete lab settings file where the student role moves to HuggingFace. Uses `FAIR_LLM_DEMO_MODEL` and `FAIR_LLM_DEMO_HF_MODEL`; run `python demos/models/demo_model_manager.py` with no arguments.
+  * `demos/models/demo_model_manager.py`: Ask ModelManager for three roles (tutor, student, judge) and let a settings file pick each provider: a laptop file (all Ollama), a lab file (the student moves to HuggingFace), a cloud file when GEMINI_API_KEY is set (the judge moves to Gemini), and a file whose typo is refused by role name (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_HF_MODEL`, `FAIR_LLM_DEMO_GEMINI`).
   * `demos/models/demo_request_shape_across_routes.py`: One calculator agent on a HuggingFace, an Ollama and (when `GEMINI_API_KEY` is set) a Gemini model, where only the adapter construction names a provider, printing each route's answer and run time, each request's role sequence from `ModelRequestEvent` (the same on every route) and the digest of the action schema it carried, and the exact prompt the local models read, with the observation a user turn in position (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`, `FAIR_LLM_DEMO_GEMINI`, optional `GEMINI_API_KEY`); last, what a model with no chat template reads (`ChatTemplateFallbackEvent`).
   * `demos/models/demo_model_capabilities.py`: Branch on what a model declares it can do, without naming its provider: images, seed, the sampling and stop options sent only where declared, and a `response_schema` checked with `response_schema_refusal` before it is sent.
   * `demos/models/demo_vision_message.py`: Ask a local vision model about an image carried on a Message.

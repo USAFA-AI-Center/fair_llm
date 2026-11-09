@@ -5,7 +5,8 @@ Run several agents at once against one load-balanced model backend.
 Overview:
     Four calculator agents share one ChatModel over a LoadBalancerAdapter and
     run in parallel, each on its own arithmetic task. The adapter sends their
-    requests to a vllm_load_manager, which spreads them over its GPU nodes.
+    requests to a vllm_load_manager; the cluster status lists the nodes it
+    sends them to.
 
 Teaches:
     - ChatModel(LoadBalancerAdapter(...)): a chat model backed by a
@@ -14,8 +15,8 @@ Teaches:
         its nodes
 
 You will see:
-    The cluster status, each agent's start and finish, then each answer with
-    its time and the total wall-clock time of the parallel run.
+    The cluster status, then each agent's task and answer, and the total
+    wall-clock time of the parallel run.
 
 Prerequisites:
     - Packages: pip install fair-llm
@@ -37,7 +38,6 @@ from fairlib import (
     ChatModel,
     LoadBalancerAdapter,
     ReActPlanner,
-    ReplyFormat,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
@@ -45,14 +45,10 @@ from fairlib import (
     ToolRegistry,
 )
 
-# =============================================================================
-# CONFIGURATION - Modify these as needed
-# =============================================================================
 MANAGER_IP = os.environ.get("FAIR_LLM_LB_HOST", "localhost")
 MANAGER_PORT = int(os.environ.get("FAIR_LLM_LB_PORT", "8123"))
 MODEL = os.environ.get("FAIR_LLM_LB_MODEL", "mistralai/Mistral-7B-Instruct-v0.3")
 NUM_AGENTS = 4
-# =============================================================================
 
 
 def create_calculator_agent(llm, agent_id: int) -> SimpleAgent:
@@ -62,10 +58,7 @@ def create_calculator_agent(llm, agent_id: int) -> SimpleAgent:
 
     executor = ToolExecutor(tool_registry)
 
-    # reply_format decides the text path a call takes when the balancer
-    # deployment declares no response_schema; a declaring deployment takes the
-    # constrained JSON path.
-    planner = ReActPlanner(llm, tool_registry, reply_format=ReplyFormat.KEY_VALUE)
+    planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         f"You are Calculator Agent #{agent_id}. Perform mathematical calculations. "
         "Use the safe_calculator tool to compute results."
@@ -74,103 +67,39 @@ def create_calculator_agent(llm, agent_id: int) -> SimpleAgent:
     return SimpleAgent(llm=llm, planner=planner, tool_executor=executor, max_steps=5)
 
 
-async def run_agent(agent: SimpleAgent, agent_id: int, task: str) -> dict:
-    """Run a single agent and return results with timing."""
-    print(f"[Agent {agent_id}] Starting: {task}")
-    start = time.time()
-
-    try:
-        response = await agent.arun(task)
-        elapsed = time.time() - start
-        print(f"[Agent {agent_id}] Done in {elapsed:.2f}s")
-        return {
-            "agent_id": agent_id,
-            "task": task,
-            "response": response,
-            "time": elapsed,
-            "success": True,
-        }
-    except Exception as e:
-        elapsed = time.time() - start
-        print(f"[Agent {agent_id}] Failed: {e}")
-        return {
-            "agent_id": agent_id,
-            "task": task,
-            "response": str(e),
-            "time": elapsed,
-            "success": False,
-        }
-
-
 async def main():
-    print("=" * 70)
-    print("       Multi-Agent Load Balancer Demo")
-    print("=" * 70)
     print(f"Manager: http://{MANAGER_IP}:{MANAGER_PORT}")
     print(f"Model: {MODEL}")
     print(f"Agents: {NUM_AGENTS}")
-    print("=" * 70)
 
-    # Initialize the load balancer adapter
     print("\nConnecting to vllm_load_manager...")
     adapter = LoadBalancerAdapter(MANAGER_IP, MODEL, port=MANAGER_PORT)
     llm = ChatModel(adapter, options={"temperature": 0.0}, timeout=900)
 
-    # Show cluster status
     print("\nCluster Status:")
     health = await adapter.get_health_status()
     for node, info in health.items():
         print(f"  {node}: {info.get('status')} | Model: {info.get('model')}")
 
-    # Preset tasks - each agent gets a different math problem
+    # Each agent gets a different math problem.
     tasks = [
         "What is 25 * 17?",
         "Calculate 144 / 12 + 50",
         "What is 99 + 101?",
         "Compute 15 * 15 - 25",
     ]
-
-    # Create agents
-    print(f"\nCreating {NUM_AGENTS} agents...")
     agents = [create_calculator_agent(llm, i + 1) for i in range(NUM_AGENTS)]
 
-    # Run ALL agents in parallel
-    print("\n" + "=" * 70)
-    print("Running all agents IN PARALLEL...")
-    print("=" * 70 + "\n")
-
+    print("\nRunning all agents in parallel...")
     start_time = time.time()
-
-    results = await asyncio.gather(
-        *[
-            run_agent(agent, i + 1, tasks[i % len(tasks)])
-            for i, agent in enumerate(agents)
-        ]
-    )
-
+    answers = await asyncio.gather(*(agent.arun(t) for agent, t in zip(agents, tasks)))
     total_time = time.time() - start_time
 
-    # Results summary
-    print("\n" + "=" * 70)
-    print("RESULTS")
-    print("=" * 70)
-
-    for r in results:
-        status = "OK" if r["success"] else "FAIL"
-        print(f"\nAgent {r['agent_id']} [{status}] ({r['time']:.2f}s)")
-        print(f"  Task: {r['task']}")
-        print(f"  Answer: {str(r['response'])[:100]}")
-
-    # Stats
-    successful = sum(1 for r in results if r["success"])
-    print("\n" + "=" * 70)
-    print("SUMMARY")
-    print("=" * 70)
-    print(f"  Agents: {NUM_AGENTS}")
-    print(f"  Successful: {successful}/{NUM_AGENTS}")
-    print(f"  Total Time: {total_time:.2f}s")
-    print(f"  Avg per Agent: {total_time / NUM_AGENTS:.2f}s (parallel)")
-    print("=" * 70)
+    for i, (task, answer) in enumerate(zip(tasks, answers), start=1):
+        print(f"\nAgent {i}")
+        print(f"  Task: {task}")
+        print(f"  Answer: {answer}")
+    print(f"\nTotal Time: {total_time:.2f}s")
 
 
 if __name__ == "__main__":

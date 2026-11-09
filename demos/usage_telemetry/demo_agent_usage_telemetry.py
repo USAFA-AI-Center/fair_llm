@@ -70,7 +70,7 @@ from fairlib import (
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
-QUESTION = "In three sentences, why does the sky look blue?"
+QUESTION = "In one sentence, why does the sky look blue?"
 CUT_BUDGET = 40
 
 # The length-retry policy: a planner turn cut off on LENGTH is asked again

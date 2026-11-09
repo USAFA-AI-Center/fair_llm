@@ -186,8 +186,7 @@ async def main() -> None:
         planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a build assistant. Use read_file to read the files the user "
-            "names. Then answer in one short plain sentence. "
-            "When the user asks you to answer from memory, do not call any tool."
+            "names. Then answer in one short plain sentence."
         )
 
         # The system prompt and the tool catalog are sent on every step but

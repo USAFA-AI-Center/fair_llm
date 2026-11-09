@@ -32,12 +32,9 @@ Teaches:
     - LeaseLostError: the queue raises it for a lease token that is no
         longer the live claim, and a worker catches it by type and stops
     - JobRunner.run_one(agent): claims one job, runs the agent on the
-        payload's goal while renewing the lease, and completes the job with
+        payload's goal, and completes the job with
         the answer as its result; a retried job first waits the restart
         backoff the queue wrote on its record
-    - FileSessionStore: the session store the runner opens the job's
-        SessionLog over, keyed by job_id, so the run's records outlive the
-        worker
     - limits.orchestration.claim_lease_seconds: the queue and the runner
         read it from settings when they are built; settings_overlay
         shortens the lease for this run
@@ -89,7 +86,6 @@ from fairlib import (
     JobClaimedEvent,
     JobCompletedEvent,
     JobConflict,
-    JobDeadLetterEvent,
     JobParkedEvent,
     JobReclaimedEvent,
     JobRecord,
@@ -206,7 +202,6 @@ async def main() -> None:
         JobClaimedEvent,
         JobReclaimedEvent,
         JobRestartEvent,
-        JobDeadLetterEvent,
         JobCompletedEvent,
         JobParkedEvent,
         JobResumedEvent,

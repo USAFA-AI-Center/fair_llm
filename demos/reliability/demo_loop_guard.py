@@ -27,7 +27,7 @@ Overview:
 
     The demo uses a small model on purpose. The guard is the safety net for a
     model that re-checks a value that does not change, and a small model
-    shows that habit: qwen25-7b reads the status once and answers.
+    shows that habit.
 
 Teaches:
     - SimpleAgent(repeated_call_threshold=2): the times one call is made in

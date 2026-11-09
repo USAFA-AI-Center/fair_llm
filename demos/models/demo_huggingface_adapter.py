@@ -36,12 +36,9 @@ from fairlib import ChatModel, HuggingFaceAdapter, Message
 
 
 async def main() -> None:
-    llm = ChatModel(
-        HuggingFaceAdapter(
-            model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b"),
-            do_sample=False,
-        )
-    )
+    model_name = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+    print(f"Loading {model_name} onto the GPU...")
+    llm = ChatModel(HuggingFaceAdapter(model_name=model_name, do_sample=False))
 
     messages = [
         Message.system("You are a concise assistant."),
@@ -54,7 +51,7 @@ async def main() -> None:
     messages = [
         *messages,
         reply,
-        Message.user("Give one example of a task it does well."),
+        Message.user("Name one task it does well, in a short phrase."),
     ]
     print("\n--- astream ---")
     async for chunk in llm.astream(messages):

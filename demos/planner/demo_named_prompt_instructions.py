@@ -113,14 +113,14 @@ def build_prompt() -> PromptBuilder:
     return builder
 
 
-def build_planner(llm) -> ReActPlanner:
+def build_planner(llm: ChatModel) -> ReActPlanner:
     """A calculator planner that starts from build_prompt()."""
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     return ReActPlanner(llm, registry, prompt_builder=build_prompt())
 
 
-def build_agent(llm, planner: ReActPlanner) -> SimpleAgent:
+def build_agent(llm: ChatModel, planner: ReActPlanner) -> SimpleAgent:
     """A calculator agent around planner, running the planner's tools."""
     return SimpleAgent(
         llm=llm,
@@ -172,7 +172,7 @@ async def main() -> None:
     capture: PromptCapture = planner.capture_prompt_configuration()
     print("  the planner's own format rules, kept apart from the named content:")
     for text in capture.mandatory_instructions:
-        print(f"    {text.splitlines()[0][:90]}")
+        print(f"    {text.splitlines()[0]}")
     path = SCRATCH_DIR / "calculator.json"
     await save_agent_config(agent, str(path))
     config = json.loads(path.read_text(encoding="utf-8"))
@@ -180,8 +180,9 @@ async def main() -> None:
     for entry in config["prompts"]["content"]["format_instructions"]:
         if isinstance(entry, dict) and entry["name"] == "answer_style":
             entry["text"] = (
-                "Write the final answer as the result spelled out in English "
-                "words only, with no digits, such as: forty-two."
+                "State the result in one short sentence that restates the "
+                "question, the result spelled out in English words, such as: "
+                "15 plus 27 is forty-two."
             )
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     print("  edited only 'answer_style' in the file and loaded it back:")

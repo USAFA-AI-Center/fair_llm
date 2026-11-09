@@ -16,8 +16,9 @@ Teaches:
         schema
 
 You will see:
-    Per route: the schema digest the call carried, the raw reply (one JSON
-    object), the executor accepting the tool input, and the final answer.
+    Per route: the raw reply of one step by hand (one JSON object) and the
+    executor accepting the tool input, then the full run's calls, how many
+    carried the schema and its digest, and the final answer.
     In the contrast run no schema is carried and the model writes the
     key-value text shape.
 
@@ -41,7 +42,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from fairlib import (
     AbstractTool,
-    AgentEventBus,
     ChatModel,
     FairlibError,
     FinalAnswer,
@@ -51,7 +51,6 @@ from fairlib import (
     OllamaAdapter,
     ReActPlanner,
     ReplyFormat,
-    RoleDefinition,
     SideEffect,
     SimpleAgent,
     TextResult,
@@ -66,8 +65,7 @@ OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")
 HF_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 QUESTION = (
-    "What is 98.6 degrees Fahrenheit in Celsius? Use the convert_temperature "
-    "tool, then give the result in one sentence."
+    "What is 98.6 degrees Fahrenheit in Celsius? Give the result in one sentence."
 )
 
 
@@ -123,26 +121,14 @@ def build_parts(llm: ChatModel, constrained: bool) -> Tuple[ReActPlanner, ToolEx
         reply_format=ReplyFormat.KEY_VALUE,
         constrained_decoding=constrained,
     )
-    planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a careful assistant. Use the convert_temperature tool for "
-        "conversions, then give the result as your final answer."
-    )
     return planner, ToolExecutor(registry)
 
 
 async def one_step(llm: ChatModel, constrained: bool) -> None:
-    """One planner step by hand: what was sent, what came back, what ran."""
+    """One planner step by hand: what came back and what ran."""
     planner, executor = build_parts(llm, constrained)
-    bus = AgentEventBus()
-    requests: List[ModelRequestEvent] = []
-    bus.subscribe(ModelRequestEvent, requests.append)
-    llm.bind_event_bus(bus)
-    try:
-        request = Message.user(QUESTION)
-        step = await planner.aplan([request], request, step=0, generation_options={})
-    finally:
-        llm.unbind_event_bus(bus)
-    print(f"  response_schema_digest: {requests[-1].response_schema_digest}")
+    request = Message.user(QUESTION)
+    step = await planner.aplan([request], request, step=0, generation_options={})
     print(f"  raw reply: {step.raw_text}")
     if isinstance(step, FinalAnswer):
         print(f"  the model answered without a tool call: {step.text}")
@@ -176,6 +162,7 @@ async def full_run(llm: ChatModel, constrained: bool) -> None:
     answer = await agent.arun(QUESTION)
     with_schema = sum(1 for r in requests if r.response_schema_digest is not None)
     print(f"  model calls in the run: {len(requests)}, with the schema: {with_schema}")
+    print(f"  response_schema_digest: {requests[0].response_schema_digest}")
     for call in calls:
         print(f"  tool call: {call.tool_name} {call.tool_input!r}")
     print(f"  final answer: {answer}")

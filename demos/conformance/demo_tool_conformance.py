@@ -9,8 +9,8 @@ Overview:
     asks a question that needs it.
 
 Teaches:
-    - ToolCase: how to make the tool, its example input, failing input and
-        settings for one tool's checks
+    - ToolCase: how to make the tool, its example and failing inputs, and the
+        bounds and security manager its checks run under
     - check_conformance: the one async entry of every conformance suite,
         awaited inside the demo's event loop; it runs every check on a fresh
         tool and returns a report, and it never raises
@@ -18,7 +18,7 @@ Teaches:
 
 You will see:
     A conforming report, then the twin's report with its failures, then the
-    agent's answer and the conversions the tool logged while it ran.
+    agent's answer.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -67,20 +67,10 @@ _FACTORS_TO_METERS = {
     "nmi": 1852.0,
 }
 
-# A tiny usage log the tool appends to on every call. The case's reset hook
-# clears it before each call the suite makes, the way a mutating tool's hook
-# would put its example's target back; after the agent run it shows the
-# conversions the agent actually asked for.
-_CONVERSION_LOG: list = []
-
 # The security manager the tool's dispatch meets, in the suite and in the
 # agent alike. The tool declares no isolation level, so it runs in-process
 # with this manager bound, and the executor screens each input through it.
 SECURITY_MANAGER = SecurityManager(LocalWorkspace())
-
-
-def reset_conversion_log() -> None:
-    _CONVERSION_LOG.clear()
 
 
 class ConvertInput(BaseModel):
@@ -104,19 +94,21 @@ class UnitConverterTool(AbstractTool):
         self, tool_input: ConvertInput, context: ToolCallContext
     ) -> ToolOutput:
         try:
-            meters = tool_input.value * _FACTORS_TO_METERS[tool_input.from_unit]
-            converted = meters / _FACTORS_TO_METERS[tool_input.to_unit]
+            from_factor = _FACTORS_TO_METERS[tool_input.from_unit]
+            to_factor = _FACTORS_TO_METERS[tool_input.to_unit]
         except KeyError as exc:
             raise ToolInvocationError(
                 f"Unknown unit {exc.args[0]!r}; use one of m, km, mi, ft, nmi.",
                 tool_name=self.name,
                 kind=ToolInvocationError.Kind.VALIDATION,
             ) from exc
-        _CONVERSION_LOG.append(f"{tool_input.from_unit}->{tool_input.to_unit}")
+        meters = tool_input.value * from_factor
         return TextResult(
             result=(
-                f"{tool_input.value} {tool_input.from_unit} is {converted:.4f} "
-                f"{tool_input.to_unit} ({meters:.1f} m)"
+                f"{tool_input.value} {tool_input.from_unit} is "
+                f"{meters / to_factor:.4f} {tool_input.to_unit} ({meters:.1f} m, "
+                f"at {from_factor} m per {tool_input.from_unit} and {to_factor} m "
+                f"per {tool_input.to_unit})"
             )
         )
 
@@ -135,15 +127,14 @@ class ErrorStringConverterTool(UnitConverterTool):
 
 
 def build_case(tool_class: type[AbstractTool], watched: Path, name: str) -> ToolCase:
-    """Every field of ToolCase, set for one tool.
+    """The fields of ToolCase this tool sets.
 
     How to make a fresh tool for each check, the example input as a planner
     sends it and the fragment its observation must contain, a failing input
     the tool must refuse on the typed channel, inputs the executor runs at
     once that must each get their own answer, a directory this READ_ONLY
-    tool must leave untouched, the reset hook, a wall-clock bound on each
-    call, the name the report header carries, and the security manager the
-    tool's dispatch meets.
+    tool must leave untouched, a wall-clock bound on each call, the name the
+    report header carries, and the security manager the tool's dispatch meets.
     """
     return ToolCase(
         make=tool_class,
@@ -156,7 +147,6 @@ def build_case(tool_class: type[AbstractTool], watched: Path, name: str) -> Tool
             {"value": 1, "from_unit": "nmi", "to_unit": "km"},
         ),
         watched_root=watched,
-        reset=reset_conversion_log,
         timeout_seconds=5.0,
         name=name,
         security_manager=SECURITY_MANAGER,
@@ -165,11 +155,6 @@ def build_case(tool_class: type[AbstractTool], watched: Path, name: str) -> Tool
 
 def print_report(report: ConformanceReport) -> None:
     print(report.render())
-    if report.not_observed:
-        print(
-            "(not_observed means the suite could not see that property on this "
-            "example; such a line is never a pass)"
-        )
     print()
 
 
@@ -211,12 +196,10 @@ async def main() -> None:
         print_report(await check_conformance(case))
 
     print("--- The conforming tool inside a real agent ---")
-    reset_conversion_log()
     agent = build_agent()
     question = "How many kilometers is a 26.2 mile marathon?"
     print(f"You: {question}")
     print(f"Agent: {await agent.arun(question)}")
-    print(f"Conversions the tool logged for the agent: {_CONVERSION_LOG}")
 
 
 if __name__ == "__main__":

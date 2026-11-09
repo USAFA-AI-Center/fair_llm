@@ -11,17 +11,15 @@ Overview:
 Teaches:
     - ShellTool, EditFileTool, ReadFileTool: tools confined to one root directory
     - ShellTool(executables=): the host programs the shell's command may run
-    - WriteFileTool(max_bytes=), EditFileTool(max_bytes=): the most bytes one
-        write or edit commits
     - ToolCallPostEvent.output: a call's typed result, read here as a
-        ShellResult, a WriteResult or an EditResult
+        ShellResult or an EditResult
     - CapabilityBag, SecurityManager: the grants every tool call is held to
     - IsolationLevel.ISOLATED: set on a tool to run each call in a confined child
     - BoundedRunEvent: one event per child run, with the level it reached
 
 You will see:
     Each tool call with its input and result (a shell run as its command, exit
-    code and output, a write or edit as its path, size and new text), a
+    code and output, an edit as its path, size and new text), a
     BoundedRunEvent per shell call, the agent's answer, the last check's
     ShellResult and the fixed calculator.py on disk; last, the read outside
     the root refused with a typed error.
@@ -64,8 +62,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WriteFileTool,
-    WriteResult,
     settings,
     settings_overlay,
 )
@@ -79,22 +75,6 @@ SHELL_TIMEOUT_SECONDS = 60
 # The check needs only python3, and the shell tool's description names this set
 # to the model.
 SHELL_PROGRAMS = ("python3", "ls", "cat")
-
-# The most bytes one write_file or edit_file call may commit; a larger write is
-# refused with a ToolInvocationError the model reads.
-WRITE_MAX_BYTES = 4096
-
-# What the shell's command can and cannot do with the bag built below.
-CONFINEMENT_CLAIM = (
-    "Commands run in a confined child. It writes only its declared root cut to "
-    "the capability bag's path prefixes (here, the project root) and its own "
-    "scratch directory; it reads only those plus the interpreter, the system "
-    "libraries, fairlib's code "
-    "and the declared programs; it opens no network or listening socket (only a "
-    "connected Unix stream pair); it can still read any path's metadata and see "
-    "which processes exist."
-)
-
 
 # A tiny project whose check script fails because add() returns only its first
 # argument. The agent is not told where the bug is; it has to find calculator.py,
@@ -152,7 +132,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
         print(f"    exit_code={output.exit_code} timed_out={output.timed_out}")
         print(f"    stdout:\n{output.stdout.rstrip()}")
         print(f"    stderr:\n{output.stderr.rstrip()}")
-    elif isinstance(output, (WriteResult, EditResult)):
+    elif isinstance(output, EditResult):
         print(f"    {output.path}: {output.bytes_written} bytes, now reads:")
         if output.excerpt is None:
             print("    (too long to show)")
@@ -199,10 +179,9 @@ async def main():
             + ", ".join(sorted(level.value for level in security.available_levels()))
         )
         print(
-            "Each shell call runs under a "
-            f"{settings.limits.shell.default_timeout_seconds} s timeout."
+            "A shell call that passes no timeout of its own runs under "
+            f"{settings.limits.shell.default_timeout_seconds} s."
         )
-        print(CONFINEMENT_CLAIM)
 
         registry = ToolRegistry()
         shell = ShellTool(root, executables=SHELL_PROGRAMS)
@@ -211,8 +190,7 @@ async def main():
             GlobTool(root),
             GrepTool(root),
             ReadFileTool(root),
-            EditFileTool(root, max_bytes=WRITE_MAX_BYTES),
-            WriteFileTool(root, max_bytes=WRITE_MAX_BYTES),
+            EditFileTool(root),
             shell,
         )
         for tool in tools:
@@ -227,9 +205,7 @@ async def main():
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a software-fixing agent working inside one project directory. "
             "You answer by navigating and changing files, then running the project "
-            "to verify. Work one step at a time: grep or read to locate the bug, "
-            "edit_file to fix it (old_string must be unique), then use the shell "
-            "tool to run the check. Do not guess paths you have not seen."
+            "to verify. Do not guess paths you have not seen."
         )
 
         agent = SimpleAgent(
@@ -287,10 +263,8 @@ async def main():
         reader_executor = ToolExecutor(reader_registry, bagless, events=reader_bus)
         print(f"No bag; read_file declares {reader.path_grants}.")
         async with reader_executor.run():
-            text = await reader_executor.aexecute(
-                "read_file", {"path": "app/calculator.py"}
-            )
-            print(f"Isolated read_file of app/calculator.py with no bag:\n{text}")
+            print("Isolated read_file of app/calculator.py with no bag:")
+            await reader_executor.aexecute("read_file", {"path": "app/calculator.py"})
 
             with tempfile.TemporaryDirectory() as elsewhere:
                 outside = Path(elsewhere).resolve() / "secret.txt"
@@ -301,7 +275,6 @@ async def main():
                 )
                 try:
                     await reader_executor.aexecute("read_file", {"path": escape})
-                    print("  read (this line should never print)")
                 except FairlibError as exc:
                     print(f"  refused: {type(exc).__name__}: {exc}")
 

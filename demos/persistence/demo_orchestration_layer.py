@@ -42,7 +42,7 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 32 GB (the model is loaded twice)
+    - Hardware: a GPU with about 16 GB
     - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
@@ -103,17 +103,14 @@ def show_queue_event(event: FairlibEvent) -> None:
     print(f"  queue: {event}")
 
 
-def build_agent(budget: CostBudget) -> SimpleAgent:
-    """Assemble a calculator agent whose model spend is charged to budget."""
-    llm = ChatModel(
-        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 128}
-    )
+def build_agent(llm: ChatModel, budget: CostBudget) -> SimpleAgent:
+    """Assemble a calculator agent on llm whose model spend is charged to budget."""
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a concise calculator assistant. Prefer the calculator tool."
+        "You are a concise calculator assistant."
     )
     agent = SimpleAgent(
         llm=llm,
@@ -166,9 +163,13 @@ async def main() -> None:
         )
         await queue.enqueue({"goal": "Calculate 3 * 4."}, job_id="job-extra")
 
+        print(f"Loading {MODEL_NAME}...")
+        llm = ChatModel(
+            HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 128}
+        )
+
         # worker-a claims job-calc and dies mid-job.
-        print(f"Loading {MODEL_NAME} for worker-a...")
-        agent_a = build_agent(budget)
+        agent_a = build_agent(llm, budget)
         runner_a = JobRunner(queue, worker_id="worker-a", sessions=sessions)
         worker_a = asyncio.create_task(runner_a.run_one(agent_a))
 
@@ -204,11 +205,10 @@ async def main() -> None:
         print(f"\nWrote a corrupt job file: {broken.name}")
 
         # worker-b claims once worker-a's lease runs out.
-        print(f"\nLoading {MODEL_NAME} for worker-b...")
-        agent_b = build_agent(budget)
+        agent_b = build_agent(llm, budget)
         runner_b = JobRunner(queue, worker_id="worker-b", sessions=sessions)
         await asyncio.sleep(LEASE_SECONDS + 0.1)
-        print("worker-a's lease has run out; worker-b claims:")
+        print("\nworker-a's lease has run out; worker-b claims:")
         finished = await runner_b.run_one(agent_b)
         if finished is not None:
             print(

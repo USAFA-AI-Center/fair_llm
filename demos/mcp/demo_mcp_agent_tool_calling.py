@@ -6,8 +6,7 @@ Overview:
     Two local file tools rooted at the demos folder and the tools of a Brave
     Search MCP server feed one registry. One agent answers a scripted query
     that needs both, then takes typed queries in the same conversation. At
-    the end the server leaves, and the source offers no tools, so the next
-    run plans over the local tools alone.
+    the end the server is removed, and the source offers no tools.
 
 Teaches:
     - MCPToolSource and MCPServerConfig: connect to an MCP server and offer its
@@ -20,12 +19,12 @@ Teaches:
     - MCPToolSource.discover_tools: asks every connected server for its
         current tools again
     - MCPToolSource.remove_server: disconnects one server and drops its tools
-    - MCPError: raised when the server cannot be reached
 
 You will see:
     Each source's tools, every tool call with its full result, and the final
     answer, then the server's tools after a re-discovery and a Query prompt
-    ('q' quits). After you quit, the tools left once the server is removed.
+    ('q' quits). After you quit, the count of tools the source offers once the
+    server is removed.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,mcp]"
@@ -209,8 +208,7 @@ async def main() -> int:
         # The server leaves. remove_server disconnects it and drops its tools,
         # and the registry reads that at the start of the next run.
         await brave.remove_server(SERVER_NAME)
-        print(f"\n{SERVER_NAME} removed. The tools the source still offers:")
-        print(f"  {brave.tool_count}")
+        print(f"\n{SERVER_NAME} removed; the source offers {brave.tool_count} tools.")
         print("\nClosing MCP connections...")
     return 0
 

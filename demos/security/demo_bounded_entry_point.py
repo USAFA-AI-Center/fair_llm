@@ -28,8 +28,8 @@ Teaches:
         the plain JSON data that crosses the process boundary
     - ComputeBounds: the per-call bounds, which tighten the limits.compute
         settings and never widen them
-    - BoundedResult: completed, value, isolation and duration_seconds of a
-        child that ran to its end
+    - BoundedResult: completed, value, isolation and duration_seconds (spawn
+        to exit) of a child that ran to its end
     - RaisedInChild: the result's raised field, the type_name and text of an
         exception the entry point raised in the child
     - ResourceBoundExceededError and Bound: the error arun_bounded raises when
@@ -78,7 +78,8 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 # application, never taken from model or tool input.
 FACTOR = "demos.security.number_factoring:factor_largest_number"
 
-# Factoring a three-digit number takes microseconds; a 19-digit prime needs
+# Factoring a three-digit number takes microseconds; the duration a result
+# reports runs from the child's spawn to its exit. A 19-digit prime needs
 # billions of trial divisions, far more than 5 seconds of CPU.
 BOUNDS = ComputeBounds(cpu_seconds=5, wall_seconds=30)
 

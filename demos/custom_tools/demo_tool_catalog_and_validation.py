@@ -16,13 +16,11 @@ Teaches:
     - ReActPlanner.render_system_prompt: the prompt the model reads, with catalog
     - ToolInputValidationError: the typed rejection; schema_hint shows the
         expected input
-    - UnverifiedCompletionEvent: the agent claimed success with no tool success
 
 You will see:
     The rendered system prompt, the two rejections with their schema_hint, each
     tool call with its typed value and the observation render() made of it, the
-    agent's answer and the loop transcript; a malformed first call shows the
-    "Expected input for ..." correction there.
+    agent's answer and the loop transcript.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -52,7 +50,6 @@ from fairlib import (
     ToolInputValidationError,
     ToolOutput,
     ToolRegistry,
-    UnverifiedCompletionEvent,
 )
 
 MODEL_NAME = "qwen25-7b"
@@ -132,7 +129,7 @@ class ScheduleEventTool(AbstractTool):
 
 QUESTION = (
     "Schedule a high-priority event titled 'Sprint Review' in Denver, US, "
-    "tagged work and urgent. Use the schedule_event tool, then confirm what you booked."
+    "tagged work and urgent, then confirm what you booked."
 )
 
 
@@ -193,8 +190,8 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
 
 
 def print_history(agent: SimpleAgent) -> None:
-    """Surface the loop transcript, whole, so any in-loop self-correction is visible."""
-    print("\n=== Loop transcript (Feature 3 fires here if the model fumbles first) ===")
+    """Print the loop transcript, whole."""
+    print("\n=== Loop transcript ===")
     for message in agent.transcript.messages:
         print(f"  [{message.role}]\n{message.text}")
 
@@ -222,18 +219,6 @@ async def main() -> None:
         max_steps=8,
     )
 
-    # Robustness signal: if the model declares success after every tool attempt
-    # failed (a weak model that cannot satisfy the schema), the loop emits this
-    # so the caller can flag the answer rather than trust it. A capable model
-    # never trips it.
-    def _on_unverified(event: UnverifiedCompletionEvent) -> None:
-        print(
-            f"\n[!] UnverifiedCompletionEvent: the agent declared completion after "
-            f"{event.tool_attempts} tool attempt(s), 0 succeeded - treat the answer "
-            f"as unverified."
-        )
-
-    agent.events.subscribe(UnverifiedCompletionEvent, _on_unverified)
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)
 
     print("=" * 70)

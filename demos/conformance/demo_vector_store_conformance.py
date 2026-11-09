@@ -192,8 +192,7 @@ async def main() -> None:
     )
     width = max(len(finding.status.value) for finding in report.findings)
     for finding in report.findings:
-        line = f"  {finding.status.value:{width}} {finding.check}"
-        print(f"{line}: {finding.detail}" if finding.detail else line)
+        print(f"  {finding.status.value:{width}} {finding.check}: {finding.detail}")
 
     print("\nThe handbook in the same store, with a real embedder")
     store = CosineVectorStore(SentenceTransformerEmbedder())

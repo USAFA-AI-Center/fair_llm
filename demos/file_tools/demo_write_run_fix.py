@@ -5,9 +5,9 @@ Run, fix: an agent repairs buggy code until the application's check passes.
 Overview:
     The application writes task.md, the spec of one function, a solution.py
     that implements it with bugs, and check.py, its own check of that
-    function, into a temporary case folder. The agent runs check.py, reads
-    what fails, and edits or rewrites solution.py until check.py exits 0; that
-    exit code, not the model's claim, decides whether it works.
+    function, into a temporary case folder. The agent reads the folder's
+    files, edits or rewrites solution.py, and runs check.py until it exits 0;
+    that exit code, not the model's claim, decides whether it works.
 
 Teaches:
     - EditFileTool, ReplaceFileTool, ReadFileTool: change, rewrite and read
@@ -288,7 +288,6 @@ async def main() -> None:
         (case / "solution.py").write_text(BUGGY_SOLUTION_PY)
         (case / "check.py").write_text(CHECK_PY)
         print(f"Case folder: {case}")
-        print(f"\ntask.md:\n{indented(TASK_MD)}")
         print(
             "\nsolution.py, the application's starting code:\n"
             f"{indented(BUGGY_SOLUTION_PY)}"

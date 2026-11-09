@@ -35,6 +35,7 @@ from typing import Optional
 from fairlib import ChatModel, DoneReason, Message, OllamaAdapter, Usage
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
+QUESTION = "Reply with only the three primary colors of paint, separated by commas."
 
 
 def show(usage: Optional[Usage]) -> None:
@@ -56,7 +57,7 @@ async def main() -> None:
     )
 
     print("A normal call - the reply carries what it cost and why it stopped:")
-    reply = await model.ainvoke([Message.user("Name three primary colors.")])
+    reply = await model.ainvoke([Message.user(QUESTION)])
     print(f'  reply: "{reply.text}"')
     show(reply.usage)
 
@@ -64,10 +65,7 @@ async def main() -> None:
         "\nThe same question with a two-token output budget - the model is cut"
         "\noff mid-answer, and the truncation is not silent:"
     )
-    truncated = await model.ainvoke(
-        [Message.user("Name three primary colors.")],
-        num_predict=2,
-    )
+    truncated = await model.ainvoke([Message.user(QUESTION)], max_tokens=2)
     print(f'  reply: "{truncated.text}"')
     show(truncated.usage)
 

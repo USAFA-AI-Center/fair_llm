@@ -4434,8 +4434,8 @@ project follows Semantic Versioning 2.0.0 as
 
 - `HuggingFaceAdapter` counts a reply's completion tokens as the ids the
   generation produced (the sequence generate built, minus the prompt), not by
-  re-tokenizing the reply text, and counts the prompt the way the
-  pipeline tokenizes it. A reply the output budget cut on a whitespace token
+  re-tokenizing the reply text, and counts the prompt the way generate
+  reads it. A reply the output budget cut on a whitespace token
   reports `DoneReason.LENGTH`; a reply whose last generated id is an
   end-of-sequence id stopped on its own and reports `DoneReason.STOP` even
   at the budget (`usage_from_local_counts(ended_on_its_own=...)`). A

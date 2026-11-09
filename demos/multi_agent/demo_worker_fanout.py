@@ -250,21 +250,6 @@ async def main() -> None:
         f"\nWall-clock: {elapsed:.1f}s total. Combined worker time: "
         f"{worker_total:.1f}s. Peak concurrent delegations: {in_flight['max']}."
     )
-    if in_flight["max"] >= 2 and worker_total > elapsed:
-        print(
-            "The manager issued both delegations in one turn and they "
-            "genuinely overlapped: the workers' combined time exceeds the "
-            "whole run's wall-clock. The manager is a plain SimpleAgent - "
-            "the batch loop did all the work."
-        )
-    elif in_flight["max"] >= 2:
-        print(
-            "The manager issued both delegations in one turn and they were "
-            "dispatched concurrently, but compute largely serialized on the "
-            "shared local model this run. With an I/O-bound backend or "
-            "per-worker models, the same wiring converts the overlap into "
-            "wall-clock savings."
-        )
 
     print("\nManager transcript (one observation per delegation, in call order):")
     for message in manager.transcript.messages:

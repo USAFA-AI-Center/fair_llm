@@ -40,6 +40,7 @@ from fairlib import (
     AdvancedCalculusTool,
     CalculusResult,
     ChatModel,
+    FairlibError,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
@@ -76,10 +77,7 @@ async def main():
     print("Initializing the Advanced Calculator + Calculus Agent...")
 
     # === (a) Brain: Language Model ===
-    # qwen25-14b (Qwen2.5-14B-Instruct). The 7B model misplaces the closing parenthesis of a
-    # nested calculus command inside its JSON tool_input (it writes 1")} for
-    # 1)"}), so the calculus tool never sees a valid command; the 14B model
-    # writes the command correctly.
+    # qwen25-14b (Qwen2.5-14B-Instruct).
     llm = ChatModel(HuggingFaceAdapter("qwen25-14b", do_sample=False))
 
     # === (b) Toolbelt: Register both calculator and calculus tools ===
@@ -111,12 +109,9 @@ async def main():
 
     # modify the default role a bit:
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are an advanced expert mathematical calculator whose job it is to perform calculations.\n"
-        "You must reason step-by-step to determine the best course of action. If a user's request requires "
-        "multiple steps or tools, you must break it down and execute them sequentially.\n"
-        "Always compute with a tool rather than from memory. Answer only the user's latest "
-        "request, and write the final answer on a single line of plain text: no LaTeX, no "
-        "backslashes, no markup; write pi as pi and powers as x**2."
+        "Always compute with a tool rather than from memory, and write the final answer on a "
+        "single line of plain text: no LaTeX, no backslashes, no markup; write pi as pi and "
+        "powers as x**2."
     )
 
     # === (f) Assemble the Agent ===
@@ -166,7 +161,7 @@ async def main():
             # End of piped input or Ctrl-C: the session is over.
             print("\nAgent: Session ended.")
             break
-        except Exception as e:
+        except FairlibError as e:
             print(f"Agent error: {e}")
 
 

@@ -174,7 +174,7 @@ async def main() -> None:
             (
                 "A real model answers",
                 model,
-                "In one sentence, why does a program raise typed errors?",
+                "In one sentence, why does a library raise a typed error for each kind of failure instead of one generic error?",
             ),
         ]
 

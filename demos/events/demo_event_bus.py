@@ -4,9 +4,8 @@ Build a live activity monitor for an agent from event-bus subscriptions alone.
 
 Overview:
     A calculator agent with a SummarizingCompactor publishes on one
-    AgentEventBus. A ticker prints a line per step, tool call, parse error,
-    loop-guard trip and compaction; a flight recorder keeps each turn's
-    events.
+    AgentEventBus. A ticker prints a line per step, tool call and compaction;
+    a flight recorder keeps each turn's events.
     Before the agent runs, the bus refuses a subscription to something that
     is not an event class. Three scripted questions and a trace command run
     first, then the prompt is yours.
@@ -15,8 +14,7 @@ Teaches:
     - AgentEventBus: subscribe returns a handle that unsubscribe detaches
     - EventBusError: raised by subscribe when the event type is not a
         FairlibEvent class, such as the class's name as text
-    - AgentStepEvent, ToolCallPreEvent, ToolCallPostEvent,
-        PlannerParseErrorEvent, LoopGuardTrippedEvent: the agent loop's events
+    - AgentStepEvent, ToolCallPreEvent, ToolCallPostEvent: the agent loop's events
     - MemorySummarizedEvent: emitted when the agent's compactor changes the
         view, naming the compactor and the cause
 
@@ -35,6 +33,7 @@ Run:
 """
 
 import asyncio
+import sys
 import time
 
 from fairlib import (
@@ -42,10 +41,9 @@ from fairlib import (
     AgentStepEvent,
     ChatModel,
     EventBusError,
+    FairlibError,
     HuggingFaceAdapter,
-    LoopGuardTrippedEvent,
     MemorySummarizedEvent,
-    PlannerParseErrorEvent,
     ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
@@ -89,8 +87,6 @@ class AgentMonitor:
             self.bus.subscribe(AgentStepEvent, self._on_step),
             self.bus.subscribe(ToolCallPreEvent, self._on_tool_pre),
             self.bus.subscribe(ToolCallPostEvent, self._on_tool_post),
-            self.bus.subscribe(PlannerParseErrorEvent, self._on_parse_error),
-            self.bus.subscribe(LoopGuardTrippedEvent, self._on_loop_guard),
             self.bus.subscribe(MemorySummarizedEvent, self._on_summarized),
         ]
 
@@ -115,16 +111,6 @@ class AgentMonitor:
         outcome = "ok" if event.succeeded else f"FAILED: {event.error}"
         print(f"    |   <- {event.tool_name} {outcome}{elapsed}")
 
-    def _on_parse_error(self, event: PlannerParseErrorEvent) -> None:
-        retrying = "retrying with guidance" if event.will_retry else "giving up"
-        print(f"    |   model output was unparseable; {retrying}")
-
-    def _on_loop_guard(self, event: LoopGuardTrippedEvent) -> None:
-        print(
-            f"    |   loop guard: a repeated call at step {event.step} "
-            f"(count {event.count}, threshold {event.threshold})"
-        )
-
     def _on_summarized(self, event: MemorySummarizedEvent) -> None:
         print(
             f"    |   {event.compactor_id} compacted ({event.cause}): "
@@ -148,8 +134,6 @@ class FlightRecorder:
             AgentStepEvent,
             ToolCallPreEvent,
             ToolCallPostEvent,
-            PlannerParseErrorEvent,
-            LoopGuardTrippedEvent,
             MemorySummarizedEvent,
         ):
             bus.subscribe(event_type, self.turn_events.append)
@@ -187,14 +171,6 @@ class FlightRecorder:
                 f"compactor={event.compactor_id} cause={event.cause} "
                 f'dropped={len(event.dropped)} messages="{joined}"'
             )
-        if isinstance(event, PlannerParseErrorEvent):
-            raw_output = (event.raw_output or "").replace("\n", " ")
-            return (
-                f"step={event.step} attempt={event.attempt} "
-                f'will_retry={event.will_retry} raw_output="{raw_output}"'
-            )
-        if isinstance(event, LoopGuardTrippedEvent):
-            return f"step={event.step} count={event.count} threshold={event.threshold}"
         return repr(event)
 
 
@@ -267,7 +243,7 @@ async def main() -> None:
         try:
             response = await agent.arun(user_input)
             print(f"Agent: {response}\n")
-        except Exception as exc:
+        except FairlibError as exc:
             # Framework errors are typed; a real application would branch
             # on the specific FairlibError subclass here.
             print(f"Agent could not finish: {type(exc).__name__}: {exc}\n")
@@ -289,6 +265,8 @@ async def main() -> None:
     while True:
         try:
             user_input = input("You: ").strip()
+            if not sys.stdin.isatty():
+                print(user_input)
         except (EOFError, KeyboardInterrupt):
             print("\nGoodbye!")
             break

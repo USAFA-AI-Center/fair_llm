@@ -13,8 +13,7 @@ Overview:
     block, built with observation_text. The run's generation options arrive
     in aplan as the generation_options keyword, and the planner forwards
     them to the model.
-    Each step carries the reply's usage, which the agent reads to tell a
-    reply the output budget cut off from a complete one. One reply holds one
+    Each step carries the reply's usage and raw_text. One reply holds one
     call, and a tool name holding a space, which the CALL line cannot
     write, is refused when the planner prepares its prompt. The planner
     keeps the ABC's refusing defaults for prompt capture and apply, so it
@@ -38,19 +37,22 @@ Teaches:
     - max_actions_per_turn: the most tool calls one reply holds, which the
         agent takes as its per-turn ceiling
     - ConfigurationError: a tool name the reply format cannot write is
-        refused, naming the tool, before any model call
+        refused, naming the tool, before any model call (the suite's
+        every_admitted_tool_name_is_handled_or_refused row)
     - PromptBuilder.add_tool_registry and render_tool_catalog: the tool
         catalog generated from each tool's input schema; example_call returns
         the call in the planner's own syntax and the catalog labels it
         "Example call:"
     - coalesce_user_turns: an observation and the turn after it reach the
-        model as one user turn
+        model as one user turn (the suite's a_context_turn_joins_the_request
+        row)
     - ToolCallBatch, Action, Thought and FinalAnswer: the steps a planner
         returns, each carrying the reply's usage and raw_text
     - observation_text: the observation block a tool result reaches the
         model in, which render_observation returns as a user turn
     - PlannerParseError: a reply the planner cannot read; its message is the
-        correction the model reads, after the agent's one-line frame
+        correction the model reads, after the agent's one-line frame (the
+        suite's a_parse_failure_is_the_correction row)
     - PlannerCase(make=LinePlanner) and check_conformance: the planner
         conformance suite builds the planner as LinePlanner(llm, registry)
         over a scripted model, scripts the replies the planner itself

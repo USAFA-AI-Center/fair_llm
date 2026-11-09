@@ -37,7 +37,6 @@ from fairlib import (
     AbstractTool,
     ChatModel,
     HuggingFaceAdapter,
-    MaxStepsExceeded,
     ReActPlanner,
     ResponsePool,
     ResponsePoolState,
@@ -122,17 +121,10 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     registry.register_tool(TutorRedirectTool(pool))
     executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
-    # The role names the two steps of a request (call the tool once, then
-    # answer with its result word for word), so the model answers after one
-    # tool call.
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You relay tutor redirects for a math teacher. For each request, take "
-        "exactly two steps. Step 1: call tutor_redirect once with a short hint "
-        "topic of a few words (the next small step the student should try). "
-        "Step 2: give your final answer, whose text is the tool's result copied "
-        "word for word. The tool's result is always the finished redirect, so "
-        "never call the tool a second time for the same request, and never "
-        "solve the student's problem."
+        "You relay tutor redirects for a math teacher. For each request, get "
+        "one redirect from your tool, with a hint of a few words, and answer "
+        "with that redirect word for word. Never solve the student's problem."
     )
     agent = SimpleAgent(
         llm=llm,
@@ -150,13 +142,7 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     for prompt in prompts:
         print(f"\nUser: {prompt}")
         print(f"  (next template: {pool.peek()})")
-        try:
-            answer = await agent.arun(prompt)
-        except MaxStepsExceeded as exc:
-            # A run that never reaches a final answer ends with a typed error;
-            # the redirects the pool rendered before it are printed above.
-            print(f"Agent stopped: {type(exc).__name__}: {exc}")
-            continue
+        answer = await agent.arun(prompt)
         print("Agent:", answer)
 
 

@@ -1,6 +1,6 @@
 # <NOT_REVIEWED>
 """
-Build OllamaAdapter and chat with it through ainvoke and astream.
+Wrap OllamaAdapter in a ChatModel and chat with it through ainvoke and astream.
 
 Overview:
     The demo wraps an adapter for a running Ollama server in a ChatModel, asks
@@ -55,7 +55,7 @@ async def main() -> None:
     messages = [
         *messages,
         reply,
-        Message.user("Give one example of a task it does well."),
+        Message.user("Name one task it does well, in a short phrase."),
     ]
     print("\n--- astream ---")
     async for chunk in llm.astream(messages):

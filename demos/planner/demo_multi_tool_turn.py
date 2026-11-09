@@ -204,7 +204,7 @@ async def main() -> None:
     # max_actions_per_turn=4: one reply may hold up to four tool calls.
     planner = ReActPlanner(llm, registry, max_actions_per_turn=4)
     catalog = planner.capture_prompt_configuration().tool_instructions
-    print("\nThe tool catalog the model reads (each entry states its declared effect):")
+    print("\nThe tool catalog the model reads (each tool states its declared effect):")
     print(catalog)
     agent = SimpleAgent(llm, planner, tool_executor=executor, events=bus)
 

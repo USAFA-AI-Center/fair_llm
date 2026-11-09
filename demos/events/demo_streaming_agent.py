@@ -14,17 +14,16 @@ Teaches:
     - ModelStreamAnswerEvent: the final-answer text of a stream, recovered by
         the filter the planner supplies (planner.stream_filter()); the chat
         surface builds no filter and reads no format
-    - StreamFinishReason: how a stream ended; the chat surface keeps a
-        stream's answer text only when it ended COMPLETED
+    - StreamFinishReason: how a stream ended, printed at each stream's end
     - SimpleAgent(stream=True), ReActPlanner(stream=True): turn streaming on
 
 You will see:
     For each run, the filter the planner supplies, each stream's raw feed
-    and how it ended, then the streamed final-answer text of the completed
-    streams beside the returned answer; the point is that the two match.
+    and how it ended, then the streamed final-answer text beside the
+    returned answer; the point is that the two match.
 
 Prerequisites:
-    - Packages: pip install "fair-llm[grammar]"
+    - Packages: pip install "fair-llm[local,grammar]"
     - Hardware: a GPU with about 16 GB
     - Model: Qwen/Qwen2.5-7B-Instruct; set FAIR_LLM_DEMO_MODEL to override
 
@@ -49,14 +48,13 @@ from fairlib import (
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    StreamFinishReason,
     ToolExecutor,
     ToolRegistry,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
-QUESTION = "What is 6 times 7? Use the calculator tool, then answer in one sentence."
+QUESTION = "What is 6 times 7?"
 
 
 def build_agent(llm, bus: AgentEventBus, constrained: bool) -> SimpleAgent:
@@ -71,8 +69,7 @@ def build_agent(llm, bus: AgentEventBus, constrained: bool) -> SimpleAgent:
         constrained_decoding=constrained,
     )
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a concise assistant. Use your tools when a request needs "
-        "them and follow the strict formatting rules that follow."
+        "You are a concise assistant. Use your tools when a request needs them."
     )
     return SimpleAgent(
         llm=llm,
@@ -118,19 +115,7 @@ def watch_streams(bus: AgentEventBus) -> Dict[int, List[str]]:
     def chat_on_answer(event: ModelStreamAnswerEvent) -> None:
         answers.setdefault(event.stream_id, []).append(event.text)
 
-    # A stream that did not complete (degraded, cancelled, or an error)
-    # produced no answer, so the surface drops the text it collected from it.
-    def chat_on_end(event: ModelStreamEndEvent) -> None:
-        if event.finish_reason is StreamFinishReason.COMPLETED:
-            return
-        dropped = "".join(answers.pop(event.stream_id, []))
-        print(
-            f"\n[chat] dropped stream {event.stream_id} "
-            f"({event.finish_reason.name}): {dropped!r}"
-        )
-
     bus.subscribe(ModelStreamAnswerEvent, chat_on_answer)
-    bus.subscribe(ModelStreamEndEvent, chat_on_end)
     return answers
 
 

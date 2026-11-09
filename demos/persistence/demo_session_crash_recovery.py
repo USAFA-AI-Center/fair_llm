@@ -31,7 +31,7 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 32 GB (the model is loaded twice)
+    - Hardware: a GPU with about 16 GB
     - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
@@ -68,17 +68,14 @@ def show_tool_call(event: ToolCallPostEvent) -> None:
     print(f"  [{event.tool_name}] {event.tool_input!r} -> {event.observation}")
 
 
-def build_calculator_agent(session_log: SessionLog) -> SimpleAgent:
-    """Assemble a small calculator agent on the log it is given."""
-    llm = ChatModel(
-        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
-    )
+def build_calculator_agent(llm: ChatModel, session_log: SessionLog) -> SimpleAgent:
+    """Assemble a small calculator agent on llm and the log it is given."""
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a helpful calculator assistant. Use safe_calculator for math."
+        "You are a helpful calculator assistant."
     )
     agent = SimpleAgent(
         llm=llm,
@@ -96,9 +93,12 @@ async def main() -> None:
         path = Path(directory) / "sessions.sqlite"
 
         # The first process: an agent on a log opened over the store.
-        print(f"Loading {MODEL_NAME} for the first process...")
+        print(f"Loading {MODEL_NAME}...")
+        llm = ChatModel(
+            HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
+        )
         store = SqliteSessionStore(path)
-        agent = build_calculator_agent(await SessionLog.open(store, SESSION_ID))
+        agent = build_calculator_agent(llm, await SessionLog.open(store, SESSION_ID))
         print("\n--- First process ---")
         run = asyncio.create_task(agent.arun("Calculate 7 * 6."))
 
@@ -130,9 +130,8 @@ async def main() -> None:
         print('Sessions whose turns or metadata hold "math142":', found)
 
         # A new agent over the same log reads what the dead run left.
-        print(f"\nLoading {MODEL_NAME} for the later process...")
-        agent = build_calculator_agent(await SessionLog.open(store, SESSION_ID))
-        print("Messages the new agent reads from the log:")
+        agent = build_calculator_agent(llm, await SessionLog.open(store, SESSION_ID))
+        print("\nMessages the new agent reads from the log:")
         for message in agent.transcript.messages:
             print(f"  [{message.role}] {message.text}")
 
@@ -141,7 +140,6 @@ async def main() -> None:
         print("You:", question)
         answer = await agent.arun(question)
         print("Agent:", answer)
-        print("Expected: 52 (the interrupted turn's 42, plus 9 + 1)")
         print("Final status:", (await registry.status(SESSION_ID)).value)
 
 

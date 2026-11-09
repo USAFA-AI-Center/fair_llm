@@ -141,10 +141,9 @@ def build_models() -> List[Tuple[str, ChatModel]]:
         ),
         (
             "text model via transformers",
-            ChatModel(
-                HuggingFaceAdapter(model_name=TEXT_MODEL, do_sample=False),
-                options={"max_tokens": 60},
-            ),
+            # HuggingFaceAdapter declares no temperature; do_sample=False sets
+            # greedy decoding on the adapter.
+            ChatModel(HuggingFaceAdapter(model_name=TEXT_MODEL, do_sample=False)),
         ),
         (
             "hosted model via Gemini",
@@ -179,7 +178,6 @@ async def ask_about_the_image(model: ChatModel) -> None:
         return
     try:
         await model.ainvoke([message], max_tokens=REPLY_BUDGET)
-        print("  image/jpeg not declared, yet the image went through (unexpected)")
     except ConfigurationError as exc:
         print(f"  image/jpeg not declared, so the image is refused: {exc}")
 
@@ -193,7 +191,6 @@ async def ask_with_a_seed(model: ChatModel) -> None:
         return
     try:
         await model.ainvoke([message], max_tokens=REPLY_BUDGET, seed=7)
-        print("  seed not declared, yet it was accepted (unexpected)")
     except ConfigurationError as exc:
         print(f"  seed not declared, so the call is refused: {exc}")
     reply = await model.ainvoke([message], max_tokens=REPLY_BUDGET)
@@ -235,7 +232,6 @@ async def ask_with_a_schema(model: ChatModel, schema: dict) -> None:
     print(f"  the model refuses the schema before it is sent: {reason}")
     try:
         await model.ainvoke([message], max_tokens=REPLY_BUDGET, response_schema=schema)
-        print("  sent anyway, the schema was accepted (unexpected)")
     except ConfigurationError as exc:
         print(f"  sent anyway, the call is refused: {exc}")
 

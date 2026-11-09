@@ -12,16 +12,15 @@ Overview:
     screen suite, prints its report, then gives the manager to a
     ToolExecutor and asks a help desk agent to file two tickets.
     A screen passed to the manager judges each user turn before its run
-    starts, each tool input before dispatch and each tool result before the
-    model reads it. So the request for the second ticket, which quotes a
+    starts. So the request for the second ticket, which quotes a
     Social Security number, is refused before the run starts: arun raises
     InvalidAgentInputError, and neither the model nor the tool ever reads
     the number.
 
 Teaches:
-    - SecurityManager(input_screen=): the InputScreen the manager screens
-        each user turn, tool input and tool result with, and the workspace it
-        is built over, here a LocalWorkspace
+    - SecurityManager(input_screen=): the InputScreen the manager judges
+        texts with, here each user turn before its run starts, and the
+        workspace it is built over, here a LocalWorkspace
     - InputScreenCase and check_conformance: the case gives the screen, a
         text it must approve and one it must reject, and declares with
         never_fails that no text makes it fail; the suite checks the screen
@@ -30,13 +29,11 @@ Teaches:
         typed data; the demo walks its findings and branches on each
         finding's CheckStatus member
     - ToolExecutor(registry, security_manager): the seam that puts your
-        manager in front of every tool dispatch; its input screen reads each
-        tool input as its JSON text
+        manager in front of every tool dispatch
     - InvalidAgentInputError: what arun raises when the screen rejects the
         request itself; no run starts and nothing is written to the session
         log
-    - ToolCallPostEvent: the call's input and the tool's result, which the
-        input screen then judges before the model reads it
+    - ToolCallPostEvent: the call's input and the tool's result
 
 You will see:
     The input screen suite's report on refuse_ssn, nine checks with none
@@ -46,9 +43,7 @@ You will see:
     Then for the first ticket request, the line the tool body prints when it
     runs, the input the model wrote, the tool's result and the agent's
     answer. The request carrying the Social Security number never reaches
-    the model: the log carries the screen's reason in the line "The input
-    screen refused the request, so no run starts: It holds a Social Security
-    number.", and in place of an answer the demo prints the refusal arun
+    the model: in place of an answer the demo prints the refusal arun
     raised, which names neither the number nor the screen's reason. The run
     ends with the filed tickets: only the first.
 
@@ -154,7 +149,7 @@ def print_report(report: ConformanceReport) -> None:
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
-    """Print the input the model wrote and the tool's result, before the screen judges it."""
+    """Print the input the model wrote and the tool's result."""
     print(f"  [{event.tool_name}] input: {event.tool_input}")
     print(f"  [{event.tool_name}] result: {event.observation}")
 

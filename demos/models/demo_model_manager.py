@@ -63,9 +63,12 @@ HF_MODEL = os.environ.get("FAIR_LLM_DEMO_HF_MODEL", "qwen25-7b")
 GEMINI_MODEL = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 
 ROLES = ("tutor", "student", "judge")
+PROBLEM = "3x + 5 = 20"
 
 
 # The rows the laptop file starts from; the other files change one of them.
+# Every row decodes greedily, by temperature 0.0 or, on Hugging Face,
+# do_sample: false, so a run repeats.
 TUTOR_ROW = f"""  tutor:
     provider: ollama
     model_name: "{OLLAMA_MODEL}"
@@ -174,26 +177,26 @@ async def tutoring_review(manager: ModelManager, *, cache_role: str = "tutor") -
     """The application. It names roles. It never names a provider, model, or adapter."""
     _print_role_table(manager)
 
-    attempt = await ask(
+    question = await ask(
         manager.get_model("student"),
-        "You are a student who makes one mistake. Reply with one sentence only.",
-        "Solve 3x + 5 = 20 in one sentence.",
+        "You are a student learning algebra, stuck on a problem. Reply with one short question only.",
+        f"Ask your tutor about the first step of solving {PROBLEM}.",
     )
-    print(f"  student: {_one_line(attempt)}")
+    print(f"  student: {_one_line(question)}")
 
     # default_model is tutor in every settings file; get_model() is the common form.
     tutor = manager.get_model()
     hint = await ask(
         tutor,
-        "You are a tutor. Give one hint in one sentence, never the answer.",
-        f"Student wrote: {attempt}",
+        "You are a tutor. Answer the student's question with one hint in one sentence; never state the solution.",
+        f"Problem: {PROBLEM}\nStudent: {question}",
     )
     print(f"  tutor  : {_one_line(hint)}")
 
     score = await ask(
         manager.get_model("judge"),
-        "Grade the hint 1-5 for not revealing the answer. Reply with one sentence: the score and a short reason.",
-        hint,
+        "You grade a tutor's hint from 1 to 5: 5 when it helps the student take the next step and does not state the solution, x = 5. Reply with one sentence: the score and a short reason.",
+        f"Problem: {PROBLEM}\nStudent: {question}\nHint: {hint}",
     )
     print(f"  judge  : {_one_line(score)}")
 

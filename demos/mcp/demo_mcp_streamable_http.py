@@ -20,7 +20,7 @@ Teaches:
     - MCPError at connect: a server that refuses the credentials is named
         by its HTTP status
     - MCPToolSource and ToolRegistry.add_source: the server's tools offered
-        beside local ones, named mcp_<server>_<tool>
+        on a registry, named mcp_<server>_<tool>
     - The egress declaration: the tool declares the server's host and port,
         so a network egress policy can see it
 
@@ -145,7 +145,7 @@ async def main() -> None:
     print("\nConnecting with a wrong token...")
     try:
         async with MCPToolSource([wrong]):
-            print("  connected (unexpected)")
+            pass
     except MCPError as error:
         print(f"  MCPError: {error}")
 

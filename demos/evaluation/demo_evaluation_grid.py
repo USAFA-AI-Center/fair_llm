@@ -37,7 +37,8 @@ You will see:
     each task the verdict, the counts, the agent's answer and the checker's
     reason. Last, the SUMMARY.md table with one row for "calculator" and one
     for "no-tools". The evidence stays in demos/evaluation/outputs/ to open
-    after the run.
+    after the run. The calculator version passes where the no-tools
+    version's arithmetic fails.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -50,6 +51,7 @@ Run:
 
 import asyncio
 import os
+import re
 from pathlib import Path
 
 from fairlib import (
@@ -57,6 +59,7 @@ from fairlib import (
     AgentBuilder,
     ChatModel,
     CheckContext,
+    Checker,
     CheckResult,
     HuggingFaceAdapter,
     ReActPlanner,
@@ -78,28 +81,21 @@ ROLE = (
 )
 
 
-def states(context: CheckContext, number: str) -> CheckResult:
-    """Whether the answer states number, with thousands separators ignored."""
-    if number in context.answer.replace(",", ""):
-        return CheckResult(passed=True, reason=f"found {number} in the final answer")
-    return CheckResult(passed=False, reason=f"{number} is not in the final answer")
-
-
-# Each checker reads only the final answer; these tasks write no files, so
+# The checker reads only the final answer; these tasks write no files, so
 # the workspace goes unread.
-async def pencils_are_correct(context: CheckContext) -> CheckResult:
-    """37 boxes of 144 pencils is 5328; 5328 - 1250 = 4078."""
-    return states(context, "4078")
+def states(number: str) -> Checker:
+    """A checker: whether the final answer states number as a whole number
+    token, thousands separators ignored."""
 
+    async def check(context: CheckContext) -> CheckResult:
+        numbers = re.findall(r"\d+(?:\.\d+)?", context.answer.replace(",", ""))
+        if number in numbers:
+            return CheckResult(passed=True, reason=f"the final answer states {number}")
+        return CheckResult(
+            passed=False, reason=f"the final answer does not state {number}"
+        )
 
-async def product_is_correct(context: CheckContext) -> CheckResult:
-    """3847 * 2916 = 11217852."""
-    return states(context, "11217852")
-
-
-async def fuel_is_correct(context: CheckContext) -> CheckResult:
-    """1374 miles at 28.5 miles per gallon is 48.21 gallons, to two places."""
-    return states(context, "48.21")
+    return check
 
 
 TASKS = [
@@ -109,12 +105,14 @@ TASKS = [
             "A school orders 37 boxes of 144 pencils each and hands out "
             "1250 pencils. How many pencils are left?"
         ),
-        check=pencils_are_correct,
+        # 37 boxes of 144 is 5328; 5328 - 1250 = 4078.
+        check=states("4078"),
     ),
     TaskSpec(
         task_id="product",
         prompt="What is 3847 multiplied by 2916?",
-        check=product_is_correct,
+        # 3847 * 2916 = 11217852.
+        check=states("11217852"),
     ),
     TaskSpec(
         task_id="fuel",
@@ -122,7 +120,8 @@ TASKS = [
             "A truck drives 1374 miles and gets 28.5 miles per gallon. "
             "How many gallons does it use, rounded to two decimal places?"
         ),
-        check=fuel_is_correct,
+        # 1374 / 28.5 = 48.21, to two places.
+        check=states("48.21"),
     ),
 ]
 

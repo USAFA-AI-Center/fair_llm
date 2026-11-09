@@ -1,6 +1,6 @@
 # <NOT_REVIEWED>
 """
-Build LoadBalancerAdapter and chat with it through ainvoke and astream.
+Wrap LoadBalancerAdapter in a ChatModel and chat with it through ainvoke and astream.
 
 Overview:
     The demo wraps an adapter for a vllm_load_manager in a ChatModel, asks the
@@ -15,7 +15,8 @@ Teaches:
         the adapter checks the model with the manager on the first call
     - ainvoke(messages): one call, one assistant Message; a conversation is
         the list of Messages you send
-    - astream(messages): the reply as Message chunks, printed as they arrive
+    - astream(messages): the reply as Message chunks; this manager sends each
+        reply whole, as one chunk
 
 You will see:
     The model's one-sentence answer, then its answer to the follow-up,
@@ -26,7 +27,8 @@ Prerequisites:
     - Services: a vllm_load_manager on localhost:8123 with at least one
         vllm_load_node serving the model; set FAIR_LLM_LB_HOST and
         FAIR_LLM_LB_PORT to use another; scripts/lb_load_rig.sh up stands
-        one up locally on Ollama
+        one up locally on Ollama (port 18123, llama3.1:8b: set
+        FAIR_LLM_LB_PORT=18123 and FAIR_LLM_LB_MODEL=llama3.1:8b)
     - Model: mistralai/Mistral-7B-Instruct-v0.3; set FAIR_LLM_LB_MODEL to
         override
 
@@ -61,12 +63,14 @@ async def main() -> None:
     messages = [
         *messages,
         reply,
-        Message.user("Give one example of a task it does well."),
+        Message.user("Name one task it does well, in a short phrase."),
     ]
     print("\n--- astream ---")
+    chunks = 0
     async for chunk in llm.astream(messages):
+        chunks += 1
         print(chunk.text, end="", flush=True)
-    print()
+    print(f"\n({chunks} chunk)")
 
 
 if __name__ == "__main__":

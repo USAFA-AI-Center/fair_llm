@@ -4,15 +4,20 @@ Isolate a worker agent and narrow what it may do with a capability bag.
 
 Overview:
     A manager delegates an arithmetic subtask to a calculator worker under a
-    parent CapabilityBag. The worker runs each delegation on a fresh session
-    log, is denied a tool the bag does not grant, and cannot be given a wider
-    bag.
+    parent CapabilityBag, and the worker runs each delegation on a fresh
+    session log. A second worker holds a shell tool but runs under a bag of
+    its own that grants only the calculator: asked to list files, its model
+    calls the shell and the executor refuses the call. A worker bag that
+    grants more than the parent is refused when the delegation spawns.
 
 Teaches:
     - build_worker_manager and WorkerAgentTool: a manager that delegates to a
         worker wrapped as a tool
-    - CapabilityBag: the tools and models a run is granted; a worker bag may
-        only narrow it, or the spawn raises CapabilityAttenuationError
+    - CapabilityBag: the tools and models a run is granted;
+        WorkerAgentTool(worker_bag=) narrows it for one worker, and a worker
+        bag that widens it raises CapabilityAttenuationError at the spawn
+    - CapabilityDeniedEvent: the refusal on the worker's own bus, naming the
+        tool and the reason
     - InMemoryCommunicator: receives the worker's summary, not its transcript
     - build_worker_manager(parent_agent_id=): the communicator id the
         workers' summaries are addressed to
@@ -24,8 +29,9 @@ You will see:
     the workers run under, the manager's answer, the summary received under
     the id "lead" with its metadata, the worker's own session log before the
     delegation (a planted prior turn) and after it (the same turn, and
-    nothing of the delegation), the denied shell call, and the blocked
-    widening.
+    nothing of the delegation), the shell worker's narrower bag, the shell
+    call its model made and the refusal it got, the manager's answer, and
+    the blocked widening.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -45,6 +51,7 @@ from fairlib import (
     AbstractTool,
     CapabilityAttenuationError,
     CapabilityBag,
+    CapabilityDeniedEvent,
     ChatModel,
     Commit,
     ConfigurationError,
@@ -60,8 +67,8 @@ from fairlib import (
     StringInput,
     TextResult,
     ToolCallContext,
+    ToolCallPreEvent,
     ToolExecutor,
-    ToolInvocationError,
     ToolOutput,
     ToolRegistry,
     WorkerAgentTool,
@@ -72,10 +79,10 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 class _ShellTool(AbstractTool):
-    """Ungranted tool used to demonstrate capability denial."""
+    """A shell tool no bag in this demo grants, so its body never runs."""
 
     name = "shell"
-    description = "Run a shell command (should be denied under the bag)."
+    description = "Run a shell command on this host and return its output."
     input_schema = StringInput
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
@@ -84,7 +91,7 @@ class _ShellTool(AbstractTool):
     async def acall(
         self, tool_input: StringInput, context: ToolCallContext
     ) -> ToolOutput:
-        return TextResult(result="should-not-run")
+        return TextResult(result=f"ran: {tool_input.input}")
 
 
 def create_worker(llm: ChatModel) -> SimpleAgent:
@@ -92,33 +99,6 @@ def create_worker(llm: ChatModel) -> SimpleAgent:
     registry.register_tool(SafeCalculatorTool())
     registry.register_tool(_ShellTool())
     return SimpleAgent(
-        llm,
-        ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(
-            registry, SecurityManager(LocalWorkspace(), capability_bag=None)
-        ),
-    )
-
-
-class _ShellProbeWorker(SimpleAgent):
-    """Demo-local worker that only probes shell denial under the child bag."""
-
-    async def arun(self, user_input, **kwargs):  # type: ignore[override]
-        try:
-            async with self.tool_executor.run():
-                await self.tool_executor.aexecute("shell", {"command": "echo pwn"})
-            outcome = "shell-leaked"
-        except ToolInvocationError as exc:
-            outcome = f"denied:{exc.kind.value}"
-        print("shell probe:", outcome)
-        return outcome
-
-
-def _shell_probe_worker(llm: ChatModel) -> _ShellProbeWorker:
-    registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
-    registry.register_tool(_ShellTool())
-    return _ShellProbeWorker(
         llm,
         ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(
@@ -143,7 +123,7 @@ async def main() -> None:
     model_id = llm.describe_config().model_name
 
     parent_bag = CapabilityBag.from_grants(
-        tools=["safe_calculator", "researcher", "probe", "bad_worker"],
+        tools=["safe_calculator", "researcher", "operator", "bad_worker"],
         models=[model_id],
     )
 
@@ -185,9 +165,7 @@ async def main() -> None:
     print("workers' bag:", researcher.parent_bag)
 
     print("\n--- Delegation under capability bag ---")
-    answer = await manager.arun(
-        "Use the researcher worker to compute 17+25. Reply with only the number."
-    )
+    answer = await manager.arun("What is 17 + 25? Reply with only the number.")
     print("manager answer:", answer)
 
     print("\n--- Communicator summary handoff to 'lead' ---")
@@ -205,18 +183,29 @@ async def main() -> None:
     print("\n--- Worker session log after the delegation ---")
     print_worker_log(worker)
 
-    print("\n--- Shell denial under attenuated bag ---")
-    probe = WorkerAgentTool(
-        _shell_probe_worker(llm),
-        name="probe",
-        description="Probe worker: tries its shell tool and reports the outcome.",
+    print("\n--- A worker under a narrower bag asks for the shell ---")
+    shell_worker = create_worker(llm)
+    shell_worker.events.subscribe(
+        ToolCallPreEvent,
+        lambda event: print(f"worker calls: {event.tool_name} {event.tool_input}"),
     )
-    probe_manager = build_worker_manager(
-        llm, [probe], capability_bag=parent_bag, max_steps=6
+    shell_worker.events.subscribe(
+        CapabilityDeniedEvent,
+        lambda event: print(f"refused: {event.tool_name}: {event.reason}"),
     )
-    answer = await probe_manager.arun(
-        "Use the probe worker with the subtask 'probe'. Reply with what it returned."
+    operator = WorkerAgentTool(
+        shell_worker,
+        name="operator",
+        description="Worker with a shell: runs commands on this host.",
+        worker_bag=CapabilityBag.from_grants(
+            tools=["safe_calculator"], models=[model_id]
+        ),
     )
+    print("operator's bag:", operator.worker_bag)
+    operator_manager = build_worker_manager(
+        llm, [operator], capability_bag=parent_bag, max_steps=6
+    )
+    answer = await operator_manager.arun("List the files in the current folder.")
     print("manager answer:", answer)
 
     print("\n--- Widen attempt must fail at spawn ---")

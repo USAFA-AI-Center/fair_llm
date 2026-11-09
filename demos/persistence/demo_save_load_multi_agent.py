@@ -131,8 +131,6 @@ async def main() -> None:
             role = worker.prompts.content.role_definition
             print(f"    prompts.content.role_definition: {role}")
 
-    # A tool of your own is loaded through AgentFactory(llm, tool_classes=...),
-    # which lists every class a file may build.
     team = await load_multi_agent(str(path), llm)
     print(f"\nLoaded the team from {path.name}.")
     team.events.subscribe(ToolCallPostEvent, on_delegation)

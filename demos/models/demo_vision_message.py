@@ -94,7 +94,7 @@ async def main() -> None:
     print("payload, and get_model_capabilities() reports input_media =", end=" ")
     print(f"{sorted(vision.get_model_capabilities().input_media)}.\n")
 
-    first = "Describe this image in one short sentence."
+    first = "In one short sentence, what shapes and colors are in this image?"
     print(f"  you   > {first}")
     print(f"  model > {await ask(vision, first)}\n")
 
@@ -105,17 +105,13 @@ async def main() -> None:
     print(f"  you   > {second}")
     print(f"  model > {await ask(vision, second)}\n")
 
-    print("Those answers came from the pixels we sent, not from the prompt text.\n")
-
-    print("Route the same image to a text-only model and fairlib stops you.")
-    print("The input_media declaration, not the adapter class, is what it reads:\n")
+    print("The same image through an adapter built with vision=False, whose")
+    print("input_media declares no image, is refused with a typed error:\n")
     text_only = ChatModel(OllamaAdapter(model_name=MODEL_NAME, vision=False))
     try:
         await ask(text_only, "Describe this image.")
-        print("  no refusal (this line should never print)")
     except ConfigurationError as exc:
         print(f"  typed refusal: {exc}")
-    print("  (a misrouted pipeline fails loudly instead of captioning thin air)")
 
 
 if __name__ == "__main__":

@@ -6,19 +6,18 @@ Overview:
     The demo writes a small project into a temporary folder and gives one
     agent ListDirTool, GlobTool, GrepTool and ReadFileTool, all confined to
     that folder. It asks six questions, one per file, each with a fresh
-    agent and session log, so the agent finds every answer by listing, searching and
+    agent and session log, so the agent finds every answer by searching and
     reading.
 
 Teaches:
     - ListDirTool, GlobTool, GrepTool and ReadFileTool: read-only file tools
         confined to one folder
-    - ToolCallPostEvent.output: each call's typed result, a DirListing,
-        GlobMatches, GrepResult or FileContent
+    - ToolCallPostEvent.output: each call's typed result, printed by its fields
     - AgentEventBus: one bus shared by every question's agent
 
 You will see:
     Each tool call with its input and the fields of its typed result (the
-    entries listed, the paths matched, the lines grepped, the text read),
+    paths matched, the lines grepped, the text read),
     then the agent's answer, which names the files it drew on.
 
 Prerequisites:

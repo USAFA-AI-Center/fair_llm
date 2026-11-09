@@ -9,10 +9,10 @@ Overview:
     session total and into a day ledger file. The next call is refused; the
     session ceiling is checked first, so the refusal names it. A second
     budget is then built from settings on the same ledger, as another
-    process would build one: its session has spent nothing, and its day
-    spend is read from the ledger. Last, a security manager allows one
-    EXTERNAL tool call and refuses the second. Each refusal is routed by
-    its BudgetScope.
+    process would build one: its session has spent nothing, its day spend
+    is read from the ledger, and its first call is refused on the day
+    ceiling. Last, a security manager allows one EXTERNAL tool call and
+    refuses the second. Each refusal is routed by its BudgetScope.
 
 Teaches:
     - CostBudget(session_usd_ceiling=, day_usd_ceiling=, pricing=, ledger=):
@@ -34,8 +34,9 @@ You will see:
     The estimate of the question alone, then the first call's Usage priced
     by the pricing beside the settled session and day totals. The second call
     refused on scope session, with the estimate of the whole prompt the
-    model would have read. The second budget's session and day spend. Then
-    the second EXTERNAL tool call refused on scope external_tool.
+    model would have read. The second budget's session and day spend, and
+    its first call refused on scope day. Then the second EXTERNAL tool call
+    refused on scope external_tool.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -197,6 +198,12 @@ async def main() -> None:
         print(
             f"  day spent:     {await next_budget.day_spent_usd():.4f} USD, read from the ledger"
         )
+        # Its session has spent nothing, but today's spend and the call's
+        # estimate pass the day ceiling, so its first call is refused.
+        try:
+            await build_agent(llm, next_budget).arun(QUESTION)
+        except BudgetExceededError as exc:
+            report_refusal(exc)
 
     print("\n--- EXTERNAL tool-call budget ---")
     security = SecurityManager(LocalWorkspace(), external_call_ceiling=1)

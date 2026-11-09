@@ -16,14 +16,11 @@ Teaches:
         compactor once per step, and the session log records its change
     - MemorySummarizedEvent: the compactor's id, the cause, the messages
         dropped, and the messages read in their place
-    - CompactionFailedEvent: a compaction that recorded nothing, such as a
-        cut-off summary, and why; the view stays verbatim
 
 You will see:
-    A [compaction] notice at each compaction with its cause, any pinned message
-    it carried and the summary exchange; the calculator calls; the totals the
-    prices imply beside the agent's answers; and the view with the budget
-    still marked [pinned].
+    A [compaction] notice at each compaction with its cause and the summary
+    exchange; the calculator calls; the totals the prices imply beside the
+    agent's answers; and the view with the budget still marked [pinned].
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -40,7 +37,7 @@ import os
 from fairlib import (
     AgentEventBus,
     ChatModel,
-    CompactionFailedEvent,
+    FairlibError,
     HuggingFaceAdapter,
     MemorySummarizedEvent,
     Message,
@@ -64,20 +61,12 @@ def announce_compaction(event: MemorySummarizedEvent) -> None:
         f"{len(event.messages)} read in their place"
     )
     for message in event.messages:
-        if message.importance == "pinned":
-            print(f"  [compaction] carried [pinned]: {message.text}")
-        elif message.provenance is Provenance.SUMMARY:
+        if message.provenance is Provenance.SUMMARY:
             # The summary goes in as an exchange, so roles keep alternating:
             # one message holds the summary, the other frames it.
             text = message.text.replace("\n", " ")
             print(f"  [compaction] summary exchange ({message.role}): {text}")
     print()
-
-
-def announce_failure(event: CompactionFailedEvent) -> None:
-    """Print a compaction that recorded nothing, so the view stays verbatim."""
-    print(f"\n  [compaction] {event.compactor_id} recorded nothing: {event.error_type}")
-    print(f"  [compaction] {event.reason}\n")
 
 
 def show_tool_call(event: ToolCallPostEvent) -> None:
@@ -94,20 +83,14 @@ def build_agent(
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a budget-aware trip planner. The only costs on this trip are "
-        "the prices the user states: never add a cost the user did not "
-        "price. A message that gives no new cost needs no arithmetic: "
-        "acknowledge it in one sentence as your final answer. Use the "
-        "calculator for any arithmetic. For each new cost, make one "
-        "calculator call that adds it to the running total from your "
-        "previous answer, then compute the remaining budget from the budget "
-        "constraint. End each answer with the line 'Running total: <spent> "
-        "USD spent, <remaining> USD remaining.' Respect every HARD "
-        "CONSTRAINT you have been given and keep answers short."
+        "the prices the user states. Use the calculator for any arithmetic, "
+        "and end each answer with the line 'Running total: <spent> USD "
+        "spent, <remaining> USD remaining.'"
     )
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry, events=bus),
+        tool_executor=ToolExecutor(registry),
         compactor=compactor,
         # Room for two calculator calls per turn even when a compaction
         # lands mid-turn.
@@ -139,7 +122,6 @@ async def main() -> None:
 
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, announce_compaction)
-    bus.subscribe(CompactionFailedEvent, announce_failure)
     bus.subscribe(ToolCallPostEvent, show_tool_call)
 
     # max_history_length is small so a compaction comes every few turns, and
@@ -173,7 +155,7 @@ async def main() -> None:
         try:
             answer = await agent.arun(turn)
             print(f"Agent: {answer}\n")
-        except Exception as exc:
+        except FairlibError as exc:
             print(f"Agent could not finish: {type(exc).__name__}: {exc}\n")
 
     spent = sum(costs.values())

@@ -10,7 +10,6 @@ Teaches:
     - ChatModel(HuggingFaceAdapter(...)): the language model
     - ToolRegistry, SafeCalculatorTool, ToolExecutor: the tools and what runs them
     - ReActPlanner: the reasoning step
-    - SimpleAgent.session_log: the conversation the agent keeps on its own
     - SimpleAgent.arun: one user turn through the reason-act loop
 
 You will see:
@@ -27,6 +26,7 @@ Run:
 """
 
 import asyncio
+import sys
 
 # --- Step 1: Import the necessary framework components ---
 # We import everything needed to build a single agent from the ground up.
@@ -91,9 +91,7 @@ async def main():
 
     # modify the default role a bit:
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are an expert mathematical calculator. Your job it is to perform mathematical calculations.\n"
-        "You reason step-by-step to determine the best course of action. If a user's request requires "
-        "multiple steps or tools, you must break it down and execute them sequentially. You must follow the strict formatting rules that follow..."
+        "You are an expert mathematical calculator. Your job is to perform mathematical calculations."
     )
 
     # --- Step 3: Create the Agent ---
@@ -118,6 +116,8 @@ async def main():
     while True:
         try:
             user_input = input("\nYou: ")
+            if not sys.stdin.isatty():
+                print(user_input)
             if user_input.lower() in ["exit", "quit"]:
                 print("Agent: Goodbye!")
                 break

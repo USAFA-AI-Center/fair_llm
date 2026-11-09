@@ -29,8 +29,8 @@ You will see:
     failed row: it speaks for the adapter's code around the model and for the
     real template, not for the model's replies. The twin fails system_carried,
     printed again under its report with the row's detail. The probe's three rows
-    report what the loaded model really replied. A not-observed line is never a
-    pass.
+    report what the loaded model's replies were: their length, token counts and
+    how each ended. A not-observed line is never a pass.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"

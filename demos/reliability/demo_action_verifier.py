@@ -69,8 +69,6 @@ from fairlib import (
     WindowCompactor,
 )
 
-# Default matches demos/file_tools/demo_write_run_fix.py, which also edits files;
-# override with FAIR_LLM_DEMO_MODEL.
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # The settings file the demo writes for the agent to change.

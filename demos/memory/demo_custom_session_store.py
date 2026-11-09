@@ -261,7 +261,7 @@ def show_file(path: Path) -> None:
             else:
                 text = content.text
             text = " ".join(text.split())
-            detail = f"{record.kind}: {text[:80]}"
+            detail = f"{record.kind}: {text}"
         elif isinstance(record, Status):
             detail = record.status.value
         elif isinstance(record, Rewound):
@@ -280,7 +280,7 @@ def show_view(agent: SimpleAgent) -> None:
     print(f"The view the model reads ({len(messages)} messages):")
     for message in messages:
         text = " ".join(message.text.split())
-        print(f"  [{message.role}] {text[:100]}")
+        print(f"  [{message.role}] {text}")
 
 
 async def main() -> None:
@@ -301,7 +301,6 @@ async def main() -> None:
         first_agent = build_agent(llm, await SessionLog.open(store, SESSION_ID))
         print(f"You: {FIRST_QUESTION}")
         print(f"Agent: {await first_agent.arun(FIRST_QUESTION)}")
-        print("Expected: 180 (12 * 15)")
         show_file(sessions / f"{SESSION_ID}.jsonl")
         position = first_agent.session_log.position
         print(f"Held position: {position}")
@@ -313,7 +312,6 @@ async def main() -> None:
         second_agent = build_agent(llm, await SessionLog.open(store, SESSION_ID))
         print(f"You: {FOLLOW_UP}")
         print(f"Agent: {await second_agent.arun(FOLLOW_UP)}")
-        print("Expected: 280 (the first turn's 180, plus 100)")
         show_view(second_agent)
 
         print(f"\n--- Rewind to position {position} ---")
