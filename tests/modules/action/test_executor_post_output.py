@@ -151,7 +151,7 @@ def test_the_single_call_path_carries_the_typed_output():
 
 
 def test_the_output_is_whole_when_the_observation_is_cut():
-    executor, _, posts = _wired(max_observation_chars=40)
+    executor, _, posts = _wired(max_observation_chars=100)
 
     asyncio.run(
         dispatch_batch(executor, [Action(tool_name="count", tool_input={"n": 50})])

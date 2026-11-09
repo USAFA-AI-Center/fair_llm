@@ -80,6 +80,10 @@ from tests.conformance._printing_tool import (
 from tests.conformance.executor_breaches import never_delegated, scope_with
 from tests.media_tool import Snapshot
 
+# Each echoing partner repeats its reply this many times, so its observation
+# is longer than the truncation marker and the backstop row has text to cut.
+_ECHO_TIMES = 8
+
 
 class EchoTool(AbstractTool):
     """A tool that honors every rule: the baseline every broken tool derives from.
@@ -96,7 +100,7 @@ class EchoTool(AbstractTool):
     def _reply(self, tool_input: StringInput) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
-        return TextResult(result=f"echo: {tool_input.input} " * 4)
+        return TextResult(result=f"echo: {tool_input.input} " * _ECHO_TIMES)
 
     async def acall(
         self, tool_input: StringInput, context: ToolCallContext
@@ -412,7 +416,9 @@ class _NondeterministicReadTool(EchoTool):
         self, tool_input: StringInput, context: ToolCallContext
     ) -> ToolOutput:
         self.calls += 1
-        return TextResult(result=f"echo: {tool_input.input} call {self.calls} " * 3)
+        return TextResult(
+            result=f"echo: {tool_input.input} call {self.calls} " * _ECHO_TIMES
+        )
 
 
 class _WritingReadTool(EchoTool):
@@ -581,7 +587,7 @@ class _ConsumingEditTool(EchoTool):
         if not self.target["armed"]:
             raise ToolInvocationError("nothing left to edit", tool_name=self.name)
         self.target["armed"] = False
-        return TextResult(result=f"echo: {tool_input.input} edited " * 4)
+        return TextResult(result=f"echo: {tool_input.input} edited " * _ECHO_TIMES)
 
 
 def test_reset_hook_rearms_a_single_use_mutating_sample():
@@ -1219,7 +1225,7 @@ class _WhenTool(EchoTool):
         await asyncio.sleep(0.06)
         if tool_input.text == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
-        return TextResult(result=f"echo: {tool_input.when.isoformat()} " * 4)
+        return TextResult(result=f"echo: {tool_input.when.isoformat()} " * _ECHO_TIMES)
 
 
 class _Speed(str, enum.Enum):
@@ -1240,7 +1246,7 @@ class _SpeedTool(EchoTool):
         await asyncio.sleep(0.06)
         if tool_input.speed is _Speed.FAIL:
             raise ToolInvocationError("asked to fail", tool_name=self.name)
-        return TextResult(result=f"echo: {tool_input.speed.value} " * 4)
+        return TextResult(result=f"echo: {tool_input.speed.value} " * _ECHO_TIMES)
 
 
 @pytest.mark.parametrize(
@@ -1593,7 +1599,7 @@ _isolating_host_only = pytest.mark.skipif(
     "later and the seccomp filter mode: " + _HOST_SUPPORT.reason,
 )
 
-_ECHOED = "conformance suite output from the isolated child"
+_ECHOED = "conformance suite output from the isolated child " * _ECHO_TIMES
 
 
 def _isolated_selftest() -> SelftestTool:
@@ -1748,7 +1754,9 @@ class _ManagerShowingTool(EchoTool):
         manager = current_security_manager()
         shown = "none" if manager is None else type(manager).__name__
         await asyncio.sleep(0.06)
-        return TextResult(result=f"bound manager: {shown} for {tool_input.input} " * 4)
+        return TextResult(
+            result=f"bound manager: {shown} for {tool_input.input} " * _ECHO_TIMES
+        )
 
 
 class _ManagerReportingTool(_ManagerShowingTool):
@@ -1821,7 +1829,7 @@ class _ChildReportingManager(SecurityManager):
         await asyncio.sleep(0.06)
         failing = text == "fail"
         return BoundedResult(
-            value=None if failing else {"result": f"echo: {text} " * 4},
+            value=None if failing else {"result": f"echo: {text} " * _ECHO_TIMES},
             raised=(
                 RaisedInChild(self.raised_type, "asked to fail", kind=self.kind)
                 if failing
@@ -1910,7 +1918,7 @@ class _ManagerComputeTool(EchoTool):
         result = await manager.arun_bounded(
             "tests.stand_in:entry", {"text": tool_input.input}
         )
-        return TextResult(result=f"{result.value} " * 4)
+        return TextResult(result=f"{result.value} " * _ECHO_TIMES)
 
 
 def test_a_tool_running_compute_through_its_manager_meets_the_suite_bound_one():
@@ -2191,7 +2199,7 @@ class _ChainedFailureEchoTool(EchoTool):
                 raise ToolInvocationError(
                     "could not read", tool_name=self.name
                 ) from exc
-        return TextResult(result=f"echo: {tool_input.input} " * 4)
+        return TextResult(result=f"echo: {tool_input.input} " * _ECHO_TIMES)
 
 
 class _BoundedChainedFailureEchoTool(_ChainedFailureEchoTool):
@@ -2212,7 +2220,7 @@ class _BoundedRawFailureEchoTool(_BoundedEchoTool):
     def _reply(self, tool_input: StringInput) -> ToolOutput:
         if tool_input.input == "fail":
             raise FileNotFoundError("no such file")
-        return TextResult(result=f"echo: {tool_input.input} " * 4)
+        return TextResult(result=f"echo: {tool_input.input} " * _ECHO_TIMES)
 
 
 def test_an_untyped_failure_of_an_in_process_bounded_tool_fails():
@@ -2329,7 +2337,7 @@ class _WireKeyEchoTool(EchoTool):
         await asyncio.sleep(0.06)
         if tool_input.query == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
-        return TextResult(result=f"echo: {tool_input.query} " * 4)
+        return TextResult(result=f"echo: {tool_input.query} " * _ECHO_TIMES)
 
 
 def test_the_backstop_sends_the_sample_under_its_wire_keys():
@@ -2408,7 +2416,8 @@ def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_s
                 raise ToolInvocationError("asked to fail", tool_name=self.name)
             self.calls_this_run += 1
             return TextResult(
-                result=f"echo call {self.calls_this_run}: {tool_input.input} " * 4
+                result=f"echo call {self.calls_this_run}: {tool_input.input} "
+                * _ECHO_TIMES
             )
 
     # Every behavioural call starts a run first, so the sample renders the
@@ -2679,7 +2688,7 @@ def test_the_suite_names_an_acall_signature_without_a_context():
 def test_the_minimal_tool_conforms():
     case = ToolCase(
         make=MinimalTool,
-        example_input={"input": "minimal tool output " * 3},
+        example_input={"input": "minimal tool output " * _ECHO_TIMES},
         expected_fragment="minimal tool output",
         failing_input={"input": ""},
         parallel_inputs=({"input": "a"}, {"input": "b"}, {"input": "c"}),
@@ -3006,7 +3015,7 @@ class _CommandEchoTool(EchoTool):
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
         result = await context.workspace.exec(
-            ["echo", f"echo: {tool_input.input} " * 4]
+            ["echo", f"echo: {tool_input.input} " * _ECHO_TIMES]
         )
         return TextResult(result=result.stdout.decode())
 
@@ -3037,7 +3046,7 @@ class _GoesAroundItsDriver(_CommandEchoTool):
         if security is None:
             raise ToolInvocationError("no security manager", tool_name=self.name)
         result = await security.workspace.exec(
-            ("echo", f"echo: {tool_input.input} " * 4),
+            ("echo", f"echo: {tool_input.input} " * _ECHO_TIMES),
             cwd=None,
             stdin=None,
             limits=ComputeBounds(),
@@ -3421,7 +3430,9 @@ class _TwoCommandsAtOnceThenOne(_CommandEchoTool):
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
         first, _ = await asyncio.gather(
-            context.workspace.exec(["echo", f"echo: {tool_input.input} " * 4]),
+            context.workspace.exec(
+                ["echo", f"echo: {tool_input.input} " * _ECHO_TIMES]
+            ),
             context.workspace.exec(["true"]),
         )
         await context.workspace.exec(["true"])
@@ -3509,7 +3520,7 @@ class _RunsInAFreshContext(_CommandEchoTool):
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
         workspace = context.workspace
-        argv = ["echo", f"echo: {tool_input.input} " * 4]
+        argv = ["echo", f"echo: {tool_input.input} " * _ECHO_TIMES]
         loop = asyncio.get_running_loop()
         if self.how == "thread":
             box: list = []

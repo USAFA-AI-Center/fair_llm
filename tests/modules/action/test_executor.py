@@ -316,7 +316,18 @@ def test_observation_cap_reads_settings(restore_settings_singleton) -> None:
     assert len(asyncio.run(dispatch_one(executor, "big", {"input": "go"}))) == 64
 
 
-@pytest.mark.parametrize("cap", [1, 10, 27, 28, 29, 40])
+def test_the_truncation_marker_says_the_result_goes_on() -> None:
+    assert OBSERVATION_TRUNCATION_MARKER == (
+        "\n... [observation truncated: the rest of this result is not shown]"
+    )
+
+
+_MARKER_LEN = len(OBSERVATION_TRUNCATION_MARKER)
+
+
+@pytest.mark.parametrize(
+    "cap", [1, 10, _MARKER_LEN - 1, _MARKER_LEN, _MARKER_LEN + 1, _MARKER_LEN + 12]
+)
 def test_observation_cap_never_exceeds_a_small_cap(cap) -> None:
     executor = ToolExecutor(_cap_registry(), max_observation_chars=cap)
     out = asyncio.run(dispatch_one(executor, "big", {"input": "go"}))
@@ -366,10 +377,10 @@ class _LyingLengthTool(AbstractTool):
 def test_observation_cap_holds_against_a_str_subclass_that_lies_about_len() -> None:
     registry = ToolRegistry()
     registry.register_tool(_LyingLengthTool())
-    executor = ToolExecutor(registry, max_observation_chars=50)
+    executor = ToolExecutor(registry, max_observation_chars=100)
     out = asyncio.run(dispatch_one(executor, "lying", {"input": "go"}))
     assert type(out) is str
-    assert str.__len__(out) == 50
+    assert str.__len__(out) == 100
     assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
 
 

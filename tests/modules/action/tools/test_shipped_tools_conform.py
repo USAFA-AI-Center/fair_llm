@@ -596,15 +596,25 @@ ISOLATED_CHILD_CALLERS = {
 }
 
 
-# What a sample cannot show: its observation can be too short to cut with a
-# marker.
+# What a sample cannot show: its observation is no longer than the truncation
+# marker, so there is nothing to cut with it (the remember tool says only that
+# it kept the fact, the workspace suite's tools only that they were called).
 CANNOT_SHOW = {
-    # The remember tool says only that it kept the fact.
-    "remember": {"observation_backstop"},
-    "sandbox_selftest": {"observation_backstop"},
-    # The workspace suite's tool says only that it was called.
-    "workspace_suite_bounded_tool": {"observation_backstop"},
-    "workspace_suite_tool": {"observation_backstop"},
+    key: {"observation_backstop"}
+    for key in (
+        "advanced_calculus",
+        "glob",
+        "input_selftest",
+        "mcp_adapter",
+        "remember",
+        "run_python",
+        "safe_calculator",
+        "sandbox_selftest",
+        "worker_agent",
+        "workspace_suite_bounded_tool",
+        "workspace_suite_dumpable_probe",
+        "workspace_suite_tool",
+    )
 }
 
 

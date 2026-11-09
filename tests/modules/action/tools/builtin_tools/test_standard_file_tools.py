@@ -364,6 +364,13 @@ async def test_grep_finds_matches_with_summary(tree):
     assert out.matches[0].path == "src/alpha.py"
     assert out.matches[0].line_number == 3
     assert out.file_summaries[0].match_count == 1
+    assert out.files_searched == [
+        "data/blob.bin",
+        "data/notes.txt",
+        "readme.md",
+        "src/alpha.py",
+        "src/beta.py",
+    ]
 
 
 @pytest.mark.asyncio
@@ -412,6 +419,48 @@ async def test_grep_glob_filter_scopes_files(tree):
         GrepInput(pattern="i", glob="*.txt"), call_context(GrepTool(tree))
     )
     assert all(m.path.endswith(".txt") for m in out.matches)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path, glob, text",
+    [
+        (
+            "",
+            "*.md,README*",
+            "No file matched the glob '*.md,README*', so no file was searched for /zzz/.",
+        ),
+        ("empty", None, "No file was searched for /zzz/."),
+        (
+            "",
+            "*/*",
+            "No matches for /zzz/ in the 4 file(s) searched: data/blob.bin, "
+            "data/notes.txt, src/alpha.py, src/beta.py.",
+        ),
+    ],
+    ids=["comma-glob", "empty-folder", "skips-top-level"],
+)
+async def test_grep_no_match_says_which_files_it_searched(tree, path, glob, text):
+    (tree / "empty").mkdir()
+    out = await GrepTool(tree).acall(
+        GrepInput(pattern="zzz", path=path, glob=glob), call_context(GrepTool(tree))
+    )
+    assert out.render() == text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "count, ending", [(20, ", f19.txt."), (23, ", f19.txt, and 3 more.")]
+)
+async def test_grep_no_match_names_at_most_twenty_files(tmp_path, count, ending):
+    for i in range(count):
+        (tmp_path / f"f{i:02}.txt").write_text("text\n")
+    out = await GrepTool(tmp_path).acall(
+        GrepInput(pattern="zzz"), call_context(GrepTool(tmp_path))
+    )
+    assert out.files_searched == [f"f{i:02}.txt" for i in range(min(count, 20))]
+    assert out.searched_count == count
+    assert out.render().endswith(ending)
 
 
 @pytest.mark.asyncio
@@ -493,6 +542,8 @@ async def test_grep_max_matches_truncates(tree):
     )
     assert len(out.matches) == 2
     assert out.truncated is True
+    assert out.files_searched == ["data/blob.bin", "data/notes.txt"]
+    assert out.searched_count == 2
 
 
 @pytest.mark.asyncio

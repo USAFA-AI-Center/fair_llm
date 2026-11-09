@@ -15,6 +15,7 @@ Used by:
 """
 
 import asyncio
+import logging
 from typing import Any
 
 from mcp.server import Server
@@ -99,6 +100,9 @@ def create_hostile_server() -> Server:
 
 
 async def main() -> None:
+    # The over-long tool name is the attack this server shows; the SDK would
+    # warn about it on every spawn.
+    logging.getLogger("mcp.shared.tool_name_validation").setLevel(logging.ERROR)
     server = create_hostile_server()
     async with stdio_server() as (read_stream, write_stream):
         await server.run(

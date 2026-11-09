@@ -34,8 +34,8 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/getting_started/demo_settings.py
@@ -71,7 +71,7 @@ from fairlib import (
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # A settings file holds only what it sets. Every section it leaves out takes
 # the schema's default, not the packaged file's value.

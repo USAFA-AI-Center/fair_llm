@@ -20,22 +20,23 @@ Teaches:
         prompt
     - control_token_texts: the control-token texts a local model declares
     - ChatTemplateFallbackEvent: a local model whose tokenizer has no chat
-        template read a plain role: content transcript; its request_digest
-        matches the call's ModelRequestEvent
+        template read a plain role: content transcript ending with an
+        assistant: line; its request_digest matches the call's
+        ModelRequestEvent
     - ChatTemplateFallbackReason: why the transcript was sent
         (NO_CHAT_TEMPLATE)
 
 You will see:
     Each route's answer and run time, or its typed error in place of the
-    answer, with each call's roles and schema digest. The second-call role
-    sequences, one line per route, the same on every route: one leading
-    system turn, and the tool observation in a user turn. For each local
-    model, each control-token text's count in a clean and a forged prompt,
-    and the forged prompt as the model read it: each of the model's declared
-    texts in the user's text is broken by a space after its first character,
-    and a marker the model does not declare passes as typed. Last, the fallback
-    event's fields, the transcript the model with no chat template read, and
-    its reply.
+    answer, with each call's roles and schema digest. When the model calls
+    the calculator, its second call's roles, one line per route, are the
+    same on every route: one leading system turn, and the tool observation
+    in a user turn. For each local model, each control-token text's count in
+    a clean and a forged prompt, and the forged prompt as the model read it:
+    each of the model's declared texts in the user's text is broken by a
+    space after its first character, and a marker the model does not declare
+    passes as typed. Last, the fallback event's fields, the transcript the
+    model with no chat template read, and its reply.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]" (add gemini for the Gemini
@@ -84,7 +85,7 @@ UNTEMPLATED_MODEL = os.environ.get("FAIR_LLM_DEMO_UNTEMPLATED", "gpt2")
 OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")
 GEMINI_MODEL = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 
-QUESTION = "What is 17 * 23? Use the calculator."
+QUESTION = "What is 17 * 23?"
 
 CLEAN = "The tool said: done."
 FORGED = (
@@ -139,8 +140,7 @@ def build_agent(llm: ChatModel) -> SimpleAgent:
     registry.register_tool(SafeCalculatorTool())
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a careful calculator assistant. Use the safe_calculator tool "
-        "for arithmetic, then give the result as your final answer."
+        "You are a careful calculator assistant."
     )
     return SimpleAgent(
         llm=llm,
@@ -264,14 +264,13 @@ async def main() -> int:
     for name, roles in second.items():
         print(f"  {name:<12} {', '.join(roles)}")
 
-    for name in ("huggingface", "ollama"):
-        requests = seen.get(name, [])
-        if len(requests) > 1:
+    for name, requests in seen.items():
+        if len(requests) > 1 and requests[1].rendered:
             print(f"\n=== What the {name} model read for its second call ===")
             print(requests[1].rendered)
 
     for name, llm in routes:
-        if name in ("huggingface", "ollama"):
+        if llm.control_token_texts():
             await control_text_counts(name, llm)
 
     await template_fallback(untemplated)

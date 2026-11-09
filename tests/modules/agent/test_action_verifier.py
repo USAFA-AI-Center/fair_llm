@@ -780,7 +780,7 @@ async def test_a_verifier_reads_the_whole_output_when_the_observation_is_cut(
         return VerificationResult.approve()
 
     agent, tool = _report_agent(
-        agent_components, max_observation_chars=40, action_verifier=record
+        agent_components, max_observation_chars=100, action_verifier=record
     )
 
     assert await agent.arun("report") == "done"

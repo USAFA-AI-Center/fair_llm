@@ -507,7 +507,9 @@ def _field_of(refusal: BaseException, name: str) -> object:
 
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
-OBSERVATION_TRUNCATION_MARKER = "\n... [observation truncated]"
+OBSERVATION_TRUNCATION_MARKER = (
+    "\n... [observation truncated: the rest of this result is not shown]"
+)
 
 
 def _hold_to_declaration(

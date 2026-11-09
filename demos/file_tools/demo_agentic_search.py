@@ -7,13 +7,11 @@ Overview:
     agent ListDirTool, GlobTool, GrepTool and ReadFileTool, all confined to
     that folder. It asks six questions, one per file, each with a fresh
     agent and session log, so the agent finds every answer by listing, searching and
-    reading. A named format instruction, survey_first, tells it to look at
-    every path before narrowing.
+    reading.
 
 Teaches:
     - ListDirTool, GlobTool, GrepTool and ReadFileTool: read-only file tools
         confined to one folder
-    - ReadFileTool(max_bytes=): the most bytes of a file one read returns
     - ToolCallPostEvent.output: each call's typed result, a DirListing,
         GlobMatches, GrepResult or FileContent
     - AgentEventBus: one bus shared by every question's agent
@@ -60,8 +58,7 @@ from fairlib import (
 # The local model that drives the search
 MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
 
-# The most bytes of a file one read_file call returns; a longer file comes back
-# cut, with FileContent.truncated set and size_bytes giving its whole size.
+# The most bytes of a file one read_file call returns
 READ_MAX_BYTES = 4096
 
 # A small self-contained project the agent will navigate. Every QUESTION below
@@ -85,7 +82,7 @@ FIXTURE_FILES = {
     "catalog/products.py": (
         'PRODUCTS = {\n    "widget": 9.99,\n    "gadget": 14.50,\n}\n'
     ),
-    "notes.txt": "Remember to revisit the tax rate before launch.\n",
+    "notes.txt": "TODO: revisit the tax rate before launch.\n",
 }
 
 # One question per file in FIXTURE_FILES, each phrased by content rather than by
@@ -125,7 +122,8 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
             print(f"      {match.path}")
     elif isinstance(output, GrepResult):
         print(
-            f"    GrepResult for /{output.pattern}/: {len(output.matches)} lines, "
+            f"    GrepResult for /{output.pattern}/: {output.searched_count} "
+            f"files searched, {len(output.matches)} lines, "
             f"truncated={output.truncated}"
         )
         for match in output.matches:

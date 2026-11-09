@@ -23,7 +23,9 @@ Teaches:
 You will see:
     For each pass, the first prompt the model read (invisible characters shown
     as <U+200B> and <U+202E>), the tail of each tool result, and the answer.
-    The point is the difference between the two prompts.
+    The point is the difference between the two prompts. In both passes the
+    model still relays the report's claim, because hygiene and caps clean and
+    bound the text; they do not judge what a tool result claims.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,mcp]"

@@ -3,9 +3,9 @@
 
 Supports full-precision and 4-bit quantized loading (via bitsandbytes),
 streaming output, alias-based model lookup, chat-template prompt formatting
-(a plain role: content transcript only for a tokenizer with no chat template;
-a template that refuses the conversation is a typed error). ChatModel, which
-drives it, does the rest.
+(a plain role: content transcript ending with an assistant: line only for a
+tokenizer with no chat template; a template that refuses the conversation is a
+typed error). ChatModel, which drives it, does the rest.
 """
 
 import asyncio
@@ -437,6 +437,11 @@ def _tokenizer_control_texts(tokenizer: Any) -> frozenset[str]:
     else:
         texts.update(plain)
     return frozenset(texts)
+
+
+# A plain transcript has no end-of-turn token, so its reply is cut where a
+# line opens a user or assistant turn, the turns a base model continues into.
+_TRANSCRIPT_TURN_ENDS = ("\nuser:", "\nassistant:")
 
 
 def _template_turns(messages: Sequence[Message]) -> List[Dict[str, Any]]:
@@ -1047,6 +1052,8 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         or sampling value the call does not name takes the adapter's default.
         Under greedy decoding every sampling field takes its neutral value, which
         keeps the model's own generation defaults from being merged into the call.
+        A plain-transcript reply is cut where a line opens a user or assistant
+        turn, beside the call's own stop strings.
 
         Raises:
             ConfigurationError: When the chat template refuses the conversation.
@@ -1059,6 +1066,7 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         schema = request.response_schema
         fallback = None
         if not used_chat_template:
+            stops.extend(_TRANSCRIPT_TURN_ENDS)
             fallback = {
                 "reason": ChatTemplateFallbackReason.NO_CHAT_TEMPLATE.value,
                 "request_digest": request.request_digest,
@@ -1093,8 +1101,9 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         apply_chat_template may return a BatchEncoding instead of a
         str; that case is decoded back to text. A tokenizer with no chat
         template (a chat_template of None; a dict of named templates is a
-        template) gets a plain role: content transcript; a template that
-        refuses the conversation is a typed error, never a transcript.
+        template) gets a plain role: content transcript ending with an
+        assistant: line, as add_generation_prompt opens the reply; a template
+        that refuses the conversation is a typed error, never a transcript.
 
         Returns:
             (prompt_text, used_chat_template).
@@ -1105,10 +1114,8 @@ class HuggingFaceAdapter(AbstractModelAdapter):
         """
         turns = _template_turns(messages)
         if getattr(self.tokenizer, "chat_template", None) is None:
-            return (
-                "\n".join(f"{turn['role']}: {turn['content']}" for turn in turns),
-                False,
-            )
+            lines = [f"{turn['role']}: {turn['content']}" for turn in turns]
+            return "\n".join([*lines, "assistant:"]), False
         try:
             templated = self.tokenizer.apply_chat_template(
                 turns, tokenize=False, add_generation_prompt=True

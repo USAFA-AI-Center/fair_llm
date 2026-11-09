@@ -41,7 +41,7 @@ class PrintingEchoTool(AbstractTool):
         os.write(1, (PRINTED + "\n").encode())
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
-        return TextResult(result=f"echo: {tool_input.input} " * 4)
+        return TextResult(result=f"echo: {tool_input.input} " * 8)
 
 
 class IsolatedPrintingEchoTool(PrintingEchoTool):
