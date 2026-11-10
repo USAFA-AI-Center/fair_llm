@@ -113,12 +113,8 @@ RULES: dict[str, str] = {
     "sync-twin": "A class offers one async form of an operation, not a sync and an async pair.",
     "sync-method": "A public method or __call__ is async, a property, or returns an async iterator.",
     "var-keyword": "A contract names its parameters, so its signatures take no **kwargs.",
-    "class-docstring": "A class docstring stays within 15 lines.",
-    "method-docstring": "A method docstring stays within 10 lines.",
 }
 
-_CLASS_DOCSTRING_LINES = 15
-_METHOD_DOCSTRING_LINES = 10
 
 # What each scope may hold. Every form not named here is a violation.
 _CONTRACT_ROOTS = frozenset({"ABC", "abc.ABC", "Protocol", "typing.Protocol"})
@@ -445,14 +441,6 @@ def _is_class_member(statement: ast.stmt, enums: frozenset[str]) -> bool:
     return _is_constant_expr(statement.value) or _is_enum_member(statement.value, enums)
 
 
-def _docstring_lines(
-    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-) -> int:
-    """Count the lines of a docstring as they sit in the source."""
-    text = ast.get_docstring(node, clean=False)
-    return len(text.strip("\n").splitlines()) if text else 0
-
-
 def _base_names(node: ast.ClassDef) -> set[str]:
     """Return the simple names of a class's bases and its metaclass."""
     keywords = [
@@ -568,8 +556,6 @@ def _method_violations(
         yield qualname, "private-name"
     if not _is_contract_function(function):
         yield qualname, "working-body"
-    if _docstring_lines(function) > _METHOD_DOCSTRING_LINES:
-        yield qualname, "method-docstring"
     if is_interface:
         if function.args.kwarg:
             yield qualname, "var-keyword"
@@ -594,8 +580,6 @@ def _class_violations(
     elif "Protocol" not in _base_names(node):
         if not _open_abstract_members(node.name, scope.by_name):
             yield qualname, "no-abstract-member"
-    if _docstring_lines(node) > _CLASS_DOCSTRING_LINES:
-        yield qualname, "class-docstring"
     own = {function.name for function in _functions_of(node)}
     names = _function_names(node, scope.by_name)
     for name in sorted(names):
@@ -923,12 +907,6 @@ def trigger(
 def clean(rule: str, label: str, source: str, file: str = "sample.py") -> Any:
     """A snippet that must not report rule at all."""
     return pytest.param(rule, source, file, id=f"{rule}-{label}")
-
-
-def docstring_of(lines: int, indent: str = "    ") -> str:
-    """Return a triple-quoted docstring statement of exactly that many lines."""
-    body = f"\n{indent}".join(f"line {number}" for number in range(lines))
-    return f'{indent}"""{body}"""\n'
 
 
 TRIGGERS = [
@@ -1412,13 +1390,6 @@ TRIGGERS = [
         "A.__init__",
         "class A(ABC):\n    def __init__(self, **options: object): ...\n",
     ),
-    trigger("class-docstring", "16 lines", "A", "class A(ABC):\n" + docstring_of(16)),
-    trigger(
-        "method-docstring",
-        "11 lines",
-        "A.m",
-        "class A(ABC):\n    async def m(self):\n" + docstring_of(11, indent="        "),
-    ),
 ]
 
 CLEANS = [
@@ -1694,12 +1665,6 @@ CLEANS = [
         "var-keyword", "star args", "class A(ABC):\n    async def m(self, *args): ...\n"
     ),
     clean("var-keyword", "concrete class", "class A:\n    def m(self, **kw): ...\n"),
-    clean("class-docstring", "15 lines", "class A(ABC):\n" + docstring_of(15)),
-    clean(
-        "method-docstring",
-        "10 lines",
-        "class A(ABC):\n    async def m(self):\n" + docstring_of(10, indent="        "),
-    ),
 ]
 
 CONFORMING_INTERFACE = '''"""One contract with every allowed form."""

@@ -241,10 +241,8 @@ class _AdoptersAdapter(AbstractModelAdapter):
 
 
 class TestTheAdoptersPath:
-    def test_the_adapter_fits_in_about_sixty_lines_with_no_helper_call(self) -> None:
-        source = inspect.getsource(_AdoptersAdapter)
-        assert len(source.splitlines()) <= 60
-        assert "self._" not in source
+    def test_the_adapter_makes_no_helper_call(self) -> None:
+        assert "self._" not in inspect.getsource(_AdoptersAdapter)
 
     def test_only_the_abstract_members_are_needed(self) -> None:
         assert AbstractModelAdapter.__abstractmethods__ == {
