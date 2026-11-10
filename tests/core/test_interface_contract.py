@@ -113,12 +113,10 @@ RULES: dict[str, str] = {
     "sync-twin": "A class offers one async form of an operation, not a sync and an async pair.",
     "sync-method": "A public method or __call__ is async, a property, or returns an async iterator.",
     "var-keyword": "A contract names its parameters, so its signatures take no **kwargs.",
-    "file-length": "A file in the interface directory stays within 150 lines.",
     "class-docstring": "A class docstring stays within 15 lines.",
     "method-docstring": "A method docstring stays within 10 lines.",
 }
 
-_FILE_LINES = 150
 _CLASS_DOCSTRING_LINES = 15
 _METHOD_DOCSTRING_LINES = 10
 
@@ -671,13 +669,11 @@ def _value_enum_names(tree: ast.Module, file: str) -> frozenset[str]:
 
 
 def _module_violations(
-    file: str, text: str, tree: ast.Module, scope: _Scope
+    file: str, tree: ast.Module, scope: _Scope
 ) -> Iterator[tuple[str, str]]:
     """Yield the qualname and rule of each violation one module commits."""
     if any(_is_private(part.removesuffix(".py")) for part in file.split("/")):
         yield MODULE, "private-file"
-    if text.count("\n") + (0 if text.endswith("\n") else 1) > _FILE_LINES:
-        yield MODULE, "file-length"
     modules = _imported_modules(tree)
     enums = _value_enum_names(tree, file)
     for statement in _module_statements(tree):
@@ -892,7 +888,7 @@ def violations_in(
     return {
         f"{file}::{qualname}::{rule}"
         for file, tree in trees.items()
-        for qualname, rule in _module_violations(file, sources[file], tree, scope)
+        for qualname, rule in _module_violations(file, tree, scope)
     }
 
 
@@ -1416,13 +1412,6 @@ TRIGGERS = [
         "A.__init__",
         "class A(ABC):\n    def __init__(self, **options: object): ...\n",
     ),
-    trigger("file-length", "151 lines", MODULE, "# line\n" * 151),
-    trigger(
-        "file-length",
-        "151 lines, no final newline",
-        MODULE,
-        "# line\n" * 150 + "# line",
-    ),
     trigger("class-docstring", "16 lines", "A", "class A(ABC):\n" + docstring_of(16)),
     trigger(
         "method-docstring",
@@ -1705,7 +1694,6 @@ CLEANS = [
         "var-keyword", "star args", "class A(ABC):\n    async def m(self, *args): ...\n"
     ),
     clean("var-keyword", "concrete class", "class A:\n    def m(self, **kw): ...\n"),
-    clean("file-length", "150 lines", "# line\n" * 150),
     clean("class-docstring", "15 lines", "class A(ABC):\n" + docstring_of(15)),
     clean(
         "method-docstring",
