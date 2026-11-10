@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/prompts/schema_render.py
 """Render a tool's input schema into model-readable text.
 
 The prompt catalog and the executor's validation-error observation both use

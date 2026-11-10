@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# action/tools/builtin_tools/write_file.py
+# fairlib/modules/action/tools/builtin_tools/write_file.py
 
 """
 The write tool: create a new text file, confined to the root.

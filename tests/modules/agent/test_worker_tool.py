@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_worker_tool.py
+# tests/modules/agent/test_worker_tool.py
 """Tests for WorkerAgentTool - the worker-as-tool adapter.
 
 Covers the adapter contract in isolation: the wrapped worker's final answer

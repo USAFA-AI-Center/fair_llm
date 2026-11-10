@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/planning/test_output_hygiene.py
 """Contract tests: malformed LLM outputs raise PlannerParseError.
 
 Every item in MALFORMED_RESPONSES simulates a real scaffolding leak that

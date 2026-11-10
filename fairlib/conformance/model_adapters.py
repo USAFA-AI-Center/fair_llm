@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/conformance/model_adapters.py
 """The model adapter conformance suite.
 
 Each check gets a fresh adapter from the case's one hook, make, and holds it to

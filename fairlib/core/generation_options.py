@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/generation_options.py
 """The provider-neutral generation options an agent run may carry.
 
 A run's generation options travel from SimpleAgent.arun through the planner

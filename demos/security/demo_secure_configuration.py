@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/security/demo_secure_configuration.py
 """
 Default-deny security: an agent uses only what its capability bag grants.
 

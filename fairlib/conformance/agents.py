@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/conformance/agents.py
 """The agent conformance suite.
 
 Each check gets a fresh agent and runs it on the turns its case declares: goal,

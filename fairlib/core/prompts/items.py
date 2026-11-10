@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/prompts/items.py
 """The small renderable items that make up the sections of a system prompt."""
 
 from __future__ import annotations

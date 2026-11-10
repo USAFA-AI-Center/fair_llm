@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_simple_agent.py
+# tests/modules/agent/test_simple_agent.py
 import asyncio
 from unittest.mock import AsyncMock
 

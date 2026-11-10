@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/conformance/test_runs_with_partners.py
 """Every conformance suite ends with its subject inside a real SimpleAgent run.
 
 Each case holds a minimal partner. The last row of its suite runs alone here:

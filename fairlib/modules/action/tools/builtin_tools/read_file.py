@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# action/tools/builtin_tools/read_file.py
+# fairlib/modules/action/tools/builtin_tools/read_file.py
 
 """
 The read tool: return a window of a text file's contents.

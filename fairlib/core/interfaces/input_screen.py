@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/input_screen.py
 """The input screen contract: what text a security manager lets through."""
 
 from __future__ import annotations

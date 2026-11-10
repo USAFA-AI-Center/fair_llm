@@ -1,4 +1,5 @@
 # <REVIEWED_APPROVED>
+# demos/getting_started/demo_single_agent_calculator.py
 """
 The smallest complete agent: one model, one calculator tool, a chat loop.
 

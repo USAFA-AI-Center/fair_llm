@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/action/test_executor.py
 """Tests for ToolExecutor's security-validation seam.
 
 Guards the regression where widening tool_input to `object` let structured (dict / model) input

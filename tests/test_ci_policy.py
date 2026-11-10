@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/test_ci_policy.py
 """CI and security policy: the workflows, the Makefile gates, the pip-audit
 baseline, the Semgrep rules and the Action pins hold the shape they are
 reviewed in."""
@@ -570,3 +571,21 @@ def test_every_action_is_pinned_by_commit_sha() -> None:
             assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", target), where
             assert re.fullmatch(r"\s+# v\d+(\.\d+){0,2}", rest), where
     assert seen
+
+
+def test_every_python_file_names_its_own_path_under_its_review_marker() -> None:
+    """A moved file whose path comment was not updated fails here."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "*.py"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    wrong = []
+    for name in tracked:
+        lines = (ROOT / name).read_text(encoding="utf-8").splitlines()
+        at = 2 if lines[0].startswith("#!") else 1
+        if lines[at : at + 1] != [f"# {name}"]:
+            wrong.append(name)
+    assert wrong == []

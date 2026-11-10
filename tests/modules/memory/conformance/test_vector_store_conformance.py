@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/memory/conformance/test_vector_store_conformance.py
 """The shipped vector stores through the shared vector-store conformance suite.
 
 Chroma runs on an in-process EphemeralClient with telemetry off, FAISS on

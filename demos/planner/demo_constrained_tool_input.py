@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/planner/demo_constrained_tool_input.py
 """
 Constrained decoding: the model can only write an action the tool schemas allow.
 

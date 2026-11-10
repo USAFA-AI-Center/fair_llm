@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_security_manager_checks.py
 """A SecurityManager's checks enforce the bag it answers, a subclass's included."""
 
 from __future__ import annotations

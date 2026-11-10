@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/compactor.py
 """The contract of a compactor: what a session's view reads in place of a span of it."""
 
 from __future__ import annotations

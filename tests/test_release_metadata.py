@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/test_release_metadata.py
 """The supported Python range is stated once and agrees everywhere it appears.
 
 pyproject's requires-python, its classifiers and the lock's requires-python

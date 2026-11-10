@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/extraction.py
 """The text extraction contract: how one file of a format becomes its text."""
 
 from __future__ import annotations

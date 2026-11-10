@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/utils/response_pool.py
 """Deterministic response-template cycling utilities.
 
 ResponsePool is a tiny primitive for places that need varied but predictable

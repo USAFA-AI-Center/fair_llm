@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_gemini_conformance.py
+# tests/modules/mal/conformance/test_gemini_conformance.py
 
 """The GeminiAdapter through the model adapter suite, on a fake SDK client."""
 

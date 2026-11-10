@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/construction.py
 """Reaching a class or function that a settings row or an agent document names.
 
 It is the adopter's code, so nothing raw crosses the boundary: its signature is read

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/test_parallel_suite.py
 """The suite runs in parallel workers and keeps its wall-clock tests serial."""
 
 from __future__ import annotations

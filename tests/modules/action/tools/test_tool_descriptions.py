@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/action/tools/test_tool_descriptions.py
 """Shipped tool descriptions never name an input field the schema lacks.
 
 A model copies what the description shows. The rendered catalog lists a

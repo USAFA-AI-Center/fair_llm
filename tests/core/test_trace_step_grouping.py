@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_trace_step_grouping.py
 """Grouped trace steps hold every recorded event, step-less ones included.
 
 AgentStepEvent opens a step when the loop starts it, and nothing closes a

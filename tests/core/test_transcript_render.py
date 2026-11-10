@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_transcript_render.py
 """A view renders each stored step and observation through its planner, on every read."""
 
 from dataclasses import replace

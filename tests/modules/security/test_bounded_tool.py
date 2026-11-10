@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/security/test_bounded_tool.py
 """A tool runs inside the bounded child by declaration: the child entry point, the
 manager-side helper that dispatches through it, and the kind a tool failure keeps on
 the way back."""

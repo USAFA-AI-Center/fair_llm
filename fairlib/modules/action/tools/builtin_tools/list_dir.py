@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# action/tools/builtin_tools/list_dir.py
+# fairlib/modules/action/tools/builtin_tools/list_dir.py
 
 """
 The list-directory tool.

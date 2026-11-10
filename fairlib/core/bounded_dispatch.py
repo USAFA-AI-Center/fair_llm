@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/bounded_dispatch.py
 """How a dispatch of a tool runs, and what its bounded child's answer comes to.
 
 A security manager, the tool executor and the rooted file tools ask the same

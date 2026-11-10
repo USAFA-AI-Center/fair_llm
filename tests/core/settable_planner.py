@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/settable_planner.py
 """A planner of a real AbstractPlanner type whose members a test sets.
 
 fairlib takes a planner by its real type, so a test that scripts a planner's

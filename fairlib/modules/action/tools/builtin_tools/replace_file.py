@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# action/tools/builtin_tools/replace_file.py
+# fairlib/modules/action/tools/builtin_tools/replace_file.py
 
 """
 The replace tool: give an existing text file a whole new text.

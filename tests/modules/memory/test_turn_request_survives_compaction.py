@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/memory/test_turn_request_survives_compaction.py
 """The request of the turn in progress survives every compaction verbatim.
 
 A ReAct turn commits the user's request, then one assistant tool call and its

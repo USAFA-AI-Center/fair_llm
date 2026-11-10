@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/agent.py
 """The agent contract: what an agent runs, and what it declares.
 
 An implementation defines arun and sets the attribute of each collaborator it

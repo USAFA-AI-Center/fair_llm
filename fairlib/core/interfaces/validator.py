@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/validator.py
 """The final-answer validation contract of the agent's retry loop."""
 
 from __future__ import annotations

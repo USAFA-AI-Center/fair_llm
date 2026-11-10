@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/_call_decisions.py
 """A call's decision: the chain's verdict, and the record a paused call keeps of it.
 
 ToolExecutor walks the authorizer chain to a verdict, records an allow or an

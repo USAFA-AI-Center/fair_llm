@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/conformance/test_input_channel_conformance.py
 """The input channel suite, its minimal partner, and what makes each row fail."""
 
 from __future__ import annotations

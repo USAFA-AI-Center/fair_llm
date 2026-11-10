@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_simple_agent_retry.py
+# tests/modules/agent/test_simple_agent_retry.py
 """Tests for SimpleAgent retry-on-PlannerParseError behavior."""
 
 import asyncio

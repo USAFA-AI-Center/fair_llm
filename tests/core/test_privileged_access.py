@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_privileged_access.py
 """fairlib's own code reaches another component only through its contract.
 
 The scope rule: a private name, or any name of a private module, is imported or

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_response_schema_option.py
 """The response_schema call option on ChatModel's option channel.
 
 response_schema is a call-only neutral option: a model declares it, a call

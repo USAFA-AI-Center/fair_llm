@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/events.py
 """Typed event payloads emitted on the agent event bus.
 
 Events are frozen dataclasses subclassing FairlibEvent directly, so a

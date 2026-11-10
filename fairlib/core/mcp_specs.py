@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/mcp_specs.py
 """The prompts and resources an MCP server exposes, as plain value types.
 
 An adopter builds these and passes them to MCPServer (prompts= and

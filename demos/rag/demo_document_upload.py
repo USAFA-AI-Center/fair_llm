@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/rag/demo_document_upload.py
 """
 Turn uploaded files into a knowledge base an agent answers from.
 

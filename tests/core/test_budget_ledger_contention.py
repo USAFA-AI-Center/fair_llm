@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_budget_ledger_contention.py
 """Budgets sharing one day ledger charge every call at the shipped lock wait."""
 
 from __future__ import annotations

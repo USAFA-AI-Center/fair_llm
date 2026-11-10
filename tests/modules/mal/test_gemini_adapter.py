@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_gemini_adapter.py
+# tests/modules/mal/test_gemini_adapter.py
 
 """
 Unit tests for the Gemini adapter.

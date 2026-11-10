@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/model_invocation.py
 """Per-call accounting for model calls.
 
 ModelInvocation is what ChatModel wraps around one call, an ainvoke or a

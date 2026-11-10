@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_interface_contract.py
 """The interface directory holds contracts only, with no violation.
 
 The checker below parses source text with ast and imports nothing from fairlib.

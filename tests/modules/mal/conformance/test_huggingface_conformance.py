@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_huggingface_conformance.py
+# tests/modules/mal/conformance/test_huggingface_conformance.py
 
 """The HuggingFaceAdapter through the model adapter suite, on a fake model and tokenizer.
 

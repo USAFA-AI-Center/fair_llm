@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # <NOT_REVIEWED>
+# scripts/release_checks.py
 """The release workflow's guards and the build-constraints generator.
 
 tag-version TAG: refuse unless TAG is v followed by the PEP 440-normalized

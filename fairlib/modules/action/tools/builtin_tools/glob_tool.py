@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# action/tools/builtin_tools/glob_tool.py
+# fairlib/modules/action/tools/builtin_tools/glob_tool.py
 
 """
 The glob tool: find files by name pattern, most-recently-modified first.

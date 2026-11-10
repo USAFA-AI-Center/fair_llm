@@ -1,4 +1,5 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
+# fairlib/core/chat_model.py
 """ChatModel, the concrete owner that drives one AbstractModelAdapter.
 
 An adapter states a provider's payload and makes its one transport call.
@@ -326,58 +327,6 @@ class ChatModel:
 
     An adapter has no bus: a FairlibEvent its generate yields is published on each
     bus of the call and reaches no caller.
-
-    A raw exception out of generate becomes a provider-tagged DegradedResponse and
-    one out of prepare a provider-tagged AdapterError; a FairlibError passes as
-    raised and a cancellation passes through. A stream with no ModelFinished, a
-    value after the finish, a RenderedPrompt out of place, or anything that is no
-    event is refused with AdapterError. The adapter's iterator is closed on every
-    path.
-
-    A call's buses are every bus bound to this model and the bus of the agent run it
-    is made in, each once, so agents sharing one model each hear their own calls. Every
-    call is observable on each of its buses. It publishes one ModelRequestEvent,
-    holding the roles the provider receives, and one ModelInvocationEvent with its
-    accounting, on ainvoke and astream alike; the two share request_digest. A stream
-    a chunk reached states on it what it was charged, however it ended. A reply the
-    provider billed and the adapter refused is charged the usage its
-    DegradedResponse carries.
-    One instance serves concurrent calls from several tasks, several threads, or
-    both; each sends its own request, ends in its own outcome and takes its own budget
-    step.
-
-    timeout is the deadline in seconds, off by default. On ainvoke it bounds the whole
-    call, the read of settle, every attempt and every wait included. On astream it
-    bounds the wait for each chunk and each attempt. Its expiry is a provider-tagged
-    DegradedResponse of kind TIMEOUT, and it is final.
-
-    max_retries is how many times one call is resent, off by default. A DegradedResponse
-    is resent when it is retryable, no delta has reached a stream's caller, neither it
-    nor a UsageDelta before it states usage, since a provider that counted may have
-    billed, resends remain, and the wait fits the time left: its retry_after when it
-    states one, else settings.llm.retry_backoff_seconds doubling per resend. A wait that
-    does not fit ends the call with that failure. A failed settle is resent under the
-    same rule, and from the same count. A DegradedResponse that ends a call with no usage
-    of its own carries the last UsageDelta, so the call is charged it. A retry_after is
-    waited no longer than limits.mal.max_retry_after_seconds when that is set. One call
-    publishes one ModelRequestEvent, runs prepare once, is charged once and
-    publishes one ModelInvocationEvent, whatever the attempts; each resend publishes
-    ModelRetryEvent before its wait.
-
-    The breaker reads settings.breaker when the model is built, counts each attempt, and
-    publishes BreakerStateChangeEvent on each bus of the call. An open one refuses a
-    call with CIRCUIT_OPEN, which is not resent. Until settle has once succeeded it runs
-    under the breaker too, so a read that succeeds may close a half-open breaker; after
-    that it proves nothing of the provider, so the transport call is the probe.
-
-    A call is charged to the CostBudget in force where it is made (cost_budget_scope,
-    which an agent's run opens), read once after the gates. The model holds no budget,
-    so agents sharing it hold budgets of their own. It reserves the call's estimate,
-    charges the reply's usage, and on a failure charges the usage its DegradedResponse
-    carries or else hands the reservation back. A stream that delivered a chunk to its
-    caller is charged however it ends: the usage its failure carries, else the last its
-    chunks carried, else the whole reservation. network_egress states the adapter's
-    transport targets.
 
     Raises:
         ConfigurationError: When adapter is not an AbstractModelAdapter,

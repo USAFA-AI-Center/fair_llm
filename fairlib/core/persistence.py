@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/persistence.py
 """The one read and write rule for the files fairlib persists.
 
 Session, trace, budget-ledger, work-queue, agent-config and FAISS mapping

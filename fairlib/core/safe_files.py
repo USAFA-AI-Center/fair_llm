@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/safe_files.py
 """Open a file under a root without following any link on the way to it.
 
 A checker reads a workspace an agent wrote, through CheckContext.read_text, and

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/conformance/__init__.py
 """Conformance suites shipped with fairlib.
 
 A conformance suite is a fixed set of named checks written against a

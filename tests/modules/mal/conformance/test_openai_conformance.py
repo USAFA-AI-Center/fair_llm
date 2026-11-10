@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_openai_conformance.py
+# tests/modules/mal/conformance/test_openai_conformance.py
 
 """The OpenAIAdapter through the model adapter suite, on a fake SDK client."""
 

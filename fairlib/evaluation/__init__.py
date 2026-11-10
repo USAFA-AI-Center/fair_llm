@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/evaluation/__init__.py
 """Evaluate an agent on a set of tasks, and measure a chat model under load.
 
 An adopter evaluates their own agent with three pieces. They write an

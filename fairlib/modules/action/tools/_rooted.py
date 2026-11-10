@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# action/tools/_rooted.py
+# fairlib/modules/action/tools/_rooted.py
 
 """
 Shared foundation for the tools confined to one root directory.

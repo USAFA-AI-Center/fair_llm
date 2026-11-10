@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_checked_tool_executor.py
 """The executor's type checks.
 
 checked_tool_executor returns a ToolExecutor and refuses anything else, naming

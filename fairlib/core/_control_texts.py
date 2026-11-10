@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/_control_texts.py
 """The control-token gate: a declared text never reaches a model as that token.
 
 ChatModel reads the declaration and neutralizes the messages on each entry, and

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/tool_declarations.py
 """The reads and checks of what a tool declares.
 
 A registry, an executor, a planner, a prompt catalog, a security manager and

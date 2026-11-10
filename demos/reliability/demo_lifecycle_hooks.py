@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/reliability/demo_lifecycle_hooks.py
 """
 Lifecycle hooks veto a step before the model is called and rewrite an observation after a tool call.
 

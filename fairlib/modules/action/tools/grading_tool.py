@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# fairlib.modules.action/tools/grading_tool.py
+# fairlib/modules/action/tools/grading_tool.py
 """
 Structured grading tools.
 

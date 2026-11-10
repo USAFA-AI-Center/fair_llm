@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_event_bus.py
 """Tests for the typed event bus on SimpleAgent (v0.3.4).
 
 The bus is the single observability substrate for SimpleAgent. Consumers

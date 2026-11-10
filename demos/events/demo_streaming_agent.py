@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/events/demo_streaming_agent.py
 """
 Stream an agent's model calls as typed events and show the final answer as it streams.
 

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/pricing.py
 """The pricing contract: what one model call costs in USD."""
 
 from __future__ import annotations

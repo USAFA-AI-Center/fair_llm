@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/evaluation/conftest.py
 """Scripted chat models the evaluation tests share: no provider, no network."""
 
 from __future__ import annotations

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/test_installed_distributions.py
 """The installed environment is consistent: no file has two owners.
 
 Two distributions that install the same file overwrite each other, and the

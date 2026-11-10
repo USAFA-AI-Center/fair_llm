@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/session_store.py
 """The durable store of a session's records."""
 
 from __future__ import annotations

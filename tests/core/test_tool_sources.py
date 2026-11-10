@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_tool_sources.py
 """Tool sources feed the concrete ToolRegistry, and ToolExecutor.run owns their life."""
 
 import asyncio

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/conformance/session_stores.py
 """The session store conformance suite.
 
 Each check gets a fresh store from the case and names its sessions by a

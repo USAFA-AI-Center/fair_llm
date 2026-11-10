@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/memory.py
 """The retrieval contracts: the vector store, the retriever and the scorer."""
 
 import abc

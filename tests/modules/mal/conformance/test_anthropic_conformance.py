@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_anthropic_conformance.py
+# tests/modules/mal/conformance/test_anthropic_conformance.py
 
 """The AnthropicAdapter through the model adapter suite, on a fake SDK client."""
 

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/usage_telemetry/demo_token_cost_budgeting.py
 """
 CostBudget lets a model call through, then refuses the next, and names the ceiling it hit.
 

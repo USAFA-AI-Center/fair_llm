@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_tool_observations.py
 """What a tool failure shows the model when its bounded run reached a bound."""
 
 from fairlib.core.errors import ResourceExhaustedError

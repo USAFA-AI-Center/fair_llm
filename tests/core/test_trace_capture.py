@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_trace_capture.py
 """With capture on, a saved trace alone holds the exact requests its run sent.
 
 The agent runs on a remote adapter over a fake client that records each

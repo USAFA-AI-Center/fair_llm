@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# action/tools/builtin_tools/shell_tool.py
+# fairlib/modules/action/tools/builtin_tools/shell_tool.py
 
 """
 The shell tool: run a shell command through its call's workspace.

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/memory/test_pinning_long_session.py
 """
 Golden test for pinning in a 60-turn adversarial-tutor session.
 

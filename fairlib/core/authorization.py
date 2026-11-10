@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/authorization.py
 """The values of an authorization: the request an Authorizer reads and the Decision it returns.
 
 Allow lets a call run, with arguments of its own when it rewrites the input.

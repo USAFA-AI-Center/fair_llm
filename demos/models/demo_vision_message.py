@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/models/demo_vision_message.py
 """
 Ask a local vision model about an image carried on a Message.
 

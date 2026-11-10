@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/multi_agent/demo_worker_fanout.py
 """
 A manager agent delegates independent subtasks to two worker agents at once.
 

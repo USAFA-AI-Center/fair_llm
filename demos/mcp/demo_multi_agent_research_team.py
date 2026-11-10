@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/mcp/demo_multi_agent_research_team.py
 """
 A manager agent leads a researcher, an analyst and a writer, with search over MCP.
 

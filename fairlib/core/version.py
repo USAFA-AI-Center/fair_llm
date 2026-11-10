@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/version.py
 """Package version without importing the fairlib package root."""
 
 from importlib.metadata import PackageNotFoundError

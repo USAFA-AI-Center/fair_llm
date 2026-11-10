@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/trace.py
 """Structured run-trace recording built on the FAIR event bus."""
 
 from __future__ import annotations

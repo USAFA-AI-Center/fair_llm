@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/agent/test_repeated_call_guard.py
 """The repeated-call loop guard and the note it commits to the model's context.
 
 A call whose tool, input and result equal an earlier call of the same run

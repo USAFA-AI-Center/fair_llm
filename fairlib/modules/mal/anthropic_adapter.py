@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/modules/mal/anthropic_adapter.py
 """The model adapter for Anthropic's Claude models.
 
 It turns a ModelRequest into the arguments of one Messages API call and makes that

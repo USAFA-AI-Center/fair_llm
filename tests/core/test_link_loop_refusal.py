@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_link_loop_refusal.py
 """resolved_unless_looped answers None for a link loop on every Python."""
 
 from pathlib import Path

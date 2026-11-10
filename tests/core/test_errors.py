@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_errors.py
 """Tests for the typed error hierarchy in fairlib.core.errors."""
 
 import pytest

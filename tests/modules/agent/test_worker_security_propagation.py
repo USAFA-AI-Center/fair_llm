@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/agent/test_worker_security_propagation.py
 """Security-manager propagation onto worker agents.
 
 A team built with a security manager but no capability bag enforces no

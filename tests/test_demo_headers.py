@@ -1,12 +1,13 @@
 # <NOT_REVIEWED>
+# tests/test_demo_headers.py
 """Every demo opens with the same header, so a reader finds the same parts in each.
 
 A runnable demo's module docstring is a one-line summary followed by the
 sections Overview, Teaches, You will see, Prerequisites and Run, in that order.
 A helper module that is not run on its own has the summary, Overview and Used
 by, and no Run. Section headings sit at column 0 of the docstring and their
-content is indented. Line 1 of a demo is its review marker and line 2 opens the
-docstring.
+content is indented. Line 1 of a demo is its review marker, line 2 its path and
+line 3 opens the docstring.
 
 Each test below checks one rule on every file under demos/ and names the file
 and the rule when it fails.
@@ -153,13 +154,13 @@ def test_demos_are_found():
 
 
 @pytest.mark.parametrize("rel", _demo_ids())
-def test_line_two_opens_the_module_docstring(rel):
-    """The docstring exists and opens right under the line-1 review marker."""
+def test_line_three_opens_the_module_docstring(rel):
+    """The docstring exists and opens right under the marker and path lines."""
     header = _header(rel)
     assert header.docstring_line is not None, f"{rel}: has no module docstring"
-    assert header.docstring_line == 2, (
+    assert header.docstring_line == 3, (
         f"{rel}: the module docstring opens on line {header.docstring_line}, "
-        "not line 2; nothing may sit between the review marker and the docstring"
+        "not line 3; nothing may sit between the path comment and the docstring"
     )
 
 

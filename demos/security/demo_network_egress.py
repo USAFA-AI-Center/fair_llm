@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/security/demo_network_egress.py
 """
 A network tool declares where it connects, and the executor checks that before it runs.
 

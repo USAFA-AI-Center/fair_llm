@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/config.py
 """Settings loading: YAML file -> validated AppSettings singleton, plus resolve_setting."""
 
 import os

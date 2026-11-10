@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/mal/test_model_request_event.py
 """Every shipped adapter publishes one ModelRequestEvent per call it sends.
 
 The event carries the role sequence as the provider receives it, in

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/modules/mal/model_manager.py
 """Settings-driven registry that builds a ChatModel for each configured alias.
 
 ModelManager is the registry: application code asks for a configured alias

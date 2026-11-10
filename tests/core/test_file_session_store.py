@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_file_session_store.py
 """FileSessionStore: one JSON document per session, rewritten whole under a flock."""
 
 from __future__ import annotations

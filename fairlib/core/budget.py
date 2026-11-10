@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/budget.py
 """Token and cost budgeting for billable model calls.
 
 CostBudget is the pre-call gate and post-call settler for session and

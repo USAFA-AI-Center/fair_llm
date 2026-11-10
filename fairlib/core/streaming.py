@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/streaming.py
 """Consume a streaming model call into typed bus events.
 
 consume_model_stream is the one implementation behind every streaming model

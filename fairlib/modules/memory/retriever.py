@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# fairlib.modules.memory/retriever.py
+# fairlib/modules/memory/retriever.py
 """
 This module provides a concrete implementation of the AbstractRetriever interface.
 Retrievers are responsible for fetching relevant information from a vector store.

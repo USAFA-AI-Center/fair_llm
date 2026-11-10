@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/conformance/_with_partners.py
 """The last row of every suite: its subject inside a real SimpleAgent run with minimal partners.
 
 A row passes the subject to the seam the agent or its owners already take,

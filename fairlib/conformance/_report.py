@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/conformance/_report.py
 """What every conformance suite reports: a status per check, gathered per subject.
 
 The four statuses keep apart what a check knows. PASSED and FAILED are what

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_catalog_example_call.py
 """A catalog entry's directive no-field line and the example renderer seam of render_schema_hint."""
 
 from __future__ import annotations

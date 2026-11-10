@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/_option_values.py
 """The checks on a model option that read no adapter: its shape, and what it may hold.
 
 A stop value, a response_schema value and the credential scan of construction

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/_model_gates.py
 """The checks every model call passes before it reaches a provider, on its adapter.
 
 ChatModel runs them on each of its entries, with the option rule of model_options

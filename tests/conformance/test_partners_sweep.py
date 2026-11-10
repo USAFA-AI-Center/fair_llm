@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/conformance/test_partners_sweep.py
 """The sweep that holds the minimal partners, and the suites' imports, to their rules.
 
 The rules are read from the source by an AST walk, not by a reviewer: a

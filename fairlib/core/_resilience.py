@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/_resilience.py
 """The deadline, the breaker and the retry rule ChatModel puts around an adapter.
 
 An adapter writes none of it. Resilience validates the timeout, states what one call

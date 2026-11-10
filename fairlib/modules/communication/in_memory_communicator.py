@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# fairlib.modules.communication/in_memory_communicator.py
+# fairlib/modules/communication/in_memory_communicator.py
 
 from collections import deque
 from typing import Deque, Dict, Optional

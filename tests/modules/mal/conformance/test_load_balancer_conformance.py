@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_load_balancer_conformance.py
+# tests/modules/mal/conformance/test_load_balancer_conformance.py
 
 """The LoadBalancerAdapter through the model adapter suite, on a fake HTTP transport.
 

@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_openai_adapter.py
+# tests/modules/mal/test_openai_adapter.py
 
 """
 Unit tests for the OpenAI adapter.

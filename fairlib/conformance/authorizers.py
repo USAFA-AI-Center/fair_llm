@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/conformance/authorizers.py
 """The authorizer conformance suite.
 
 Each check gets a fresh authorizer from the case. The first rows hold it to

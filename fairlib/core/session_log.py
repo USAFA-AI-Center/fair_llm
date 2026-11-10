@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/session_log.py
 """The session log: the one writer of a session's records, and the folds over them.
 
 The log is the state. SessionLog.append is the only write, and every change to

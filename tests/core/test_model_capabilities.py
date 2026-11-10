@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_model_capabilities.py
 """ModelCapabilities: the typed capability record every chat model returns."""
 
 import asyncio

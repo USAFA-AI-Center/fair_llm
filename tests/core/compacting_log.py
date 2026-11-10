@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/compacting_log.py
 """A session log with a compactor, driven the way an agent drives it.
 
 A test of a compactor writes messages to the log, asks the compactor for one

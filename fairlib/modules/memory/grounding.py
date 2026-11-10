@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/modules/memory/grounding.py
 """Build numbered, cite-only grounded context from retrieved documents."""
 
 from __future__ import annotations

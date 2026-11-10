@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_managed_workspace.py
 """ManagedWorkspace on any backend: declarations, the bag cut, the walk, bounds and the record.
 
 A recording fake stands for a backend that does as it is told and also for one that

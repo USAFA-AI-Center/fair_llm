@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/modules/security/sandbox_selftest.py
 """Diagnostic entry points that prove the bounded child does what it claims.
 
 These are proving instruments, shipped with the package the way the

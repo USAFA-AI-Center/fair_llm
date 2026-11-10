@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# fairlib.modules.mal/openai_adapter.py
+# fairlib/modules/mal/openai_adapter.py
 """The model adapter for OpenAI's chat completion models.
 
 It turns a ModelRequest into the arguments of one chat completion call and makes

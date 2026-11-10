@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/security/test_an_adopters_exec_tool.py
 """An adopter's exec tool, end to end, on a real backend through a real agent.
 
 The tool declares a level and awaits context.workspace.exec. A scripted model stands

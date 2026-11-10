@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_limits.py
 """fairlib.core.limits: opt-in caps read from central settings."""
 
 from pathlib import Path

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/workspace.py
 """The workspace contract: where a bounded run executes."""
 
 from __future__ import annotations

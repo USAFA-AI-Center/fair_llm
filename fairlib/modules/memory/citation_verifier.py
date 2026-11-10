@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/modules/memory/citation_verifier.py
 """Verify generated citations against a grounded context."""
 
 from __future__ import annotations

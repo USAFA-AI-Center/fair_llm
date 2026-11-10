@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/embedder.py
 """The embedder contract."""
 
 import abc

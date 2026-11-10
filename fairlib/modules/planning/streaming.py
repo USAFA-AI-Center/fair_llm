@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# fairlib.modules.planning/streaming.py
+# fairlib/modules/planning/streaming.py
 """Incremental final-answer filtering for the planner wire formats.
 
 A raw planner stream carries the whole completion (the thought, the tool

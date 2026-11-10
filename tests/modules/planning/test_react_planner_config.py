@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/planning/test_react_planner_config.py
 """ReActPlanner's settings: the reply format and the per-turn action count.
 
 Covers the constructor's refusals, the read-only properties, the defaults,

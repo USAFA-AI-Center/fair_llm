@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/mal/test_load_balancer_concurrency.py
 """LoadBalancerAdapter under concurrent callers, on a loopback load manager stub.
 
 The stub speaks the manager's wire (GET /supported_models, POST /chat) on

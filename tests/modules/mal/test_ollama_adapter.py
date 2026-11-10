@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_ollama_adapter.py
+# tests/modules/mal/test_ollama_adapter.py
 
 """
 Unit tests for the Ollama (local_llama) adapter, driven through ChatModel.

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/metadata_filter.py
 """The one reading of document metadata and of a vector store's filter.
 
 checked_metadata_filter, checked_document_metadata and metadata_matches are what

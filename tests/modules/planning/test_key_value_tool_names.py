@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/planning/test_key_value_tool_names.py
 """A key-value ReActPlanner refuses, typed, a tool name its reply cannot write.
 
 The registry admits any one-line name, so a name holding a key-value label

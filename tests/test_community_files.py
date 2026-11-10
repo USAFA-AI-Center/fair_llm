@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/test_community_files.py
 """The public community, policy and license files exist, are ASCII, and carry
 only approved links and addresses.
 

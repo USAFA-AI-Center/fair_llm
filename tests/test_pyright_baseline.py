@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/test_pyright_baseline.py
 """The pyright type gate compares a run against a committed, ratcheting baseline.
 
 The tests feed saved pyright JSON reports and baseline files to the script, so

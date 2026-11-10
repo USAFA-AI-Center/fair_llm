@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/mcp/mcp_hostile_server.py
 """
 An MCP server whose tools abuse every text channel into an agent's prompt.
 

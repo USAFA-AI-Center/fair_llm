@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/conformance/test_tool_conformance.py
 """The tool conformance suite, proven against tools that break one rule each."""
 
 import asyncio

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/action/tools/builtin_tools/test_standard_file_tools.py
 """Tests for the read-only standard file tools (task 6b).
 
 Covers the shared confinement guarantee and each tool's behavior, driven

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/mal/test_stop_option_per_adapter.py
 """The stop option on every shipped adapter: its shape, its count and its wire form.
 
 A malformed stop value and a stop list longer than the model's declared

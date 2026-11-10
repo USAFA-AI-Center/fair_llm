@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_cost_budget_scope.py
 """A run's budget is a scope on the call path, so agents can share one model."""
 
 import asyncio

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/modules/mal/huggingface_adapter.py
 """The model adapter for local Hugging Face transformer models.
 
 Supports full-precision and 4-bit quantized loading (via bitsandbytes),

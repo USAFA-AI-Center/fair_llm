@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_adapter_timeouts.py
+# tests/modules/mal/test_adapter_timeouts.py
 
 """What each adapter leaves to the ChatModel that drives it.
 

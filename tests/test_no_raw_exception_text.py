@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/test_no_raw_exception_text.py
 """Every use of a caught raw exception in fairlib is a permitted use.
 
 A raw exception (one that is not a fairlib error type) comes from a plugin, a

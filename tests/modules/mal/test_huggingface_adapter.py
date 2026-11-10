@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_huggingface_adapter.py
+# tests/modules/mal/test_huggingface_adapter.py
 
 """
 Unit tests for the HuggingFace adapter.

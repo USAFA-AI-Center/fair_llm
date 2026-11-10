@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/mcp/notebook_mcp_server.py
 """
 An MCP server that serves one fairlib tool, save_note, under a security manager.
 

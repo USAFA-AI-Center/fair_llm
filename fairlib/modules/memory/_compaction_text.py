@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# fairlib.modules.memory/_compaction_text.py
+# fairlib/modules/memory/_compaction_text.py
 """Banner vocabulary and cleaning for text compaction writes back into memory.
 
 Two paths turn untrusted text into prompt-facing Messages: the summary a

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/session_records.py
 """The durable records of a session log, and the values a pause carries.
 
 A session's log is the state of its run. SessionLog appends these records, and

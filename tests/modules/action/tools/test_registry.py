@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/action/tools/test_registry.py
 """Tests for the typed tool registry: type-safe lookup, name lookup, and groups.
 
 The headline contract is refactor-safety: get(Type) returns a correctly-typed

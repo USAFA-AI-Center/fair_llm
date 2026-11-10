@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/stream_run.py
 """A named Python run carried by nothing but a command's streams.
 
 Any backend can run one, since all it does is exec fairlib's worker with a frame on

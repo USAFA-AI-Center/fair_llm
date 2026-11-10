@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/perception.py
 """The perception contract: how an agent turns what it is given into its user turn."""
 
 from __future__ import annotations

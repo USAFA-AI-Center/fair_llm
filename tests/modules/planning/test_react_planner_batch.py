@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_react_planner_batch.py
+# tests/modules/planning/test_react_planner_batch.py
 """Tests for a ReActPlanner that issues several actions per turn.
 
 Covers the parse contract of the "actions" array (one action -> a batch of

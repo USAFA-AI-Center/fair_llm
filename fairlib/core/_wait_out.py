@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/_wait_out.py
 """Wait for a future to end whatever happens to the caller."""
 
 from __future__ import annotations

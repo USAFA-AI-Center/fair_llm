@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/recorded_run.py
 """The scripted run the trace replay and capture tests record.
 
 An agent over one echo tool and a window of four messages runs twice on the

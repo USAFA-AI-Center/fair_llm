@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/events/demo_event_bus.py
 """
 Build a live activity monitor for an agent from event-bus subscriptions alone.
 

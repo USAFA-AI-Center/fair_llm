@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/models/demo_anthropic_adapter.py
 """
 Wrap AnthropicAdapter in a ChatModel and chat with it through ainvoke and astream.
 

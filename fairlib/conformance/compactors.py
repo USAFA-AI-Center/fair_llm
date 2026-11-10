@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/conformance/compactors.py
 """The compactor conformance suite.
 
 Each check gets a fresh compactor and a log the suite writes, asks the

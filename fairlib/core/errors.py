@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/errors.py
 """Typed exceptions for the framework.
 
 Every failure that crosses a fairlib boundary is a FairlibError subclass so

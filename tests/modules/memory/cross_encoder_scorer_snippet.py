@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/memory/cross_encoder_scorer_snippet.py
 """Pyright input for test_retriever_rerank, never run.
 
 sentence-transformers' CrossEncoder must satisfy fairlib's CrossEncoderScorer

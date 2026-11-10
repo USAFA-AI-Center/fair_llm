@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_posix_file_lock.py
 """The cross-process lock file is opened without following a symbolic link."""
 
 from __future__ import annotations

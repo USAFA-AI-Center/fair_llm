@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_a_model_seam_takes_a_chat_model.py
 """Every place an adopter hands fairlib a model takes a ChatModel, and refuses anything else there.
 
 A refusal comes at the line that passes the model: the rows run with no event

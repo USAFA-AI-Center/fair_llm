@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_mcp_server.py
+# tests/modules/mcp/test_mcp_server.py
 """Tests for the MCP server's tool-call results."""
 
 import pytest

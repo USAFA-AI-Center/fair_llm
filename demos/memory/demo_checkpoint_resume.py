@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/memory/demo_checkpoint_resume.py
 """
 Bookmark an agent's session with position and return to it with rewind.
 

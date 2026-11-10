@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_load_balancer_adapter.py
+# tests/modules/mal/test_load_balancer_adapter.py
 
 """
 Unit tests for the LoadBalancer adapter, driven through ChatModel.

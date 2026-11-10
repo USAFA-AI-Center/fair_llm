@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_agent_events.py
 """AbstractAgent.events: the bus a run publishes on, declared on the agent contract."""
 
 from unittest.mock import MagicMock

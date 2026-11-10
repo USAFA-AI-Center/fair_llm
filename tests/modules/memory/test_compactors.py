@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/memory/test_compactors.py
 """The shipped compactors: the window and the summarizer, each through the log."""
 
 from typing import List, Tuple, Union

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/custom_tools/demo_typed_tool_registry.py
 """
 Scope an agent's tools to one group of a larger registry.
 

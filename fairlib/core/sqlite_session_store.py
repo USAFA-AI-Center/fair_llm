@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/sqlite_session_store.py
 """A session store keeping every session's records as rows of one SQLite file."""
 
 from __future__ import annotations

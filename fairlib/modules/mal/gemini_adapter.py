@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/modules/mal/gemini_adapter.py
 """The model adapter for Google's Gemini models.
 
 Reaches the public Gemini API through the google-genai SDK. The leading run of

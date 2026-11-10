@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/agent/test_factory.py
 """Tests for the agent factory.
 
 Guards the regression where the new duplicate-name guard on ToolRegistry.register_tool made a

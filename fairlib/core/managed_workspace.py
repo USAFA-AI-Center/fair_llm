@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/managed_workspace.py
 """ManagedWorkspace: what a tool holds of a workspace, and what no backend repeats.
 
 It drives AbstractWorkspace as ToolExecutor drives AbstractTool. It reads the tool's

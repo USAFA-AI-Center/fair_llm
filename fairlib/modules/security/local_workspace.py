@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/modules/security/local_workspace.py
 """LocalWorkspace: runs each command on this host in a child of its own.
 
 The child starts on the launcher beside this module, confines itself to the

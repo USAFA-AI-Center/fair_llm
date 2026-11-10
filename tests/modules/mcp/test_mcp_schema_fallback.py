@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/mcp/test_mcp_schema_fallback.py
 """An MCP tool whose input schema cannot be synthesized is an open bag the executor passes on."""
 
 from __future__ import annotations

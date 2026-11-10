@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/security/test_selftest_probes.py
 """The selftest's probe programs are plain stdlib files, started by path.
 
 Each probe is read here only as source (an AST check) or started by a

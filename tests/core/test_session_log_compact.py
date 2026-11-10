@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_session_log_compact.py
 """SessionLog.compact: one change a Compactor asks for, recorded as one Range, or nothing."""
 
 import asyncio

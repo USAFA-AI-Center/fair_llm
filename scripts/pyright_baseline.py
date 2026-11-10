@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # <NOT_REVIEWED>
+# scripts/pyright_baseline.py
 """Hold pyright's errors on fairlib/ to a committed, ratcheting baseline.
 
 The check runs pyright in standard mode with this interpreter, using the

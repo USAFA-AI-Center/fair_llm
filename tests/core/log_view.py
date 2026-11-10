@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/log_view.py
 """Planners that render what a test plants, and the view of a set of stamped records.
 
 TEXT and BLOCKS are planners that only render: a test plants steps and

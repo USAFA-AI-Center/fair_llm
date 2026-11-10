@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/agent/test_generation_options.py
 """Per-run generation options and the length-retry policy on SimpleAgent.arun.
 
 generation_options reach the planner's model call and a validator rewrite

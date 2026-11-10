@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/conformance/_printing_tool.py
 """A tool that prints on its standard output, for the tool suite's printing tests.
 
 It lives apart from the test module because an isolated child rebuilds a tool

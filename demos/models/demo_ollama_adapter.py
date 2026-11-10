@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/models/demo_ollama_adapter.py
 """
 Wrap OllamaAdapter in a ChatModel and chat with it through ainvoke and astream.
 

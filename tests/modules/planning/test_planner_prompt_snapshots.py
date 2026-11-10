@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/planning/test_planner_prompt_snapshots.py
 """Byte-exact prompt snapshots for the three ReActPlanner configurations.
 
 fairlib ships no prompt content, so what these snapshots pin IS the

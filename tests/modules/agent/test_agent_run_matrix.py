@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/agent/test_agent_run_matrix.py
 """The agent-run matrix: SimpleAgent over its runnable planner, compactor and model levels crossed, every other pair of levels on a runnable row, free of models.
 
 Each row of ROWS names one level of each factor, and each cell runs one

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/scripted_channel.py
 """An input channel a test scripts with a function of the request, and the answers it gives."""
 
 import asyncio

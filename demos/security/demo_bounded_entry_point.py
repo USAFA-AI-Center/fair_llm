@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/security/demo_bounded_entry_point.py
 """
 An application runs its own compute over an agent's answers in a bounded child process.
 

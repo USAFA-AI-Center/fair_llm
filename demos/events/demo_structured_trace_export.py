@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/events/demo_structured_trace_export.py
 """
 Record an agent run as a trace of typed events, grouped by agent step.
 

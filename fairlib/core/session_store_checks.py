@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/session_store_checks.py
 """The checks every AbstractSessionStore makes, for a store to call.
 
 A store calls checked_batch where an append's records enter it, checked_start

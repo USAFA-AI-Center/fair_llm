@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/mal/test_tool_role_normalization.py
 """Per-adapter handling of role="tool" messages under the tool-turn contract.
 
 A model that declares tool_results False (OpenAI, Anthropic, Gemini, the load

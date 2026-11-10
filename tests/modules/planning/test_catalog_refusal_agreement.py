@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/planning/test_catalog_refusal_agreement.py
 """The input a catalog entry shows is the input every refusal shows, in every configuration.
 
 For each configuration (key-value, JSON at one action per turn, JSON at

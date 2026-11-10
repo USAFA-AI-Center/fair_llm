@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/agent_config.py
 """Typed agent configuration documents for export, load, and diffing."""
 
 from __future__ import annotations

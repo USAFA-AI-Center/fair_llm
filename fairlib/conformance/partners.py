@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/conformance/partners.py
 """The minimal partners a conformance suite runs a subject against.
 
 A partner is the least a contract allows, so a component that passes beside

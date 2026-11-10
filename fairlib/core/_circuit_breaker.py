@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/_circuit_breaker.py
 """Per-provider three-state circuit breaker for async model calls.
 
 Each Resilience instance owns its own registry, so models do not share breaker

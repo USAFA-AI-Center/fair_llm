@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/action/tools/builtin_tools/test_shell_tool.py
 """Tests for the shell tool: its command on the call's workspace, its walls and its output.
 
 The shell tool runs every command by context.workspace.exec at the isolated

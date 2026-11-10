@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/core/test_chat_model.py
 """ChatModel driving an AbstractModelAdapter, over ScriptedAdapter and inline adapters.
 
 No shipped adapter and no model: each failure path has a small adapter written

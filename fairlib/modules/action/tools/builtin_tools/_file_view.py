@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# action/tools/builtin_tools/_file_view.py
+# fairlib/modules/action/tools/builtin_tools/_file_view.py
 
 """
 How the file tools number a file's lines and show its text in a result.

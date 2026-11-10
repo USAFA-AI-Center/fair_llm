@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# demos/getting_started/demo_settings.py
 """
 Where fairlib's settings come from, how far an override reaches, and one cap at work.
 

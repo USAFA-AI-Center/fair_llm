@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/test_public_api_exports.py
 """Top-level fairlib re-exports for tool extension primitives and agent config."""
 
 import ast

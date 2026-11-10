@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# test_anthropic_adapter.py
+# tests/modules/mal/test_anthropic_adapter.py
 
 """
 Unit tests for the Anthropic adapter.

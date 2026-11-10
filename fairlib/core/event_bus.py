@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/event_bus.py
 """AgentEventBus: synchronous, exact-type dispatch, one bus per agent instance."""
 
 import itertools

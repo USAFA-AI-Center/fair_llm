@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# action/tools/builtin_tools/edit_file.py
+# fairlib/modules/action/tools/builtin_tools/edit_file.py
 
 """
 The edit tool: replace one substring in an existing text file.

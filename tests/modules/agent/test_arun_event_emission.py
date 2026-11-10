@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/agent/test_arun_event_emission.py
 """Event-emission tests for SimpleAgent's _arun_loop (v0.3.4).
 
 Pin every event to the exact point in the loop it should fire. The

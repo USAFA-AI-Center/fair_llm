@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/core/interfaces/input_channel.py
 """The InputChannel contract: how a policy's question about a tool call reaches a person."""
 
 from abc import ABC, abstractmethod

@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# tests/modules/planning/test_render_system_prompt.py
 """render_system_prompt: the one-call transparency view of the full prompt.
 
 The builder holds only application content; this method shows everything

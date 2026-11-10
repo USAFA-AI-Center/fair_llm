@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/utils/chunking.py
 """The shipped chunkers for RAG ingestion, and how a strategy resolves to a chunker."""
 
 from __future__ import annotations

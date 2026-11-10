@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+# fairlib/modules/mal/local_llama_adapter.py
 """The model adapter for local models served by Ollama.
 
 It reads what the served model declares from the server, turns a ModelRequest into
