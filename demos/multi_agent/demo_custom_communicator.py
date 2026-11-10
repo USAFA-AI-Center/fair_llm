@@ -52,8 +52,8 @@ from fairlib import (
     HuggingFaceAdapter,
     Message,
     ReActPlanner,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolExecutor,
     ToolRegistry,
     ToolResultBlock,
@@ -110,7 +110,7 @@ class MailboxCommunicator(AbstractCommunicator):
 def build_analyst(llm: ChatModel) -> SimpleAgent:
     """An ordinary worker agent with a calculator."""
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),

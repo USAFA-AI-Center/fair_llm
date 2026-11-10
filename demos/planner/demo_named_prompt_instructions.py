@@ -57,8 +57,8 @@ from fairlib import (
     PromptsReloadedEvent,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolExecutor,
     ToolRegistry,
     load_prompts_into_agent,
@@ -76,9 +76,9 @@ atexit.register(shutil.rmtree, SCRATCH_DIR, ignore_errors=True)
 ADD_EXAMPLE = (
     "User: What is 15 plus 27?\n"
     '{"thought": "I need to add 15 and 27 with the calculator.", '
-    '"action": {"tool_name": "safe_calculator", '
+    '"action": {"tool_name": "simple_calculator", '
     '"tool_input": {"expression": "15 + 27"}}}\n'
-    + observation_text("safe_calculator", "42")
+    + observation_text("simple_calculator", "42")
     + '\n{"thought": "The calculator returned 42, so I can answer.", '
     '"action": {"tool_name": "final_answer", '
     '"tool_input": {"text": "15 plus 27 is 42."}}}'
@@ -90,7 +90,7 @@ WRONG_FORMAT_EXAMPLE = (
     "User: What is 2 plus 2?\n"
     "Thought: I should add them.\n"
     "Action:\n"
-    "tool_name: safe_calculator\n"
+    "tool_name: simple_calculator\n"
     "tool_input: 2 + 2"
 )
 
@@ -99,11 +99,11 @@ def build_prompt() -> PromptBuilder:
     """The calculator prompt, with every instruction and example named."""
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition(
-        "You are a calculator assistant. Use the safe_calculator tool for "
+        "You are a calculator assistant. Use the simple_calculator tool for "
         "every computation - never compute mentally."
     )
     builder.set_format_instruction(
-        "method", "Call safe_calculator once per computation, then answer."
+        "method", "Call simple_calculator once per computation, then answer."
     )
     builder.set_format_instruction(
         "answer_style",
@@ -117,7 +117,7 @@ def build_prompt() -> PromptBuilder:
 def build_planner(llm: ChatModel) -> ReActPlanner:
     """A calculator planner that starts from build_prompt()."""
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     return ReActPlanner(llm, registry, prompt_builder=build_prompt())
 
 

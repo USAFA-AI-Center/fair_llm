@@ -1,24 +1,24 @@
 # <NOT_REVIEWED>
-"""SafeCalculatorTool returns a typed number and refuses, with a typed error,
+"""SimpleCalculatorTool returns a typed number and refuses, with a typed error,
 arithmetic it cannot do."""
 
 import pytest
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
     CalculatorInput,
     CalculatorResult,
-    SafeCalculatorTool,
+    SimpleCalculatorTool,
 )
 from tests.tool_context import call_context
 
 
 @pytest.mark.asyncio
 async def test_division_by_zero_is_a_tool_invocation_error() -> None:
-    tool = SafeCalculatorTool()
+    tool = SimpleCalculatorTool()
     with pytest.raises(ToolInvocationError) as caught:
         await tool.acall(CalculatorInput(expression="10 / 0"), call_context(tool))
-    assert caught.value.tool_name == "safe_calculator"
+    assert caught.value.tool_name == "simple_calculator"
     assert "10 / 0" in str(caught.value)
     assert "division by zero" in str(caught.value)
 
@@ -41,8 +41,8 @@ async def test_division_by_zero_is_a_tool_invocation_error() -> None:
 async def test_a_whole_number_result_is_an_int_and_any_other_a_float(
     expression: str, value: float, kind: type, shown: str
 ) -> None:
-    result = await SafeCalculatorTool().acall(
-        CalculatorInput(expression=expression), call_context(SafeCalculatorTool())
+    result = await SimpleCalculatorTool().acall(
+        CalculatorInput(expression=expression), call_context(SimpleCalculatorTool())
     )
     assert result.value == value and type(result.value) is kind
     assert result.render() == f"The result of '{expression}' is {shown}"
@@ -50,8 +50,8 @@ async def test_a_whole_number_result_is_an_int_and_any_other_a_float(
 
 @pytest.mark.asyncio
 async def test_an_int_result_is_a_typed_int_and_renders_without_a_decimal() -> None:
-    result = await SafeCalculatorTool().acall(
-        CalculatorInput(expression="86 + 409"), call_context(SafeCalculatorTool())
+    result = await SimpleCalculatorTool().acall(
+        CalculatorInput(expression="86 + 409"), call_context(SimpleCalculatorTool())
     )
     assert type(result) is CalculatorResult
     assert result.expression == "86 + 409"
@@ -61,8 +61,9 @@ async def test_an_int_result_is_a_typed_int_and_renders_without_a_decimal() -> N
 
 @pytest.mark.asyncio
 async def test_a_float_result_is_a_typed_float_and_renders_as_today() -> None:
-    result = await SafeCalculatorTool().acall(
-        CalculatorInput(expression="86.40 + 23.10"), call_context(SafeCalculatorTool())
+    result = await SimpleCalculatorTool().acall(
+        CalculatorInput(expression="86.40 + 23.10"),
+        call_context(SimpleCalculatorTool()),
     )
     assert type(result) is CalculatorResult
     assert result.value == 86.40 + 23.10 and type(result.value) is float
@@ -70,13 +71,13 @@ async def test_a_float_result_is_a_typed_float_and_renders_as_today() -> None:
 
 
 def test_the_calculator_declares_its_typed_output() -> None:
-    assert SafeCalculatorTool.output_schema is CalculatorResult
+    assert SimpleCalculatorTool.output_schema is CalculatorResult
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("expression", ["True + 1", "-False", "2 * (True)"])
 async def test_a_bool_constant_is_refused(expression: str) -> None:
     with pytest.raises(ToolInvocationError, match="Only numeric constants"):
-        await SafeCalculatorTool().acall(
-            CalculatorInput(expression=expression), call_context(SafeCalculatorTool())
+        await SimpleCalculatorTool().acall(
+            CalculatorInput(expression=expression), call_context(SimpleCalculatorTool())
         )

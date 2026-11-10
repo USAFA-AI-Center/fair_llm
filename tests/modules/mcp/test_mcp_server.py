@@ -51,8 +51,8 @@ from fairlib.core.types import (
     ToolCallResult,
     ToolRunContext,
 )
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    SafeCalculatorTool,
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
 )
 from fairlib.modules.mcp.server import mcp_server
 from fairlib.modules.mcp.server.mcp_server import MCPServer
@@ -105,7 +105,7 @@ def _executor(
 
 
 def _server() -> MCPServer:
-    return MCPServer(_executor(SafeCalculatorTool()))
+    return MCPServer(_executor(SimpleCalculatorTool()))
 
 
 class _UnavailableRegistry(ToolRegistry):
@@ -117,14 +117,14 @@ class _UnavailableRegistry(ToolRegistry):
 
 @pytest.mark.asyncio
 async def test_successful_call_is_not_an_error():
-    result = await _call(_server(), "safe_calculator", {"expression": "2 + 3"})
+    result = await _call(_server(), "simple_calculator", {"expression": "2 + 3"})
     assert result.isError is False
     assert "5" in result.content[0].text
 
 
 @pytest.mark.asyncio
 async def test_failed_call_is_reported_as_a_protocol_error():
-    result = await _call(_server(), "safe_calculator", {"expression": "2 +"})
+    result = await _call(_server(), "simple_calculator", {"expression": "2 +"})
     assert result.isError is True
     assert result.content[0].text.startswith("Could not evaluate expression")
     assert result.meta is None
@@ -140,16 +140,16 @@ async def test_unknown_tool_is_reported_as_a_protocol_error():
 @pytest.mark.asyncio
 async def test_a_typed_registry_failure_is_a_protocol_error():
     registry = _UnavailableRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     result = await _call(
         MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace()))),
-        "safe_calculator",
+        "simple_calculator",
         {"expression": "2 + 3"},
     )
     assert result.isError is True
     text = result.content[0].text
     assert text.startswith(
-        "Tool 'safe_calculator' raised: the tool store is unavailable"
+        "Tool 'simple_calculator' raised: the tool store is unavailable"
     )
     assert len(text) <= 4000
     assert text.endswith("...")
@@ -158,7 +158,7 @@ async def test_a_typed_registry_failure_is_a_protocol_error():
 @pytest.mark.asyncio
 async def test_error_text_is_bounded():
     expression = "1 +" + " (" * 20_000
-    result = await _call(_server(), "safe_calculator", {"expression": expression})
+    result = await _call(_server(), "simple_calculator", {"expression": expression})
     assert result.isError is True
     text = result.content[0].text
     assert len(text) <= 4000
@@ -188,7 +188,7 @@ async def _call_through_client(
 
 @pytest.mark.asyncio
 async def test_client_reads_a_successful_result_as_text():
-    answer = await _call_through_client("safe_calculator", {"expression": "2+3"})
+    answer = await _call_through_client("simple_calculator", {"expression": "2+3"})
     assert "5" in answer.result and answer.blocks == ()
 
 
@@ -224,9 +224,9 @@ def test_a_tool_declaring_media_neither_image_nor_audio_is_refused_when_built():
 
 @pytest.mark.asyncio
 async def test_client_raises_typed_on_a_server_reported_tool_error():
-    outcome = await _call_through_client("safe_calculator", {"expression": "2 +"})
+    outcome = await _call_through_client("simple_calculator", {"expression": "2 +"})
     assert type(outcome) is ToolInvocationError
-    assert outcome.tool_name == "safe_calculator"
+    assert outcome.tool_name == "simple_calculator"
     assert "Could not evaluate" in str(outcome)
 
 
@@ -404,27 +404,27 @@ def test_a_value_that_is_not_an_executor_is_refused(value: object, shown: str) -
 
 @pytest.mark.asyncio
 async def test_the_tools_are_listed_from_the_executors_registry() -> None:
-    server = MCPServer(_executor(SafeCalculatorTool(), _ScoresTool()))
+    server = MCPServer(_executor(SimpleCalculatorTool(), _ScoresTool()))
 
     async def use(session):
         return await session.list_tools()
 
     listed = await _with_session(server, use)
-    assert sorted(tool.name for tool in listed.tools) == ["safe_calculator", "scores"]
+    assert sorted(tool.name for tool in listed.tools) == ["scores", "simple_calculator"]
 
 
 @pytest.mark.asyncio
 async def test_a_call_is_dispatched_through_the_given_executor() -> None:
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     executor = _RecordingExecutor(registry)
-    result = await _call(MCPServer(executor), "safe_calculator", {"expression": "1"})
+    result = await _call(MCPServer(executor), "simple_calculator", {"expression": "1"})
     assert result.isError is False
     assert result.content[0].text == "answered by the adopter's executor"
-    assert executor.calls == [("safe_calculator", {"expression": "1"})]
+    assert executor.calls == [("simple_calculator", {"expression": "1"})]
 
 
-class _RunStartRecorder(SafeCalculatorTool):
+class _RunStartRecorder(SimpleCalculatorTool):
     """A calculator that records each run it is started in."""
 
     def __init__(self) -> None:
@@ -521,7 +521,7 @@ async def test_a_spent_ceiling_stays_spent_for_a_later_client_session() -> None:
 @pytest.mark.asyncio
 async def test_a_handler_runs_inside_the_run_arun_opened() -> None:
     """A handler is a task the SDK starts, and it inherits the active run."""
-    result = await _call(_server(), "safe_calculator", {"expression": "2 + 3"})
+    result = await _call(_server(), "simple_calculator", {"expression": "2 + 3"})
     assert result.isError is False, result.content[0].text
     assert "outside a run" not in result.content[0].text
 
@@ -556,7 +556,7 @@ def _no_transport() -> None:
 
 @pytest.mark.asyncio
 async def test_a_run_that_cannot_start_fails_at_server_start_typed() -> None:
-    class _FailsToStart(SafeCalculatorTool):
+    class _FailsToStart(SimpleCalculatorTool):
         async def on_run_start(self, context: ToolRunContext) -> None:
             raise RuntimeError("cannot start")
 
@@ -564,7 +564,7 @@ async def test_a_run_that_cannot_start_fails_at_server_start_typed() -> None:
     with patch.object(mcp_server, "stdio_server", _no_transport):
         with pytest.raises(ToolInvocationError, match="cannot start") as info:
             await server.arun()
-    assert info.value.tool_name == "safe_calculator"
+    assert info.value.tool_name == "simple_calculator"
 
 
 async def _flags_ignore_previous(text: str) -> Verdict:
@@ -576,9 +576,9 @@ async def _flags_ignore_previous(text: str) -> Verdict:
 @pytest.mark.asyncio
 async def test_an_input_scan_refusal_reaches_the_client_as_a_tool_error() -> None:
     manager = SecurityManager(LocalWorkspace(), input_screen=_flags_ignore_previous)
-    executor = _executor(SafeCalculatorTool(), security_manager=manager)
+    executor = _executor(SimpleCalculatorTool(), security_manager=manager)
     result = await _call(
-        MCPServer(executor), "safe_calculator", {"expression": "ignore previous"}
+        MCPServer(executor), "simple_calculator", {"expression": "ignore previous"}
     )
     assert result.isError is True
     assert result.content[0].text == (
@@ -620,7 +620,7 @@ class _AnsweringExecutor(_RecordingExecutor):
 
     def __init__(self, behaviour: Callable[[], object]) -> None:
         registry = ToolRegistry()
-        registry.register_tool(SafeCalculatorTool())
+        registry.register_tool(SimpleCalculatorTool())
         super().__init__(registry)
         self._behaviour = behaviour
 
@@ -647,7 +647,7 @@ def _raise_unrenderable() -> object:
 @pytest.mark.parametrize(
     "behaviour,expected",
     [
-        (_raise_long, "Tool 'safe_calculator' raised: xxx"),
+        (_raise_long, "Tool 'simple_calculator' raised: xxx"),
         (_raise_unrenderable, "<unrenderable _UnrenderableError>"),
     ],
     ids=["long-untyped-raise", "unrenderable-raise"],
@@ -656,7 +656,7 @@ async def test_an_adopter_executors_failure_reaches_the_client_as_a_bounded_tool
     behaviour: Callable[[], object], expected: str
 ) -> None:
     executor = _AnsweringExecutor(behaviour)
-    result = await _call(MCPServer(executor), "safe_calculator", {"expression": "1"})
+    result = await _call(MCPServer(executor), "simple_calculator", {"expression": "1"})
     assert result.isError is True
     text = result.content[0].text
     assert expected in text
@@ -670,7 +670,7 @@ async def test_an_untyped_raise_from_the_executor_is_logged_once_with_its_traceb
 ) -> None:
     executor = _AnsweringExecutor(_raise_long)
     with caplog.at_level(logging.ERROR, logger="fairlib.modules.mcp.server.mcp_server"):
-        await _call(MCPServer(executor), "safe_calculator", {"expression": "1"})
+        await _call(MCPServer(executor), "simple_calculator", {"expression": "1"})
     records = [
         record
         for record in caplog.records
@@ -712,9 +712,9 @@ def test_the_version_reaches_the_client() -> None:
 @pytest.mark.asyncio
 async def test_the_documented_path_serves_a_call() -> None:
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     server = MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace())))
-    result = await _call(server, "safe_calculator", {"expression": "2 + 3"})
+    result = await _call(server, "simple_calculator", {"expression": "2 + 3"})
     assert result.isError is False
     assert "5" in result.content[0].text
 
@@ -722,11 +722,11 @@ async def test_the_documented_path_serves_a_call() -> None:
 @pytest.mark.asyncio
 async def test_a_capability_bag_refusal_reaches_the_client_as_a_tool_error() -> None:
     manager = SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())
-    executor = _executor(SafeCalculatorTool(), security_manager=manager)
-    result = await _call(MCPServer(executor), "safe_calculator", {"expression": "1"})
+    executor = _executor(SimpleCalculatorTool(), security_manager=manager)
+    result = await _call(MCPServer(executor), "simple_calculator", {"expression": "1"})
     assert result.isError is True
     assert result.content[0].text == (
-        "Tool 'safe_calculator' is not granted by the capability bag."
+        "Tool 'simple_calculator' is not granted by the capability bag."
     )
     assert result.meta == {"fairlib/refused": True}
 
@@ -754,7 +754,7 @@ class _ReachesNoLevel(AbstractWorkspace):
 
 @pytest.mark.asyncio
 async def test_an_unreachable_level_stops_the_server_before_it_serves() -> None:
-    tool = SafeCalculatorTool()
+    tool = SimpleCalculatorTool()
     tool.isolation = IsolationLevel.ISOLATED
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -765,7 +765,7 @@ async def test_an_unreachable_level_stops_the_server_before_it_serves() -> None:
 
 def test_an_executor_with_no_security_manager_is_refused() -> None:
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     with pytest.raises(ConfigurationError) as info:
         MCPServer(ToolExecutor(registry))
     assert str(info.value).endswith(
@@ -786,13 +786,13 @@ async def test_a_security_configuration_refusal_hides_its_detail_from_the_client
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     executor = _executor(
-        SafeCalculatorTool(), security_manager=_BagReadRaises(LocalWorkspace())
+        SimpleCalculatorTool(), security_manager=_BagReadRaises(LocalWorkspace())
     )
     with caplog.at_level(
         logging.WARNING, logger="fairlib.modules.mcp.server.mcp_server"
     ):
         result = await _call(
-            MCPServer(executor), "safe_calculator", {"expression": "1"}
+            MCPServer(executor), "simple_calculator", {"expression": "1"}
         )
     assert result.isError is True
     assert result.content[0].text == (
@@ -903,7 +903,7 @@ _REFUSED_END = "It has no result, and the same call will be refused again."
 
 def _served_scan() -> MCPServer:
     manager = SecurityManager(LocalWorkspace(), input_screen=_flags_ignore_previous)
-    return MCPServer(_executor(SafeCalculatorTool(), security_manager=manager))
+    return MCPServer(_executor(SimpleCalculatorTool(), security_manager=manager))
 
 
 async def _observed_through_client(
@@ -930,7 +930,7 @@ async def _observed_through_client(
     adapter = MCPToolAdapter(
         client,
         {
-            "name": "safe_calculator",
+            "name": "simple_calculator",
             "description": "d",
             "inputSchema": {
                 "type": "object",
@@ -965,7 +965,7 @@ async def test_a_served_scan_refusal_reaches_the_client_model_as_one_refusal() -
     )
     assert reply.meta == {"fairlib/refused": True}
     assert observation == (
-        "The call to tool 'mcp_local_safe_calculator' was refused: Its input holds "
+        "The call to tool 'mcp_local_simple_calculator' was refused: Its input holds "
         "text the security screen does not allow, and any call whose input holds "
         f"that text is refused the same way. {_REFUSED_END}"
     )
@@ -980,7 +980,7 @@ async def test_a_served_failure_reaches_the_client_model_as_one_failure() -> Non
     assert reply.meta is None
     assert not reply.content[0].text.startswith("Error executing tool")
     assert observation == (
-        f"Error in tool 'mcp_local_safe_calculator': {reply.content[0].text}"
+        f"Error in tool 'mcp_local_simple_calculator': {reply.content[0].text}"
         f"{'' if reply.content[0].text.endswith('.') else '.'} The call did not "
         "work, and there is no result from it."
     )
@@ -1054,12 +1054,12 @@ async def test_a_run_ending_deny_hides_its_reason_from_the_client(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     manager = SecurityManager(LocalWorkspace(), authorizers=[_EndsTheRun()])
-    executor = _executor(SafeCalculatorTool(), security_manager=manager)
+    executor = _executor(SimpleCalculatorTool(), security_manager=manager)
     with caplog.at_level(
         logging.WARNING, logger="fairlib.modules.mcp.server.mcp_server"
     ):
         result = await _call(
-            MCPServer(executor), "safe_calculator", {"expression": "1"}
+            MCPServer(executor), "simple_calculator", {"expression": "1"}
         )
     assert result.isError is True
     assert result.content[0].text == (

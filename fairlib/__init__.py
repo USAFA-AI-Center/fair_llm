@@ -383,8 +383,8 @@ _LAZY_LOAD_MAP = {
     "bounded_entry_point": "fairlib.core.sandbox",
     "require_reached_level": "fairlib.core.bounded_dispatch",
     # Built-in Tools
-    "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
-    "CalculatorResult": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
+    "SimpleCalculatorTool": "fairlib.modules.action.tools.builtin_tools.simple_calculator",
+    "CalculatorResult": "fairlib.modules.action.tools.builtin_tools.simple_calculator",
     "AdvancedCalculusTool": "fairlib.modules.action.tools.advanced_calculus_tool",
     "CalculusResult": "fairlib.modules.action.tools.advanced_calculus_tool",
     # Standard Tools (read-only agentic search)
@@ -839,7 +839,7 @@ __all__ = [
     "bounded_entry_point",
     "require_reached_level",
     # Built-in Tools
-    "SafeCalculatorTool",
+    "SimpleCalculatorTool",
     "CalculatorResult",
     "AdvancedCalculusTool",
     "CalculusResult",
@@ -1209,9 +1209,9 @@ if TYPE_CHECKING:
     from fairlib.core.tool_registry import ToolRegistry
 
     # Built-in & Custom Tools
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+    from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
         CalculatorResult,
-        SafeCalculatorTool,
+        SimpleCalculatorTool,
     )
     from fairlib.modules.action.tools.advanced_calculus_tool import (
         AdvancedCalculusTool,

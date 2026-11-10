@@ -7,7 +7,7 @@ Overview:
     weather_lookup tool its policy forbids. Each part of the policy sits on
     the seam that owns its decision. A Perception drops the @helpdesk mention
     from each request before it is stored. An Authorizer on the security
-    manager denies every tool but safe_calculator and recent_tickets, and caps
+    manager denies every tool but simple_calculator and recent_tickets, and caps
     how many tickets one call may read. The lifecycle hooks do the rest: the
     pre-model hook answers a password request itself, so the model is never
     called, and the post-tool hook labels each observation [audited]. A last
@@ -86,10 +86,10 @@ from fairlib import (
     Provenance,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SecurityManager,
     SideEffect,
     SimpleAgent,
+    SimpleCalculatorTool,
     TextResult,
     ToolCallContext,
     ToolExecutor,
@@ -106,7 +106,7 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 MENTION = "@helpdesk "
 
 # The tools the help desk's policy lets run.
-ALLOWED_TOOLS = ("safe_calculator", "recent_tickets")
+ALLOWED_TOOLS = ("simple_calculator", "recent_tickets")
 
 # Tickets carry users' names and problems, so the policy lets one call read
 # at most this many, whatever number the model asks for.
@@ -252,7 +252,7 @@ def on_loop_guard(event: LoopGuardTrippedEvent) -> None:
 def build_agent(llm: ChatModel) -> SimpleAgent:
     """The help desk agent: its tools, its authorizer, its perception and its hooks."""
     tool_registry = ToolRegistry()
-    tool_registry.register_tool(SafeCalculatorTool())
+    tool_registry.register_tool(SimpleCalculatorTool())
     tool_registry.register_tool(RecentTicketsTool())
     tool_registry.register_tool(WeatherLookupTool())
 
@@ -260,7 +260,7 @@ def build_agent(llm: ChatModel) -> SimpleAgent:
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a help desk assistant.\n"
         "You reason step-by-step to determine the best course of action. "
-        "Use safe_calculator for arithmetic and recent_tickets to read the "
+        "Use simple_calculator for arithmetic and recent_tickets to read the "
         "help desk's tickets. For a weather question, call weather_lookup. "
         "Keep final answers short."
     )

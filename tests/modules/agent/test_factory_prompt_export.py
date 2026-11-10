@@ -638,7 +638,7 @@ async def test_load_agent_string_tools_raises_typed(tmp_path):
                 "version": "1.0",
                 "type": "agent",
                 "prompts": {},
-                "agent": {"tools": "SafeCalculatorTool"},
+                "agent": {"tools": "SimpleCalculatorTool"},
             }
         ),
         encoding="utf-8",
@@ -914,8 +914,8 @@ async def test_load_prompts_into_rejects_multi_agent_config(tmp_path):
 
 @pytest.mark.asyncio
 async def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-        SafeCalculatorTool,
+    from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+        SimpleCalculatorTool,
     )
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
@@ -928,12 +928,12 @@ async def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
         tool_executor=ToolExecutor(registry),
     )
     worker_tool = WorkerAgentTool(worker, name="CalcWorker", description="Math.")
-    manager = build_worker_manager(llm, [SafeCalculatorTool(), worker_tool])
+    manager = build_worker_manager(llm, [SimpleCalculatorTool(), worker_tool])
     path = tmp_path / "team_with_calc.json"
     await save_multi_agent_config(manager, str(path))
     loaded = await load_multi_agent(str(path), llm)
     tools = loaded.planner.tool_registry.get_all_tools()
-    assert "safe_calculator" in tools
+    assert "simple_calculator" in tools
     assert "CalcWorker" in tools
 
 
@@ -1743,18 +1743,18 @@ def test_export_accepts_none_planner_llm():
 
 
 def test_export_accepts_none_planner_registry():
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-        SafeCalculatorTool,
+    from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+        SimpleCalculatorTool,
     )
 
     llm = ChatModel(ScriptedAdapter([]))
     planner = _RegistryPlanner(llm)
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
 
     assert planner.tool_registry is None
-    assert AgentFactory().export(agent).agent.tools == ["SafeCalculatorTool"]
+    assert AgentFactory().export(agent).agent.tools == ["SimpleCalculatorTool"]
 
 
 @pytest.mark.asyncio
@@ -1830,13 +1830,13 @@ async def test_load_rejects_legacy_agent_type_field(tmp_path):
 
 @pytest.mark.asyncio
 async def test_load_ignores_resolved_settings_edits(tmp_path):
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-        SafeCalculatorTool,
+    from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+        SimpleCalculatorTool,
     )
 
     llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
     factory = AgentFactory(llm)

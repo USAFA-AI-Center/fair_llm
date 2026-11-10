@@ -65,13 +65,13 @@ from fairlib.modules.action.tools.builtin_tools.replace_file import (
     ReplaceFileInput,
     ReplaceFileTool,
 )
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    CalculatorInput,
-    SafeCalculatorTool,
-)
 from fairlib.modules.action.tools.builtin_tools.shell_tool import (
     ShellInput,
     ShellTool,
+)
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    CalculatorInput,
+    SimpleCalculatorTool,
 )
 from fairlib.modules.action.tools.builtin_tools.write_file import (
     WriteFileInput,
@@ -414,8 +414,8 @@ CASES: Dict[str, Callable] = {
         ),
         security_manager=_shell_manager(_file_root(tmp)),
     ),
-    "safe_calculator": lambda tmp: ToolCase(
-        make=lambda: SafeCalculatorTool(),
+    "simple_calculator": lambda tmp: ToolCase(
+        make=lambda: SimpleCalculatorTool(),
         example_input=CalculatorInput(expression="20 + 3 * (4 - 1)"),
         expected_fragment="29",
         failing_input=CalculatorInput(expression="2 ** 3"),
@@ -608,7 +608,7 @@ CANNOT_SHOW = {
         "mcp_adapter",
         "remember",
         "run_python",
-        "safe_calculator",
+        "simple_calculator",
         "sandbox_selftest",
         "worker_agent",
         "workspace_suite_bounded_tool",
@@ -736,7 +736,7 @@ _OUTPUT_TAINT = {
     "read_file": Taint.UNTRUSTED,
     "replace_file": Taint.CLEAN,
     "run_python": Taint.UNTRUSTED,
-    "safe_calculator": Taint.CLEAN,
+    "simple_calculator": Taint.CLEAN,
     "sandbox_selftest": Taint.UNTRUSTED,
     "shell": Taint.UNTRUSTED,
     "worker_agent": Taint.UNTRUSTED,

@@ -41,8 +41,8 @@ from fairlib import (
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolExecutor,
     ToolRegistry,
 )
@@ -65,7 +65,7 @@ async def main() -> None:
     )
 
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(

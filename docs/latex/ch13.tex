@@ -291,7 +291,7 @@ calculus and shows how a single agent can coordinate multiple tools inside one
 reasoning loop.
 
 \textbf{What it teaches.} The script combines the built-in
-\texttt{SafeCalculatorTool} with an \texttt{AdvancedCalculusTool}. It also customizes
+\texttt{SimpleCalculatorTool} with an \texttt{AdvancedCalculusTool}. It also customizes
 the planner's role definition so the agent is explicitly framed as a mathematical
 assistant that should reason step-by-step and choose tools carefully. For a learner,
 this is important because it demonstrates that FAIR is not only about wiring
@@ -339,7 +339,7 @@ see agent definitions as assets, not just ephemeral Python objects.
 \subsection{\texttt{persistence/demo\_save\_load\_multi\_agent.py}}
 
 \textbf{Focus.} A whole team is one file. A manager delegates to a Calculator worker
-(\texttt{SafeCalculatorTool}) and a Calculus worker (\texttt{AdvancedCalculusTool},
+(\texttt{SimpleCalculatorTool}) and a Calculus worker (\texttt{AdvancedCalculusTool},
 which needs the \texttt{math} extra), joined by \texttt{build\_worker\_manager} with
 \texttt{WorkerAgentTool}s.
 
@@ -354,7 +354,7 @@ derivative question to the Calculus worker.
 
 \textbf{Which tools a file can name.} A file records each tool by its class name and
 load builds it with no arguments, so by default a file may name the shipped tools
-that build that way: \texttt{SafeCalculatorTool} and \texttt{AdvancedCalculusTool}.
+that build that way: \texttt{SimpleCalculatorTool} and \texttt{AdvancedCalculusTool}.
 A tool of your own is loaded through \texttt{AgentFactory(llm, tool\_classes=\{...\})},
 which lists every class a file may build.
 

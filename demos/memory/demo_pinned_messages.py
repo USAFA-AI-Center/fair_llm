@@ -44,8 +44,8 @@ from fairlib import (
     Provenance,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     SummarizingCompactor,
     ToolCallPostEvent,
     ToolExecutor,
@@ -79,7 +79,7 @@ def build_agent(
 ) -> SimpleAgent:
     """A calculator agent whose compactor summarizes every few turns."""
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a budget-aware trip planner. The only costs on this trip are "

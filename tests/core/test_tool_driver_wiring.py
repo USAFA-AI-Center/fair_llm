@@ -56,10 +56,10 @@ from fairlib.core.types import (
 )
 from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    SafeCalculatorTool,
-)
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
+)
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
 from fairlib.modules.action.tools.code_execution_tool import CodeExecutionTool
 from fairlib.modules.action.tools.run_python_tool import RunPythonTool
@@ -228,7 +228,7 @@ _SHIPPED = {
     "run_python": lambda root: RunPythonTool(root, wall_seconds=5.0),
     "code_execution": lambda root: CodeExecutionTool(root, wall_seconds=5.0),
     "advanced_calculus": lambda root: AdvancedCalculusTool(),
-    "safe_calculator": lambda root: SafeCalculatorTool(),
+    "simple_calculator": lambda root: SimpleCalculatorTool(),
 }
 
 
@@ -598,7 +598,7 @@ class TestTheWiringRefusal:
                     "advanced_calculus",
                 )
             ],
-            ("safe_calculator", _Backend(fairlib_inside=False, levels=()), None),
+            ("simple_calculator", _Backend(fairlib_inside=False, levels=()), None),
             ("advanced_calculus", _Backend(levels=()), None),
             *[
                 (kind, _Backend(levels=[BOUNDED]), SandboxUnavailableError)

@@ -35,7 +35,7 @@ def _final(text: str) -> str:
 
 def _call(expression: str) -> str:
     return (
-        "Thought: compute it\nAction:\ntool_name: safe_calculator\n"
+        "Thought: compute it\nAction:\ntool_name: simple_calculator\n"
         f'tool_input: {{"expression": "{expression}"}}'
     )
 

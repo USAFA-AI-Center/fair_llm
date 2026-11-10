@@ -55,8 +55,8 @@ from fairlib import (
     MaxStepsExceeded,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolExecutor,
     ToolRegistry,
     TraceEventRecord,
@@ -109,11 +109,11 @@ async def main() -> None:
 
     # --- Assemble a minimal calculator agent (same pieces as demo_single_agent_calculator) ---
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a helpful calculator assistant. Use the safe_calculator tool for "
+        "You are a helpful calculator assistant. Use the simple_calculator tool for "
         "arithmetic, then give a concise final answer."
     )
     agent = SimpleAgent(

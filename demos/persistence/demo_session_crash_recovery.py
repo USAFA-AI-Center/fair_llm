@@ -49,10 +49,10 @@ from fairlib import (
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SessionLog,
     SessionRegistry,
     SimpleAgent,
+    SimpleCalculatorTool,
     SqliteSessionStore,
     ToolCallPostEvent,
     ToolExecutor,
@@ -71,7 +71,7 @@ def show_tool_call(event: ToolCallPostEvent) -> None:
 def build_calculator_agent(llm: ChatModel, session_log: SessionLog) -> SimpleAgent:
     """Assemble a small calculator agent on llm and the log it is given."""
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(

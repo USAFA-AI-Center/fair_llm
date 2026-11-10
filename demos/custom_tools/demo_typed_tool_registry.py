@@ -54,8 +54,8 @@ from fairlib import (
     ReActPlanner,
     ReadFileTool,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolGroupNotFoundError,
@@ -155,7 +155,7 @@ async def main() -> None:
         # The full registry an application might own: a calculator and the four
         # file tools, every file tool confined to the fixture root.
         registry = ToolRegistry()
-        registry.register_tool(SafeCalculatorTool())
+        registry.register_tool(SimpleCalculatorTool())
         for tool in (
             ListDirTool(root),
             GlobTool(root),
@@ -174,7 +174,7 @@ async def main() -> None:
                 registry.get(GlobTool),
                 registry.get(GrepTool),
                 registry.get(ReadFileTool),
-                registry.get(SafeCalculatorTool),
+                registry.get(SimpleCalculatorTool),
             ],
         )
 

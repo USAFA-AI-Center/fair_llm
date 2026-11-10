@@ -41,8 +41,8 @@ from fairlib import (
     LoadBalancerAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolExecutor,
     ToolRegistry,
 )
@@ -56,14 +56,14 @@ NUM_AGENTS = 4
 def create_calculator_agent(llm: ChatModel, agent_id: int) -> SimpleAgent:
     """Create a calculator agent with a unique ID."""
     tool_registry = ToolRegistry()
-    tool_registry.register_tool(SafeCalculatorTool())
+    tool_registry.register_tool(SimpleCalculatorTool())
 
     executor = ToolExecutor(tool_registry)
 
     planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         f"You are Calculator Agent #{agent_id}. Perform mathematical calculations. "
-        "Use the safe_calculator tool to compute results."
+        "Use the simple_calculator tool to compute results."
     )
 
     return SimpleAgent(llm=llm, planner=planner, tool_executor=executor, max_steps=5)

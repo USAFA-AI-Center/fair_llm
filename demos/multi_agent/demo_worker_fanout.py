@@ -57,10 +57,10 @@ from fairlib import (
     LocalWorkspace,
     Provenance,
     ReActPlanner,
-    SafeCalculatorTool,
     SecurityManager,
     SideEffect,
     SimpleAgent,
+    SimpleCalculatorTool,
     StringInput,
     TextResult,
     ToolBatchScheduledEvent,
@@ -175,7 +175,7 @@ async def main() -> None:
 
     # The analyst is built without one, so its role reads the default. The
     # setter gives it one later and writes the text onto its planner's role.
-    analyst = create_worker(llm, [SafeCalculatorTool()])
+    analyst = create_worker(llm, [SimpleCalculatorTool()])
     print(f"analyst role, unset: {analyst.role_description}")
     analyst.role_description = (
         "Analyst: works out one complete math question with a calculator."
@@ -212,7 +212,7 @@ async def main() -> None:
     # manager that carries a bag is told the bag its workers run under; the
     # build without it is refused before anything is wired.
     team_bag = CapabilityBag.from_grants(
-        tools=["researcher", "analyst", "country_facts", "safe_calculator"],
+        tools=["researcher", "analyst", "country_facts", "simple_calculator"],
         models=[llm.describe_config().model_name],
     )
     security = SecurityManager(LocalWorkspace(), capability_bag=team_bag)

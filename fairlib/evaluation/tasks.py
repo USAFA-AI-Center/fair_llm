@@ -121,7 +121,7 @@ async def _draft_fixed(context: CheckContext) -> CheckResult:
     )
 
 
-_CALC = ("safe_calculator",)
+_CALC = ("simple_calculator",)
 _READ = ("read_file", "list_dir", "glob")
 
 TASKS: Tuple[TaskSpec, ...] = (
@@ -187,7 +187,7 @@ TASKS: Tuple[TaskSpec, ...] = (
     TaskSpec(
         task_id="T09",
         prompt="Read data/prices.csv (columns item,price) and compute the total price.",
-        tools=("read_file", "safe_calculator"),
+        tools=("read_file", "simple_calculator"),
         check=_has_numbers(48.5),
         fixtures=FIXTURES_DIR,
     ),
@@ -231,7 +231,7 @@ TASKS: Tuple[TaskSpec, ...] = (
             "Read config/limits.txt (key=value lines) and compute "
             "max_users * per_user_gb."
         ),
-        tools=("read_file", "safe_calculator"),
+        tools=("read_file", "simple_calculator"),
         check=_has_numbers(250),
         fixtures=FIXTURES_DIR,
     ),
@@ -316,7 +316,7 @@ TASKS: Tuple[TaskSpec, ...] = (
             "Differentiate x**3 + 2*x with respect to x, then evaluate the derivative "
             "at x = 2 with the calculator."
         ),
-        tools=("advanced_calculus_tool", "safe_calculator"),
+        tools=("advanced_calculus_tool", "simple_calculator"),
         check=_has_numbers(14),
         fixtures=FIXTURES_DIR,
     ),

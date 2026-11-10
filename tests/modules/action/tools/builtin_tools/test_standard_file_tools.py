@@ -40,10 +40,10 @@ from fairlib.modules.action.tools.builtin_tools.replace_file import (
     ReplaceFileInput,
     ReplaceFileTool,
 )
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    SafeCalculatorTool,
-)
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
+)
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
 from fairlib.modules.action.tools.code_execution_tool import CodeExecutionTool
 from fairlib.modules.action.tools.grading_tool import (
@@ -783,7 +783,7 @@ def _raise(error):
         "replace_file_write",
         "write_file",
         "grep",
-        "safe_calculator",
+        "simple_calculator",
     ],
 )
 async def test_raw_output_is_bounded_exception_text(tree, site, monkeypatch):
@@ -795,9 +795,9 @@ async def test_raw_output_is_bounded_exception_text(tree, site, monkeypatch):
         EditFileInput,
         EditFileTool,
     )
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+    from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
         CalculatorInput,
-        SafeCalculatorTool,
+        SimpleCalculatorTool,
     )
     from fairlib.modules.action.tools.builtin_tools.write_file import (
         WriteFileInput,
@@ -854,7 +854,7 @@ async def test_raw_output_is_bounded_exception_text(tree, site, monkeypatch):
         )
     else:
         error = _HostileArithmetic()
-        tool = SafeCalculatorTool()
+        tool = SimpleCalculatorTool()
         monkeypatch.setattr(tool, "_eval", _raise(error))
         call = tool.acall(CalculatorInput(expression="1/0"), call_context(tool))
     with pytest.raises(ToolInvocationError) as caught:
@@ -947,7 +947,7 @@ class TestWhatAToolDeclaresOfTheHost:
         assert inspect.getattr_static(tool, "reads_host") is True
 
     @pytest.mark.parametrize(
-        "tool", [SafeCalculatorTool, AdvancedCalculusTool, RAGQueryTool]
+        "tool", [SimpleCalculatorTool, AdvancedCalculusTool, RAGQueryTool]
     )
     def test_a_tool_whose_body_reads_no_file_does_not(self, tool):
         assert inspect.getattr_static(tool, "reads_host") is False

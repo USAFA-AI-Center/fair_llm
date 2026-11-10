@@ -40,10 +40,10 @@ from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
 from fairlib.modules.action.tools.builtin_tools.list_dir import ListDirTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    SafeCalculatorTool,
-)
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
+)
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.mal.model_manager import ModelManager
@@ -128,7 +128,7 @@ _TOOLS: Dict[str, Callable[[Path], AbstractTool]] = {
     "grep": GrepTool,
     "list_dir": ListDirTool,
     "read_file": ReadFileTool,
-    "safe_calculator": lambda root: SafeCalculatorTool(),
+    "simple_calculator": lambda root: SimpleCalculatorTool(),
     "shell": ShellTool,
     "write_file": WriteFileTool,
 }

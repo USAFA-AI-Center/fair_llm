@@ -877,7 +877,10 @@ _SHIPPED_HINTS = {
         "    content (string, required): The file's whole new text.\n"
         '    Example input: {"path": "[path]", "content": "[content]"}'
     ),
-    ("fairlib.modules.action.tools.builtin_tools.safe_calculator", "CalculatorInput"): (
+    (
+        "fairlib.modules.action.tools.builtin_tools.simple_calculator",
+        "CalculatorInput",
+    ): (
         "    expression (string, required): An arithmetic expression, e.g. '10 + 5 * (2 - 3)'.\n"
         '    Example input: {"expression": "[expression]"}'
     ),

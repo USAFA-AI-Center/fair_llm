@@ -46,8 +46,8 @@ from fairlib import (
     ReActPlanner,
     ReplyFormat,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolExecutor,
     ToolRegistry,
 )
@@ -59,7 +59,7 @@ QUESTION = "What is 6 times 7?"
 
 def build_agent(llm, bus: AgentEventBus, constrained: bool) -> SimpleAgent:
     tools = ToolRegistry()
-    tools.register_tool(SafeCalculatorTool())
+    tools.register_tool(SimpleCalculatorTool())
     # reply_format decides the text path the constrained_decoding=False run takes.
     planner = ReActPlanner(
         llm,

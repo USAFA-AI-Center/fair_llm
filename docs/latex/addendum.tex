@@ -143,9 +143,9 @@ agent is equipped with a \texttt{safe\_calculator} tool.
 
 \begin{lstlisting}[language=JSON]
 {
-  "thought": "The user wants me to solve a mathematical expression. I should use the safe_calculator tool.",
+  "thought": "The user wants me to solve a mathematical expression. I should use the simple_calculator tool.",
   "action": {
-    "tool_name": "safe_calculator",
+    "tool_name": "simple_calculator",
     "tool_input": {"expression": "(10/4) + 23.4 * (67/3)"}
   }
 }
@@ -228,7 +228,7 @@ final answer of "525.1", followed by the new user request.
 {
   "thought": "The user wants to add 23 to the previous result of 525.1. I need to use the calculator again.",
   "action": {
-    "tool_name": "safe_calculator",
+    "tool_name": "simple_calculator",
     "tool_input": {"expression": "525.1 + 23"}
   }
 }

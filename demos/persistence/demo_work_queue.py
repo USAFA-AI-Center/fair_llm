@@ -97,9 +97,9 @@ from fairlib import (
     LeaseLostError,
     LocalWorkspace,
     ReActPlanner,
-    SafeCalculatorTool,
     SecurityManager,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolExecutor,
     ToolRegistry,
     WorkQueue,
@@ -175,7 +175,7 @@ def build_agent(
 ) -> SimpleAgent:
     """Assemble a calculator agent, its tool calls checked by security."""
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),

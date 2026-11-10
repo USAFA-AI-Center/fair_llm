@@ -94,8 +94,8 @@ from fairlib import (
     PlannerCase,
     PlannerParseError,
     PromptBuilder,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     Thought,
     ToolCallBatch,
     ToolExecutor,
@@ -250,7 +250,7 @@ async def main() -> None:
         HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     planner = LinePlanner(llm, registry, show_steps=True)
 
     print("\n--- The system prompt LinePlanner builds ---")

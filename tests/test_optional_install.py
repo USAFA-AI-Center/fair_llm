@@ -408,7 +408,7 @@ def test_the_agent_factory_imports_without_sympy_and_its_calculus_tool_names_mat
     factory_module = importlib.import_module("fairlib.modules.agent.factory")
     factory = factory_module.AgentFactory()
     assert "AdvancedCalculusTool" in factory.tool_classes
-    assert factory._build_tool_registry(["SafeCalculatorTool"]).get_all_tools()
+    assert factory._build_tool_registry(["SimpleCalculatorTool"]).get_all_tools()
     with pytest.raises(MissingExtraError) as caught:
         factory._build_tool_registry(["AdvancedCalculusTool"])
     _assert_names(caught.value, "math", "sympy")

@@ -216,7 +216,7 @@ def test_a_run_writes_each_cell_under_its_condition_and_route_planner_label(
     async def probe(index: int) -> None:
         seen.append(config_mod.settings.planner.constrained_decoding)
 
-    bare = "Thought: t\nAction:\ntool_name: safe_calculator\ntool_input: 2 + 3"
+    bare = "Thought: t\nAction:\ntool_name: simple_calculator\ntool_input: 2 + 3"
     cli_provider.adapter_class = lambda replies: scripted_adapter(replies, before=probe)
     cli_provider.script = [bare, _call("100 - 3 * 17"), _final("49")]
     assert _run_c2(tmp_path) == 0

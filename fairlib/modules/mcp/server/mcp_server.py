@@ -182,7 +182,7 @@ class MCPServer:
 
     Usage:
         registry = ToolRegistry()
-        registry.register_tool(SafeCalculatorTool())
+        registry.register_tool(SimpleCalculatorTool())
         executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
         MCPServer(executor, name="fair_llm_tools").run()
     """

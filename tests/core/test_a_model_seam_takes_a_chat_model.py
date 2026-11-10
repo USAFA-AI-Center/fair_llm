@@ -29,8 +29,8 @@ from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.evaluation.composition import grid_builder
 from fairlib.evaluation.load import LoadProfile, run_load
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    SafeCalculatorTool,
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
 )
 from fairlib.modules.action.tools.grading_tool import (
     GradeCodeFromRubricTool,
@@ -57,7 +57,7 @@ def _model() -> ChatModel:
 
 def _agent(llm: ChatModel) -> SimpleAgent:
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     return SimpleAgent(llm, ReActPlanner(llm, registry))
 
 

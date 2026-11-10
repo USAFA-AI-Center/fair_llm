@@ -67,10 +67,10 @@ from fairlib import (
     ReActPlanner,
     Rewound,
     RoleDefinition,
-    SafeCalculatorTool,
     SessionLog,
     SessionStoreCase,
     SimpleAgent,
+    SimpleCalculatorTool,
     Status,
     ToolCallBatch,
     ToolExecutor,
@@ -226,7 +226,7 @@ class JsonLinesSessionStore(AbstractSessionStore):
 
 def build_agent(llm: ChatModel, session_log: SessionLog) -> SimpleAgent:
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful assistant with a calculator. "

@@ -121,7 +121,7 @@ def _team_document(tmp_path) -> str:
                 "workers": {
                     "Calculator": {
                         "prompts": {"role_definition": "Does arithmetic."},
-                        "agent": {"tools": ["SafeCalculatorTool"], "max_steps": 3},
+                        "agent": {"tools": ["SimpleCalculatorTool"], "max_steps": 3},
                     }
                 },
                 "max_delegation_steps": 4,
@@ -532,7 +532,7 @@ async def test_a_factory_team_under_grants_runs_its_workers_under_that_bag(
     )
     llm = ChatModel(adapter)
     manager = await _grants_team(
-        tmp_path, llm, tools=["Calculator", "safe_calculator"], models=[MODEL_ID]
+        tmp_path, llm, tools=["Calculator", "simple_calculator"], models=[MODEL_ID]
     )
     settings_bag = manager.tool_executor.security_manager.get_capability_bag()
     assert settings_bag is not None
@@ -541,7 +541,7 @@ async def test_a_factory_team_under_grants_runs_its_workers_under_that_bag(
     manager_bag, worker_bag, final_bag = adapter.seen_bags
     assert manager_bag == settings_bag and final_bag == settings_bag
     assert worker_bag is not None and worker_bag.is_subset_of(settings_bag)
-    assert worker_bag.tools == frozenset({"safe_calculator"})
+    assert worker_bag.tools == frozenset({"simple_calculator"})
 
 
 @pytest.mark.asyncio
@@ -558,7 +558,7 @@ async def test_grants_that_omit_a_worker_name_deny_its_delegation(
         ]
     )
     manager = await _grants_team(
-        tmp_path, llm, tools=["safe_calculator"], models=[MODEL_ID]
+        tmp_path, llm, tools=["simple_calculator"], models=[MODEL_ID]
     )
     posts: List[ToolCallPostEvent] = []
     manager.events.subscribe(ToolCallPostEvent, posts.append)
@@ -594,7 +594,7 @@ async def test_a_nested_worker_document_runs_under_the_settings_bag(
                             "Calculator": {
                                 "prompts": {"role_definition": "Does arithmetic."},
                                 "agent": {
-                                    "tools": ["SafeCalculatorTool"],
+                                    "tools": ["SimpleCalculatorTool"],
                                     "max_steps": 3,
                                 },
                             }
@@ -624,7 +624,7 @@ async def test_a_nested_worker_document_runs_under_the_settings_bag(
     )
     llm = ChatModel(adapter)
     config_mod.settings.security.grants = GrantsSettings(
-        tools=["Researcher", "Calculator", "safe_calculator"], models=[MODEL_ID]
+        tools=["Researcher", "Calculator", "simple_calculator"], models=[MODEL_ID]
     )
     manager = await AgentFactory(llm).load_multi(str(config))
     settings_bag = manager.tool_executor.security_manager.get_capability_bag()

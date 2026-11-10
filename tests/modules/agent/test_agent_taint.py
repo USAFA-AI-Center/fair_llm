@@ -41,8 +41,8 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    SafeCalculatorTool,
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
 )
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -277,8 +277,8 @@ def test_a_rewind_reads_the_taint_of_the_scope_it_returns_to() -> None:
 
 def test_the_calculator_keeps_the_run_clean() -> None:
     recorder = _Recorder()
-    calculate = ("safe_calculator", {"expression": "2 + 3"})
-    agent = _agent(SafeCalculatorTool(), steps=[_turn(calculate), _turn(calculate)])
+    calculate = ("simple_calculator", {"expression": "2 + 3"})
+    agent = _agent(SimpleCalculatorTool(), steps=[_turn(calculate), _turn(calculate)])
     assert _run(agent, authorizers=[recorder]) == "done"
     assert [request.taint for request in recorder.requests] == [Taint.CLEAN] * 2
     assert {taint for _, taint in _commits(agent)} == {Taint.CLEAN}

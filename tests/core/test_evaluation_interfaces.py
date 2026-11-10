@@ -31,10 +31,10 @@ def test_a_task_needs_only_an_id_a_prompt_and_a_checker() -> None:
 
 
 def test_a_tool_list_is_held_as_a_tuple() -> None:
-    names = ["read_file", "safe_calculator"]
+    names = ["read_file", "simple_calculator"]
     task = TaskSpec(task_id="T01", prompt="p", check=_always, tools=names)
     names.append("shell")
-    assert task.tools == ("read_file", "safe_calculator")
+    assert task.tools == ("read_file", "simple_calculator")
 
 
 def test_fixtures_take_a_path(tmp_path: Path) -> None:

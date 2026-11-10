@@ -1,14 +1,15 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 """
 The smallest complete agent: one model, one calculator tool, a chat loop.
 
 Overview:
     A SimpleAgent is assembled from its parts and answers math questions typed
-    at the prompt, calling the calculator for the arithmetic. Type exit to quit.
+    at the prompt, calling the calculator for the arithmetic. Type quit or exit to
+    terminate.
 
 Teaches:
     - ChatModel(HuggingFaceAdapter(...)): the language model
-    - ToolRegistry, SafeCalculatorTool, ToolExecutor: the tools and what runs them
+    - ToolRegistry, SimpleCalculatorTool, ToolExecutor: the tools and what runs them
     - ReActPlanner: the reasoning step
     - SimpleAgent.arun: one user turn through the reason-act loop
 
@@ -35,8 +36,8 @@ from fairlib import (
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -67,8 +68,8 @@ async def main():
     # The registry holds all the tools the agent can use.
     tool_registry = ToolRegistry()
 
-    # We create an instance of our safe calculator and register it.
-    calculator_tool = SafeCalculatorTool()
+    # We create an instance of our simple calculator and register it.
+    calculator_tool = SimpleCalculatorTool()
     tool_registry.register_tool(calculator_tool)
 
     print(
@@ -108,7 +109,7 @@ async def main():
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)
     print("Agent successfully created. You can now chat with the agent.")
     print(
-        "Try asking it a math problem, like 'What is 45 * 11?' or 'What is the result of 1024 divided by 256?'. Type 'exit' to quit."
+        "Try asking a math problem, like 'What is 45 * 11?' or 'What is the result of 1024 divided by 256?'. Type 'exit' to quit."
     )
 
     # --- Step 4: Run the Interaction Loop ---

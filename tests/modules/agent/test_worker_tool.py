@@ -602,8 +602,8 @@ def test_attenuation_rejects_widening_worker_bag():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityAttenuationError
 
-    parent = CapabilityBag.from_grants(tools=["safe_calculator"])
-    child = CapabilityBag.from_grants(tools=["safe_calculator", "shell"])
+    parent = CapabilityBag.from_grants(tools=["simple_calculator"])
+    child = CapabilityBag.from_grants(tools=["simple_calculator", "shell"])
     tool = _tool(parent_bag=parent, worker_bag=child)
     with pytest.raises(CapabilityAttenuationError):
         asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x"), call_context(tool)))
@@ -619,7 +619,7 @@ def test_attenuation_installs_child_bag_on_worker_executor():
     from fairlib.modules.security.local_workspace import LocalWorkspace
 
     class _OkTool(AbstractTool):
-        name = "safe_calculator"
+        name = "simple_calculator"
         description = "calc"
         input_schema = StringInput
         output_schema = TextResult
@@ -639,12 +639,12 @@ def test_attenuation_installs_child_bag_on_worker_executor():
         async def arun(self, user_input):
             bag = self.tool_executor.security_manager.get_capability_bag()
             assert bag is not None
-            assert bag.allows_tool("safe_calculator")
+            assert bag.allows_tool("simple_calculator")
             assert not bag.allows_tool("shell")
             return "ok"
 
-    parent = CapabilityBag.from_grants(tools=["safe_calculator", "shell"])
-    child = CapabilityBag.from_grants(tools=["safe_calculator"])
+    parent = CapabilityBag.from_grants(tools=["simple_calculator", "shell"])
+    child = CapabilityBag.from_grants(tools=["simple_calculator"])
     worker = _Calc()
     tool = WorkerAgentTool(
         worker,
@@ -1409,17 +1409,17 @@ def test_a_source_fed_worker_under_no_bag_is_not_refused():
 
 def test_a_worker_with_registered_tools_keeps_its_computed_default_bag():
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-        SafeCalculatorTool,
+    from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+        SimpleCalculatorTool,
     )
 
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     worker = _EchoWorker()
     worker.tool_executor = ToolExecutor(registry)
-    parent = CapabilityBag.from_grants(tools=["safe_calculator", "other"])
+    parent = CapabilityBag.from_grants(tools=["simple_calculator", "other"])
     tool = _tool(worker, parent_bag=parent)
-    assert tool.effective_child_bag().tools == frozenset({"safe_calculator"})
+    assert tool.effective_child_bag().tools == frozenset({"simple_calculator"})
 
 
 def test_a_build_under_a_bag_refuses_a_source_fed_worker_with_no_worker_bag():

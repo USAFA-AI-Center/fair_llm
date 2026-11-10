@@ -203,14 +203,15 @@ def test_codeowners_covers_control_plane() -> None:
     assert ".gitleaks.toml" in text
 
 
-def test_semgrep_avoid_eval_does_not_exclude_safe_calculator() -> None:
+def test_semgrep_avoid_eval_does_not_exclude_simple_calculator() -> None:
     """Dead exclude would blind avoid-eval on the AST-walker calculator."""
     data = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
     by_id = {r["id"]: r for r in data["rules"]}
     rule = by_id["fairlib.avoid-eval"]
     excludes = (rule.get("paths") or {}).get("exclude") or []
     assert (
-        "fairlib/modules/action/tools/builtin_tools/safe_calculator.py" not in excludes
+        "fairlib/modules/action/tools/builtin_tools/simple_calculator.py"
+        not in excludes
     )
     # Load-bearing excludes remain on sister rules.
     exec_ex = by_id["fairlib.avoid-exec"]["paths"]["exclude"]

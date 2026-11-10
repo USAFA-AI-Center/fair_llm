@@ -27,7 +27,9 @@ def _build_tool_registry(agent_spec: dict):
 
 def test_duplicate_tool_entry_raises_configuration_error() -> None:
     with pytest.raises(ConfigurationError, match="Duplicate tool"):
-        _build_tool_registry({"tools": ["SafeCalculatorTool", "SafeCalculatorTool"]})
+        _build_tool_registry(
+            {"tools": ["SimpleCalculatorTool", "SimpleCalculatorTool"]}
+        )
 
 
 def test_unknown_tool_raises_configuration_error() -> None:
@@ -36,7 +38,7 @@ def test_unknown_tool_raises_configuration_error() -> None:
 
 
 def test_known_tool_is_registered() -> None:
-    registry = _build_tool_registry({"tools": ["SafeCalculatorTool"]})
+    registry = _build_tool_registry({"tools": ["SimpleCalculatorTool"]})
     assert len(registry.get_all_tools()) == 1
 
 
@@ -56,7 +58,7 @@ async def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
                 "version": "1.0",
                 "type": "agent",
                 "prompts": {"examples": ["User: hi\nThought: greet the user"]},
-                "agent": {"tools": ["SafeCalculatorTool"], "max_steps": 3},
+                "agent": {"tools": ["SimpleCalculatorTool"], "max_steps": 3},
             }
         )
     )
@@ -500,8 +502,8 @@ async def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
     from fairlib.modules.action.tools.advanced_calculus_tool import (
         AdvancedCalculusTool,
     )
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-        SafeCalculatorTool,
+    from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+        SimpleCalculatorTool,
     )
     from fairlib.modules.agent.factory import save_multi_agent_config
     from fairlib.modules.agent.worker_manager import build_worker_manager
@@ -511,7 +513,7 @@ async def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
         ChatModel(ScriptedAdapter([])),
         [
             WorkerAgentTool(
-                _worker(SafeCalculatorTool()), name="Calculator", description="Math."
+                _worker(SimpleCalculatorTool()), name="Calculator", description="Math."
             ),
             WorkerAgentTool(
                 _worker(AdvancedCalculusTool()),
@@ -530,7 +532,7 @@ async def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
     calculus = registry.get_by_name("Calculus").worker
     assert [
         type(t) for t in calculator.tool_executor.tool_registry.get_all_tools().values()
-    ] == [SafeCalculatorTool]
+    ] == [SimpleCalculatorTool]
     assert [
         type(t) for t in calculus.tool_executor.tool_registry.get_all_tools().values()
     ] == [AdvancedCalculusTool]
@@ -564,10 +566,10 @@ async def test_load_agent_builds_the_calculus_tool_with_the_default_map(
 
 
 def test_a_tool_classes_map_replaces_the_default_map() -> None:
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-        SafeCalculatorTool,
+    from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+        SimpleCalculatorTool,
     )
 
-    factory = AgentFactory(tool_classes={"SafeCalculatorTool": SafeCalculatorTool})
+    factory = AgentFactory(tool_classes={"SimpleCalculatorTool": SimpleCalculatorTool})
     with pytest.raises(ConfigurationError, match="Unknown tool"):
         factory._build_tool_registry(["AdvancedCalculusTool"])

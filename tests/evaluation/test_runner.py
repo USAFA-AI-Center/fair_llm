@@ -31,8 +31,8 @@ from fairlib.evaluation.composition import GridRoutes, grid_builder, load_routes
 from fairlib.evaluation.conditions import applied, condition_by_name
 from fairlib.evaluation.runner import arun_cell, cell_directory
 from fairlib.evaluation.tasks import task_by_id
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    SafeCalculatorTool,
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
@@ -51,7 +51,7 @@ from tests.modules.mal.adapter_access import adapter_of
 
 def _calculator_agent(llm: ChatModel) -> AbstractAgent:
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(
@@ -275,7 +275,7 @@ def test_the_builder_builds_each_task_with_only_its_tools_rooted(
     root.mkdir()
     agent = asyncio.run(grid_builder(llm, "json_action")(task_by_id("T09"), root))
     registry = agent.tool_executor.tool_registry
-    assert sorted(registry.get_all_tools()) == ["read_file", "safe_calculator"]
+    assert sorted(registry.get_all_tools()) == ["read_file", "simple_calculator"]
     assert registry.get_all_tools()["read_file"].root == root.resolve()
     with pytest.raises(ConfigurationError, match="planner"):
         grid_builder(llm, "nope")
@@ -307,7 +307,7 @@ def test_a_tool_that_declares_no_capability_is_granted_by_name(
     root.mkdir()
     agent = asyncio.run(grid_builder(llm, "json_action")(task_by_id("T09"), root))
     observation = asyncio.run(
-        dispatch_one(agent.tool_executor, "safe_calculator", {"expression": "2 + 3"})
+        dispatch_one(agent.tool_executor, "simple_calculator", {"expression": "2 + 3"})
     )
     assert "5" in str(observation)
     assert "not granted" not in str(observation)
@@ -321,7 +321,7 @@ class StreamingCalculatorBuilder:
 
     async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         registry = ToolRegistry()
-        registry.register_tool(SafeCalculatorTool())
+        registry.register_tool(SimpleCalculatorTool())
         return SimpleAgent(
             llm=self.llm,
             planner=ReActPlanner(
@@ -379,7 +379,7 @@ def test_a_schema_refused_input_counts_as_refused_not_as_a_tool_error(
     tmp_path: Path,
 ) -> None:
     refused = (
-        "Thought: compute\nAction:\ntool_name: safe_calculator\n"
+        "Thought: compute\nAction:\ntool_name: simple_calculator\n"
         'tool_input: {"formula": "1 + 1"}'
     )
     llm = scripted_chat_model([refused, _final("48")])
@@ -467,7 +467,7 @@ def test_a_checker_that_raises_is_a_miss_with_the_error_recorded(
         raise OSError("the agent removed the file")
 
     task = TaskSpec(
-        task_id="T01", prompt="anything", check=broken, tools=("safe_calculator",)
+        task_id="T01", prompt="anything", check=broken, tools=("simple_calculator",)
     )
     (result,) = _run(scripted_chat_model([_final("49")]), [task], tmp_path).tasks
     assert result.success is False
@@ -868,7 +868,7 @@ def test_a_declaring_route_counts_the_calls_that_carried_the_schema(
 ) -> None:
     llm = _declaring_scripted_model(
         [
-            _json_call("safe_calculator", {"expression": "100 - 3 * 17"}),
+            _json_call("simple_calculator", {"expression": "100 - 3 * 17"}),
             _json_call("final_answer", {"text": "49"}),
         ]
     )
@@ -893,7 +893,7 @@ def test_a_tool_input_copying_its_example_placeholder_is_counted(
     from fairlib.core.prompts.schema_render import render_schema_example
 
     # The placeholder is the one the catalog's Example call writes.
-    shown = json.loads(render_schema_example(SafeCalculatorTool.input_schema))
+    shown = json.loads(render_schema_example(SimpleCalculatorTool.input_schema))
     placeholder = shown["expression"]
     llm = scripted_chat_model([_call(placeholder), _call("2 + 3"), _final("5")])
     cell = _run(llm, [task_by_id("T01")], tmp_path)
@@ -976,7 +976,7 @@ def test_a_tool_whose_schema_cannot_be_read_leaves_the_copies_unjudged(
 
     monkeypatch.setattr(runner, "input_json_schema", unreadable)
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
 
     class _Agent:
         tool_executor = ToolExecutor(registry)
@@ -995,7 +995,7 @@ def test_the_report_shows_an_unjudged_placeholder_total_as_unknown() -> None:
 def test_the_strict_condition_reaches_the_planner_of_a_real_cell(
     tmp_path: Path,
 ) -> None:
-    bare = "Thought: t\nAction:\ntool_name: safe_calculator\ntool_input: 2 + 3"
+    bare = "Thought: t\nAction:\ntool_name: simple_calculator\ntool_input: 2 + 3"
     script = [bare, _call("2 + 3"), _final("5")]
 
     def run(condition: str) -> dict:
@@ -1041,7 +1041,7 @@ def _calc_task(task_id: str = "T01", **fields: Any) -> TaskSpec:
         task_id=task_id,
         prompt="anything",
         check=_passes,
-        tools=("safe_calculator",),
+        tools=("simple_calculator",),
         **fields,
     )
 
@@ -1078,7 +1078,7 @@ def test_each_run_gets_a_fresh_copy_of_its_fixtures(tmp_path: Path) -> None:
         task_id="T01",
         prompt="anything",
         check=writes_into_the_workspace,
-        tools=("safe_calculator",),
+        tools=("simple_calculator",),
         fixtures=tree,
     )
     builder = _RecordingBuilder()
@@ -1291,7 +1291,7 @@ def test_a_link_planted_after_the_first_check_is_refused_by_the_next_run(
         task_id="T01",
         prompt="anything",
         check=plants_a_link,
-        tools=("safe_calculator",),
+        tools=("simple_calculator",),
         fixtures=tree,
     )
     builder = _RecordingBuilder()
@@ -1459,7 +1459,7 @@ def test_a_bus_shared_by_every_agent_is_counted_once_per_task_and_left_clean(
     class SharedBus(CalculatorBuilder):
         async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             registry = ToolRegistry()
-            registry.register_tool(SafeCalculatorTool())
+            registry.register_tool(SimpleCalculatorTool())
             return SimpleAgent(
                 llm=self.llm,
                 planner=ReActPlanner(
@@ -1944,8 +1944,8 @@ def test_the_adopters_path_imports_from_the_root_alone(
         CheckResult,
         ReActPlanner,
         ReplyFormat,
-        SafeCalculatorTool,
         SimpleAgent,
+        SimpleCalculatorTool,
         TaskSpec,
         ToolRegistry,
         arun_cell,
@@ -1959,7 +1959,7 @@ def test_the_adopters_path_imports_from_the_root_alone(
     def calculator_agents(llm: ChatModel) -> AgentBuilder:
         async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
             registry = ToolRegistry()
-            registry.register_tool(SafeCalculatorTool())
+            registry.register_tool(SimpleCalculatorTool())
             planner = ReActPlanner(
                 llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
             )

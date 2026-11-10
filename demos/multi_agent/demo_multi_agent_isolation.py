@@ -60,10 +60,10 @@ from fairlib import (
     LocalWorkspace,
     Message,
     ReActPlanner,
-    SafeCalculatorTool,
     SecurityManager,
     SideEffect,
     SimpleAgent,
+    SimpleCalculatorTool,
     StringInput,
     TextResult,
     ToolCallContext,
@@ -96,7 +96,7 @@ class _ShellTool(AbstractTool):
 
 def create_worker(llm: ChatModel) -> SimpleAgent:
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     registry.register_tool(_ShellTool())
     return SimpleAgent(
         llm,
@@ -123,7 +123,7 @@ async def main() -> None:
     model_id = llm.describe_config().model_name
 
     parent_bag = CapabilityBag.from_grants(
-        tools=["safe_calculator", "researcher", "operator", "bad_worker"],
+        tools=["simple_calculator", "researcher", "operator", "bad_worker"],
         models=[model_id],
     )
 
@@ -198,7 +198,7 @@ async def main() -> None:
         name="operator",
         description="Worker with a shell: runs commands on this host.",
         worker_bag=CapabilityBag.from_grants(
-            tools=["safe_calculator"], models=[model_id]
+            tools=["simple_calculator"], models=[model_id]
         ),
     )
     print("operator's bag:", operator.worker_bag)
@@ -210,7 +210,7 @@ async def main() -> None:
 
     print("\n--- Widen attempt must fail at spawn ---")
     widen = CapabilityBag.from_grants(
-        tools=["safe_calculator", "shell"],
+        tools=["simple_calculator", "shell"],
         models=[model_id],
     )
     bad = WorkerAgentTool(

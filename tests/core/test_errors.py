@@ -76,8 +76,8 @@ class TestAdapterError:
 
 class TestToolInvocationError:
     def test_required_tool_name(self):
-        e = ToolInvocationError("fail", tool_name="safe_calculator")
-        assert e.tool_name == "safe_calculator"
+        e = ToolInvocationError("fail", tool_name="simple_calculator")
+        assert e.tool_name == "simple_calculator"
         assert e.raw_output is None
 
     def test_raw_output_preserved(self):

@@ -511,7 +511,7 @@ are opt-in: with no policy that reads it, taint changes nothing a run does.
   observation nor its failure text holds anything but the model's own text
   and what the tool computed. It is read from the tool's class, as
   `exec_isolation` is, so it holds on the bounded route too, and
-  registration refuses one an instance holds. `SafeCalculatorTool`,
+  registration refuses one an instance holds. `SimpleCalculatorTool`,
   `AdvancedCalculusTool`, `write_file`, `replace_file` and `remember` declare
   `CLEAN`. Every other shipped tool keeps the default: `recall`, `read_file`, `grep`, `glob`,
   `list_dir`, `edit_file` (which shows file text), `shell`, `run_python`,

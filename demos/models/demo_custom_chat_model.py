@@ -61,8 +61,8 @@ from fairlib import (
     ModelScenario,
     PreparedRequest,
     ReActPlanner,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     TextDelta,
     ToolCallPostEvent,
     ToolExecutor,
@@ -307,7 +307,7 @@ async def main() -> None:
         timeout=REQUEST_TIMEOUT_SECONDS,
     )
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     agent = SimpleAgent(
         llm=model,
         planner=ReActPlanner(model, registry),

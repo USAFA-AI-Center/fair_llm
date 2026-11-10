@@ -75,9 +75,9 @@ from fairlib import (
     JobRunner,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SessionLog,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -106,7 +106,7 @@ def show_queue_event(event: FairlibEvent) -> None:
 def build_agent(llm: ChatModel, budget: CostBudget) -> SimpleAgent:
     """Assemble a calculator agent on llm whose model spend is charged to budget."""
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(

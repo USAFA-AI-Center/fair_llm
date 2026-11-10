@@ -3,7 +3,7 @@
 A validator on arun holds every answer to a JSON schema.
 
 Overview:
-    A math help desk agent with SafeCalculatorTool must answer with a JSON
+    A math help desk agent with SimpleCalculatorTool must answer with a JSON
     object that parses as the HelpDeskAnswer Pydantic schema. arun hands each
     candidate answer to an async validator; a rejected answer is rewritten
     with the validator's feedback, and the tool work is kept. Three built-in
@@ -53,8 +53,8 @@ from fairlib import (
     ReActPlanner,
     ResponseRepeatEvent,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolExecutor,
     ToolRegistry,
     ValidatorError,
@@ -145,7 +145,7 @@ async def main() -> None:
     )
 
     tool_registry = ToolRegistry()
-    tool_registry.register_tool(SafeCalculatorTool())
+    tool_registry.register_tool(SimpleCalculatorTool())
     # The lesson is the validator's parse of the final answer, so the
     # planner takes the text path: the constrained path asks for the JSON
     # action whatever the reply format and parses it strictly.

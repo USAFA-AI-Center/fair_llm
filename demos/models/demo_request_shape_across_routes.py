@@ -72,8 +72,8 @@ from fairlib import (
     OllamaAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolBatchScheduledEvent,
     ToolExecutor,
     ToolRegistry,
@@ -137,7 +137,7 @@ def build_untemplated_model() -> ChatModel:
 
 def build_agent(llm: ChatModel) -> SimpleAgent:
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a careful calculator assistant."

@@ -13,7 +13,7 @@ import pytest
 from fairlib import (
     MCPToolSource,
     ReActPlanner,
-    SafeCalculatorTool,
+    SimpleCalculatorTool,
     ToolExecutor,
     ToolRegistry,
     ToolSource,
@@ -119,7 +119,7 @@ async def test_the_adopters_path_runs_an_agent_over_local_and_mcp_tools(
 ) -> None:
     fake_server.declare("docs", "search")
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     registry.add_source(MCPToolSource([_config("docs")]))
 
     adapter = reply_adapter(
@@ -139,7 +139,7 @@ async def test_the_adopters_path_runs_an_agent_over_local_and_mcp_tools(
     assert fake_server.connects == ["docs"]
     assert fake_server.disconnects == ["docs"]
     assert "mcp_docs_search" in adapter.requests[0].messages[0].text
-    assert "safe_calculator" in adapter.requests[0].messages[0].text
+    assert "simple_calculator" in adapter.requests[0].messages[0].text
 
 
 @pytest.mark.asyncio
@@ -149,14 +149,14 @@ async def test_the_catalog_lists_mcp_tools_then_local_tools(
     fake_server.declare("alpha", "search", "fetch")
     fake_server.declare("beta", "search")
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     registry.add_source(MCPToolSource([_config("alpha"), _config("beta")]))
     async with ToolExecutor(registry).run():
         assert list(registry.get_all_tools()) == [
             "mcp_alpha_search",
             "mcp_alpha_fetch",
             "mcp_beta_search",
-            "safe_calculator",
+            "simple_calculator",
         ]
 
 
@@ -405,15 +405,15 @@ async def test_a_cross_server_name_collision_keeps_the_first(
 async def test_a_name_collision_with_a_registered_tool_is_refused_at_run_start(
     fake_server: _Server,
 ) -> None:
-    fake_server.declare("docs", "safe_calculator")
+    fake_server.declare("docs", "simple_calculator")
     registry = ToolRegistry()
 
-    class _Named(SafeCalculatorTool):
-        name = "docs_safe_calculator"
+    class _Named(SimpleCalculatorTool):
+        name = "docs_simple_calculator"
 
     registry.register_tool(_Named())
     registry.add_source(MCPToolSource([_config("docs")], tool_prefix=""))
-    with pytest.raises(ConfigurationError, match="docs_safe_calculator"):
+    with pytest.raises(ConfigurationError, match="docs_simple_calculator"):
         async with ToolExecutor(registry).run():
             pass
     assert fake_server.disconnects == ["docs"]

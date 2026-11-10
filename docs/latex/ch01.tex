@@ -161,7 +161,7 @@ major modules.
   description, input and output schemas, and an async \texttt{acall()} method.
   The \texttt{ToolRegistry} holds the
   available tools, and the \texttt{ToolExecutor} looks them up and runs them.
-  Built-in examples in the codebase include \texttt{SafeCalculatorTool},
+  Built-in examples in the codebase include \texttt{SimpleCalculatorTool},
   \texttt{RAGQueryTool}, \texttt{GradeEssayFromRubricTool},
   \texttt{GradeCodeFromRubricTool}, \texttt{CodeExecutionTool}, and
   \texttt{RunPythonTool}.
@@ -334,13 +334,13 @@ from fairlib import (
     SimpleAgent,
     ReActPlanner,
     ReplyFormat,
-    SafeCalculatorTool,
+    SimpleCalculatorTool,
 )
 
 llm = ChatModel(HuggingFaceAdapter("dolphin3-qwen25-3b"))
 
 registry = ToolRegistry()
-registry.register_tool(SafeCalculatorTool())
+registry.register_tool(SimpleCalculatorTool())
 
 executor = ToolExecutor(registry)
 planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)

@@ -64,8 +64,8 @@ from fairlib import (
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     TaskSpec,
     ToolRegistry,
     arun_cell,
@@ -134,7 +134,7 @@ def arithmetic_agents(llm: ChatModel, with_calculator: bool) -> AgentBuilder:
         # every call, so no run sees another run's history.
         registry = ToolRegistry()
         if with_calculator:
-            registry.register_tool(SafeCalculatorTool())
+            registry.register_tool(SimpleCalculatorTool())
         planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(ROLE)
         return SimpleAgent(llm=llm, planner=planner, max_steps=6)

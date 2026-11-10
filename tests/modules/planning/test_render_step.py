@@ -116,12 +116,12 @@ class TestReActPlannerFormat:
         msg = p.render_step(
             ToolCallBatch(
                 thought=Thought(text="calc"),
-                actions=(Action(tool_name="safe_calculator", tool_input="2+2"),),
+                actions=(Action(tool_name="simple_calculator", tool_input="2+2"),),
             )
         )
         payload = json.loads(msg.text)
         assert payload["thought"] == "calc"
-        assert payload["action"]["tool_name"] == "safe_calculator"
+        assert payload["action"]["tool_name"] == "simple_calculator"
         assert payload["action"]["tool_input"] == "2+2"
 
     def test_final_answer_json_shape(self):
@@ -135,7 +135,7 @@ class TestReActPlannerFormat:
         p = _make_json_planner()
         original_thought = Thought(text="need to calculate")
         original_action = Action(
-            tool_name="safe_calculator", tool_input={"expression": "7 * 8"}
+            tool_name="simple_calculator", tool_input={"expression": "7 * 8"}
         )
         msg = p.render_step(
             ToolCallBatch(thought=original_thought, actions=(original_action,))
@@ -209,7 +209,7 @@ def test_a_thought_the_kv_form_cannot_carry_renders_as_json_and_reparses(
         else ToolCallBatch(
             thought=Thought(text=thought),
             actions=(
-                Action(tool_name="safe_calculator", tool_input={"expression": "1"}),
+                Action(tool_name="simple_calculator", tool_input={"expression": "1"}),
             ),
         )
     )

@@ -235,7 +235,7 @@ def test_the_evaluation_composition_takes_no_manager_and_builds_a_real_one(
             task_id="seam",
             prompt="Add one and one.",
             check=_passes,
-            tools=("safe_calculator",),
+            tools=("simple_calculator",),
         )
         agent = await asyncio.wait_for(build(task, tmp_path), 30)
         return agent.tool_executor.security_manager
@@ -302,7 +302,7 @@ def _saved_tree(tmp_path: Path) -> Path:
             {
                 "version": "1.0",
                 "type": "agent",
-                "agent": {"tools": ["SafeCalculatorTool"], "max_steps": 3},
+                "agent": {"tools": ["SimpleCalculatorTool"], "max_steps": 3},
             }
         )
     )
@@ -346,7 +346,7 @@ def _agent_doc(**workers: dict) -> dict:
     return {
         "version": "1.0",
         "type": "agent",
-        "agent": {"tools": ["SafeCalculatorTool"], "max_steps": 3},
+        "agent": {"tools": ["SimpleCalculatorTool"], "max_steps": 3},
         "workers": workers,
     }
 

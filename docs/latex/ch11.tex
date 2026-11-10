@@ -338,7 +338,7 @@ should study:
 
 \begin{itemize}
 \item
-  \textbf{\texttt{SafeCalculatorTool}:} a clean example of a narrow,
+  \textbf{\texttt{SimpleCalculatorTool}:} a clean example of a narrow,
   deterministic tool.
 \item
   \textbf{\texttt{AdvancedCalculusTool}:} a more specialized mathematical tool
@@ -444,11 +444,11 @@ the connections across runs:
 \begin{lstlisting}
 from fairlib import (
     MCPServerConfig, MCPToolSource,
-    ReActPlanner, SafeCalculatorTool, ToolExecutor, ToolRegistry
+    ReActPlanner, SimpleCalculatorTool, ToolExecutor, ToolRegistry
 )
 
 registry = ToolRegistry()
-registry.register_tool(SafeCalculatorTool())
+registry.register_tool(SimpleCalculatorTool())
 
 # Every MCP tool is named mcp_<server>_<tool>
 registry.add_source(MCPToolSource([MCPServerConfig(

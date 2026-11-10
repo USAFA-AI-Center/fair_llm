@@ -58,9 +58,9 @@ from fairlib import (
     Provenance,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SideEffect,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
@@ -201,11 +201,11 @@ def build_research_team(
     researcher = create_worker_agent(llm, researcher_tools, max_steps=3)
     print("    Researcher agent ready [Brave Search via MCP]")
 
-    # ANALYST: Uses SafeCalculatorTool for math
+    # ANALYST: Uses SimpleCalculatorTool for math
     analyst_tools = ToolRegistry()
-    analyst_tools.register_tool(SafeCalculatorTool())
+    analyst_tools.register_tool(SimpleCalculatorTool())
     analyst = create_worker_agent(llm, analyst_tools, max_steps=3)
-    print("    Analyst agent ready [SafeCalculatorTool]")
+    print("    Analyst agent ready [SimpleCalculatorTool]")
 
     # WRITER: No tools - relies on the LLM's own writing ability
     writer = create_worker_agent(
@@ -237,7 +237,7 @@ def build_research_team(
             description=(
                 "Delegate a math subtask, phrased as a complete request with "
                 "the numbers included, to an analyst whose only tool is a "
-                "safe calculator. It evaluates arithmetic expressions, "
+                "simple calculator. It evaluates arithmetic expressions, "
                 "percentages, and conversions. It cannot search the web and "
                 "cannot write reports."
             ),

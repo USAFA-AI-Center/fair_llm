@@ -5,7 +5,7 @@ An adapter states a provider's payload and makes its one transport call.
 ChatModel does the rest: it gates and settles the request, publishes the request
 event, joins the deltas, refuses a stream that breaks the contract, types a raw
 failure, closes the adapter's iterator, and holds the call's deadline, breaker and
-resends, so an adapter needs no helper and no ordering rule.
+resends.
 """
 
 import asyncio

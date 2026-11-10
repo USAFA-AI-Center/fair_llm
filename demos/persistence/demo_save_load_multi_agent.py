@@ -3,7 +3,7 @@
 Save a manager and its workers to one file and load the whole team back.
 
 Overview:
-    A manager delegates to two workers: a Calculator with SafeCalculatorTool
+    A manager delegates to two workers: a Calculator with SimpleCalculatorTool
     and a Calculus worker with AdvancedCalculusTool. The team is saved to one
     YAML file, the file is read back as a typed MultiAgentConfigDocument and
     an outline of it is printed, and the team is loaded back from it. The
@@ -47,8 +47,8 @@ from fairlib import (
     PromptBuilder,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -94,7 +94,7 @@ async def main() -> None:
     )
 
     calculator = build_worker(
-        llm, SafeCalculatorTool(), "You are a calculator who does arithmetic."
+        llm, SimpleCalculatorTool(), "You are a calculator who does arithmetic."
     )
     calculus = build_worker(
         llm,

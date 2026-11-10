@@ -28,8 +28,8 @@ from fairlib.core.types import (
 )
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import CalculatorInput
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import CalculatorInput
 from fairlib.modules.action.tools.code_execution_tool import CodeExecutionInput
 from fairlib.modules.agent.worker_tool import WorkerSubtaskInput
 from tests.dispatching import dispatch_batch, dispatch_one

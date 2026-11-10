@@ -107,7 +107,7 @@ def create_worker(llm, tools, role):
                        tool_executor=ToolExecutor(registry),
                        role_description=role)
 
-analyst = create_worker(llm, [SafeCalculatorTool()],
+analyst = create_worker(llm, [SimpleCalculatorTool()],
                         "Analyst: works out one math question with a calculator.")
 manager = build_worker_manager(llm, [
     WorkerAgentTool(analyst, name="analyst",
@@ -156,7 +156,7 @@ afford to buy.''
     \{"subtask": "Calculate 5000 / 65000."\}\}}
   \end{itemize}
 \item
-  \textbf{Analyst's Turn:} The Analyst uses its SafeCalculatorTool and
+  \textbf{Analyst's Turn:} The Analyst uses its SimpleCalculatorTool and
   returns: "The result of '5000 / 65000' is 0.0769..."
 \item
   \textbf{Manager's Final Turn:} With that observation in its log, the

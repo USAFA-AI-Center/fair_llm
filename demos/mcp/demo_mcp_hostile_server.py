@@ -53,8 +53,8 @@ from fairlib import (
     PlannerParseError,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -156,7 +156,7 @@ async def show_pass(title: str, hardened: bool, llm: ChatModel) -> None:
     # adapters and the executor are constructed, so the hardened pass builds
     # all of them inside its settings_overlay.
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     registry.add_source(
         MCPToolSource([hostile_server_config(hardened)], tool_prefix="mcp")
     )

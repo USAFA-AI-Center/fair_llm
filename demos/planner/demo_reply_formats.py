@@ -35,7 +35,7 @@ Teaches:
 You will see:
     For each format, the rendered prompt whose Output Format section states
     the format, the agent's first reply in that format, the thought and the
-    safe_calculator action it parsed into, and the agent's final answer.
+    simple_calculator action it parsed into, and the agent's final answer.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -58,8 +58,8 @@ from fairlib import (
     ModelRequestEvent,
     ReActPlanner,
     ReplyFormat,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallBatch,
     ToolExecutor,
     ToolRegistry,
@@ -89,7 +89,7 @@ async def main() -> None:
         capture_rendered_prompt=True,
     )
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
 
     # constrained_decoding=False keeps each planner on the text path, where
     # the call asks for the planner's own reply format.

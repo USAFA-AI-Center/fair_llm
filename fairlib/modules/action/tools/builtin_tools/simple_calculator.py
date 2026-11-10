@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-# action/tools/builtin_tools/safe_calculator.py
+# action/tools/builtin_tools/simple_calculator.py
 
 import ast
 import operator as op
@@ -34,13 +34,13 @@ class CalculatorResult(ToolOutput):
         return f"The result of '{self.expression}' is {self.value}"
 
 
-class SafeCalculatorTool(AbstractTool):
+class SimpleCalculatorTool(AbstractTool):
     """
     Evaluates arithmetic expressions by walking their AST, so no code is
     executed. Supports +, -, *, /, and parentheses.
     """
 
-    name = "safe_calculator"
+    name = "simple_calculator"
     description = (
         "Evaluate a basic arithmetic expression. Supports +, -, *, / operators "
         "and parentheses."

@@ -4,14 +4,14 @@ An agent does arithmetic and calculus with two tools.
 
 Overview:
     A SimpleAgent answers the math questions you type, choosing
-    SafeCalculatorTool for arithmetic and AdvancedCalculusTool for
+    SimpleCalculatorTool for arithmetic and AdvancedCalculusTool for
     derivatives and integrals. Symbolic input (d/dx, the integral sign)
     reaches the agent as typed, and the model fills the calculus tool's
     fields from it: the operation, the expression, the variable and, for a
     definite integral, the bounds. Every question starts from a clean history.
 
 Teaches:
-    - SafeCalculatorTool and AdvancedCalculusTool: arithmetic and symbolic
+    - SimpleCalculatorTool and AdvancedCalculusTool: arithmetic and symbolic
         calculus tools
     - ToolRegistry: one agent with several tools; the model picks one per
         question
@@ -44,8 +44,8 @@ from fairlib import (
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -83,7 +83,7 @@ async def main():
     # === (b) Toolbelt: Register both calculator and calculus tools ===
     tool_registry = ToolRegistry()
 
-    calculator_tool = SafeCalculatorTool()
+    calculator_tool = SimpleCalculatorTool()
     calculus_tool = AdvancedCalculusTool()
 
     # Register tools with the registry

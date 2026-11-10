@@ -62,8 +62,8 @@ from fairlib.core.security_context import bag_of
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    SafeCalculatorTool,
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
 )
 from fairlib.modules.agent.simple_agent import (
     SimpleAgent,
@@ -108,7 +108,7 @@ def _advanced_calculus_tool_class() -> type:
 
 
 _BUILTIN_TOOL_LOADERS: Dict[str, Callable[[], type]] = {
-    "SafeCalculatorTool": lambda: SafeCalculatorTool,
+    "SimpleCalculatorTool": lambda: SimpleCalculatorTool,
     "AdvancedCalculusTool": _advanced_calculus_tool_class,
 }
 
@@ -253,7 +253,7 @@ class AgentFactory:
     A saved file records each tool by its class name, and load builds it as
     cls() from tool_classes, a map from each name a file may give to its
     class. A map passed in replaces the default, which holds every shipped
-    tool that builds with no arguments: SafeCalculatorTool and
+    tool that builds with no arguments: SimpleCalculatorTool and
     AdvancedCalculusTool (the math extra).
 
     Load constructs a planner class from planner_classes as

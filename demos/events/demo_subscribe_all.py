@@ -55,8 +55,8 @@ from fairlib import (
     FairlibEvent,
     HuggingFaceAdapter,
     ReActPlanner,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolRegistry,
 )
@@ -97,7 +97,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
 def build_agent(llm: ChatModel, bus: AgentEventBus) -> SimpleAgent:
     """Build a calculator agent that emits on the given bus."""
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
     planner = ReActPlanner(llm, registry)
     return SimpleAgent(llm, planner, max_steps=4, events=bus)
 

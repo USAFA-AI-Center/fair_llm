@@ -137,7 +137,7 @@ project follows Semantic Versioning 2.0.0 as
 - `Authorizer` (`core/interfaces/authorizer.py`, a root name) answers whether one tool call may run, and with what arguments: it declares `name`, a non-empty str each `AuthorizationEvent` names it by, and implements `async authorize(request) -> Decision`. Its values live in `core/authorization.py`, root names: `Allow(arguments=None)`, `Deny(reason, ends_run=False)`, `Ask(prompt)`, `Decision` (their union) and `AuthorizationRequest` (`tool_name`, `tool_input` as JSON data in wire form, `call_id`, `run_id`, `step`, `taint`, `side_effect`, `required_capability`, `reaches_network`, `network_egress`, `confinement`); each authorizer is handed its own copy of `tool_input` and of `network_egress`, so a change it makes in place reaches nothing.
 - `Taint` (`core/types.py`, a root name) orders `CLEAN` below `UNKNOWN` below `UNTRUSTED`, so `max(a, b)` is the stronger and a policy writes `request.taint > Taint.CLEAN`.
 - `AbstractTool.output_taint: Taint = Taint.UNTRUSTED` declares how far the text a tool's results put before the model can be trusted. A tool declares `Taint.CLEAN` only when neither its observation nor its failure text holds anything but the model's own text and what the tool computed. It is declared on the class, like `exec_isolation`: registration refuses a value other than a `Taint` and one an instance holds or a property computes, and `output_taint_of(tool)` (`core/tool_declarations.py`) reads the class.
-- `SafeCalculatorTool`, `AdvancedCalculusTool`, `WriteFileTool` and `ReplaceFileTool` declare `output_taint = Taint.CLEAN`; every other shipped tool (`read_file`, `grep`, `glob`, `list_dir`, `edit_file`, `shell`, `run_python`, `run_code_with_tests`, the RAG tool, the MCP adapter, the grading tools, `WorkerAgentTool`) keeps `Taint.UNTRUSTED`.
+- `SimpleCalculatorTool`, `AdvancedCalculusTool`, `WriteFileTool` and `ReplaceFileTool` declare `output_taint = Taint.CLEAN`; every other shipped tool (`read_file`, `grep`, `glob`, `list_dir`, `edit_file`, `shell`, `run_python`, `run_code_with_tests`, the RAG tool, the MCP adapter, the grading tools, `WorkerAgentTool`) keeps `Taint.UNTRUSTED`.
 - `ToolCallResult.taint` is how far the text the result puts before the model can be trusted: the executor sets the `output_taint` the tool's class declares for a call that reached its tool, on every route, a bounded child included, and `Taint.CLEAN` for one that did not (an unknown tool, an input that did not validate, a `Deny`, a refused check). `Taint.UNTRUSTED`, the default, stands for a result built by hand; a value other than a `Taint` is refused with `ConfigurationError`.
 - The tool conformance suite holds a tool to `output_taint` in the `output_taint` row (a tool that declares nothing passes, reading untrusted; a value other than a `Taint`, or one an instance holds, fails it and leaves every row that runs the tool not observed) and in the `result_carries_output_taint` row, where a dispatch of the case's `example_input` on the case's own route must carry the class's declaration.
 - `Commit.taint` and `Range.taint` (`core/session_records.py`) say how far a turn's text, or a `Range`'s messages, can be trusted; a writer that says nothing reads `Taint.UNKNOWN`, and a value other than a `Taint` is refused with `ConfigurationError`. A stored `Commit` or `Range` holds its member's value under `taint`, at format version 1, and `record_from_dict` refuses one with no `taint`, or one naming no member, with `ConfigurationError`. Migration: a log stored by an earlier build is refused where it is read; add `"taint": "unknown"` to each stored `Commit` and `Range`, or start a new log.
@@ -413,7 +413,7 @@ project follows Semantic Versioning 2.0.0 as
   and the post-tool hook: a copy of the `ToolOutput` the call returned, whole even when the observation is cut. The
   post-tool hook's `output` is `None` for a call that failed or never ran. A post-tool `ObservationRewrite` changes
   only the observation, so the verifier still reads the value the tool returned.
-- `CalculatorResult`, the output of `safe_calculator`: `expression` (the text evaluated) and `value`, an `int` when
+- `CalculatorResult`, the output of `simple_calculator`: `expression` (the text evaluated) and `value`, an `int` when
   the arithmetic stays in whole numbers and a `float` otherwise, so `86 + 409` renders as 495, never 495.0. It is
   exported from top-level `fairlib` with the other built-in tools' outputs.
 - `PythonRunResult`, `CodeTestReport` and `GradeResult`, the outputs of `run_python`, `run_code_with_tests` and the
@@ -421,7 +421,7 @@ project follows Semantic Versioning 2.0.0 as
   against them (`isinstance(event.output, PythonRunResult)`) with a public import.
 - `FileContent`, `EditResult`, `WriteResult`, `DirListing`, `GlobMatches`, `GrepResult`, `ShellResult` and
   `CalculatorResult`, the outputs of `read_file`, `edit_file`, `write_file`, `list_dir`, `glob`, `grep`, `shell` and
-  `safe_calculator`, are exported from top-level `fairlib`, so every shipped tool's `output_schema` has a public name:
+  `simple_calculator`, are exported from top-level `fairlib`, so every shipped tool's `output_schema` has a public name:
   an action verifier narrows `ctx.output` with `isinstance(ctx.output, EditResult)`, and a subscriber narrows
   `ToolCallPostEvent.output` the same way.
 - `EditResult.excerpt`: the lines of the edited file that hold `new_string`, with one line before and one after where
@@ -1255,6 +1255,7 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- **Breaking:** `SafeCalculatorTool` is renamed `SimpleCalculatorTool`, its tool name is `simple_calculator` and its module is `fairlib.modules.action.tools.builtin_tools.simple_calculator`. Migration: rename the import and any saved agent document or prompt that names the tool `safe_calculator`.
 - The tool catalog lists the fields of a nested object (a field's own object, its union members', or its array item's) below the field, one indent deeper, in the same `key (type, requiredness): description` form, so a nested field's description reaches the model; the field's type reads as the object's title, or `object`. Under a union of more than one member, each object member's fields follow a line naming the member (`Circle:`), one indent deeper. A model met again inside itself lists its fields once.
 - `SummarizingCompactor` sends the summarizer the transcript quoted, as `The exchange to summarize:` followed by the transcript between `<exchange>` and `</exchange>`, so the exchange's last user line reads as part of it and not as a question to answer.
 - **Breaking:** `WorkerSummaryResult` takes `failed_calls: Tuple[FailedCall, ...] = ()` and no `ok` field. `WorkerAgentTool` fills it with the failed `ToolCallPostEvent`s (paused ones excepted) of the worker's run, the run the first `AgentRunStartEvent` published from inside the delegation names, when that run made tool calls and none succeeded (a call whose result the worker's loop withheld, or its verifier rejected, succeeded: the tool ran); another agent's run on the same bus, and a run the worker's tool starts, never count. `ok` is a property, True when `failed_calls` is empty, and the communicator's `ok` metadata follows it. A worker with no bus, or one that publishes no `AgentRunStartEvent`, reads as ok. When `ok` is False, `render()` appends one note on a line of its own: `(Worker '<name>' was refused calling '<tool>'. A refusal does not depend on how the subtask is worded, so delegating it again is refused again.)` when every failed call is a policy refusal (`CAPABILITY_DENIED`, `EGRESS_DENIED` or `REFUSED`, not retryable), `(Worker '<name>' finished with no successful tool call, and its calls failed for a reason a retry may fix, so delegating it again may succeed.)` when every one is retryable, and `(Worker '<name>' finished with no successful tool call, so no tool result stands behind this answer.)` otherwise. `AbstractAgent.events` says a delegation reads a run's outcome from the post events carrying the run id its start event names. Migration: read `ok` or `failed_calls`; build a result with `failed_calls`.
@@ -1263,7 +1264,7 @@ project follows Semantic Versioning 2.0.0 as
 - The evaluation SUMMARY legend says what the condition column holds: the name of the variant a cell ran, a dash for none.
 - The cost ledger suite's `a_delta_never_takes_a_day_below_zero` row reports `after a delta past the total and an apply of 1.0, spent(<day>) is 1.0`.
 - `demos/mcp/demo_mcp_server.py`, `demos/mcp/demo_mcp_agent_tool_calling.py` and `demos/conformance/demo_input_screen_conformance.py` run on `qwen25-14b` (one GPU, about 30 GB); `demos/file_tools/demo_agentic_search.py`, `demos/file_tools/demo_sandboxed_edit_run.py`, `demos/rag/demo_rag_from_documents.py`, `demos/reliability/demo_action_verifier.py` and `demos/getting_started/demo_settings.py` run on `qwen3-coder-30b` (two GPUs, about 60 GB in total). `FAIR_LLM_DEMO_MODEL` overrides the model where a demo reads it.
-- `SafeCalculatorTool` returns an int for a whole-number result, so `1024 / 256` is `4`, and a float otherwise.
+- `SimpleCalculatorTool` returns an int for a whole-number result, so `1024 / 256` is `4`, and a float otherwise.
 - A catalog field with no description renders its name, type and requiredness only: `input (string, required)`.
 - `RecallContextProvider` and `RecallTool` head the recalled facts with `Facts kept from earlier (they may be out of date; if this conversation says otherwise, it wins):`.
 - `SummarizingCompactor`'s summarizer instruction asks for plain sentences with no markup or math notation and each number exactly as the exchange states it, with none worked out.
@@ -2368,7 +2369,7 @@ project follows Semantic Versioning 2.0.0 as
   fresh empty `ToolRegistry`: its catalog lists only `final_answer`, and a tool registered later on
   `planner.tool_registry` joins it; assigning `planner.tool_registry = None` follows the same rule.
 - The default `tool_classes` of `AgentFactory`, which `load_agent` and `load_multi_agent` use, holds every shipped
-  tool that builds with no arguments: `SafeCalculatorTool` and `AdvancedCalculusTool`. A saved file records each tool
+  tool that builds with no arguments: `SimpleCalculatorTool` and `AdvancedCalculusTool`. A saved file records each tool
   by its class name and load builds it with no arguments, so a file naming either tool loads without a `tool_classes`
   map: a team of a calculator worker and a calculus worker saved with `save_multi_agent_config(manager, path)` loads
   back with `load_multi_agent(path, llm)`. `AdvancedCalculusTool` is imported only when a file names it, so the
@@ -3971,7 +3972,7 @@ project follows Semantic Versioning 2.0.0 as
 - `build_worker_manager` reports a worker that keeps its own executor
   security manager at INFO, naming what governs it.
 
-- `SafeCalculatorTool` evaluates numbers through its `ast.Constant` branch
+- `SimpleCalculatorTool` evaluates numbers through its `ast.Constant` branch
   only (Python 3.11 and later parse every number literal as
   `ast.Constant`).
 - **Breaking:** an Enum member in a tool call is validated as its value (an `int` field refuses a member whose value
@@ -4215,7 +4216,7 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `VerificationContext` requires `output`, the field before `call_id`: a copy of the `ToolOutput` the
   tool returned (an instance of its `output_schema`), whole even when the observation is cut to the executor's cap.
   `observation` stays the text the model reads, after any post-tool hook rewrote it. A verifier that checks a tool's
-  result reads `ctx.output` (for example `ctx.output.value` from `safe_calculator`) and never parses the observation;
+  result reads `ctx.output` (for example `ctx.output.value` from `simple_calculator`) and never parses the observation;
   a mutation of `ctx.output` does not reach the value the tool returned. Migration: a test or a consumer that builds
   a `VerificationContext(...)` passes `output=` (a `TextResult(result=...)` for plain text).
 - **Breaking:** `ToolCallResult` checks at construction the pairing its docstring states: a succeeded result whose
@@ -4224,7 +4225,7 @@ project follows Semantic Versioning 2.0.0 as
   `ToolExecutor` subclass or a test fake that builds `ToolCallResult(succeeded=True, ...)` passes `output=` the `ToolOutput`
   the observation was rendered from (a `TextResult(result=observation)` for plain text), and a failed result passes
   none.
-- **Breaking:** `SafeCalculatorTool` (`safe_calculator`) returns a `CalculatorResult` and refuses a `bool` constant
+- **Breaking:** `SimpleCalculatorTool` (`simple_calculator`) returns a `CalculatorResult` and refuses a `bool` constant
   (`True + 1`) with its "Only numeric constants are allowed" `ToolInvocationError`, as it refuses any other
   non-number. The observation is the same text as before, `The result of '<expression>' is <value>`. Migration: code
   that read the old `TextResult` with `.result` calls `.render()` for the text, or reads `.value` for the number;
@@ -4419,7 +4420,7 @@ project follows Semantic Versioning 2.0.0 as
   regenerated; the pip-audit baseline carries no `urllib3` 2.5.0 entry, and
   `make qa-security` is green.
 
-- `SafeCalculatorTool` raises `ToolInvocationError` for arithmetic it
+- `SimpleCalculatorTool` raises `ToolInvocationError` for arithmetic it
   cannot do (`10 / 0`), never an untyped `ZeroDivisionError`.
 
 - `scripts/pip_audit_baseline.py` (`make qa-security`) fails on an ignore id

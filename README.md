@@ -190,7 +190,7 @@ from fairlib import (
     ChatModel,
     OpenAIAdapter,
     ToolRegistry,
-    SafeCalculatorTool,
+    SimpleCalculatorTool,
     ToolExecutor,
     ReActPlanner,
     SimpleAgent,
@@ -210,7 +210,7 @@ async def main():
 
     # 2. The "Toolbelt": Create a registry and add tools
     tool_registry = ToolRegistry()
-    tool_registry.register_tool(SafeCalculatorTool())
+    tool_registry.register_tool(SimpleCalculatorTool())
 
     # 3. The "Hands": Create an executor that uses the toolbelt
     executor = ToolExecutor(tool_registry)
@@ -261,7 +261,7 @@ from fairlib import (
     CheckResult,
     HuggingFaceAdapter,
     ReActPlanner,
-    SafeCalculatorTool,
+    SimpleCalculatorTool,
     SimpleAgent,
     TaskSpec,
     ToolRegistry,
@@ -279,7 +279,7 @@ async def change_is_correct(context: CheckContext) -> CheckResult:
 def calculator_agents(llm) -> AgentBuilder:
     async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
         registry = ToolRegistry()
-        registry.register_tool(SafeCalculatorTool())
+        registry.register_tool(SimpleCalculatorTool())
         planner = ReActPlanner(llm, registry)
         return SimpleAgent(llm=llm, planner=planner)
 
@@ -709,7 +709,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### evaluation
 
-  * `demos/evaluation/demo_evaluation_grid.py`: Evaluate your own agent on your own tasks: three `TaskSpec` word problems whose async checkers read only the final answer and answer a `CheckResult`, an async `AgentBuilder` that builds a new `SimpleAgent` for every run, with and without `SafeCalculatorTool`, two cells run through `arun_cell` with each `CellResult.directory` and its per-task `TaskResult`s printed, and the `SUMMARY.md` that `write_report` writes, one row per label (Qwen2.5-7B, greedy).
+  * `demos/evaluation/demo_evaluation_grid.py`: Evaluate your own agent on your own tasks: three `TaskSpec` word problems whose async checkers read only the final answer and answer a `CheckResult`, an async `AgentBuilder` that builds a new `SimpleAgent` for every run, with and without `SimpleCalculatorTool`, two cells run through `arun_cell` with each `CellResult.directory` and its per-task `TaskResult`s printed, and the `SUMMARY.md` that `write_report` writes, one row per label (Qwen2.5-7B, greedy).
 
 ### autograders
 
@@ -735,7 +735,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `agent/`: Agent definitions (`SimpleAgent`), the workers-as-tools fan-out path (`WorkerAgentTool`, `build_worker_manager`), and the agent factory (`factory` - build agents from config files, save them back).
       * `planning/`: Reasoning engines - `ReActPlanner`, the one text planner, whose `reply_format` (`ReplyFormat.JSON_ACTION` by default, or `ReplyFormat.KEY_VALUE` for smaller/local models) and `max_actions_per_turn` (several tool calls per turn above 1) are settings, and the key-value reply reader (`key_value_reply`). Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
       * `mcp/`: Full **Model Context Protocol** support - `MCPToolSource` (connects to MCP servers and offers each server's tools as fairlib tools) and `MCPServer`. The client supports the `stdio`, `SSE` and `Streamable HTTP` transports, with a bearer token on the HTTP ones; the server serves stdio.
-      * `action/`: The tool library - built-in tools (`SafeCalculatorTool`, the rooted file tools `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`, `WriteFileTool` (creates a new file), `EditFileTool` (replaces one exact, unique substring of an existing file) and `ReplaceFileTool` (replaces an existing file's whole text), and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`, `RememberTool`, `RecallTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and fed to its registry by an `MCPToolSource`.
+      * `action/`: The tool library - built-in tools (`SimpleCalculatorTool`, the rooted file tools `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`, `WriteFileTool` (creates a new file), `EditFileTool` (replaces one exact, unique substring of an existing file) and `ReplaceFileTool` (replaces an existing file's whole text), and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`, `RememberTool`, `RecallTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and fed to its registry by an `MCPToolSource`.
       * `memory/`: The shipped compactors that bound the session log's view (`WindowCompactor`, `SummarizingCompactor`), the shipped context providers (`FileContextProvider`, `RecallContextProvider`), the long-term memory `VectorLongTermMemory` that keeps messages across sessions in any vector store, and the RAG components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
       * `orchestration/`: `JobRunner`, which claims a job from a work queue and runs an agent on it, and `FileJobStore`.
@@ -786,7 +786,7 @@ fair_llm/
 |   |   |-- action/
 |   |   |   `-- tools/
 |   |   |       |-- builtin_tools/
-|   |   |       |   |-- safe_calculator.py
+|   |   |       |   |-- simple_calculator.py
 |   |   |       |   `-- shell_tool.py      (ShellTool, DEFAULT_SHELL_EXECUTABLES)
 |   |   |       |-- advanced_calculus_tool.py
 |   |   |       |-- code_execution_tool.py (CodeExecutionTool, CodeTestReport)
