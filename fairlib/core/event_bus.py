@@ -5,7 +5,7 @@
 import itertools
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Callable, Iterator, List, Optional, Tuple, TypeVar
+from typing import Any, Callable, Generator, List, Optional, Tuple, TypeVar
 
 from fairlib.core.errors import EventBusError
 from fairlib.core.events import FairlibEvent, SubscriptionHandle
@@ -156,7 +156,7 @@ _RUN_BUS: ContextVar[Optional[AgentEventBus]] = ContextVar("run_bus", default=No
 
 
 @contextmanager
-def run_bus_scope(bus: Optional[AgentEventBus]) -> Iterator[None]:
+def run_bus_scope(bus: Optional[AgentEventBus]) -> Generator[None, None, None]:
     """Make bus the bus of the run around every model call made inside; None is none.
 
     A task started inside keeps it, and it is reset on every exit.

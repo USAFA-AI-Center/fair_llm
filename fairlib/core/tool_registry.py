@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import (
-    AsyncIterator,
+    AsyncGenerator,
     Dict,
     Iterable,
     List,
@@ -287,7 +287,9 @@ class ToolRegistry:
         self._sources[source_id] = source
 
     @asynccontextmanager
-    async def hold_sources(self, context: ToolSourceContext) -> AsyncIterator[None]:
+    async def hold_sources(
+        self, context: ToolSourceContext
+    ) -> AsyncGenerator[None, None]:
         """Hold every source open around one run; ToolExecutor.run enters this.
 
         It gives the run its own view for read_sources to fill. The view empties

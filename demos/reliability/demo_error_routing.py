@@ -52,7 +52,7 @@ import os
 import socket
 import time
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import AsyncGenerator
 
 from fairlib import (
     ChatModel,
@@ -126,7 +126,7 @@ def free_port() -> int:
 
 
 @asynccontextmanager
-async def silent_server() -> AsyncIterator[int]:
+async def silent_server() -> AsyncGenerator[int, None]:
     """A local TCP server that accepts every connection and never answers.
 
     It yields its port. On exit it closes the connections it held and stops.

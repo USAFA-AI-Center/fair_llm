@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/modules/planning/react_planner.py
 """The ReAct planner: one class whose reply format and per-turn count are settings.
 
@@ -23,17 +23,6 @@ when the planner is built, choose what a reply looks like:
 by reading text completions under a format contract. A native
 tool-calling planner has no contract to merge and no text to read.
 
-fairlib ships no prompt content. The planner contributes the mandatory
-format instructions (in code, not overridable) and the live tool catalog
-rendered from the registry. Role, workflow guidance, and worked examples are
-application content supplied through the prompt_builder parameter or
-property.
-
-Every example in the builder must parse through the planner's own reader.
-The check runs when the prompt is prepared and raises ConfigurationError
-naming the example, so an example that teaches a shape the reader rejects
-fails once, loudly, and does not cost a retry on every call.
-
 Every call prepares its prompt from the live builder and registry, so an
 edit to either, in place or by assignment, reaches the next call.
 
@@ -55,8 +44,6 @@ are serialized on one line (json.dumps with its default separators), so a
 deep tool input costs its own size in memory.
 """
 
-# TODO:: remove any of these static prompts into their own yml file that can then be under version controll.
-# TODO:: strings in this class need to be tested for need!
 import copy
 import dataclasses
 import json

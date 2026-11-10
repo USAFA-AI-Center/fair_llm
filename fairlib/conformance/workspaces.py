@@ -48,7 +48,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Awaitable, Callable, Dict, Generator, List, Optional, Tuple
 
 import fairlib
 from fairlib.conformance._report import (
@@ -329,7 +329,7 @@ def _line(command: List[str]) -> bytes:
 
 
 @contextmanager
-def _scratch() -> Iterator[Path]:
+def _scratch() -> Generator[Path, None, None]:
     """A temp directory of the suite's own, by its real path, removed afterwards."""
     made = Path(os.path.realpath(tempfile.mkdtemp(prefix="fairlib-suite-")))
     try:

@@ -13,7 +13,7 @@ from __future__ import annotations
 import errno
 import io
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Generator
 from unittest import mock
 
 _REAL_OPEN = io.open
@@ -47,7 +47,7 @@ def _torn_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
 
 
 @contextmanager
-def torn_writes() -> Iterator[None]:
+def torn_writes() -> Generator[None, None, None]:
     """Make every write inside the block stop halfway with an OSError."""
     with mock.patch.object(io, "open", _torn_open):
         yield

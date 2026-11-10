@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 import importlib
 import threading
-from typing import Any, Iterator, List, Tuple
+from typing import Any, Generator, List, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -148,7 +148,7 @@ def _chat_posts(client) -> list:
 @contextlib.contextmanager
 def _huggingface(
     capture_rendered_prompt: bool = False,
-) -> Iterator[Tuple[ChatModel, MagicMock]]:
+) -> Generator[Tuple[ChatModel, MagicMock], None, None]:
     pytest.importorskip("transformers")
     module = "fairlib.modules.mal.huggingface_adapter"
     with contextlib.ExitStack() as stack:

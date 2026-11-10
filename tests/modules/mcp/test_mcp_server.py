@@ -9,7 +9,16 @@ pytest.importorskip("mcp")
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    AsyncGenerator,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+)
 from unittest.mock import patch
 
 from mcp import ClientSession, types
@@ -61,7 +70,7 @@ from tests.media_tool import PNG, Snapshot
 
 
 @asynccontextmanager
-async def _serving(server: MCPServer) -> AsyncIterator[ClientSession]:
+async def _serving(server: MCPServer) -> AsyncGenerator[ClientSession, None]:
     """A client session on server.arun, stdio swapped for in-memory streams.
 
     Only the transport is replaced: arun and the SDK's own server.run are the
@@ -71,7 +80,7 @@ async def _serving(server: MCPServer) -> AsyncIterator[ClientSession]:
     async with create_client_server_memory_streams() as (client, served):
 
         @asynccontextmanager
-        async def in_memory_stdio() -> AsyncIterator[Any]:
+        async def in_memory_stdio() -> AsyncGenerator[Any, None]:
             yield served
 
         with patch.object(mcp_server, "stdio_server", in_memory_stdio):

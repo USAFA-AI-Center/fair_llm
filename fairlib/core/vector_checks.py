@@ -12,7 +12,7 @@ numbers is left to the store.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Iterator, List, Optional, Sized, cast
+from typing import Generator, List, Optional, Sized, cast
 
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
@@ -21,7 +21,7 @@ _NOT_VECTORS = "The embedder answered something that is not vectors of one lengt
 
 
 @contextmanager
-def _reading_an_answer() -> Iterator[None]:
+def _reading_an_answer() -> Generator[None, None, None]:
     """Turn what reading an embedder's answer raises into a typed refusal."""
     try:
         yield

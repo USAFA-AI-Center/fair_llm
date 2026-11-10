@@ -14,7 +14,7 @@ import asyncio
 import contextlib
 import logging
 from types import MappingProxyType
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
 import pytest
 
@@ -143,7 +143,7 @@ class _Served:
 @contextlib.asynccontextmanager
 async def _streamable_http_server(
     token: str = TOKEN, redirect_to: Optional[str] = None
-) -> AsyncIterator[_Served]:
+) -> AsyncGenerator[_Served, None]:
     served = _Served(_Gate(_mcp().streamable_http_app(), token, redirect_to), "/mcp")
     await served.start()
     try:
@@ -153,7 +153,7 @@ async def _streamable_http_server(
 
 
 @contextlib.asynccontextmanager
-async def _sse_server(token: str = TOKEN) -> AsyncIterator[_Served]:
+async def _sse_server(token: str = TOKEN) -> AsyncGenerator[_Served, None]:
     served = _Served(_Gate(_mcp().sse_app(), token), "/sse")
     await served.start()
     try:

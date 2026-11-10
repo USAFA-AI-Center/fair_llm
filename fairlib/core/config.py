@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import (
     Dict,
-    Iterator,
+    Generator,
     Literal,
     Mapping,
     Optional,
@@ -135,7 +135,9 @@ _OVERLAY_LOCK = threading.Lock()
 
 
 @contextmanager
-def settings_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
+def settings_overlay(
+    overlay: Mapping[str, object],
+) -> Generator[AppSettings, None, None]:
     """Run the block with overlay set on the settings singleton, then restore it.
 
     overlay maps dotted settings paths (section.field, or deeper) to the
@@ -171,7 +173,9 @@ def settings_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
 
 
 @contextmanager
-def _applied_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
+def _applied_overlay(
+    overlay: Mapping[str, object],
+) -> Generator[AppSettings, None, None]:
     """Stage, validate and apply overlay, restoring every field on exit."""
     live = settings
     original = live.model_copy(deep=True)

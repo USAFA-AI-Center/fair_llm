@@ -13,7 +13,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
-    Iterator,
+    Generator,
     List,
     Mapping,
     Optional,
@@ -294,7 +294,7 @@ class FileJobStore(AbstractJobStore):
             write_text_atomic(path, data.decode("utf-8"), mode=_FILE_MODE)
 
     @contextmanager
-    def _lock(self) -> Iterator[None]:
+    def _lock(self) -> Generator[None, None, None]:
         """Hold the store's flock for one call.
 
         The unmovable job files the call met but did not name, past

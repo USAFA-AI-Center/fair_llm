@@ -25,7 +25,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
-    Iterator,
+    Generator,
     List,
     Mapping,
     NamedTuple,
@@ -272,7 +272,7 @@ def _validator_rewrite_request(feedback: str) -> str:
 
 
 @contextmanager
-def _planner_read(planner: AbstractPlanner, member: str) -> Iterator[None]:
+def _planner_read(planner: AbstractPlanner, member: str) -> Generator[None, None, None]:
     """Type a foreign failure of the contract member read inside the block.
 
     A planner is plugin code, so its property may raise anything.

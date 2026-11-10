@@ -12,7 +12,7 @@ from typing import (
     Any,
     Awaitable,
     Callable,
-    Iterator,
+    Generator,
     List,
     Optional,
 )
@@ -42,7 +42,7 @@ def _call(expression: str) -> str:
 
 
 @contextlib.contextmanager
-def _deadline(seconds: int) -> Iterator[None]:
+def _deadline(seconds: int) -> Generator[None, None, None]:
     """Raise TimeoutError in the block once seconds pass, so a blocked open fails."""
 
     def expired(signum: int, frame: object) -> None:

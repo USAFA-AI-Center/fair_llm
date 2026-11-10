@@ -18,7 +18,7 @@ behavior override the stub explicitly.
 import asyncio
 import contextlib
 import copy
-from typing import AsyncIterator, Optional
+from typing import AsyncGenerator, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -225,7 +225,7 @@ def _make_components():
         run_id: Optional[str] = None,
         resume: object = None,
         durable_executor: object = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncGenerator[str, None]:
         yield MOCK_RUN_ID if run_id is None else run_id
 
     # The run yields a run id as the real executor's does, so the agent's run

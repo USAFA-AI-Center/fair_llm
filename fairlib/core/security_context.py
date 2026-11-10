@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from typing import TYPE_CHECKING, Iterator, Optional
+from typing import TYPE_CHECKING, Generator, Optional
 
 from fairlib.core._identity_marks import IdentityMarks
 
@@ -104,7 +104,7 @@ def reset_security_manager(token: Token) -> None:
 @contextmanager
 def security_manager_scope(
     manager: Optional["SecurityManager"],
-) -> Iterator[None]:
+) -> Generator[None, None, None]:
     """Bind manager for the duration of the with-block, held to the bag already bound.
 
     The binding is set_security_manager's, so the bag of the manager

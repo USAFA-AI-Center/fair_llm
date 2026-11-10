@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import (
     Callable,
     Dict,
-    Iterator,
+    Generator,
     List,
     Mapping,
     Optional,
@@ -679,7 +679,7 @@ class _LedgerLane:
 
 
 @contextmanager
-def _ledger_flock(lane: _LedgerLane, path: Path) -> Iterator[None]:
+def _ledger_flock(lane: _LedgerLane, path: Path) -> Generator[None, None, None]:
     """Hold the ledger's flock for the step the lane is running.
 
     A step waits the whole flock wait unless a wait on the path ran out

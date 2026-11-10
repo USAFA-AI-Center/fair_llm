@@ -10,7 +10,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, List, Optional, Sequence, Tuple
+from typing import Generator, List, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError, PositionConflict
 from fairlib.core.interfaces.session_store import AbstractSessionStore
@@ -117,7 +117,7 @@ class SqliteSessionStore(AbstractSessionStore):
     # Each member's work, on a worker thread, over a connection of its own.
 
     @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
+    def _connection(self) -> Generator[sqlite3.Connection, None, None]:
         """One connection for one call; a transaction left open is rolled back on exit."""
         try:
             connection = sqlite3.connect(

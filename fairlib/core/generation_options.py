@@ -25,7 +25,7 @@ import heapq
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
-from typing import Any, Dict, Iterator, Mapping, Optional, Sequence
+from typing import Any, Dict, Generator, Mapping, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import (
@@ -185,7 +185,7 @@ def current_generation_options() -> Mapping[str, Any]:
 @contextmanager
 def generation_options_scope(
     options: Optional[Mapping[str, Any]],
-) -> Iterator[Mapping[str, Any]]:
+) -> Generator[Mapping[str, Any], None, None]:
     """Make options the current run's generation options for the block.
 
     None keeps the enclosing scope's options, so an agent run inside another

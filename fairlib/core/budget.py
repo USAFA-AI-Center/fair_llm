@@ -33,7 +33,7 @@ from typing import (
     Callable,
     Deque,
     Dict,
-    Iterator,
+    Generator,
     List,
     Mapping,
     NamedTuple,
@@ -179,7 +179,7 @@ def current_cost_budget() -> Optional[CostBudget]:
 
 
 @contextmanager
-def cost_budget_scope(budget: Optional[CostBudget]) -> Iterator[None]:
+def cost_budget_scope(budget: Optional[CostBudget]) -> Generator[None, None, None]:
     """Charge every model call the block causes to budget.
 
     SimpleAgent opens this around each run, so nothing on the agent path names

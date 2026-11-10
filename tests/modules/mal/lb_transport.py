@@ -18,7 +18,7 @@ and builds a client on each new event loop, so a call stays inside the block.
 import contextlib
 import inspect
 from types import SimpleNamespace
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Generator, List
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -97,7 +97,7 @@ def scripted_transport(adapter: Any) -> Transport:
 
 
 @contextlib.contextmanager
-def patched_transport() -> Iterator[Transport]:
+def patched_transport() -> Generator[Transport, None, None]:
     """httpx, as the load balancer sees it, replaced by scripted clients for the block."""
     transport = Transport()
     standin = standin_httpx(transport)

@@ -18,7 +18,7 @@ import contextlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Generator, List, Optional, Tuple
 
 # How long a server thread waits on a silent socket before it gives the socket up.
 _SOCKET_SECONDS = 30.0
@@ -309,7 +309,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def running_stub() -> Iterator[Stub]:
+def running_stub() -> Generator[Stub, None, None]:
     """A stub serving on its own thread for the length of the block."""
     stub = Stub()
     thread = threading.Thread(target=stub.serve_forever, daemon=True)

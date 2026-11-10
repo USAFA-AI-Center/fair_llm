@@ -13,7 +13,15 @@ from __future__ import annotations
 from collections.abc import Sequence as AbstractSequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import AsyncIterator, Dict, List, Optional, Sequence, Tuple, cast
+from typing import (
+    AsyncGenerator,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    cast,
+)
 
 from fairlib.conformance._bounded import largest_loop_gap, loop_cooperation
 from fairlib.conformance._report import ConformanceFinding, failed, passed
@@ -113,7 +121,9 @@ async def _read(
 
 
 @asynccontextmanager
-async def _opened(case: ToolSourceCase, subject: ToolSource) -> AsyncIterator[None]:
+async def _opened(
+    case: ToolSourceCase, subject: ToolSource
+) -> AsyncGenerator[None, None]:
     """Open the source for a check that reads it directly, and close it after."""
     context = _context()
     await _awaited(case, "open", lambda: subject.open(context))

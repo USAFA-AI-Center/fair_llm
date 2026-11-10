@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from typing import (
     Any,
-    AsyncIterator,
+    AsyncGenerator,
     Awaitable,
     Callable,
     Dict,
@@ -1019,7 +1019,7 @@ class ToolExecutor:
         authorizers: Sequence[Authorizer] = (),
         resume: Optional[Mapping[str, CallResume]] = None,
         durable_executor: Optional[AbstractDurableExecutor] = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncGenerator[str, None]:
         """One run of this executor, the scope every dispatch happens in; yields the run id.
 
         authorizers join the chain of every dispatch of the run, after the

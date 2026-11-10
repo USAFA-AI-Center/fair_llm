@@ -22,7 +22,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Dict, Iterator, Mapping, Tuple
+from typing import Dict, Generator, Mapping, Tuple
 
 from fairlib.core.config import settings_overlay
 from fairlib.core.errors import ConfigurationError
@@ -110,7 +110,7 @@ def condition_by_name(name: str) -> Condition:
 
 
 @contextmanager
-def applied(condition: Condition) -> Iterator[None]:
+def applied(condition: Condition) -> Generator[None, None, None]:
     """Run the block with condition's overlay on the settings singleton, then restore it.
 
     The overlay is applied through settings_overlay, which validates every

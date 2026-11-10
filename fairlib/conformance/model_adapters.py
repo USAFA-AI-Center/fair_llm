@@ -38,11 +38,10 @@ from enum import Enum
 from typing import (
     Any,
     AsyncGenerator,
-    AsyncIterator,
     Awaitable,
     Callable,
     Dict,
-    Iterator,
+    Generator,
     List,
     Mapping,
     Optional,
@@ -226,7 +225,7 @@ class ConcurrencyGate:
             self._wake_locked()
 
     @contextlib.contextmanager
-    def hold(self) -> Iterator[None]:
+    def hold(self) -> Generator[None, None, None]:
         """Wait, on the calling thread, until the gate opens or expires; then run the body."""
         with self._condition:
             self._enter_locked()
@@ -248,7 +247,7 @@ class ConcurrencyGate:
                 self._inside -= 1
 
     @contextlib.asynccontextmanager
-    async def ahold(self) -> AsyncIterator[None]:
+    async def ahold(self) -> AsyncGenerator[None, None]:
         """Wait, on the running loop, until the gate opens or expires; then run the body."""
         loop = asyncio.get_running_loop()
         future: asyncio.Future[None] = loop.create_future()
@@ -1008,7 +1007,7 @@ class _SocketWatch:
         self._put_back = put_back
 
     @contextlib.contextmanager
-    def installed(self) -> Iterator[None]:
+    def installed(self) -> Generator[None, None, None]:
         """The hooks are in place for the block, put back on every way out of it."""
         with self._lock:
             if self._watchers == 0:

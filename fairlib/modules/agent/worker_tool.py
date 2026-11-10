@@ -30,8 +30,8 @@ from contextvars import ContextVar
 from typing import (
     Callable,
     FrozenSet,
+    Generator,
     Iterable,
-    Iterator,
     List,
     Optional,
     Sequence,
@@ -628,7 +628,9 @@ class WorkerAgentTool(AbstractTool):
         return self._derive_child_manager(child)
 
     @contextmanager
-    def _child_scope(self, child_manager: Optional[SecurityManager]) -> Iterator[None]:
+    def _child_scope(
+        self, child_manager: Optional[SecurityManager]
+    ) -> Generator[None, None, None]:
         """Bind child_manager around the delegation, naming this tool when the seam refuses it.
 
         The binding is the seam's (set_security_manager), which holds the
@@ -692,7 +694,7 @@ class WorkerAgentTool(AbstractTool):
         )
 
     @contextmanager
-    def _fresh_worker_log(self) -> Iterator[None]:
+    def _fresh_worker_log(self) -> Generator[None, None, None]:
         """Run the worker on a fresh SessionLog, then give it its own back.
 
         Nothing is set for a worker whose session_log is None.

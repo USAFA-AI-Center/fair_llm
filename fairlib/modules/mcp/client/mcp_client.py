@@ -8,7 +8,15 @@ discovery, and tool invocation.
 import asyncio
 import base64
 import contextlib
-from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncGenerator,
+    Dict,
+    List,
+    Optional,
+    Tuple,
+)
 
 from fairlib.core.errors import ConfigurationError, MCPError, ToolInvocationError
 from fairlib.core.limits import (
@@ -379,7 +387,7 @@ class MCPClient:
             self._connected = False
 
     @contextlib.asynccontextmanager
-    async def _transport_streams(self) -> AsyncIterator[Tuple[Any, Any]]:
+    async def _transport_streams(self) -> AsyncGenerator[Tuple[Any, Any], None]:
         """Open the configured transport and yield its read and write streams.
 
         Both HTTP transports send the configured headers and the bearer

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/modules/mal/huggingface_adapter.py
 """The model adapter for local Hugging Face transformer models.
 

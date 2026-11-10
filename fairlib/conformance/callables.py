@@ -24,7 +24,7 @@ from typing import (
     Any,
     Awaitable,
     Callable,
-    Iterator,
+    Generator,
     List,
     Mapping,
     Optional,
@@ -161,7 +161,7 @@ class CallableContract:
 
 
 @contextlib.contextmanager
-def _scratch() -> Iterator[Path]:
+def _scratch() -> Generator[Path, None, None]:
     """A directory for one row, removed after it whatever the subject left in it."""
     with tempfile.TemporaryDirectory(
         prefix="fairlib-conformance-", ignore_cleanup_errors=True
