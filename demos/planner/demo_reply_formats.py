@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/planner/demo_reply_formats.py
 """
 Show what each ReActPlanner reply format asks the model to write, and how a reply parses.
@@ -112,16 +112,10 @@ async def main() -> None:
 
     print(f"\nQuestion: {QUESTION}")
     for planner in (key_value, json_action):
-        # The setter refuses, before anything changes, a planner over another
-        # llm or registry, or one stating fewer calls per turn than a step the
-        # log holds; this one shares both and states the same count, so it is
-        # installed.
         agent.planner = planner
         print(f"\n=== {planner.reply_format.name} ===")
 
         # A reset empties the view, so each run reads only its own question.
-        # Without it the second planner would read the first run's steps too,
-        # rendered again in its own format.
         await agent.session_log.reset()
         requests.clear()
         answer = await agent.arun(QUESTION)
@@ -129,15 +123,14 @@ async def main() -> None:
         print("--- The prompt the model read on the agent's first call ---")
         print(requests[0].rendered)
 
-        # The agent's first reply as its history holds it, rendered in the
-        # planner's format, then the step the session log stored for it.
         print("--- The agent's first reply, as its history holds it ---")
         print(next(m.text for m in agent.transcript.messages if m.role == "assistant"))
         show_step(
             next(
                 record.content
                 for record in agent.transcript.records
-                if isinstance(record, Commit) and record.kind == "step"
+                if isinstance(record, Commit)
+                and isinstance(record.content, (ToolCallBatch, FinalAnswer))
             )
         )
 

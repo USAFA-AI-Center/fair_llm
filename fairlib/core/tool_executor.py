@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/tool_executor.py
 """The one tool executor: fairlib finds and runs the tools an agent decides to use."""
 

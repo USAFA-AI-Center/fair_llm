@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/prompts/builders.py
 """PromptBuilder: assembles the system prompt and the message list sent to the model."""
 

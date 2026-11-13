@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/modules/action/tools/builtin_tools/simple_calculator.py
 
 import ast

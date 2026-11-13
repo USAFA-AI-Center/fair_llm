@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/tool_registry.py
 """
 The tool registry: the one class that holds the tools an agent may call.
