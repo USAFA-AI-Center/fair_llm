@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/models/demo_openai_adapter.py
 """
 Wrap OpenAIAdapter in a ChatModel and chat with it through ainvoke and astream.
@@ -19,7 +19,8 @@ Teaches:
 
 You will see:
     The model's one-sentence answer, then its answer to the follow-up,
-    printed piece by piece as it streams.
+    printed piece by piece as it streams. Afterwards you may chat with
+    the base language model, type 'quit' or 'exit' to stop.
 
 Prerequisites:
     - Packages: pip install "fair-llm[openai]"
@@ -33,6 +34,7 @@ Run:
 
 import asyncio
 import os
+import sys
 
 from fairlib import ChatModel, Message, OpenAIAdapter
 
@@ -60,6 +62,29 @@ async def main() -> None:
     async for chunk in llm.astream(messages):
         print(chunk.text, end="", flush=True)
     print()
+
+    while True:
+        try:
+            user_input = input("\nYou: ")
+            if not sys.stdin.isatty():
+                print(user_input)
+            if user_input.lower() in ["exit", "quit"]:
+                print("LLM: Goodbye!")
+                break
+            messages = [
+                    *messages,
+                    Message.user(user_input),
+            ]
+            llm_response = await llm.ainvoke(messages)
+            print(f"LLM: {llm_response.text}")
+            
+            # keep agent 'statefull'
+            messages.append(Message.user(user_input))
+
+        except (EOFError, KeyboardInterrupt):
+            # End of piped input or Ctrl-C: the session is over.
+            print("\nExiting...")
+            break
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/models/demo_vision_message.py
 """
 Ask a local vision model about an image carried on a Message.
@@ -14,7 +14,9 @@ Teaches:
     - ConfigurationError: raised when a message carries media input_media does not name
 
 You will see:
-    The model's two answers and the typed refusal from the text-only adapter.
+    The path of the image file, which you can open to see what the model sees,
+    then the model's two answers and the typed refusal from the text-only
+    adapter.
 
 Prerequisites:
     - Packages: pip install fair-llm
@@ -28,6 +30,8 @@ Run:
 import asyncio
 import base64
 import os
+import tempfile
+from pathlib import Path
 
 from fairlib import (
     ChatModel,
@@ -85,6 +89,10 @@ async def ask(model: ChatModel, question: str) -> str:
 
 async def main() -> None:
     print(f"Model: {MODEL_NAME} via Ollama\n")
+
+    image_path = Path(tempfile.gettempdir()) / "fairlib_vision_sample.jpg"
+    image_path.write_bytes(SAMPLE_JPEG)
+    print(f"The image we send (ctrl+click to view): {image_path}\n")
 
     vision = ChatModel(
         OllamaAdapter(model_name=MODEL_NAME, vision=True),
