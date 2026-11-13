@@ -74,12 +74,12 @@ async def main() -> None:
                 print("LLM: Goodbye!")
                 break
             messages = [
-                    *messages,
-                    Message.user(user_input),
+                *messages,
+                Message.user(user_input),
             ]
             llm_response = await llm.ainvoke(messages)
             print(f"LLM: {llm_response.text}")
-            
+
             # keep agent 'statefull'
             messages.append(Message.user(user_input))
 

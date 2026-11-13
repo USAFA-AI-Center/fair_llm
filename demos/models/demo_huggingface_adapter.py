@@ -20,7 +20,7 @@ Teaches:
 You will see:
     The model's one-sentence answer, then its answer to the follow-up,
     printed piece by piece as it streams. Afterwards you may chat with
-    the base language model, type 'quit' or 'exit' to stop. 
+    the base language model, type 'quit' or 'exit' to stop.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -70,12 +70,12 @@ async def main() -> None:
                 print("LLM: Goodbye!")
                 break
             messages = [
-                    *messages,
-                    Message.user(user_input),
+                *messages,
+                Message.user(user_input),
             ]
             llm_response = await llm.ainvoke(messages)
             print(f"LLM: {llm_response.text}")
-            
+
             # keep agent 'statefull'
             messages.append(Message.user(user_input))
 
