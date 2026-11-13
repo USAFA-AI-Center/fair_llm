@@ -31,7 +31,9 @@ from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.prompts.models import PromptsSection, validate_planner_keywords
 from fairlib.core.version import __version__ as fairlib_version
 
-_SUPPORTED_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"})
+_SUPPORTED_VERSIONS = frozenset(
+    {"1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7"}
+)
 # Document versions that may carry the keys a document from 1.3 on does not
 # (prompts.rendered.date_context, prompts.content.worker_instructions and the
 # tool_dispatch record's max_actions_per_turn); _retired_keys_dropped drops
@@ -44,8 +46,11 @@ _REPLY_FORMAT_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3"})
 # on does not; _retired_keys_dropped drops it.
 _STATELESS_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3", "1.4"})
 # Document versions that may carry resolved_settings.default_model, which a
-# 1.6 document does not; _retired_keys_dropped drops it.
+# document from 1.6 on does not; _retired_keys_dropped drops it.
 _DEFAULT_MODEL_VERSIONS = _STATELESS_VERSIONS | {"1.5"}
+# Document versions whose prompt content's examples are text, which a document
+# from 1.7 on holds structured; _retired_keys_dropped drops the key.
+_TEXT_EXAMPLE_VERSIONS = _DEFAULT_MODEL_VERSIONS | {"1.6"}
 CONFIG_RECURSION_MSG = "config nesting exceeds the interpreter's recursion limit"
 # Reject version values whose string form would be pathological to compare.
 _MAX_VERSION_INT = 10**6
@@ -121,9 +126,11 @@ def _retired_keys_dropped(data: Any) -> Any:
     resolved_settings.tool_dispatch's max_actions_per_turn are dropped from
     a 1.0-1.2 document and refused from 1.3 on, agent.reply_format is
     dropped from a 1.0-1.3 document and refused from 1.4 on, agent.stateless
-    is dropped from a 1.0-1.4 document and refused from 1.5 on, and
+    is dropped from a 1.0-1.4 document and refused from 1.5 on,
     resolved_settings.default_model is dropped from a 1.0-1.5 document and
-    refused at 1.6. The document's own version decides for every manager
+    refused from 1.6 on, and the prompt content's examples, text up to 1.6,
+    are dropped from a 1.0-1.6 document; from 1.7 on PromptContent refuses
+    a text example. The document's own version decides for every manager
     and worker node inside it, so a nested node without a version follows
     its document.
     resolved_settings.sanitizer, in every version, is dropped when it turns
@@ -202,22 +209,36 @@ def _without_record_count(
     return {**node, "resolved_settings": {**resolved, "tool_dispatch": kept}}
 
 
-def _without_worker_instructions(
-    node: Dict[str, Any], path: str, *, legacy: bool
-) -> Dict[str, Any]:
-    """node without its own prompt content's worker_instructions; refused unless legacy.
+def _without_content_key(node: Dict[str, Any], key: str) -> Dict[str, Any]:
+    """node without its own prompt content's key.
 
     The content is prompts.content, or prompts itself in the flat 1.0 layout
-    PromptsSection accepts. path is the node's field path in the document,
-    so a refusal names the key it refuses.
+    PromptsSection accepts.
     """
     prompts = node.get("prompts")
     if not isinstance(prompts, dict):
         return node
     flat = "content" not in prompts and "rendered" not in prompts
     content = prompts if flat else prompts.get("content")
-    if not isinstance(content, dict) or "worker_instructions" not in content:
+    if not isinstance(content, dict) or key not in content:
         return node
+    kept = {name: value for name, value in content.items() if name != key}
+    return {**node, "prompts": kept if flat else {**prompts, "content": kept}}
+
+
+def _without_worker_instructions(
+    node: Dict[str, Any], path: str, *, legacy: bool
+) -> Dict[str, Any]:
+    """node without its own prompt content's worker_instructions; refused unless legacy.
+
+    path is the node's field path in the document, so a refusal names the
+    key it refuses.
+    """
+    kept = _without_content_key(node, "worker_instructions")
+    if kept is node:
+        return node
+    prompts = node["prompts"]
+    flat = "content" not in prompts and "rendered" not in prompts
     retired = (
         "prompts.worker_instructions" if flat else "prompts.content.worker_instructions"
     )
@@ -228,10 +249,7 @@ def _without_worker_instructions(
             "not carry it.",
             {"path": path, "retired": retired},
         )
-    kept = {
-        key: value for key, value in content.items() if key != "worker_instructions"
-    }
-    return {**node, "prompts": kept if flat else {**prompts, "content": kept}}
+    return kept
 
 
 def _without_reply_format(
@@ -293,9 +311,9 @@ def _without_default_model(
     if not legacy:
         raise PydanticCustomError(
             "default_model_retired",
-            "'{path}resolved_settings.default_model' is a 1.0-1.5 key; a 1.6 "
-            "document does not carry it. The model section records the model "
-            "the agent ran on.",
+            "'{path}resolved_settings.default_model' is a 1.0-1.5 key; a "
+            "document from 1.6 on does not carry it. The model section records "
+            "the model the agent ran on.",
             {"path": path},
         )
     kept = {key: value for key, value in resolved.items() if key != "default_model"}
@@ -347,6 +365,8 @@ def _retired_keys_node(
     result = _without_default_model(
         result, path, legacy=version in _DEFAULT_MODEL_VERSIONS
     )
+    if version in _TEXT_EXAMPLE_VERSIONS:
+        result = _without_content_key(result, "examples")
     manager = node.get("manager")
     if isinstance(manager, dict):
         walked_manager = walked.get(id(manager), manager)
@@ -531,7 +551,7 @@ class AgentConfigDocument(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"] = "1.6"
+    version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7"] = "1.7"
     type: Literal["agent"] = "agent"
     snapshot_id: Optional[str] = None
     description: Optional[str] = Field(
@@ -577,7 +597,7 @@ class MultiAgentConfigDocument(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"] = "1.6"
+    version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7"] = "1.7"
     type: Literal["multi_agent"] = "multi_agent"
     manager: AgentConfigDocument
     max_delegation_steps: int = Field(default=15, ge=1)

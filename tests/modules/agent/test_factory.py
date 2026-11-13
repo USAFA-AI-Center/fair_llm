@@ -58,7 +58,7 @@ async def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
             {
                 "version": "1.0",
                 "type": "agent",
-                "prompts": {"examples": ["User: hi\nThought: greet the user"]},
+                "prompts": {"format_instructions": ["Greet the user."]},
                 "agent": {"tools": ["SimpleCalculatorTool"], "max_steps": 3},
             }
         )
@@ -68,7 +68,7 @@ async def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
 
     builder = agent.planner.prompt_builder
     assert builder.role_definition is None
-    assert len(builder.examples) == 1  # the configured content did land
+    assert len(builder.format_instructions) == 1  # the configured content did land
 
 
 @pytest.mark.asyncio

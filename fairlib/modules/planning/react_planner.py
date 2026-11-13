@@ -59,10 +59,16 @@ from typing import (
     Sequence,
     Set,
     Union,
+    cast,
 )
 
 from fairlib.core.chat_model import ChatModel, checked_chat_model
-from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
+from fairlib.core.errors import (
+    ConfigurationError,
+    FairlibError,
+    PlannerParseError,
+    ToolInputValidationError,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ConstrainedDecodingDeclinedEvent, StreamSource
 from fairlib.core.generation_options import (
@@ -88,6 +94,7 @@ from fairlib.core.message import (
     Action,
     FinalAnswer,
     Message,
+    Observation,
     Provenance,
     Thought,
     ToolCallBatch,
@@ -96,23 +103,28 @@ from fairlib.core.message import (
     observation_text,
 )
 from fairlib.core.model_invocation import reply_usage, resolve_model_identity
-from fairlib.core.persistence import strict_json_data
-from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.persistence import plain_containers, strict_json_data
+from fairlib.core.prompts import (
+    Example,
+    FormatInstruction,
+    PromptBuilder,
+    ToolInstruction,
+)
 from fairlib.core.prompts.items import ToolCatalogEntry, entry_name
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.prompts.schema_render import render_schema_hint
+from fairlib.core.session_log import rendered_step
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_declarations import tool_name_refusal
-from fairlib.core.tool_input_schema import FinalAnswerInput, action_json_schema
+from fairlib.core.tool_input_schema import (
+    FinalAnswerInput,
+    action_json_schema,
+    validate_tool_input,
+)
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelNeeds
-from fairlib.modules.planning.example_turns import (
-    json_example_turns,
-    strip_assistant_labels,
-)
 from fairlib.modules.planning.key_value_reply import (
     KEY_VALUE_REPLY_SHAPE,
-    key_value_blocks,
     key_value_example_call,
     key_value_format_instructions,
     key_value_name_refusal,
@@ -474,36 +486,6 @@ class ReActPlanner(AbstractPlanner):
             return self._parse_key_value(response_text)
         return self._parse_json_action(response_text)
 
-    def _example_turns(self, text: str) -> List[str]:
-        """The response turns a worked example demonstrates, in the configured format.
-
-        The JSON objects that start a line are turns in every format; an
-        object later on a line, or inside an observation block (an
-        observation's payload), is not a turn. A key-value planner also takes its key-value blocks, a
-        transcript's assistant labels dropped first, so an example written
-        as "assistant: Thought: ..." splits like a bare response.
-        """
-        if self.reply_format is ReplyFormat.KEY_VALUE:
-            return key_value_blocks(strip_assistant_labels(text)) + json_example_turns(
-                text
-            )
-        return json_example_turns(text)
-
-    def validate_examples(self) -> None:
-        """Check that every example in the prompt parses through this planner.
-
-        Each example is split into the response turns it demonstrates, and
-        every turn goes through the text-path parser (_parse_response).
-        Planning runs this check itself when it prepares the prompt; call
-        it directly to check a builder before any model call.
-
-        Raises:
-            ConfigurationError: When an example demonstrates no response
-                turn in this planner's format, or one of its turns does not
-                parse.
-        """
-        self._check_examples(self.prompt_builder)
-
     def _constrained_instructions(self) -> List[FormatInstruction]:
         """The format rules a constrained call's prompt carries.
 
@@ -527,44 +509,70 @@ class ReActPlanner(AbstractPlanner):
             if instruction.name is not None
         )
 
-    def _check_examples(self, builder: PromptBuilder) -> None:
-        """Parse every turn of every example in builder, or refuse the builder.
+    def _check_examples(self, builder: PromptBuilder, path: _CallPath) -> None:
+        """Refuse an example that the registry or the reader of path would not take.
 
-        Each turn is read by the text path (_parse_response), whichever path
-        a call then takes: an example is application content, and on a
-        constrained call the schema decides the reply's shape.
+        Each call must name a registered tool and carry an input its
+        input_schema accepts, and each step's turn, rendered as history
+        renders it, must read back through the reader of path as the same
+        thought, tool names and inputs, or the same final answer.
         """
-        # The parse runs on a copy with no bus bound, so checking an example
-        # emits no event a live response would.
-        probe = copy.copy(self)
-        probe._event_bus = None
         planner_name = type(self).__name__
         for index, example in enumerate(builder.examples, start=1):
+            if not exact_isinstance(example, Example):
+                raise ConfigurationError(
+                    f"{planner_name}: example {index} is {type_name(example)}, "
+                    "not an Example."
+                )
             label = f"example {index}"
             name = entry_name(example)
             if name is not None:
                 label += f" ({name!r})"
-            if not exact_isinstance(example.text, str):
-                raise ConfigurationError(
-                    f"{planner_name}: {label} is not text; an example is the "
-                    "transcript string the prompt shows the model."
-                )
-            # Read as plain text, so a str subclass's own methods never run.
-            turns = self._example_turns(exact_str(example.text))
-            if not turns:
-                raise ConfigurationError(
-                    f"{planner_name}: {label} demonstrates no response turn in "
-                    "this planner's format, so it teaches the model a shape the "
-                    "parser does not accept."
-                )
-            for number, turn in enumerate(turns, start=1):
+            for number, step in enumerate(example.steps, start=1):
+                if exact_isinstance(step, Observation):
+                    continue
                 try:
-                    probe._parse_response(turn)
-                except PlannerParseError as exc:
+                    self._check_example_step(
+                        cast(Union[ToolCallBatch, FinalAnswer], step), path
+                    )
+                except FairlibError as exc:
                     raise ConfigurationError(
-                        f"{planner_name}: turn {number} of {label} does not "
-                        f"parse: {exception_text(exc)}"
+                        f"{planner_name}: step {number} of {label}: "
+                        f"{exception_text(exc)}"
                     ) from exc
+
+    def _check_example_step(
+        self, step: Union[ToolCallBatch, FinalAnswer], path: _CallPath
+    ) -> None:
+        """Refuse one example step, as _check_examples states."""
+        if exact_isinstance(step, ToolCallBatch):
+            for action in cast(ToolCallBatch, step).actions:
+                name = _quoted_name(action.tool_name)
+                schema = self._tool_schema(action.tool_name)
+                if schema is None:
+                    raise ConfigurationError(
+                        f"it calls {name}, which the tool registry does not hold."
+                    )
+                try:
+                    validate_tool_input(
+                        schema, action.tool_input, tool_name=action.tool_name
+                    )
+                except ToolInputValidationError as exc:
+                    raise ConfigurationError(
+                        f"its input to {name} is refused: {exception_text(exc)}"
+                    ) from exc
+        try:
+            read = self._parse_reply(rendered_step(self, step).text, path)
+        except PlannerParseError as exc:
+            raise ConfigurationError(
+                f"its turn does not read back through this planner's reader: "
+                f"{exception_text(exc)}"
+            ) from exc
+        if _step_shape(read) != _step_shape(step):
+            raise ConfigurationError(
+                "its turn reads back as another step, so the example would "
+                "teach a turn the planner reads differently."
+            )
 
     @staticmethod
     def _example_call(fmt: ReplyFormat) -> Callable[[str, str], str]:
@@ -728,14 +736,17 @@ class ReActPlanner(AbstractPlanner):
         """The merged, catalog-attached builder for a call path, prepared from the live state.
 
         Preparation clones the source builder, merges the path's mandatory
-        instructions, checks the examples, and renders every catalog entry's
-        schema to text, on every call, so an edit to the builder or a tool
-        is never served stale. path None is the path a call would take.
+        instructions, checks the examples (_check_examples), renders every
+        catalog entry's schema to text and sets this planner as the
+        examples' renderer, on every call, so an edit to the builder or a
+        tool is never served stale. path None is the path a call would take;
+        render_step reads the same path, since both are read from the same
+        live state.
 
         Raises:
             ConfigurationError: When the builder carries hand-written
-                tool_instructions, or a key-value text path would offer a
-                tool whose name its reply cannot write.
+                tool_instructions, a key-value text path would offer a tool
+                whose name its reply cannot write, or an example is refused.
         """
         if path is None:
             path = self._call_path()
@@ -747,8 +758,8 @@ class ReActPlanner(AbstractPlanner):
             )
         if self._wire_format(path) is ReplyFormat.KEY_VALUE:
             self._check_key_value_names()
+        self._check_examples(source, path)
         source.check_names(reserved=self._mandatory_names())
-        self._check_examples(source)
         local_builder = source.clone()
         instructions = (
             self._constrained_instructions()
@@ -759,6 +770,7 @@ class ReActPlanner(AbstractPlanner):
             instructions + local_builder.format_instructions
         )
         self._attach_catalog(local_builder, path)
+        local_builder.set_example_renderer(self)
         return local_builder
 
     def _check_key_value_names(self) -> None:
@@ -1542,6 +1554,20 @@ def _observed_since_request(history: Sequence[Message]) -> bool:
     return any(
         message.provenance is Provenance.OBSERVATION for message in history[start:]
     )
+
+
+def _step_shape(step: Union[ToolCallBatch, FinalAnswer]) -> Any:
+    """What a step's turn must read back as: its thought text, and its calls or answer text."""
+    if exact_isinstance(step, FinalAnswer):
+        answer = cast(FinalAnswer, step)
+        thought = "" if answer.thought is None else answer.thought.text
+        return thought, answer.text
+    batch = cast(ToolCallBatch, step)
+    calls = [
+        (action.tool_name, plain_containers(action.tool_input, what="An example input"))
+        for action in batch.actions
+    ]
+    return batch.thought.text, calls
 
 
 def _quoted_name(name: str) -> str:

@@ -83,12 +83,7 @@ def _only_whitespace_to_line_start(text: str, idx: int) -> bool:
 
 
 def _find_line_label(
-    text: str,
-    label: str,
-    start: int = 0,
-    *,
-    lower: Optional[str] = None,
-    end: Optional[int] = None,
+    text: str, label: str, start: int = 0, *, lower: Optional[str] = None
 ) -> int:
     """Find label at start-of-line with optional indent, case-insensitive.
 
@@ -97,16 +92,14 @@ def _find_line_label(
     quote precedes the key name. lower, when given, is fold_label_case(text): a
     caller that searches the same text many times passes it, so the text
     is folded once and each search costs only the distance it covers.
-    The other finders take lower the same way. end, when given, bounds the
-    search to text[:end].
+    The other finders take lower the same way.
     """
     if lower is None:
         lower = fold_label_case(text)
     needle = fold_label_case(label)
-    stop = len(lower) if end is None else end
     pos = start
     while True:
-        idx = lower.find(needle, pos, stop)
+        idx = lower.find(needle, pos)
         if idx < 0:
             return -1
         if _only_whitespace_to_line_start(text, idx):
@@ -193,9 +186,7 @@ def _within_kv_cap(response_text: str) -> bool:
     return not (cap > 0 and len(response_text) > cap)
 
 
-def _kv_label_offsets(
-    text: str, *, thought_at: Optional[int] = None, lower: Optional[str] = None
-) -> Tuple[int, int, int, int]:
+def _kv_label_offsets(text: str) -> Tuple[int, int, int, int]:
     """Offsets of the Thought:, Action:, tool_name:, and tool_input: labels.
 
     This is the one walk over the labels, shared by the matcher and the
@@ -204,14 +195,11 @@ def _kv_label_offsets(
     line, tool_name: follows Action: across whitespace, and tool_input:
     follows the tool name. An absent label reads as -1 and leaves the
     cursor where it was; tool_name: then has no Action: to follow, so it
-    is searched as a line label instead. A thought_at the caller already
-    knows is taken as found. lower is fold_label_case(text) when
-    the caller walks the same text more than once.
+    is searched as a line label instead. The text is folded once
+    (fold_label_case) for the whole walk.
     """
-    if lower is None:
-        lower = fold_label_case(text)
-    if thought_at is None:
-        thought_at = _find_line_label(text, "Thought:", lower=lower)
+    lower = fold_label_case(text)
+    thought_at = _find_line_label(text, "Thought:", lower=lower)
     cursor = 0 if thought_at < 0 else thought_at + len("Thought:")
     action_at = _find_line_label(text, "Action:", cursor, lower=lower)
     if action_at >= 0:
@@ -268,47 +256,6 @@ def missing_key_value_labels(response_text: str) -> Tuple[str, ...]:
         return ()
     offsets = _kv_label_offsets(response_text)
     return tuple(label for label, at in zip(KEY_VALUE_LABELS, offsets) if at < 0)
-
-
-def key_value_blocks(text: str) -> List[str]:
-    """Split text into the response turns a key-value transcript demonstrates.
-
-    Each turn starts at a line that begins with Thought: and is read with
-    the matcher's own walk, so its Action:, tool_name:, and tool_input:
-    are found exactly as a live response's are, and a further Thought:
-    line before the Action: stays inside the turn's thought. A turn ends at
-    the next line-start Thought: or observation block opening after its
-    tool_input: line, and the next turn starts at that Thought:; a turn
-    missing a label runs to the end of the text, so the parser can say what
-    is wrong with it. Text over the KV matching cap is not searched and comes back whole,
-    and the parser declines it under the same bound.
-    """
-    if not _within_kv_cap(text):
-        return [text]
-    # Lowercased once for the whole walk, so each turn costs only its own
-    # search distance and many turns stay linear in the text's length.
-    lower = fold_label_case(text)
-    blocks: List[str] = []
-    start = _find_line_label(text, "Thought:", lower=lower)
-    while start >= 0:
-        offsets = _kv_label_offsets(text, thought_at=start, lower=lower)
-        line_end = text.find("\n", offsets[3]) if min(offsets) >= 0 else -1
-        if line_end < 0:
-            blocks.append(text[start:])
-            break
-        following = _find_line_label(text, "Thought:", line_end, lower=lower)
-        # Searched only up to the next turn, so the walk stays linear.
-        observation = _find_line_label(
-            text,
-            _OBSERVATION_LABEL,
-            line_end,
-            lower=lower,
-            end=following if following >= 0 else None,
-        )
-        turn_end = observation if observation >= 0 else following
-        blocks.append(text[start:] if turn_end < 0 else text[start:turn_end])
-        start = following
-    return blocks
 
 
 @dataclass(frozen=True)

@@ -17,12 +17,16 @@ from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
+    Action,
     FinalAnswer,
     Message,
+    Observation,
     Provenance,
+    Thought,
+    ToolCallBatch,
     observation_text,
 )
-from fairlib.core.prompts import RoleDefinition
+from fairlib.core.prompts import Example, RoleDefinition
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -1889,10 +1893,7 @@ def _named_builder():
     builder = PromptBuilder()
     builder.format_instructions.append(FormatInstruction("A plain rule."))
     builder.set_format_instruction("tone", "Be brief.")
-    builder.set_example(
-        "lookup",
-        "Thought: look it up\nAction:\ntool_name: lookup\ntool_input: x\n",
-    )
+    builder.set_example("lookup", None, (FinalAnswer("found"),))
     return builder
 
 
@@ -1904,10 +1905,13 @@ def test_named_entries_export_in_the_named_form_and_plain_ones_as_strings():
         "A plain rule.",
         PromptEntry(name="tone", text="Be brief."),
     ]
-    assert content.examples[0] == PromptEntry(
-        name="lookup",
-        text="Thought: look it up\nAction:\ntool_name: lookup\ntool_input: x\n",
-    )
+    assert content.examples == [
+        {
+            "name": "lookup",
+            "user": None,
+            "steps": [{"kind": "step", "content": FinalAnswer("found").to_dict()}],
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -1919,7 +1923,7 @@ async def test_named_entries_round_trip_through_a_config_file(tmp_path):
     path.write_text(
         json.dumps(
             {
-                "version": "1.2",
+                "version": "1.7",
                 "type": "agent",
                 "prompts": {"content": content.model_dump(mode="json")},
                 "agent": {"tools": []},
@@ -1933,7 +1937,7 @@ async def test_named_entries_round_trip_through_a_config_file(tmp_path):
         (None, "A plain rule."),
         ("tone", "Be brief."),
     ]
-    assert [ex.name for ex in restored.examples] == ["lookup"]
+    assert restored.examples == _named_builder().examples
 
 
 @pytest.mark.asyncio
@@ -1943,7 +1947,7 @@ async def test_saved_agents_are_version_1_4_and_keep_entry_names(tmp_path):
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.6"
+    assert raw["version"] == "1.7"
     assert {"name": "tone", "text": "Be brief."} in raw["prompts"]["content"][
         "format_instructions"
     ]
@@ -1988,8 +1992,8 @@ def test_checking_entry_names_in_a_large_config_is_linear():
         "type": "agent",
         "prompts": {
             "content": {
-                "examples": [
-                    {"name": f"example_{index}", "text": "x"} for index in range(40000)
+                "format_instructions": [
+                    {"name": f"rule_{index}", "text": "x"} for index in range(40000)
                 ]
             }
         },
@@ -2180,7 +2184,7 @@ async def test_content_temporal_context_round_trips_at_1_4(tmp_path):
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.6"
+    assert raw["version"] == "1.7"
     assert raw["prompts"]["content"]["temporal_context"] is True
     fresh = _build_agent()
     await load_prompts_into_agent(str(path), fresh)
@@ -2233,7 +2237,7 @@ def test_a_planner_without_a_prompt_builder_exports_no_prompts_record():
     )
     config = _export_config(agent)
     assert config["resolved_settings"]["prompts"] is None
-    assert config["version"] == "1.6"
+    assert config["version"] == "1.7"
 
 
 @pytest.mark.asyncio
@@ -2315,9 +2319,9 @@ async def test_saved_multi_agent_documents_are_version_1_4(tmp_path):
     path = tmp_path / "team.json"
     await save_multi_agent_config(manager, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.6"
-    assert raw["manager"]["version"] == "1.6"
-    assert raw["manager"]["workers"]["alpha"]["version"] == "1.6"
+    assert raw["version"] == "1.7"
+    assert raw["manager"]["version"] == "1.7"
+    assert raw["manager"]["workers"]["alpha"]["version"] == "1.7"
     assert (await load_multi_agent(str(path), llm)).planner is not None
 
 
@@ -2468,7 +2472,7 @@ async def test_the_decoding_switches_round_trip_as_the_values_the_planner_resolv
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.6"
+    assert raw["version"] == "1.7"
     assert raw["prompts"]["content"]["constrained_decoding"] is False
     assert raw["resolved_settings"]["planner"] == {"constrained_decoding": False}
     # The settings at load time do not move what the exported agent resolved.
@@ -3165,7 +3169,7 @@ async def test_a_planner_s_keywords_reach_its_class_at_load(tmp_path):
     await factory.save(source, str(path))
 
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.6"
+    assert raw["version"] == "1.7"
     assert raw["agent"]["planner_keywords"] == keywords
     assert "reply_format" not in raw["agent"]
     loaded = await factory.load(str(path))
@@ -3458,14 +3462,14 @@ class TestAToolClassAtLoad:
 # refused from 1.5 on, never written.
 
 
-def test_the_agent_record_has_no_stateless_field_and_documents_are_1_6():
+def test_the_agent_record_has_no_stateless_field_and_documents_are_1_7():
     from fairlib.core.agent_config import MultiAgentConfigDocument, ResolvedSettings
 
     assert "stateless" not in AgentSpec.model_fields
     assert "default_model" not in ResolvedSettings.model_fields
-    assert AgentConfigDocument().version == "1.6"
+    assert AgentConfigDocument().version == "1.7"
     assert "version" in MultiAgentConfigDocument.model_fields
-    assert MultiAgentConfigDocument.model_fields["version"].default == "1.6"
+    assert MultiAgentConfigDocument.model_fields["version"].default == "1.7"
 
 
 def _with_stateless(version, value=True) -> dict:
@@ -3496,7 +3500,7 @@ def test_a_manager_stateless_before_1_5_is_dropped(value):
     assert "stateless" not in document.manager.agent.model_fields_set
 
 
-@pytest.mark.parametrize("version", ["1.5", "1.6", None])
+@pytest.mark.parametrize("version", ["1.5", "1.6", "1.7", None])
 def test_a_stateless_from_1_5_on_is_refused_by_its_path(version):
     from fairlib.core.agent_config import (
         parse_agent_document,
@@ -3517,21 +3521,21 @@ def test_a_stateless_from_1_5_on_is_refused_by_its_path(version):
 
 
 @pytest.mark.asyncio
-async def test_an_export_writes_1_6_and_no_stateless_or_default_model(tmp_path):
+async def test_an_export_writes_1_7_and_no_stateless_or_default_model(tmp_path):
     llm = ChatModel(ScriptedAdapter([]))
     planner = ReActPlanner(llm, ToolRegistry())
     agent = SimpleAgent(llm, planner, tool_executor=_real_executor(planner=planner))
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.6"
+    assert raw["version"] == "1.7"
     assert "stateless" not in raw["agent"]
     assert "default_model" not in raw["resolved_settings"]
     assert (await load_agent(str(path), llm)).max_steps == agent.max_steps
 
 
 # resolved_settings.default_model is a retired key of the agent document:
-# dropped from 1.0-1.5, refused at 1.6, never written.
+# dropped from 1.0-1.5, refused from 1.6 on, never written.
 
 
 def _with_default_model(version, **nodes) -> dict:
@@ -3562,8 +3566,8 @@ def test_a_default_model_record_before_1_6_is_dropped(version):
         assert "default_model" not in node.resolved_settings.model_dump()
 
 
-@pytest.mark.parametrize("version", ["1.6", None])
-def test_a_default_model_record_at_1_6_is_refused_by_its_path(version):
+@pytest.mark.parametrize("version", ["1.6", "1.7", None])
+def test_a_default_model_record_from_1_6_on_is_refused_by_its_path(version):
     from fairlib.core.agent_config import (
         parse_agent_document,
         parse_multi_agent_document,
@@ -3585,3 +3589,79 @@ def test_a_default_model_record_at_1_6_is_refused_by_its_path(version):
     ):
         with pytest.raises(ConfigurationError, match=refused.format(path)):
             parse(document)
+
+
+# A text example is not read from an agent document: its examples key is
+# dropped from 1.0-1.6, and from 1.7 on an example is structured.
+
+_TEXT_EXAMPLES = ["User: hi\nThought: greet", {"name": "greet", "text": "hi"}]
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"])
+@pytest.mark.parametrize("flat", [True, False], ids=["flat", "nested"])
+def test_text_examples_before_1_7_are_dropped(version, flat):
+    from fairlib.core.agent_config import (
+        parse_agent_document,
+        parse_multi_agent_document,
+    )
+
+    content = {"role_definition": "r", "examples": _TEXT_EXAMPLES}
+    prompts = content if flat else {"content": content}
+    worker = {"type": "agent", "prompts": prompts, "agent": {"tools": []}}
+    parsed = parse_agent_document(
+        {"version": version, **worker, "workers": {"w": worker}}
+    )
+    team = _team_document({"tools": []})
+    team["version"] = team["manager"]["workers"]["w"]["version"] = version
+    team["manager"]["prompts"] = prompts
+    manager = parse_multi_agent_document(team).manager
+    for node in (parsed, parsed.workers["w"], manager):
+        assert node.prompts.content.examples == []
+        assert node.prompts.content.role_definition == "r"
+
+
+@pytest.mark.parametrize("version", ["1.7", None])
+@pytest.mark.parametrize("entry", _TEXT_EXAMPLES, ids=["string", "named_text"])
+def test_a_text_example_from_1_7_on_is_refused_typed(version, entry):
+    from fairlib.core.agent_config import parse_agent_document
+
+    document = {
+        "type": "agent",
+        "prompts": {"content": {"examples": [entry]}},
+        "agent": {"tools": []},
+    }
+    if version is not None:
+        document["version"] = version
+    refused = "is text; an example is structured|is refused: An example is an object"
+    with pytest.raises(ConfigurationError, match=f"'examples' entry 0 ({refused})"):
+        parse_agent_document(document)
+
+
+@pytest.mark.asyncio
+async def test_a_saved_agent_keeps_its_structured_examples(tmp_path):
+    example = Example(
+        "Look up cats.",
+        (
+            ToolCallBatch(Thought("Search."), (Action("lookup", {"q": "cats"}),)),
+            Observation("lookup", "x"),
+            FinalAnswer("x", thought=Thought("Found.")),
+        ),
+        name="cats",
+    )
+    agent = _build_agent()
+    agent.planner.prompt_builder.examples.append(example)
+    path = tmp_path / "agent.json"
+    await save_agent_config(agent, str(path))
+    raw = json.loads(path.read_text())
+    assert raw["prompts"]["content"]["examples"][0]["steps"][1] == {
+        "kind": "observation",
+        "content": Observation("lookup", "x").to_dict(),
+    }
+    assert (
+        "User: Look up cats.\nThought: Search.\nAction:\ntool_name: lookup"
+        in (raw["prompts"]["rendered"]["system_prompt"])
+    )
+    fresh = _build_agent()
+    await load_prompts_into_agent(str(path), fresh)
+    assert fresh.planner.prompt_builder.examples == [example]
+    assert fresh.planner.render_system_prompt() == agent.planner.render_system_prompt()

@@ -17,9 +17,25 @@ import pytest
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from typing_extensions import TypeAliasType
 
+from fairlib.conformance.partners import (
+    MinimalNativePlanner,
+    MinimalPlanner,
+    ScriptedAdapter,
+)
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import Message, Provenance
+from fairlib.core.message import (
+    Action,
+    FinalAnswer,
+    MediaBlock,
+    Message,
+    Observation,
+    Provenance,
+    Thought,
+    ToolCallBatch,
+    observation_text,
+)
 from fairlib.core.prompts import (
     Example,
     FormatInstruction,
@@ -55,6 +71,21 @@ class _EchoTool(AbstractTool):
         return TextResult(result=f"echo: {tool_input.input}")
 
 
+def _call(tool_name: str = "echo_tool", text: str = "2+2") -> ToolCallBatch:
+    return ToolCallBatch(Thought("Echo it."), (Action(tool_name, {"input": text}),))
+
+
+# A whole worked example: a request, a call, its result and the answer.
+_ADD = Example(
+    "What is 2+2?",
+    (
+        _call(),
+        Observation("echo_tool", "4"),
+        FinalAnswer("4", thought=Thought("Done.")),
+    ),
+)
+
+
 @pytest.fixture
 def builder() -> PromptBuilder:
     """A builder populated the way the old prompts.py demo populated it."""
@@ -70,11 +101,8 @@ def builder() -> PromptBuilder:
     b.format_instructions.append(
         FormatInstruction("Your response must contain a 'Thought' and an 'Action'.")
     )
-    b.examples.append(
-        Example(
-            'User: What is 2+2?\nAction: {"tool_name": "echo_tool", "tool_input": "2+2"}'
-        )
-    )
+    b.examples.append(_ADD)
+    b.set_example_renderer(MinimalPlanner(ChatModel(ScriptedAdapter([])), registry))
     return b
 
 
@@ -497,22 +525,23 @@ def test_setting_a_named_instruction_replaces_it_in_place() -> None:
 
 def test_setting_a_name_no_entry_carries_appends_it() -> None:
     b = PromptBuilder()
-    b.set_example("add", "one")
-    b.set_example("multiply", "two")
-    assert [(ex.name, ex.text) for ex in b.examples] == [
-        ("add", "one"),
-        ("multiply", "two"),
+    b.set_example("add", "one", (_call(),))
+    b.set_example("multiply", "two", (_call(),))
+    b.set_example("add", "three", (FinalAnswer("3"),))
+    assert [(ex.name, ex.user, ex.steps) for ex in b.examples] == [
+        ("add", "three", (FinalAnswer("3"),)),
+        ("multiply", "two", (_call(),)),
     ]
 
 
 def test_removing_a_named_entry_drops_only_that_entry() -> None:
     b = PromptBuilder()
-    b.set_example("add", "one")
-    b.set_example("multiply", "two")
+    b.set_example("add", "one", (_call(),))
+    b.set_example("multiply", "two", (_call(),))
     b.set_format_instruction("tone", "Be brief.")
     b.remove_example("add")
     b.remove_format_instruction("tone")
-    assert [ex.text for ex in b.examples] == ["two"]
+    assert [ex.user for ex in b.examples] == ["two"]
     assert b.format_instructions == []
 
 
@@ -530,15 +559,17 @@ def test_an_entry_name_must_be_a_non_empty_string(name) -> None:
     with pytest.raises(ConfigurationError, match="non-empty string"):
         b.set_format_instruction(name, "text")
     with pytest.raises(ConfigurationError, match="non-empty string"):
-        b.set_example(name, "text")
+        b.set_example(name, "text", (_call(),))
 
 
 def test_names_never_render() -> None:
     plain, named = PromptBuilder(), PromptBuilder()
     plain.format_instructions.append(FormatInstruction("Be brief."))
-    plain.examples.append(Example("an example"))
+    plain.examples.append(Example("an example", (_call(),)))
     named.set_format_instruction("tone", "Be brief.")
-    named.set_example("sample", "an example")
+    named.set_example("sample", "an example", (_call(),))
+    for b in (plain, named):
+        b.set_example_renderer(_minimal())
     assert named.build_system_prompt_string(
         temporal_context=False
     ) == plain.build_system_prompt_string(temporal_context=False)
@@ -570,17 +601,10 @@ def test_a_subclass_that_never_sets_a_name_reads_as_unnamed() -> None:
         def __init__(self, text):
             self.text = text
 
-    class _LegacyExample(Example):
-        def __init__(self, text):
-            self.text = text
-
     b = PromptBuilder()
     b.format_instructions.append(_LegacyInstruction("rule"))
-    b.examples.append(_LegacyExample("sample"))
     b.check_names()
-    content = PromptContent.from_builder(b)
-    assert content.format_instructions == ["rule"]
-    assert content.examples == ["sample"]
+    assert PromptContent.from_builder(b).format_instructions == ["rule"]
 
 
 class _HostileName(str):
@@ -607,21 +631,21 @@ def test_a_str_subclass_name_is_read_as_plain_text() -> None:
 
     b = PromptBuilder()
     b.format_instructions.append(FormatInstruction("a", name=_HostileName("tone")))
-    b.examples.append(Example("x", name=_HostileName("sample")))
+    b.examples.append(Example("x", (_call(),), name=_HostileName("sample")))
     b.check_names()
     with pytest.raises(ConfigurationError, match="'tone'"):
         b.check_names(reserved={"tone"})
     b.set_format_instruction(_HostileName("tone"), "b")
     assert [(fi.name, fi.text) for fi in b.format_instructions] == [("tone", "b")]
-    assert type(PromptContent.from_builder(b).examples[0].name) is str
+    assert type(PromptContent.from_builder(b).examples[0]["name"]) is str
     b.remove_example(_HostileName("sample"))
     assert b.examples == []
 
 
 def test_repeated_str_subclass_names_are_refused_typed() -> None:
     b = PromptBuilder()
-    b.examples.append(Example("x", name=_HostileName("sample")))
-    b.examples.append(Example("y", name=_HostileName("sample")))
+    b.examples.append(Example("x", (_call(),), name=_HostileName("sample")))
+    b.examples.append(Example("y", (_call(),), name=_HostileName("sample")))
     with pytest.raises(ConfigurationError, match="'sample'"):
         b.check_names()
 
@@ -632,7 +656,112 @@ def test_a_name_that_is_not_a_string_is_refused_typed() -> None:
     with pytest.raises(ConfigurationError, match="must be a string; got int"):
         b.check_names()
     with pytest.raises(ConfigurationError, match="non-empty string; got int"):
-        b.set_example(5, "x")
+        b.set_example(5, "x", (_call(),))
+
+
+def _minimal(planner_class=MinimalPlanner):
+    return planner_class(ChatModel(ScriptedAdapter([])), ToolRegistry())
+
+
+# An Example is built from the step values; each row breaks one rule.
+@pytest.mark.parametrize(
+    "user, steps, refusal",
+    [
+        ("q", (), "at least one step"),
+        ("q", [_call()][0], "list or tuple"),
+        ("q", (Message.user("hi"),), "step 1 is Message"),
+        (3, (_call(),), "user is int"),
+        ("q", (_call(), Observation("other_tool", "x")), "step 2 answers 'other_tool'"),
+        (
+            "q",
+            (_call(), Observation("echo_tool", "a"), Observation("echo_tool", "b")),
+            "step 3 answers no call",
+        ),
+        ("q", (FinalAnswer("a"), _call()), "final answer is the last step"),
+        ("q", (_call(), _call()), "step 2 follows a call with no result"),
+        ("q", (_call(), FinalAnswer("a")), "step 2 follows a call with no result"),
+        (
+            "q",
+            (
+                _call(),
+                Observation("echo_tool", "x", media=(MediaBlock("image/png", b"x"),)),
+            ),
+            "carries media",
+        ),
+    ],
+)
+def test_an_example_breaking_a_construction_rule_is_refused(user, steps, refusal):
+    with pytest.raises(ConfigurationError, match=refusal):
+        Example(user, steps)
+
+
+def test_an_example_may_open_on_a_result_and_end_on_a_call() -> None:
+    mid_run = Example(None, (Observation("echo_tool", "4"), _call()), name="mid")
+    assert mid_run.user is None and mid_run.name == "mid"
+    assert mid_run.steps == (Observation("echo_tool", "4"), _call())
+
+
+def test_the_example_section_writes_each_turn_its_renderer_writes(
+    builder: PromptBuilder,
+) -> None:
+    builder.examples.append(Example(None, (Observation("echo_tool", "8"), _call())))
+    prompt = builder.build_system_prompt_string(temporal_context=False)
+    planner = _minimal()
+    section = "\n".join(
+        [
+            "# --- Example Workflows ---",
+            "--- Example 1 ---",
+            "User: What is 2+2?",
+            planner.render_step(_call()).text,
+            observation_text("echo_tool", "4"),
+            planner.render_step(_ADD.steps[2]).text,
+            "",
+            "--- Example 2 ---",
+            observation_text("echo_tool", "8"),
+            planner.render_step(_call()).text,
+        ]
+    )
+    assert section + "\n\n# --- Output Format ---" in prompt
+
+
+def test_a_builder_holding_examples_without_a_renderer_refuses_to_render() -> None:
+    b = PromptBuilder()
+    b.build_system_prompt_string()
+    b.examples.append(_ADD)
+    with pytest.raises(ConfigurationError, match="no planner to render"):
+        b.build_system_prompt_string()
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        (ToolCallBatch(Thought(""), (Action("echo_tool", {}, provider_call_id="p"),)),),
+        (Observation("echo_tool", "4"), FinalAnswer("4")),
+    ],
+    ids=["tool_call_turn", "tool_result_turn"],
+)
+def test_a_native_turn_is_refused_in_an_example(steps) -> None:
+    b = PromptBuilder()
+    b.examples.append(Example("q", steps))
+    b.set_example_renderer(_minimal(MinimalNativePlanner))
+    with pytest.raises(ConfigurationError, match="native tool-call turn"):
+        b.build_system_prompt_string()
+
+
+def test_the_example_renderer_must_be_a_planner() -> None:
+    with pytest.raises(ConfigurationError, match="AbstractPlanner"):
+        PromptBuilder().set_example_renderer(object())
+
+
+def test_a_clone_renders_through_the_same_planner() -> None:
+    class _Uncopyable(MinimalPlanner):
+        def __deepcopy__(self, memo):
+            raise AssertionError("a clone must not copy its renderer")
+
+    b = PromptBuilder()
+    b.examples.append(_ADD)
+    b.set_example_renderer(_minimal(_Uncopyable))
+    assert b.clone().build_system_prompt_string() == b.build_system_prompt_string()
 
 
 # The catalog entry carries the same example input the executor's refusal hint
