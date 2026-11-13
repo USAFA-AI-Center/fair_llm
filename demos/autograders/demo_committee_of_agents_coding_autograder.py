@@ -24,7 +24,7 @@ Teaches:
 You will see:
     Each seat's tool calls and how the scheduler grouped each manager turn,
     then one FINAL SCORE line per submission. The reports are written to
-    demos/outputs/coding_autograder/.
+    demos/autograders/outputs/coding_autograder/.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]" pytest
@@ -111,8 +111,7 @@ GRADE_INPUT = {
 }
 
 
-DEMOS_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = DEMOS_DIR / "outputs" / "coding_autograder"
+DEFAULT_OUTPUT = Path(__file__).parent / "outputs" / "coding_autograder"
 
 # The built-in samples the demo grades
 SAMPLE_RUBRIC = """Programming Assignment 1: Calculator Functions
@@ -629,7 +628,7 @@ if __name__ == "__main__":
         "--output",
         type=str,
         default=str(DEFAULT_OUTPUT),
-        help="Directory to save grade reports (default: demos/outputs/coding_autograder).",
+        help="Directory to save grade reports (default: demos/autograders/outputs/coding_autograder).",
     )
     parser.add_argument(
         "--tests",

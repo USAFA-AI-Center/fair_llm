@@ -25,7 +25,7 @@ Teaches:
 You will see:
     Each seat's tool calls and how the scheduler grouped each manager turn,
     then one FINAL SCORE line per essay. The reports are written to
-    demos/outputs/essay_autograder/.
+    demos/autograders/outputs/essay_autograder/.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,rag]" (add documents to grade
@@ -101,11 +101,9 @@ GRADE_INPUT = {
     "fact_check_results_file": REVIEW_FILES["fact_checker"],
 }
 
-# The grade reports land in demos/outputs/essay_autograder/ unless --output
-# names another folder. This file sits in demos/autograders/, so the demos
-# folder is one level above its own.
-DEMOS_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = DEMOS_DIR / "outputs" / "essay_autograder"
+# The grade reports land in demos/autograders/outputs/essay_autograder/ unless
+# --output names another folder.
+DEFAULT_OUTPUT = Path(__file__).parent / "outputs" / "essay_autograder"
 
 # The built-in samples the demo grades when it is given no files of its own:
 # a rubric, three short essays of clearly different quality, and the two
@@ -676,7 +674,7 @@ if __name__ == "__main__":
         "--output",
         type=str,
         default=str(DEFAULT_OUTPUT),
-        help="Directory to save grade reports (default: demos/outputs/essay_autograder).",
+        help="Directory to save grade reports (default: demos/autograders/outputs/essay_autograder).",
     )
     parser.add_argument(
         "--course-materials",

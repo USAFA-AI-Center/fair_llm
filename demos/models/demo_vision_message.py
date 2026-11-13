@@ -14,9 +14,9 @@ Teaches:
     - ConfigurationError: raised when a message carries media input_media does not name
 
 You will see:
-    The path of the image file, which you can open to see what the model sees,
-    then the model's two answers and the typed refusal from the text-only
-    adapter.
+    The path of the image the model is sent, then the model's two answers and
+    the typed refusal from the text-only adapter. The image stays in
+    demos/models/outputs/ to open after the run.
 
 Prerequisites:
     - Packages: pip install fair-llm
@@ -30,7 +30,6 @@ Run:
 import asyncio
 import base64
 import os
-import tempfile
 from pathlib import Path
 
 from fairlib import (
@@ -43,6 +42,7 @@ from fairlib import (
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
+OUTPUTS = Path(__file__).parent / "outputs"
 
 # A 96x96 JPEG: a red square with a blue circle, on white. Embedded so the
 # demo is self-contained; any JPEG or PNG bytes work the same way.
@@ -90,7 +90,8 @@ async def ask(model: ChatModel, question: str) -> str:
 async def main() -> None:
     print(f"Model: {MODEL_NAME} via Ollama\n")
 
-    image_path = Path(tempfile.gettempdir()) / "fairlib_vision_sample.jpg"
+    OUTPUTS.mkdir(exist_ok=True)
+    image_path = OUTPUTS / "vision_sample.jpg"
     image_path.write_bytes(SAMPLE_JPEG)
     print(f"The image we send (ctrl+click to view): {image_path}\n")
 
