@@ -48,7 +48,6 @@ from typing import List, Optional, Tuple
 # The helpers both committee demos share.
 from autograder_common import (
     CaseClerk,
-    assistant_turn,
     create_agent,
     format_report,
     score_line,
@@ -58,6 +57,7 @@ from autograder_common import (
 
 from fairlib import (
     AbstractTool,
+    Action,
     AgentEventBus,
     BoundedRunEvent,
     CapabilityBag,
@@ -67,20 +67,23 @@ from fairlib import (
     DocumentProcessor,
     Example,
     FairlibError,
+    FinalAnswer,
     GradeCodeFromRubricTool,
     HuggingFaceAdapter,
     LocalWorkspace,
+    Observation,
     PromptBuilder,
     ReadFileTool,
     RoleDefinition,
     SecurityManager,
     SideEffect,
     SimpleAgent,
+    Thought,
     ToolBatchScheduledEvent,
+    ToolCallBatch,
     ToolCallPostEvent,
     WorkerAgentTool,
     build_worker_manager,
-    observation_text,
     settings,
 )
 
@@ -406,12 +409,15 @@ def build_committee(
     # examples of the turn shapes to hit the contract reliably. The examples
     # teach delegation, grading, recovering from a review not filed yet,
     # the final answer and a grading tool that keeps failing.
-    grade = ("grade_code_from_rubric", GRADE_INPUT)
-    review_logic = (
+    grade = Action("grade_code_from_rubric", GRADE_INPUT)
+    review_logic = Action(
         "logic_reviewer",
         {"subtask": f"Review {CODE_FILE} for its logic, edge cases and efficiency."},
     )
-    grading_failed = "Error in tool 'grade_code_from_rubric': No grade was produced ..."
+    grading_failed = Observation(
+        "grade_code_from_rubric",
+        "Error in tool 'grade_code_from_rubric': No grade was produced ...",
+    )
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition(
         "You are the lead developer coordinating a code review committee. "
@@ -423,67 +429,84 @@ def build_committee(
     )
     builder.examples.append(
         Example(
-            "User: Grade the submission in the case folder.\n"
-            + assistant_turn(
-                "The two reviews are independent, so I delegate both in one turn.",
-                (
-                    "static_analyzer",
-                    {
-                        "subtask": f"Review {CODE_FILE} for style, comments and complexity."
-                    },
+            "Grade the submission in the case folder.",
+            (
+                ToolCallBatch(
+                    Thought(
+                        "The two reviews are independent, so I delegate both "
+                        "in one turn."
+                    ),
+                    (
+                        Action(
+                            "static_analyzer",
+                            {
+                                "subtask": f"Review {CODE_FILE} for style, "
+                                "comments and complexity."
+                            },
+                        ),
+                        review_logic,
+                    ),
                 ),
-                review_logic,
-            )
+            ),
         )
     )
     builder.examples.append(
         Example(
-            observation_text("logic_reviewer", "<the last review>")
-            + "\n"
-            + assistant_turn("Every review is filed, so I grade.", grade)
+            None,
+            (
+                Observation("logic_reviewer", "<the last review>"),
+                ToolCallBatch(Thought("Every review is filed, so I grade."), (grade,)),
+            ),
         )
     )
     builder.examples.append(
         Example(
-            observation_text(
-                "grade_code_from_rubric",
-                "Error in tool 'grade_code_from_rubric': File "
-                f"'{REVIEW_FILES['logic_reviewer']}' does not exist. ...",
-            )
-            + "\n"
-            + assistant_turn(
-                "The logic review is not filed yet, so I delegate it.", review_logic
-            )
-        )
-    )
-    builder.examples.append(
-        Example(
-            observation_text(
-                "grade_code_from_rubric",
-                '{"graded_criteria": [...], "overall_feedback": "...", "final_score": 72}',
-            )
-            + "\n"
-            + assistant_turn(
-                "The grade is in, so I finish.",
-                ("final_answer", {"text": "Graded: final score 72."}),
-            )
-        )
-    )
-    builder.examples.append(
-        Example(
-            observation_text("grade_code_from_rubric", grading_failed)
-            + "\n"
-            + assistant_turn("Grading failed once, so I call it once more.", grade)
-            + "\n"
-            + observation_text("grade_code_from_rubric", grading_failed)
-            + "\n"
-            + assistant_turn(
-                "Grading failed twice, so there is no grade to report.",
-                (
-                    "final_answer",
-                    {"text": "No grade was produced: the grading tool failed twice."},
+            None,
+            (
+                Observation(
+                    "grade_code_from_rubric",
+                    "Error in tool 'grade_code_from_rubric': File "
+                    f"'{REVIEW_FILES['logic_reviewer']}' does not exist. ...",
                 ),
-            )
+                ToolCallBatch(
+                    Thought("The logic review is not filed yet, so I delegate it."),
+                    (review_logic,),
+                ),
+            ),
+        )
+    )
+    builder.examples.append(
+        Example(
+            None,
+            (
+                Observation(
+                    "grade_code_from_rubric",
+                    '{"graded_criteria": [...], "overall_feedback": "...", '
+                    '"final_score": 72}',
+                ),
+                FinalAnswer(
+                    "Graded: final score 72.",
+                    thought=Thought("The grade is in, so I finish."),
+                ),
+            ),
+        )
+    )
+    builder.examples.append(
+        Example(
+            None,
+            (
+                grading_failed,
+                ToolCallBatch(
+                    Thought("Grading failed once, so I call it once more."), (grade,)
+                ),
+                grading_failed,
+                FinalAnswer(
+                    "No grade was produced: the grading tool failed twice.",
+                    thought=Thought(
+                        "Grading failed twice, so there is no grade to report."
+                    ),
+                ),
+            ),
         )
     )
 

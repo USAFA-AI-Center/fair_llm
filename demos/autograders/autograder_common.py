@@ -8,9 +8,8 @@ Overview:
     CaseClerk files each review a seat returns into the case folder
     and keeps the grade, both taken from the typed output a
     ToolCallPostEvent carries. watch_seat and show_schedule print what a
-    seat and the manager's scheduler do, assistant_turn writes one turn of
-    the manager's prompt examples, and format_report and score_line render
-    a grade as text.
+    seat and the manager's scheduler do, and format_report and score_line
+    render a grade as text.
 
 Used by:
     - demos/autograders/demo_committee_of_agents_coding_autograder.py
@@ -21,9 +20,8 @@ Used by:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from fairlib import (
     AbstractTool,
@@ -77,16 +75,6 @@ def create_agent(
         tool_executor=executor,
         events=events,
     )
-
-
-def assistant_turn(thought: str, *actions: Tuple[str, Dict[str, object]]) -> str:
-    """One manager turn of a prompt example: its thought and its tool calls.
-
-    Each action is a tool name and its input. The turn is written with
-    json.dumps, so an example is always the JSON the planner expects.
-    """
-    calls = [{"tool_name": name, "tool_input": args} for name, args in actions]
-    return "Assistant: " + json.dumps({"thought": thought, "actions": calls})
 
 
 def watch_seat(bus: AgentEventBus, seat: str) -> AgentEventBus:

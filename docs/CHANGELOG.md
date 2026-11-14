@@ -92,7 +92,7 @@ project follows Semantic Versioning 2.0.0 as
 - `ModelStreamAnswerEvent(stream_id, source, text, step)` (`core/events.py`, a root name) carries answer text the stream's filter confirmed, published right after the chunk that confirmed it and once more, for the tail, before the end of a COMPLETED stream; joining a stream's texts gives its answer, and a stream that ends any other way stops short of it. It is not traced, as the chunks are not. A chat surface subscribes to it and to `ModelStreamEndEvent` and builds no filter.
 - `consume_model_stream(..., stream_filter=None)` takes the filter a planner supplies, feeds it each chunk's text when a bus is bound and publishes what it confirms as `ModelStreamAnswerEvent`; a filter that raises an exception that is not a fairlib error, raises a `DegradedResponse` (a filter reads the reply and cannot degrade it), or returns anything but a str, is refused with `ConfigurationError` naming the member and the stream ends ERROR, and a `stream_filter` that is neither None nor an `AbstractStreamFilter` is refused with `ConfigurationError` before the model is called.
 - `ReActPlanner.stream_filter()` returns a fresh `KVFinalAnswerStreamFilter` for a key-value text-path call and a fresh `JsonFinalAnswerStreamFilter` for a JSON_ACTION or a constrained call, read for the path a call would take with no `ConstrainedDecodingDeclinedEvent`; a streamed `ReActPlanner` call runs the filter for the path it took, so its final-answer text is published as `ModelStreamAnswerEvent`.
-- `PromptEntry` (`core/prompts/models.py`), the named entry of `PromptContent.format_instructions` and `PromptContent.examples`, is a root name.
+- `PromptEntry` (`core/prompts/models.py`), the named entry of `PromptContent.format_instructions`, is a root name.
 - `ModelNeeds(tool_calling=False, tool_results=False, generation_options=frozenset())` (`core/types.py`, a root name) is what a planner needs of its model: native tool calls, native tool-result turns, and the provider-neutral generation option names it sends. A field of the wrong type or an unknown option name is refused with `ConfigurationError`.
 - `Compactor` (`core/interfaces/compactor.py`, a root name) is the contract of a compactor: an abstract `id` property (a non-empty str naming it on `Range.compactor_id` and on its events), an abstract `async compact(view) -> Optional[Compaction]` that reads a `TranscriptView` and never writes, and `bind_event_bus(events)`, whose default does nothing, for a compactor whose own model calls should reach the run's bus. `Compaction(start, stop, messages=(), cause="compaction")` (`core/session_records.py`, a root name) is one change it asks for: `start` and `stop` index `TranscriptView.groups`, start included and stop not, `messages` are what the view reads in the span's place, and `cause` is one of the `Range` causes; anything else is refused with `ConfigurationError`.
 - `TranscriptView.groups` is the view as its atomic groups, a tuple of `ViewGroup(messages, request, pinned)` (`core/session_log.py`, a root name): `request` marks the group holding the request of the turn in progress and `pinned` a group holding a pinned message.
@@ -1255,6 +1255,11 @@ project follows Semantic Versioning 2.0.0 as
   `SandboxUnavailableError`.
 
 ### Changed
+- **Breaking:** `Example(user, steps, name=None)` is a worked example built from the step values (`ToolCallBatch`, `Observation`, `FinalAnswer`). It refuses an empty example, an observation that does not answer the next call of the batch before it, an observation with media, a step that follows a call with no result, and a final answer that is not last, each with `ConfigurationError`. A text example is not supported. Migration: write each example's turns as the steps a run commits; an example may open on an `Observation` and end on a `ToolCallBatch`.
+- **Breaking:** `PromptBuilder.set_example_renderer(planner)` renders the examples through the planner's `render_step` and `render_observation`, the turns its history holds; a builder holding examples with no renderer, or whose renderer writes a native tool-call turn, refuses to render with `ConfigurationError`. `set_example(name, user, steps)` takes the example's fields. Migration: `set_example(name, text)` becomes `set_example(name, user, steps)`.
+- **Breaking:** `ReActPlanner` renders every example in the reply format of the path a call takes, and refuses at preparation, with `ConfigurationError`, an example whose call names an unregistered tool, whose input its tool's `input_schema` refuses, or whose turn its reader does not read back as the same step. `ReActPlanner.validate_examples` is removed; `render_system_prompt()` runs the check. Migration: call `render_system_prompt()` to check the examples before a run.
+- **Breaking:** agent documents are version 1.7: `prompts.content.examples` holds structured example documents; a 1.0-1.6 document's examples are dropped, and a text example at 1.7 is refused with `ConfigurationError`. Migration: write the examples again as structured `Example` values and export the agent.
+- The committee autograder demos write the manager's worked examples as structured `Example` steps, and `demos/autograders/autograder_common.py` holds no `assistant_turn`.
 - **Breaking:** `SafeCalculatorTool` is renamed `SimpleCalculatorTool`, its tool name is `simple_calculator` and its module is `fairlib.modules.action.tools.builtin_tools.simple_calculator`. Migration: rename the import and any saved agent document or prompt that names the tool `safe_calculator`.
 - The tool catalog lists the fields of a nested object (a field's own object, its union members', or its array item's) below the field, one indent deeper, in the same `key (type, requiredness): description` form, so a nested field's description reaches the model; the field's type reads as the object's title, or `object`. Under a union of more than one member, each object member's fields follow a line naming the member (`Circle:`), one indent deeper. A model met again inside itself lists its fields once.
 - `SummarizingCompactor` sends the summarizer the transcript quoted, as `The exchange to summarize:` followed by the transcript between `<exchange>` and `</exchange>`, so the exchange's last user line reads as part of it and not as a question to answer.
@@ -2045,7 +2050,8 @@ project follows Semantic Versioning 2.0.0 as
   `CrossEncoderScorer` and decodes greedily.
 - `demos/planner/demo_multi_tool_turn.py` runs qwen25-14b under greedy decoding, so the model batches its lookups, and
   contrasts `ToolExecutor(max_parallel_tools=)` with `parallel_read_only=False` through each `ScheduledGroup`;
-  `demos/planner/demo_named_prompt_instructions.py` shows `remove_format_instruction`, `ReActPlanner.validate_examples`,
+  `demos/planner/demo_named_prompt_instructions.py` shows `remove_format_instruction`, one structured `Example` rendered
+  in the JSON and key-value reply formats, a stale example refused at `render_system_prompt()`,
   `PromptCapture` and `PromptsReloadedEvent` with its `PromptContent`; `demos/planner/demo_constrained_tool_input.py`
   provokes `ConstrainedDecodingDeclinedEvent` with a tool schema keyword the grammar dialect cannot express.
 - `demos/multi_agent/demo_worker_fanout.py` gives each worker a role through `SimpleAgent(role_description=)` and its
@@ -2434,12 +2440,11 @@ project follows Semantic Versioning 2.0.0 as
   its block, and the tool name is bounded to 80 characters with `"`, `<` and `>` replaced by `_`. `ReActPlanner.render_observation`
   builds it. A text planner's
   call stops at `"\n<observation"`, so a reply ends before the model writes an observation of its own, and the
-  key-value reader (`kv_scaffolding_label`, `key_value_blocks`) treats a line that starts with `<observation` as a
-  model-written observation. A worked example's JSON turns (`json_example_turns`) skip every line of an observation
-  block, so a JSON payload inside one is not read as a turn. The rejection and error texts sit inside the block.
+  key-value reader (`kv_scaffolding_label`) treats a line that starts with `<observation` as a
+  model-written observation. The rejection and error texts sit inside the block.
   Migration: `OBSERVATION_PREFIX` is removed; a custom planner's
   `render_observation` builds its content with `observation_text(tool_name, text)`, exported from
-  `fairlib`, and a prompt example writes its observations the same way.
+  `fairlib`.
 
 - **Breaking:** `ReActPlanner` is the one text planner. Its reply format and its per-turn action count are keyword-only
   settings: `ReActPlanner(llm, tool_registry, prompt_builder=None, *, reply_format=ReplyFormat.JSON_ACTION,
@@ -4488,9 +4493,6 @@ project follows Semantic Versioning 2.0.0 as
   text path renders an object tool_input in the key-value form as one JSON
   object on one line when its thought is equal to its strip and holds no line
   the parser reads as a format label, and the turn in the JSON form otherwise.
-- The key-value worked-example splitter (`key_value_blocks`) ends a turn at a line-start
-  observation block opening (`<observation`) after its `tool_input:` line, as well as at the next
-  `Thought:`.
 - `format_report` reads the grade with `safe_json_loads`: a grade holding a
   LaTeX escape is read, and a repeated key, deep nesting or an over-long
   number degrades to the "Could not parse the final AI evaluation" report.
@@ -4611,6 +4613,7 @@ project follows Semantic Versioning 2.0.0 as
 - Importing `fairlib.modules.security.sandbox_selftest` imports neither ctypes nor the confinement module, so it opens no libffi descriptor, and its `report_environment` states the access mode, name count and permission bits of each regular file the child holds.
 
 ### Removed
+- **Breaking:** `fairlib.modules.planning.example_turns` (`json_example_turns`, `strip_assistant_labels`) and `key_value_blocks` (`fairlib.modules.planning.key_value_reply`) are removed, as only text examples read them. Migration: none; an example is structured and the planner renders its turns.
 - **Breaking:** the pre-tool hook point is removed: `pre_tool`, `PreToolHookContext`, `HookResult.modify_tool_input` and `LifecycleHookPoint.PRE_TOOL`. Migration: an `Authorizer` decides whether a call runs and with what input (`Deny`, `Allow(arguments=)`), on `SecurityManager(authorizers=)` or for one run as `arun(authorizers=)`.
 - **Breaking:** the request rewrite is removed: `HookResult.modify_request` and `override_request`. Migration: a `Perception` turns the caller's input into the user turn, and a `ContextProvider` adds to what each request sends.
 - **Breaking:** the post-tool veto is removed. Migration: an `Authorizer` refuses a call before it runs, and an `ActionVerifier` rejects a result.
@@ -4810,9 +4813,9 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** The key-value reader module `fairlib.modules.planning.simple_react_kv` is
   `fairlib.modules.planning.key_value_reply`, and its names are: `SimpleReactKVMatch` -> `KeyValueMatch`,
   `match_simple_react_kv` -> `match_key_value_reply`, `missing_simple_react_kv_labels` -> `missing_key_value_labels`,
-  `simple_react_kv_blocks` -> `key_value_blocks`, and `SIMPLE_REACT_KV_LABELS` -> `KEY_VALUE_LABELS`;
+  and `SIMPLE_REACT_KV_LABELS` -> `KEY_VALUE_LABELS`;
   `fold_label_case`, `label_end_after_whitespace`, `kv_scaffolding_label` and `FOREIGN_FINAL_ANSWER_LABEL` keep their names.
-  Removed, as nothing in fairlib read them: `strip_chat_role_prefix`, `simple_react_kv_tool_input_remainder`, the
+  Removed, as nothing in fairlib read them: `strip_chat_role_prefix`, `simple_react_kv_blocks`, `simple_react_kv_tool_input_remainder`, the
   match's `response_text` field (`KeyValueMatch` holds `thought`, `tool_name`, `text` and `tool_input_at`) and the
   `field_names` parameter of `kv_scaffolding_label`, which takes the line alone. Migration: import the new names from
   the new modules; `match_key_value_reply(text)` and its `tool_input_remainder()` read what

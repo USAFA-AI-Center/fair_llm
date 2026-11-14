@@ -76,8 +76,8 @@ async def main() -> None:
             llm_response = await llm.ainvoke(messages)
             print(f"LLM: {llm_response.text}")
 
-            # keep agent 'statefull'
-            messages.append(Message.user(user_input))
+            # The reply joins the conversation, so the next turn sees it.
+            messages.append(llm_response)
 
         except (EOFError, KeyboardInterrupt):
             # End of piped input or Ctrl-C: the session is over.

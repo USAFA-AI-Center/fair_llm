@@ -829,7 +829,6 @@ fair_llm/
 |   |   |   |-- file_job_store.py          (FileJobStore)
 |   |   |   `-- job_runner.py              (JobRunner)
 |   |   |-- planning/
-|   |   |   |-- example_turns.py           (splits a worked example into turns)
 |   |   |   |-- key_value_reply.py         (the key-value reply format)
 |   |   |   |-- parse_helpers.py
 |   |   |   |-- react_planner.py           (ReActPlanner)

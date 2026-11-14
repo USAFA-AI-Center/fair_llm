@@ -48,7 +48,6 @@ from typing import List, Optional, Tuple
 # The helpers both committee demos share.
 from autograder_common import (
     CaseClerk,
-    assistant_turn,
     create_agent,
     format_report,
     score_line,
@@ -58,14 +57,17 @@ from autograder_common import (
 
 from fairlib import (
     AbstractTool,
+    Action,
     AgentEventBus,
     ChatModel,
     ChromaDBVectorStore,
     DocumentProcessor,
     Example,
     FairlibError,
+    FinalAnswer,
     GradeEssayFromRubricTool,
     HuggingFaceAdapter,
+    Observation,
     PromptBuilder,
     RAGQueryTool,
     ReadFileTool,
@@ -74,11 +76,12 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     SimpleRetriever,
+    Thought,
     ToolBatchScheduledEvent,
+    ToolCallBatch,
     ToolCallPostEvent,
     WorkerAgentTool,
     build_worker_manager,
-    observation_text,
 )
 
 # The files of one essay's case folder.
@@ -428,11 +431,8 @@ def build_committee(
     ]
 
     # Application prompt content for the manager
-    grade = ("grade_essay_from_rubric", GRADE_INPUT)
-    review_content = (
-        "content_analyst",
-        {"subtask": content_subtask()},
-    )
+    grade = Action("grade_essay_from_rubric", GRADE_INPUT)
+    review_content = Action("content_analyst", {"subtask": content_subtask()})
     # The first example delegates the checks that need no other review, and
     # names only seats that are registered: the fact checker exists only
     # when course materials were given.
@@ -443,18 +443,19 @@ def build_committee(
             f"{RUBRIC_FILE}."
         ),
     }
-    first_calls = [
-        (tool.name, {"subtask": first_subtasks[tool.name]})
+    first_calls = tuple(
+        Action(tool.name, {"subtask": first_subtasks[tool.name]})
         for tool in committee
         if tool.name in first_subtasks
-    ]
+    )
     first_thought = (
         "The two checks are independent, so I delegate both in one turn."
         if len(first_calls) > 1
         else "The writing review needs no other review, so I delegate it first."
     )
-    grading_failed = (
-        "Error in tool 'grade_essay_from_rubric': No grade was produced ..."
+    grading_failed = Observation(
+        "grade_essay_from_rubric",
+        "Error in tool 'grade_essay_from_rubric': No grade was produced ...",
     )
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition(
@@ -466,59 +467,67 @@ def build_committee(
     )
     builder.examples.append(
         Example(
-            "User: Grade the essay in the case folder.\n"
-            + assistant_turn(first_thought, *first_calls)
+            "Grade the essay in the case folder.",
+            (ToolCallBatch(Thought(first_thought), first_calls),),
         )
     )
     builder.examples.append(
         Example(
-            observation_text("content_analyst", "<the last review>")
-            + "\n"
-            + assistant_turn("Every review is filed, so I grade.", grade)
+            None,
+            (
+                Observation("content_analyst", "<the last review>"),
+                ToolCallBatch(Thought("Every review is filed, so I grade."), (grade,)),
+            ),
         )
     )
     builder.examples.append(
         Example(
-            observation_text(
-                "grade_essay_from_rubric",
-                "Error in tool 'grade_essay_from_rubric': File "
-                f"'{REVIEW_FILES['content_analyst']}' does not exist. ...",
-            )
-            + "\n"
-            + assistant_turn(
-                "The content review is not filed yet, so I delegate it.",
-                review_content,
-            )
-        )
-    )
-    builder.examples.append(
-        Example(
-            observation_text(
-                "grade_essay_from_rubric",
-                '{"graded_criteria": [...], "overall_feedback": "...", "final_score": 72}',
-            )
-            + "\n"
-            + assistant_turn(
-                "The grade is in, so I finish.",
-                ("final_answer", {"text": "Graded: final score 72."}),
-            )
-        )
-    )
-    builder.examples.append(
-        Example(
-            observation_text("grade_essay_from_rubric", grading_failed)
-            + "\n"
-            + assistant_turn("Grading failed once, so I call it once more.", grade)
-            + "\n"
-            + observation_text("grade_essay_from_rubric", grading_failed)
-            + "\n"
-            + assistant_turn(
-                "Grading failed twice, so there is no grade to report.",
-                (
-                    "final_answer",
-                    {"text": "No grade was produced: the grading tool failed twice."},
+            None,
+            (
+                Observation(
+                    "grade_essay_from_rubric",
+                    "Error in tool 'grade_essay_from_rubric': File "
+                    f"'{REVIEW_FILES['content_analyst']}' does not exist. ...",
                 ),
-            )
+                ToolCallBatch(
+                    Thought("The content review is not filed yet, so I delegate it."),
+                    (review_content,),
+                ),
+            ),
+        )
+    )
+    builder.examples.append(
+        Example(
+            None,
+            (
+                Observation(
+                    "grade_essay_from_rubric",
+                    '{"graded_criteria": [...], "overall_feedback": "...", '
+                    '"final_score": 72}',
+                ),
+                FinalAnswer(
+                    "Graded: final score 72.",
+                    thought=Thought("The grade is in, so I finish."),
+                ),
+            ),
+        )
+    )
+    builder.examples.append(
+        Example(
+            None,
+            (
+                grading_failed,
+                ToolCallBatch(
+                    Thought("Grading failed once, so I call it once more."), (grade,)
+                ),
+                grading_failed,
+                FinalAnswer(
+                    "No grade was produced: the grading tool failed twice.",
+                    thought=Thought(
+                        "Grading failed twice, so there is no grade to report."
+                    ),
+                ),
+            ),
         )
     )
 

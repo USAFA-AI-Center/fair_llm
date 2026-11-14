@@ -182,7 +182,10 @@ final system prompt that gets sent to the LLM:
 \item
   \textbf{Example}: This provides few-shot examples of a perfect
   thought/action process. This is one of the most powerful ways to guide
-  the LLM's reasoning, especially for multi-step tasks.
+  the LLM's reasoning, especially for multi-step tasks. An example is
+  data, the steps of a run (a ToolCallBatch, the Observation that answers
+  it, a FinalAnswer), and the planner writes each turn in its own reply
+  format.
 \item
 \end{itemize}
 
@@ -281,32 +284,54 @@ If you are building an agent for a complex task that requires a specific
 sequence of actions, the best way to teach it is by example. fairlib
 ships no examples, so you add your own.
 
+An Example holds an optional user request and the steps of its run, built
+from the same values a run commits to its session log: a ToolCallBatch
+(a Thought and its Actions), the Observation that answers each call, and a
+FinalAnswer. You never write the reply format yourself. The planner renders
+every example in the reply format of the path a call takes, with the same
+render\_step and render\_observation that write the session history, so the
+example shows the model exactly the turns it is asked to write, and
+switching a planner from JSON\_ACTION to KEY\_VALUE re-renders every
+example. An example may also open on an Observation (a run already under
+way) and end on a call.
 
 \begin{lstlisting}[language=Python]
+from fairlib import Action, Example, Observation, Thought, ToolCallBatch
+
 # Add a new, custom example
 planner.prompt_builder.examples.append(
     Example(
-        "# --- Example: Custom Multi-Step Workflow ---\n"
-        "user: Find the price of Bitcoin and tell me the weather in that city.\n"
-        "assistant: "
-        "Thought: First, I need to find the price of Bitcoin to know what "
-        "'that city' refers to. I will use the price_lookup tool.\n"
-        "Action:\n"
-        "tool_name: price_lookup\n"
-        "tool_input: {\"query\": \"current price of Bitcoin\"}\n"
-        "\n"
-        '<observation tool="price_lookup">\n'
-        "The current price of Bitcoin is $65,000 USD in San Francisco.\n"
-        "</observation>\n"
-        "assistant: "
-        "Thought: I have the price and the city (San Francisco). Now I need to "
-        "find the weather there. I will use the weather tool.\n"
-        "Action:\n"
-        "tool_name: weather\n"
-        "tool_input: {\"city\": \"San Francisco\"}"
+        "Find the price of Bitcoin and tell me the weather in that city.",
+        (
+            ToolCallBatch(
+                Thought(
+                    "First, I need to find the price of Bitcoin to know what "
+                    "'that city' refers to. I will use the price_lookup tool."
+                ),
+                (Action("price_lookup", {"query": "current price of Bitcoin"}),),
+            ),
+            Observation(
+                "price_lookup",
+                "The current price of Bitcoin is $65,000 USD in San Francisco.",
+            ),
+            ToolCallBatch(
+                Thought(
+                    "I have the price and the city (San Francisco). Now I need "
+                    "to find the weather there. I will use the weather tool."
+                ),
+                (Action("weather", {"city": "San Francisco"}),),
+            ),
+        ),
     )
 )
 \end{lstlisting}
+
+PromptBuilder.set\_example(name, user, steps) adds a named example, or
+replaces the one with that name, and remove\_example(name) removes it. When
+the planner prepares the prompt (on every call, and in
+render\_system\_prompt()), it refuses a stale example with
+ConfigurationError before any model call: a call that names a tool the
+registry does not hold, or an input the tool's input\_schema refuses.
 
 \section{From Thought to Action: The ToolExecutor}\label{from-thought-to-action-the-toolexecutor}
 
