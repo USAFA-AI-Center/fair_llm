@@ -86,11 +86,16 @@ _ADD = Example(
 )
 
 
+def _echo_registry() -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    return registry
+
+
 @pytest.fixture
 def builder() -> PromptBuilder:
     """A builder populated the way the old prompts.py demo populated it."""
-    registry = ToolRegistry()
-    registry.register_tool(_EchoTool())
+    registry = _echo_registry()
     registry.register_tool(
         _EchoTool("weather_tool", "Gets the current weather for a city.")
     )
@@ -569,6 +574,7 @@ def test_names_never_render() -> None:
     named.set_format_instruction("tone", "Be brief.")
     named.set_example("sample", "an example", (_call(),))
     for b in (plain, named):
+        b.add_tool_registry(_echo_registry())
         b.set_example_renderer(_minimal())
     assert named.build_system_prompt_string(
         temporal_context=False
@@ -665,34 +671,46 @@ def _minimal(planner_class=MinimalPlanner):
 
 # An Example is built from the step values; each row breaks one rule.
 @pytest.mark.parametrize(
-    "user, steps, refusal",
+    "fields, refusal",
     [
-        ("q", (), "at least one step"),
-        ("q", [_call()][0], "list or tuple"),
-        ("q", (Message.user("hi"),), "step 1 is Message"),
-        (3, (_call(),), "user is int"),
-        ("q", (_call(), Observation("other_tool", "x")), "step 2 answers 'other_tool'"),
+        (("q", ()), "at least one step"),
+        (("q", [_call()][0]), "list or tuple"),
+        (("q", (Message.user("hi"),)), "step 1 is Message"),
+        ((3, (_call(),)), "user is int"),
         (
-            "q",
-            (_call(), Observation("echo_tool", "a"), Observation("echo_tool", "b")),
+            ("q", (_call(), Observation("other_tool", "x"))),
+            "step 2 answers 'other_tool'",
+        ),
+        (
+            (
+                "q",
+                (_call(), Observation("echo_tool", "a"), Observation("echo_tool", "b")),
+            ),
             "step 3 answers no call",
         ),
-        ("q", (FinalAnswer("a"), _call()), "final answer is the last step"),
-        ("q", (_call(), _call()), "step 2 follows a call with no result"),
-        ("q", (_call(), FinalAnswer("a")), "step 2 follows a call with no result"),
+        (("q", (FinalAnswer("a"), _call())), "final answer is the last step"),
+        (("q", (_call(), _call())), "step 2 follows a call with no result"),
+        (("q", (_call(), FinalAnswer("a"))), "step 2 follows a call with no result"),
         (
-            "q",
             (
-                _call(),
-                Observation("echo_tool", "x", media=(MediaBlock("image/png", b"x"),)),
+                "q",
+                (
+                    _call(),
+                    Observation(
+                        "echo_tool", "x", media=(MediaBlock("image/png", b"x"),)
+                    ),
+                ),
             ),
             "carries media",
         ),
+        (("q", (_call(),), 5), "name must be a string; got int"),
+        (("q", (_call(),), ""), "name must be a non-blank string; got ''"),
+        (("q", (_call(),), " \n"), "name must be a non-blank string"),
     ],
 )
-def test_an_example_breaking_a_construction_rule_is_refused(user, steps, refusal):
+def test_an_example_breaking_a_construction_rule_is_refused(fields, refusal):
     with pytest.raises(ConfigurationError, match=refusal):
-        Example(user, steps)
+        Example(*fields)
 
 
 def test_an_example_may_open_on_a_result_and_end_on_a_call() -> None:
@@ -735,16 +753,63 @@ def test_a_builder_holding_examples_without_a_renderer_refuses_to_render() -> No
 @pytest.mark.parametrize(
     "steps",
     [
-        (ToolCallBatch(Thought(""), (Action("echo_tool", {}, provider_call_id="p"),)),),
+        (
+            ToolCallBatch(
+                Thought(""),
+                (Action("echo_tool", {"input": "x"}, provider_call_id="p"),),
+            ),
+        ),
         (Observation("echo_tool", "4"), FinalAnswer("4")),
     ],
     ids=["tool_call_turn", "tool_result_turn"],
 )
 def test_a_native_turn_is_refused_in_an_example(steps) -> None:
     b = PromptBuilder()
+    b.add_tool_registry(_echo_registry())
     b.examples.append(Example("q", steps))
     b.set_example_renderer(_minimal(MinimalNativePlanner))
     with pytest.raises(ConfigurationError, match="native tool-call turn"):
+        b.build_system_prompt_string()
+
+
+def _stale(*steps) -> Example:
+    return Example("q", steps, name="stale")
+
+
+@pytest.mark.parametrize(
+    "entry, refusal",
+    [
+        (
+            _stale(_call("lookup")),
+            "step 1 of example 2 \\('stale'\\): it calls 'lookup', which the tool "
+            "catalog does not hold",
+        ),
+        (
+            _stale(ToolCallBatch(Thought("t"), (Action("echo_tool", {"text": "x"}),))),
+            "step 1 of example 2 \\('stale'\\): its input to 'echo_tool' is refused",
+        ),
+        (
+            _stale(Observation("removed_tool", "r"), FinalAnswer("a")),
+            "step 1 of example 2 \\('stale'\\): it answers 'removed_tool', which the "
+            "tool catalog does not hold",
+        ),
+        ("User: hi\nThought: greet", "example 2 is str, not an Example"),
+    ],
+    ids=[
+        "unregistered_tool",
+        "refused_input",
+        "unregistered_observation_tool",
+        "not_an_example",
+    ],
+)
+def test_an_example_its_tool_catalog_would_not_take_is_refused_at_render(
+    entry, refusal
+) -> None:
+    b = PromptBuilder()
+    b.add_tool_registry(_echo_registry())
+    b.examples.extend([_ADD, entry])
+    b.set_example_renderer(_minimal())
+    with pytest.raises(ConfigurationError, match=f"PromptBuilder: {refusal}"):
         b.build_system_prompt_string()
 
 
@@ -759,6 +824,7 @@ def test_a_clone_renders_through_the_same_planner() -> None:
             raise AssertionError("a clone must not copy its renderer")
 
     b = PromptBuilder()
+    b.add_tool_registry(_echo_registry())
     b.examples.append(_ADD)
     b.set_example_renderer(_minimal(_Uncopyable))
     assert b.clone().build_system_prompt_string() == b.build_system_prompt_string()

@@ -2,11 +2,12 @@
 # tests/modules/planning/test_example_validation.py
 """A worked example is data: the planner checks it and renders it in its own format.
 
-When it prepares the prompt, the planner refuses an example whose call names a
-tool the registry does not hold, whose input the tool's schema refuses, or
-whose turn its own reader does not read back as the same step, so a stale or
-unreadable example fails once, loudly. Each example turn in the system prompt
-is the turn the session history holds for the same step.
+When it prepares the prompt, the planner refuses an example whose turn its own
+reader does not read back as the same step, and the builder, rendering it,
+refuses a call or result naming a tool its catalog does not hold or an input
+the tool's schema refuses, so a stale or unreadable example fails once,
+loudly. Each example turn in the system prompt is the turn the session
+history holds for the same step.
 """
 
 import asyncio
@@ -101,7 +102,7 @@ def _planner(config, *examples, planner_class=ReActPlanner, adapter=None):
 
 
 def _run(config, example, request):
-    """Run an agent whose model replies with the turns of example's steps; return it and its planner."""
+    """Run an agent whose model replies with the turns of example's steps; return it, its planner and its adapter."""
     adapter = schema_adapter() if config == "constrained" else reply_adapter()
     planner = _planner(config, example, adapter=adapter)
     adapter.replies = [
@@ -113,13 +114,14 @@ def _run(config, example, request):
         planner.llm, planner, tool_executor=ToolExecutor(planner.tool_registry)
     )
     asyncio.run(agent.arun(request))
-    return agent, planner
+    return agent, planner, adapter
 
 
 @pytest.mark.parametrize("config", list(CONFIGS))
 def test_each_example_turn_is_the_turn_history_holds_for_the_same_step(config):
-    agent, planner = _run(config, _JOIN, _JOIN.user)
-    assert planner._call_path().constrained is (config == "constrained")
+    agent, planner, adapter = _run(config, _JOIN, _JOIN.user)
+    constrained = adapter.requests[0].response_schema is not None
+    assert constrained is (config == "constrained")
     history = TranscriptView(agent.session_log, planner).messages
     assert [message.role for message in history] == [
         "user",
@@ -148,7 +150,7 @@ def test_examples_never_enter_the_session_log():
         "An example-only request.",
         (_call(), Observation("pair_tool", "an example-only result"), FinalAnswer("a")),
     )
-    agent, planner = _run("json_action", example, "The real request.")
+    agent, planner, _ = _run("json_action", example, "The real request.")
     assert "example-only" in planner.render_system_prompt()
     stored = json.dumps([record.to_dict() for record in agent.session_log.records])
     assert "The real request." in stored
@@ -158,14 +160,20 @@ def test_examples_never_enter_the_session_log():
 @pytest.mark.parametrize(
     "step, refusal",
     [
-        (_call(tool="lookup"), "calls 'lookup', which the tool registry does not hold"),
+        (_call(tool="lookup"), "calls 'lookup', which the tool catalog does not hold"),
         (_call({"a": "x"}), "input to .pair_tool. is refused"),
+        (Observation("lookup", "r"), "answers 'lookup', which the tool catalog"),
         (_call(thought="\ud800"), "does not read back"),
     ],
-    ids=["unregistered_tool", "refused_input", "unreadable_turn"],
+    ids=[
+        "unregistered_tool",
+        "refused_input",
+        "unregistered_observation_tool",
+        "unreadable_turn",
+    ],
 )
 @pytest.mark.parametrize("config", list(CONFIGS))
-def test_an_example_the_planner_would_not_take_is_refused_at_preparation(
+def test_an_example_the_planner_would_not_take_is_refused_by_its_system_prompt(
     config, step, refusal
 ):
     planner = _planner(config, Example("q", (FinalAnswer("a"),)), Example("q", (step,)))

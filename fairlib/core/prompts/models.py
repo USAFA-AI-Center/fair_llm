@@ -101,7 +101,7 @@ def _example_document(example: Example) -> Dict[str, Any]:
     """
     # Imported here: the session records import the events, which import
     # this module.
-    from fairlib.core.session_records import _content_document
+    from fairlib.core.session_records import content_document
 
     return {
         "name": entry_name(example),
@@ -111,7 +111,7 @@ def _example_document(example: Example) -> Dict[str, Any]:
                 "kind": "observation"
                 if exact_isinstance(step, Observation)
                 else "step",
-                "content": _content_document(step),
+                "content": content_document(step),
             }
             for step in example.steps
         ],
@@ -123,10 +123,11 @@ def _example_from(document: object) -> Example:
 
     Raises:
         ConfigurationError: When document is not an object of those keys, a
-            step is not a step or observation entry its serializer reads, or
-            Example refuses the steps.
+            step is not a step or observation entry its serializer reads, a
+            step's content holds a key its value does not write back, or
+            Example refuses the example.
     """
-    from fairlib.core.session_records import _content_from
+    from fairlib.core.session_records import content_document, content_from
 
     if not exact_isinstance(document, dict):
         raise ConfigurationError(
@@ -149,7 +150,13 @@ def _example_from(document: object) -> Example:
                 f"{what} is not an object of a kind (step or observation) and its "
                 "content."
             )
-        steps.append(_content_from(kind, step["content"], what))
+        value = content_from(kind, step["content"], what)
+        if content_document(value) != step["content"]:
+            raise ConfigurationError(
+                f"{what}'s content holds a key or value that its "
+                f"{type_name(value)} does not write back."
+            )
+        steps.append(value)
     return Example(entry.get("user"), tuple(steps), name=entry.get("name"))
 
 
@@ -183,17 +190,15 @@ class PromptContent(BaseModel):
     @model_validator(mode="after")
     def _reject_repeated_entry_names(self) -> PromptContent:
         """Refuse a name two entries of one section share."""
-        for field_name, names in (
-            (
-                "format_instructions",
-                [
-                    entry.name
-                    for entry in self.format_instructions
-                    if isinstance(entry, PromptEntry)
-                ],
-            ),
-            ("examples", [entry["name"] for entry in self.examples]),
-        ):
+        sections = {
+            "format_instructions": [
+                entry.name
+                for entry in self.format_instructions
+                if isinstance(entry, PromptEntry)
+            ],
+            "examples": [entry["name"] for entry in self.examples],
+        }
+        for field_name, names in sections.items():
             repeated = repeated_names(names)
             if repeated:
                 raise PydanticCustomError(

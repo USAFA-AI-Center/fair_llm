@@ -11,7 +11,8 @@ Overview:
     it and as a key-value planner over the same builder renders it (on the
     text path, since a constrained call always asks for JSON). An example
     whose call names a tool the registry does not hold, and then one whose
-    input the tool's schema refuses, are refused before any model call.
+    input the tool's schema refuses, are refused by the prompt builder as
+    render_system_prompt renders them, before any model call.
     Removing that example, and the edited instruction, by name leaves the
     method instruction and the add example, and the agent answers with no
     answer_style instruction.
@@ -32,9 +33,10 @@ Teaches:
         the config file
     - PromptsReloadedEvent: fired on the agent's bus by
         load_prompts_into_agent, carrying the PromptContent it applied
-    - ReActPlanner.render_system_prompt: raises ConfigurationError for an
-        example that calls an unregistered tool or carries an input the
-        tool's schema refuses, before any model call
+    - ReActPlanner.render_system_prompt: the PromptBuilder it renders
+        raises ConfigurationError for an example that calls a tool its
+        catalog does not hold or carries an input the tool's schema refuses,
+        before any model call
 
 You will see:
     The named instructions and an answer in digits; the planner's mandatory

@@ -220,9 +220,8 @@ FOREIGN_FINAL_ANSWER_LABEL = "Final Answer:"
 # The labels that structure a transcript: the response's own lines, the
 # opening of the observation block the framework writes after a tool call,
 # and the foreign Final Answer: line.
-_OBSERVATION_LABEL = OBSERVATION_OPEN
 _SCAFFOLDING_LABELS: Tuple[str, ...] = KEY_VALUE_LABELS + (
-    _OBSERVATION_LABEL,
+    OBSERVATION_OPEN,
     FOREIGN_FINAL_ANSWER_LABEL,
 )
 

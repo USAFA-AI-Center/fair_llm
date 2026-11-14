@@ -328,10 +328,12 @@ planner.prompt_builder.examples.append(
 
 PromptBuilder.set\_example(name, user, steps) adds a named example, or
 replaces the one with that name, and remove\_example(name) removes it. When
-the planner prepares the prompt (on every call, and in
-render\_system\_prompt()), it refuses a stale example with
-ConfigurationError before any model call: a call that names a tool the
-registry does not hold, or an input the tool's input\_schema refuses.
+the prompt is rendered (on every call, and in render\_system\_prompt()),
+a stale example is refused with ConfigurationError before any model call.
+The PromptBuilder refuses a call or an observation that names a tool its
+catalog (the registry's tools, from add\_tool\_registry) does not hold, and
+an input the tool's input\_schema refuses; the planner refuses a step whose
+turn its own reader does not read back as the same step.
 
 \section{From Thought to Action: The ToolExecutor}\label{from-thought-to-action-the-toolexecutor}
 

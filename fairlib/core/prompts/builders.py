@@ -10,6 +10,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Dict,
     Iterable,
     List,
     Optional,
@@ -19,8 +20,17 @@ from typing import (
     cast,
 )
 
-from fairlib.core.errors import ConfigurationError
-from fairlib.core.limits import exact_isinstance, exact_str, type_name
+from pydantic import BaseModel
+
+from fairlib.core.errors import ConfigurationError, ToolInputValidationError
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    type_name,
+)
 from fairlib.core.message import (
     FinalAnswer,
     Message,
@@ -40,6 +50,7 @@ from fairlib.core.prompts.items import (
     repeated_names,
 )
 from fairlib.core.prompts.schema_render import render_scheduling_rule
+from fairlib.core.tool_input_schema import validate_tool_input
 from fairlib.core.tool_registry import ToolRegistry
 
 if TYPE_CHECKING:
@@ -97,6 +108,23 @@ def _remove_named(items: List, name: object, kind: str) -> None:
     raise ConfigurationError(f"No {kind} is named {key!r}.")
 
 
+def _quoted(tool_name: str) -> str:
+    """An example's tool name, quoted and bounded for a refusal."""
+    return repr(bounded(tool_name, MAX_QUOTED_KEY_CHARS))
+
+
+def _catalog_schema(
+    schemas: Dict[str, Type[BaseModel]], tool_name: str, refusal: str
+) -> Type[BaseModel]:
+    """The input_schema the catalog holds for tool_name; refusal opens the error when it holds none."""
+    schema = schemas.get(exact_str(tool_name))
+    if schema is None:
+        raise ConfigurationError(
+            f"{refusal} {_quoted(tool_name)}, which the tool catalog does not hold."
+        )
+    return schema
+
+
 class PromptBuilder:
     """Assembles a system prompt from its items and combines it with history into a message list.
 
@@ -104,7 +132,8 @@ class PromptBuilder:
     replaced or removed by that name, so a consumer customizes one
     instruction without rewriting the section; unnamed entries are plain
     list items. Examples render through the planner set with
-    set_example_renderer.
+    set_example_renderer, and every tool an example calls or answers must
+    be in the catalog add_tool_registry built.
 
     temporal_context switches the Current Time section for this builder:
     True or False beats the setting prompts.temporal_context, None (the
@@ -375,12 +404,19 @@ class PromptBuilder:
         """The example's user line, then each step's turn as the renderer writes it.
 
         Raises:
-            ConfigurationError: When no renderer is set, or the renderer
-                writes a native tool-call turn, which a system prompt cannot
-                show.
+            ConfigurationError: When example is not an Example, no renderer
+                is set, a step calls or answers a tool the catalog
+                (add_tool_registry) does not hold, a call's input is refused
+                by its tool's input_schema, or the renderer writes a native
+                tool-call turn, which a system prompt cannot show.
         """
         from fairlib.core.session_log import rendered_observation, rendered_step
 
+        if not exact_isinstance(example, Example):
+            raise ConfigurationError(
+                f"PromptBuilder: example {number} is {type_name(example)}, not an "
+                "Example."
+            )
         planner = self._example_renderer
         if planner is None:
             raise ConfigurationError(
@@ -388,14 +424,37 @@ class PromptBuilder:
                 "planner sets itself with set_example_renderer when it prepares "
                 "the prompt."
             )
+        schemas = {
+            entry.name: entry.input_schema
+            for entry in self.tool_instructions
+            if exact_isinstance(entry, ToolCatalogEntry)
+        }
+        name = entry_name(example)
+        label = f"example {number}" if name is None else f"example {number} ({name!r})"
         lines = [] if example.user is None else [f"User: {example.user}"]
         results = 0
-        for step in example.steps:
+        for step_number, step in enumerate(example.steps, start=1):
+            where = f"PromptBuilder: step {step_number} of {label}:"
             if exact_isinstance(step, Observation):
+                _catalog_schema(schemas, step.tool_name, f"{where} it answers")
                 results += 1
                 call_id = f"example-{number}-{results}"
                 turn = rendered_observation(planner, step, call_id)
             else:
+                if exact_isinstance(step, ToolCallBatch):
+                    for action in step.actions:
+                        schema = _catalog_schema(
+                            schemas, action.tool_name, f"{where} it calls"
+                        )
+                        try:
+                            validate_tool_input(
+                                schema, action.tool_input, tool_name=action.tool_name
+                            )
+                        except ToolInputValidationError as exc:
+                            raise ConfigurationError(
+                                f"{where} its input to {_quoted(action.tool_name)} "
+                                f"is refused: {exception_text(exc)}"
+                            ) from exc
                 turn = rendered_step(
                     planner, cast(Union[ToolCallBatch, FinalAnswer], step)
                 )

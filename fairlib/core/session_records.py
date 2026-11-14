@@ -765,14 +765,21 @@ def _stored_content(
     return _with_frozen_metadata(cast(Message, content), "Commit.content")
 
 
-def _content_document(content: CommitContent) -> Dict[str, Any]:
+def content_document(content: CommitContent) -> Dict[str, Any]:
+    """The JSON document a Commit's content is stored as; content_from reads it back."""
     if exact_isinstance(content, Message):
         return _message_document(cast(Message, content), "Commit.content")
     return plain_containers(content.to_dict(), what="Commit.content")
 
 
-def _content_from(kind: object, document: object, what: str) -> CommitContent:
-    """Read a Commit's content back as the type its kind holds."""
+def content_from(kind: object, document: object, what: str) -> CommitContent:
+    """Read a Commit's content back as the type its kind holds.
+
+    Raises:
+        ConfigurationError: When kind is not a Commit kind, or document is
+            not what content_document writes for it, as the reader of its
+            type states.
+    """
     if kind == "observation":
         return Observation.from_dict(document)
     if kind == "step":
@@ -853,7 +860,7 @@ class Commit(_RecordStamp, FairlibEvent):
         return {
             **super().to_dict(),
             "kind": self.kind,
-            "content": _content_document(self.content),
+            "content": content_document(self.content),
             "call_ids": list(self.call_ids),
             "taint": self.taint.value,
         }
@@ -879,7 +886,7 @@ class Commit(_RecordStamp, FairlibEvent):
             )
         return cls(
             kind=kind,
-            content=_content_from(kind, _required(data, "content", what), what),
+            content=content_from(kind, _required(data, "content", what), what),
             call_ids=_required(data, "call_ids", what),
             taint=_stored_taint(data, what),
             **_stamp_from(data, what),

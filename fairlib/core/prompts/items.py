@@ -170,14 +170,15 @@ class Example:
     (PromptBuilder.set_example_renderer), so an example is written once and
     shown in whatever reply format the planner reads. An example may open on
     an Observation, a run already under way, and may end on a call. A name
-    makes the example addressable, as it does a FormatInstruction.
+    makes the example addressable, as it does a FormatInstruction. user is
+    the author's own text and renders verbatim, as role_definition does.
 
     Raises:
-        ConfigurationError: When user is neither None nor a str, steps is not
-            a non-empty list or tuple of those values, an Observation answers
-            no call or a call to another tool, or carries media, a step
-            follows a call that has no result, or a final answer is not the
-            last step.
+        ConfigurationError: When name is neither None nor a non-blank str,
+            user is neither None nor a str, steps is not a non-empty list or
+            tuple of those values, an Observation answers no call or a call
+            to another tool, or carries media, a step follows a call that has
+            no result, or a final answer is not the last step.
     """
 
     user: Optional[str]
@@ -185,6 +186,11 @@ class Example:
     name: Optional[str] = None
 
     def __post_init__(self) -> None:
+        name = entry_name(self)
+        if name is not None and not name.strip():
+            raise ConfigurationError(
+                f"An example's name must be a non-blank string; got {name!r}."
+            )
         if self.user is not None and not exact_isinstance(self.user, str):
             raise ConfigurationError(
                 f"An example's user is {type_name(self.user)}, not a str."

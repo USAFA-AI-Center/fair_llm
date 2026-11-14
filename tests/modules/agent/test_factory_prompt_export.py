@@ -3637,6 +3637,71 @@ def test_a_text_example_from_1_7_on_is_refused_typed(version, entry):
         parse_agent_document(document)
 
 
+_ANSWER = FinalAnswer("a", thought=Thought("t")).to_dict()
+
+
+@pytest.mark.parametrize(
+    "example, refusal",
+    [
+        ({"steps": [{"kind": "user", "content": _ANSWER}]}, "not an object of a kind"),
+        ({"steps": [{"kind": "step"}]}, "not an object of a kind"),
+        ({"steps": [{"kind": "step", "content": "a"}]}, "names neither ToolCallBatch"),
+        ({"steps": [{"kind": "observation", "content": "a"}]}, "Observation.from_dict"),
+        (
+            {"steps": [{"kind": "step", "content": {**_ANSWER, "zz": 1}}]},
+            "content holds a key",
+        ),
+        (
+            {
+                "steps": [
+                    {
+                        "kind": "step",
+                        "content": {**_ANSWER, "thought": {"text": "t", "zz": 1}},
+                    }
+                ]
+            },
+            "content holds a key",
+        ),
+        (
+            {
+                "steps": [
+                    {
+                        "kind": "observation",
+                        "content": {**Observation("lookup", "x").to_dict(), "zz": 1},
+                    }
+                ]
+            },
+            "content holds a key",
+        ),
+        ({"name": "", "steps": [{"kind": "step", "content": _ANSWER}]}, "non-blank"),
+        ({"name": 5, "steps": [{"kind": "step", "content": _ANSWER}]}, "got int"),
+    ],
+    ids=[
+        "wrong_kind",
+        "no_content",
+        "content_not_a_step",
+        "content_not_an_object",
+        "unknown_content_key",
+        "unknown_nested_content_key",
+        "unknown_observation_key",
+        "blank_name",
+        "name_not_a_string",
+    ],
+)
+def test_a_malformed_example_document_is_refused_typed(example, refusal):
+    from fairlib.core.agent_config import parse_agent_document
+
+    document = {
+        "type": "agent",
+        "prompts": {"content": {"examples": [example]}},
+        "agent": {"tools": []},
+    }
+    with pytest.raises(
+        ConfigurationError, match=f"'examples' entry 0 is refused: .*{refusal}"
+    ):
+        parse_agent_document(document)
+
+
 @pytest.mark.asyncio
 async def test_a_saved_agent_keeps_its_structured_examples(tmp_path):
     example = Example(

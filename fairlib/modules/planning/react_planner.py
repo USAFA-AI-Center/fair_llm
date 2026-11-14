@@ -67,7 +67,6 @@ from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
     PlannerParseError,
-    ToolInputValidationError,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ConstrainedDecodingDeclinedEvent, StreamSource
@@ -119,7 +118,6 @@ from fairlib.core.tool_declarations import tool_name_refusal
 from fairlib.core.tool_input_schema import (
     FinalAnswerInput,
     action_json_schema,
-    validate_tool_input,
 )
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelNeeds
@@ -510,12 +508,12 @@ class ReActPlanner(AbstractPlanner):
         )
 
     def _check_examples(self, builder: PromptBuilder, path: _CallPath) -> None:
-        """Refuse an example that the registry or the reader of path would not take.
+        """Refuse an example whose turns the reader of path would not read back.
 
-        Each call must name a registered tool and carry an input its
-        input_schema accepts, and each step's turn, rendered as history
-        renders it, must read back through the reader of path as the same
-        thought, tool names and inputs, or the same final answer.
+        Each step's turn, rendered as history renders it, must read back
+        through the reader of path as the same thought, tool names and
+        inputs, or the same final answer. The builder refuses a call or a
+        result its tool catalog would not take when it renders the example.
         """
         planner_name = type(self).__name__
         for index, example in enumerate(builder.examples, start=1):
@@ -545,22 +543,6 @@ class ReActPlanner(AbstractPlanner):
         self, step: Union[ToolCallBatch, FinalAnswer], path: _CallPath
     ) -> None:
         """Refuse one example step, as _check_examples states."""
-        if exact_isinstance(step, ToolCallBatch):
-            for action in cast(ToolCallBatch, step).actions:
-                name = _quoted_name(action.tool_name)
-                schema = self._tool_schema(action.tool_name)
-                if schema is None:
-                    raise ConfigurationError(
-                        f"it calls {name}, which the tool registry does not hold."
-                    )
-                try:
-                    validate_tool_input(
-                        schema, action.tool_input, tool_name=action.tool_name
-                    )
-                except ToolInputValidationError as exc:
-                    raise ConfigurationError(
-                        f"its input to {name} is refused: {exception_text(exc)}"
-                    ) from exc
         try:
             read = self._parse_reply(rendered_step(self, step).text, path)
         except PlannerParseError as exc:
@@ -1559,9 +1541,8 @@ def _observed_since_request(history: Sequence[Message]) -> bool:
 def _step_shape(step: Union[ToolCallBatch, FinalAnswer]) -> Any:
     """What a step's turn must read back as: its thought text, and its calls or answer text."""
     if exact_isinstance(step, FinalAnswer):
-        answer = cast(FinalAnswer, step)
-        thought = "" if answer.thought is None else answer.thought.text
-        return thought, answer.text
+        thought = "" if step.thought is None else step.thought.text
+        return thought, step.text
     batch = cast(ToolCallBatch, step)
     calls = [
         (action.tool_name, plain_containers(action.tool_input, what="An example input"))
