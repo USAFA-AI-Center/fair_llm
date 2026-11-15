@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/reliability/demo_error_routing.py
 """
 Every failure out of arun is a typed FairlibError, and its kind chooses the action.
