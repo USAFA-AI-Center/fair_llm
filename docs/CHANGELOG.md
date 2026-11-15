@@ -4265,6 +4265,7 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `normalize_user_input` returns a user `Message` as a copy whose metadata holds its own deep copy of every value, so the user turn `SimpleAgent` stores is equal to the caller's `Message` but not the same object, and a later edit of a container the caller holds reaches no record. Metadata that cannot be deep-copied is refused with `InvalidAgentInputError`. Migration: compare a stored user turn with `==`, not `is`.
 
 ### Fixed
+- `ToolRegistry` refuses with `ConfigurationError`, at registration, a tool whose `acall` cannot take `(tool_input, context)`, where it was admitted and every dispatch failed. `validate_tool_declarations` runs the check (`acall_refusal`), and the tool conformance suite's `acall_signature` row refuses in the same words.
 - `MCPClient.call_tool` reads a result's content as a list, and a content block as text or media, by its real type only, so a block whose `__class__` claims to be `TextContent`, `ImageContent` or `AudioContent` is named by its type and size, not read.
 - `SessionLog.open` refuses with `ConfigurationError`, naming the store's `read`, a store whose `read` answers anything but a tuple, where a raw `TypeError` escaped.
 - A stream filter whose `feed` or `finish` returns a coroutine is refused with the coroutine closed, so no "never awaited" warning follows the refusal.

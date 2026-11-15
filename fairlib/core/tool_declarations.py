@@ -385,13 +385,36 @@ def declaration_refusal(tool: object, member: str) -> Optional[ConfigurationErro
     return ConfigurationError(f"{where}, got {type_name(value)}.")
 
 
+def acall_refusal(tool: object) -> Optional[ConfigurationError]:
+    """The refusal of a tool whose acall cannot take (tool_input, context), or None.
+
+    The executor calls acall(tool_input, context) on every dispatch, so a tool
+    whose acall cannot be bound to two arguments would fail every call. An
+    acall whose signature cannot be read is not refused. The tool conformance
+    suite asks this too, so its row and registration refuse in the same words.
+    """
+    try:
+        signature = inspect.signature(cast("AbstractTool", tool).acall)
+    except (TypeError, ValueError):
+        return None
+    try:
+        signature.bind(None, None)
+    except TypeError:
+        return ConfigurationError(
+            f"Tool {type_name(tool)} acall{signature} cannot take "
+            "(tool_input, context); the executor calls acall(tool_input, context)."
+        )
+    return None
+
+
 def validate_tool_declarations(tool: object) -> None:
     """Refuse a tool that does not hold what AbstractTool requires of it.
 
     Each of name, description, input_schema, output_schema, side_effect,
     reaches_network, isolation, exec_isolation, reads_host, executables,
     path_grants, output_taint and output_media must be present and of its
-    kind, so code handed a checked tool reads these members directly.
+    kind, so code handed a checked tool reads these members directly, and
+    acall must take (tool_input, context) (acall_refusal).
     exec_isolation and output_taint are held by the class, never by an
     instance or a property (exec_isolation_of, output_taint_of). ToolRegistry
     runs this on every tool it holds, and each public entry that takes a tool
@@ -409,3 +432,6 @@ def validate_tool_declarations(tool: object) -> None:
         refusal = declaration_refusal(tool, member)
         if refusal is not None:
             raise refusal
+    refusal = acall_refusal(tool)
+    if refusal is not None:
+        raise refusal

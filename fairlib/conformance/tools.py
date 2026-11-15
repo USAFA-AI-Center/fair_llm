@@ -62,7 +62,6 @@ from pydantic import BaseModel, ValidationError
 from pydantic_core.core_schema import ErrorType
 
 from fairlib.conformance._report import (
-    CheckStatus,
     ConformanceFinding,
     failed,
     not_applicable,
@@ -142,6 +141,7 @@ from fairlib.core.security_context import (
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_records import CallResume, InputRequest, InputResponse
 from fairlib.core.tool_declarations import (
+    acall_refusal,
     declaration_refusal,
     declares_network_reach,
     exec_isolation_of,
@@ -337,13 +337,15 @@ def _egress_declaration(tool: AbstractTool) -> None:
 def _refusing_row(tool: AbstractTool) -> str:
     """The row whose rule refuses the tool, or empty when none of them does.
 
-    Registration checks the declarations first, then the name, the input
-    schema and the egress declaration, so the first of those that refuses
-    names the row.
+    Registration checks the declarations first, then the acall signature, the
+    name, the input schema and the egress declaration, so the first of those
+    that refuses names the row.
     """
     for member, row in _DECLARATION_ROWS:
         if declaration_refusal(tool, member) is not None:
             return row
+    if acall_refusal(tool) is not None:
+        return "acall_signature"
     for row, check in (
         ("name", validate_tool_name),
         ("input_schema", validate_tool_input_schema),
@@ -375,18 +377,8 @@ def _registration_blocker(tool: AbstractTool) -> str:
     return f"registration refuses the tool: {exception_text(refusal)}"
 
 
-def _dispatch_blocker(case: ToolCase, tool: AbstractTool) -> str:
-    """Why a check that dispatches the tool cannot observe it, or empty when it can."""
-    blocked = _registration_blocker(tool)
-    if blocked:
-        return blocked
-    if _check_acall_signature(case, tool).status is CheckStatus.FAILED:
-        return "the acall_signature row fails, so the executor cannot call acall"
-    return ""
-
-
 async def _blocked(case: ToolCase, tool: AbstractTool) -> str:
-    return await touch(case, lambda: _dispatch_blocker(case, tool))
+    return await touch(case, lambda: _registration_blocker(tool))
 
 
 async def _reset(case: ToolCase) -> None:
@@ -1042,20 +1034,13 @@ def _placeholder_refusals(schema: type[BaseModel], example: str) -> Optional[lis
 def _check_acall_signature(case: ToolCase, tool: AbstractTool) -> ConformanceFinding:
     """acall takes the validated input and the call's context, as the executor calls it."""
     check = "acall_signature"
+    refusal = acall_refusal(tool)
+    if refusal is not None:
+        return failed(check, exception_text(refusal))
     try:
-        signature = inspect.signature(tool.acall)
+        return passed(check, f"acall{inspect.signature(tool.acall)}")
     except (TypeError, ValueError):
         return not_observed(check, "the signature of acall cannot be read")
-    try:
-        signature.bind(None, None)
-    except TypeError:
-        return failed(
-            check,
-            f"acall{signature} cannot take (tool_input, context); the executor "
-            "calls acall(tool_input, context), so every dispatch fails with "
-            "ToolInvocationError",
-        )
-    return passed(check, f"acall{signature}")
 
 
 # The tool on its example input.

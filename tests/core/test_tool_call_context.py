@@ -203,17 +203,17 @@ class TestTheValue:
         assert fairlib.ToolCallContext is ToolCallContext
         assert "ToolCallContext" in fairlib.__all__
 
-    def test_acall_takes_it_and_gives_it_no_default(self) -> None:
+    def test_a_tool_whose_acall_cannot_take_it_is_refused_at_registration(
+        self,
+    ) -> None:
         class _OldSignature(_Holder):
             async def acall(self, tool_input: StringInput) -> ToolOutput:  # type: ignore[override]
                 return TextResult(result=tool_input.input)
 
-        result = _run(
-            _one(_executor(_OldSignature()), Action("holder", {"input": "x"}))
-        )
-        assert result.succeeded is False
-        assert type(result.error) is ToolInvocationError
-        assert "takes 2 positional arguments but 3 were given" in str(result.error)
+        with pytest.raises(ConfigurationError) as refused:
+            _executor(_OldSignature())
+        assert "_OldSignature acall(tool_input:" in str(refused.value)
+        assert "cannot take (tool_input, context)" in str(refused.value)
 
     def test_building_a_driver_for_a_tool_with_no_level_is_free(self) -> None:
         workspace = ManagedWorkspace(None, _Holder())

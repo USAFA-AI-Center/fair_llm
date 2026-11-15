@@ -2664,19 +2664,6 @@ class _OneArgumentTool(EchoTool):
         return self._reply(tool_input)
 
 
-def test_an_acall_without_a_context_fails_at_dispatch_typed():
-    registry = ToolRegistry()
-    registry.register_tool(_OneArgumentTool())
-    executor = executor_module.ToolExecutor(registry)
-
-    async def in_a_run():
-        async with executor.run():
-            return await executor.aexecute("echo", {"input": "hello"})
-
-    with pytest.raises(ToolInvocationError):
-        asyncio.run(asyncio.wait_for(in_a_run(), 10))
-
-
 def test_the_suite_names_an_acall_signature_without_a_context():
     report = _report(_case(_OneArgumentTool()))
     assert _status(report, "acall_signature") is CheckStatus.FAILED
@@ -2713,6 +2700,7 @@ def test_the_minimal_tool_conforms():
         (_PropertyOutputTaint(), "output_taint"),
         (_InstanceOutputTaint(), "output_taint"),
         (_SetOutputMedia(), "output_media"),
+        (_OneArgumentTool(), "acall_signature"),
     ],
 )
 def test_a_declaration_row_refuses_what_registration_refuses_in_its_words(tool, check):
@@ -2725,7 +2713,7 @@ def test_a_declaration_row_refuses_what_registration_refuses_in_its_words(tool, 
 @pytest.mark.parametrize(
     ("tool", "check", "precondition"),
     [
-        (_OneArgumentTool(), "acall_signature", "the executor cannot call acall"),
+        (_OneArgumentTool(), "acall_signature", "registration refuses the tool"),
         (_StringExecIsolation(), "exec_isolation", "registration refuses the tool"),
         (_IntReadsHost(), "reads_host", "registration refuses the tool"),
         (_StringIsolation(), "isolation_declaration", "registration refuses the tool"),
