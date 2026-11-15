@@ -12,20 +12,16 @@ Overview:
 Teaches:
     - ReActPlanner(max_actions_per_turn=4): one reply may hold up to four
         actions
-    - SideEffect: read-only calls in a batch run in parallel; a mutating call
-        runs alone, after the reads before it finish
+    - SideEffect: read-only calls in a batch run in parallel
     - ToolExecutor(parallel_read_only=, max_parallel_tools=): whether
         adjacent read-only calls run at the same time, and how many at once
     - ToolBatchScheduledEvent and its ScheduledGroup entries: the executor's
         scheduling decision, on the AgentEventBus
-    - aexecute_batch: a batch driven directly, results in call order
 
 You will see:
     The tool catalog the model reads, the scheduler's groups, the final answer
     and the peak number of concurrent calls (2 when the model batched the
-    lookups). The closing pass prints each executor's groups, the results in
-    call order, its peak concurrent reads (2 under the ceiling, 1 with
-    parallel_read_only=False) and 0 reads in flight at the write.
+    lookups).
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -52,7 +48,6 @@ from fairlib import (
     ScheduledGroup,
     SideEffect,
     SimpleAgent,
-    StringInput,
     TextResult,
     ToolBatchScheduledEvent,
     ToolCallContext,
@@ -70,7 +65,7 @@ CAPITALS = {"france": "Paris", "japan": "Tokyo", "brazil": "Brasilia"}
 POPULATIONS = {"france": "68 million", "japan": "125 million", "brazil": "203 million"}
 
 # A shared concurrency tracker so we can show how many calls overlapped.
-in_flight = {"now": 0, "max": 0, "reads_during_write": 0}
+in_flight = {"now": 0, "max": 0}
 
 
 class CountryInput(BaseModel):
@@ -119,31 +114,6 @@ class SlowLookupTool(AbstractTool):
             return TextResult(result=self._lookup(tool_input.country))
         finally:
             in_flight["now"] -= 1
-
-
-class ReportWriterTool(AbstractTool):
-    """A mutating write that appends to a shared log, so barrier ordering is
-    visible: every read that entered before the write has finished before the
-    write starts."""
-
-    input_schema = StringInput
-    output_schema = TextResult
-    side_effect = SideEffect.MUTATING
-
-    name = "save_report"
-    description = "Persist a report line to the shared log."
-
-    def __init__(self, log: list) -> None:
-        self._log = log
-
-    async def acall(
-        self, tool_input: StringInput, context: ToolCallContext
-    ) -> ToolOutput:
-        # A mutating barrier never overlaps a read; record how many were in
-        # flight when the write started so the closing pass can show it.
-        in_flight["reads_during_write"] = in_flight["now"]
-        self._log.append(tool_input.input)
-        return TextResult(result="saved")
 
 
 def build_lookup_registry() -> ToolRegistry:
@@ -228,6 +198,7 @@ async def main() -> None:
             "in parallel (peak concurrency 2). Two sequential 0.5s reads would have "
             "cost ~1.0s for that turn alone."
         )
+
 
 if __name__ == "__main__":
     asyncio.run(main())
