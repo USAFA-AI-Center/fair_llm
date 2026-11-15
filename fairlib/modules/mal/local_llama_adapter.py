@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/modules/mal/local_llama_adapter.py
 """The model adapter for local models served by Ollama.
 

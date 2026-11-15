@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/planner/demo_named_prompt_instructions.py
 """
 Named prompt instructions and a worked example written once as data.

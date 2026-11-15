@@ -8,7 +8,7 @@ Overview:
     list of literals). The demo prints the system prompt with the catalog
     generated from it, sends two malformed calls the executor rejects before the
     tool runs, then lets an agent call the tool. The tool's output schema is a
-    ToolOutput of its own, whose render() writes the observation the model reads.
+    ToolOutput of its own, render() writes the observation the model reads.
 
 Teaches:
     - AbstractTool: input_schema and output_schema declared as Pydantic models

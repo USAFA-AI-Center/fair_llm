@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/planner/demo_constrained_tool_input.py
 """
 Constrained decoding: the model can only write an action the tool schemas allow.
@@ -6,8 +6,8 @@ Constrained decoding: the model can only write an action the tool schemas allow.
 Overview:
     One tool, convert_temperature, declares its input as a Pydantic model.
     On an Ollama route and a Hugging Face route the demo runs one planner
-    step by hand, then the full agent. A contrast run on the Hugging Face
-    route turns constrained decoding off.
+    step by hand, then the full agent. A non-constrained run on the 
+    HuggingFace route turns constrained decoding off.
 
 Teaches:
     - ReActPlanner(constrained_decoding=True): sends an action schema built
@@ -20,9 +20,8 @@ You will see:
     Per route: the raw reply of one step by hand (one JSON object) and, when
     the model calls the tool, the executor accepting the tool input, then the
     full run's calls, how many carried the schema and its digest, and the
-    final answer.
-    In the contrast run no schema is carried and the model writes the
-    key-value text shape.
+    final answer. In the non-constrained run no schema is carried and the model 
+    writes the key-value text shape.
 
 Prerequisites:
     - Packages: pip install "fair-llm[grammar]"

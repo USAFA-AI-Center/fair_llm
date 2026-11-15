@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/interfaces/tools.py
 """The tool contract, AbstractTool: the typed unit that lets an agent act."""
 

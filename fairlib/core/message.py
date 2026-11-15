@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/message.py
 """Message, the conversation turn, its content blocks, and the ReAct loop value types.
 

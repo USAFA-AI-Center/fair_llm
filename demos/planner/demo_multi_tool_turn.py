@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/planner/demo_multi_tool_turn.py
 """
 Let a model issue several tool calls in one turn and run them in parallel.
@@ -7,9 +7,7 @@ Overview:
     A model asked for the capital and the population of France may emit both
     lookups in one reply. The agent runs that batch through the executor,
     which runs read-only calls in parallel up to its max_parallel_tools
-    ceiling. A closing pass sends two executors the same read, read, read,
-    write, read batch directly: one with a ceiling of two, one with
-    parallel_read_only=False.
+    ceiling.
 
 Teaches:
     - ReActPlanner(max_actions_per_turn=4): one reply may hold up to four
@@ -47,7 +45,6 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
-    Action,
     AgentEventBus,
     ChatModel,
     HuggingFaceAdapter,
@@ -231,41 +228,6 @@ async def main() -> None:
             "in parallel (peak concurrency 2). Two sequential 0.5s reads would have "
             "cost ~1.0s for that turn alone."
         )
-
-    # The closing pass drives two executors with the same batch directly, so
-    # the scheduling contract shows whatever the model chose to emit.
-    write_log: list = []
-    batch_registry = build_lookup_registry()
-    batch_registry.register_tool(ReportWriterTool(write_log))
-    calls = [
-        Action("get_capital", {"country": "France"}),
-        Action("get_population", {"country": "Japan"}),
-        Action("get_capital", {"country": "Japan"}),
-        Action("save_report", {"input": "capitals-and-populations"}),
-        Action("get_capital", {"country": "Brazil"}),
-    ]
-    executors = [
-        (
-            "max_parallel_tools=2",
-            ToolExecutor(batch_registry, events=bus, max_parallel_tools=2),
-        ),
-        (
-            "parallel_read_only=False",
-            ToolExecutor(batch_registry, events=bus, parallel_read_only=False),
-        ),
-    ]
-    for label, batch_executor in executors:
-        in_flight["max"] = 0
-        in_flight["reads_during_write"] = 0
-        write_log.clear()
-        print(f"\n[direct batch, {label}] read, read, read, write, read")
-        async with batch_executor.run():
-            results = await batch_executor.aexecute_batch(calls)
-        print(f"  results in call order:     {[r.observation for r in results]}")
-        print(f"  peak concurrent reads:     {in_flight['max']}")
-        print(f"  reads in flight at write:  {in_flight['reads_during_write']}")
-        print(f"  write log after the batch: {write_log}")
-
 
 if __name__ == "__main__":
     asyncio.run(main())
