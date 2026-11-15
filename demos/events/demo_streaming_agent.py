@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/events/demo_streaming_agent.py
 """
 Stream an agent's model calls as typed events and show the final answer as it streams.
@@ -81,43 +81,37 @@ def build_agent(llm, bus: AgentEventBus, constrained: bool) -> SimpleAgent:
     )
 
 
-def watch_streams(bus: AgentEventBus) -> Dict[int, List[str]]:
-    """Subscribe the raw feed and the chat surface; return the answer text kept per stream."""
+# The chat surface's answer text of the current run, kept per stream.
+answers: Dict[int, List[str]] = {}
 
-    # Consumer 1: the raw feed. Every delta of every stream, tagged by
-    # stream so overlapping streams (a retry, the validator rewrite)
-    # stay distinguishable.
-    def on_start(event: ModelStreamStartEvent) -> None:
-        print(
-            f"\n--- stream {event.stream_id} started "
-            f"({event.source.value}, step={event.step}) ---"
-        )
-        print("raw feed: ", end="", flush=True)
 
-    def on_chunk(event: ModelStreamChunkEvent) -> None:
-        print(event.text, end="", flush=True)
+# Consumer 1: the raw feed. Every delta of every stream, tagged by stream so
+# overlapping streams (a retry, the validator rewrite) stay distinguishable.
+def on_start(event: ModelStreamStartEvent) -> None:
+    print(
+        f"\n--- stream {event.stream_id} started "
+        f"({event.source.value}, step={event.step}) ---"
+    )
+    print("raw feed: ", end="", flush=True)
 
-    def on_end(event: ModelStreamEndEvent) -> None:
-        print(
-            f"\n--- stream {event.stream_id} ended: {event.finish_reason.value}, "
-            f"{event.chunk_count} chunks, {event.total_chars} chars ---"
-        )
 
-    bus.subscribe(ModelStreamStartEvent, on_start)
-    bus.subscribe(ModelStreamChunkEvent, on_chunk)
-    bus.subscribe(ModelStreamEndEvent, on_end)
+def on_chunk(event: ModelStreamChunkEvent) -> None:
+    print(event.text, end="", flush=True)
 
-    # Consumer 2: the chat surface. The planner's filter has already picked
-    # the final-answer text out of each of its streams, so the surface only
-    # collects it. A stream with no answer (a tool call, or a validator
-    # rewrite, which is plain text the run returns) publishes none.
-    answers: Dict[int, List[str]] = {}
 
-    def chat_on_answer(event: ModelStreamAnswerEvent) -> None:
-        answers.setdefault(event.stream_id, []).append(event.text)
+def on_end(event: ModelStreamEndEvent) -> None:
+    print(
+        f"\n--- stream {event.stream_id} ended: {event.finish_reason.value}, "
+        f"{event.chunk_count} chunks, {event.total_chars} chars ---"
+    )
 
-    bus.subscribe(ModelStreamAnswerEvent, chat_on_answer)
-    return answers
+
+# Consumer 2: the chat surface. The planner's filter has already picked the
+# final-answer text out of each of its streams, so the surface only collects
+# it. A stream with no answer (a tool call, or a validator rewrite, which is
+# plain text the run returns) publishes none.
+def chat_on_answer(event: ModelStreamAnswerEvent) -> None:
+    answers.setdefault(event.stream_id, []).append(event.text)
 
 
 async def main() -> None:
@@ -130,21 +124,27 @@ async def main() -> None:
     declared = "response_schema" in llm.get_model_capabilities().generation_options
     print(f"The model declares response_schema: {declared}")
 
+    # One bus for both runs; each listener is called on every event of its type.
+    bus = AgentEventBus()
+    bus.subscribe(ModelStreamStartEvent, on_start)
+    bus.subscribe(ModelStreamChunkEvent, on_chunk)
+    bus.subscribe(ModelStreamEndEvent, on_end)
+    bus.subscribe(ModelStreamAnswerEvent, chat_on_answer)
+
     for label, constrained in [
         ("constrained JSON action", True),
         ("key-value text path", False),
     ]:
         print(f"\n=== Run: {label} (constrained_decoding={constrained}) ===")
-        bus = AgentEventBus()
+        answers.clear()
         agent = build_agent(llm, bus, constrained)
         # The planner supplies the filter for its own reply format; the chat
-        # surface in watch_streams never builds one, it reads the answer events.
+        # surface (chat_on_answer) never builds one, it reads the answer events.
         stream_filter = agent.planner.stream_filter()
         print(
             f"The planner streams through {type(stream_filter).__name__}; "
             "the chat surface does not need it"
         )
-        answers = watch_streams(bus)
 
         print(f"Question: {QUESTION}")
         answer = await agent.arun(QUESTION)

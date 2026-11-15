@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/events/demo_subscribe_all.py
 """
 Keep a timeline of every event an agent run carries, with one subscription.
