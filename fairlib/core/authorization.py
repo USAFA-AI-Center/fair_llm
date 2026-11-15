@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/authorization.py
 """The values of an authorization: the request an Authorizer reads and the Decision it returns.
 

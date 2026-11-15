@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/reliability/demo_action_verifier.py
 """
 An action verifier checks the file an edit left on disk.

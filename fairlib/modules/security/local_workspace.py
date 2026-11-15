@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/modules/security/local_workspace.py
 """LocalWorkspace: runs each command on this host in a child of its own.
 
