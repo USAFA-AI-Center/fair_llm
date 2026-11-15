@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/events/demo_event_bus.py
 """
 Build a live activity monitor for an agent from event-bus subscriptions alone.
@@ -184,15 +184,6 @@ async def main() -> None:
     monitor = AgentMonitor(bus)
     recorder = FlightRecorder(bus)
 
-    # subscribe takes the event class itself. The class's name as text is
-    # not one, and the bus refuses it with EventBusError when it is
-    # subscribed, before any event is emitted. A type checker flags the
-    # call too, so the line silences it to show the run-time refusal.
-    try:
-        bus.subscribe("ToolCallPostEvent", print)  # pyright: ignore[reportArgumentType]
-    except EventBusError as exc:
-        print(f"The bus refused a subscription: {exc}\n")
-
     llm = ChatModel(
         HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512}
     )
@@ -250,18 +241,17 @@ async def main() -> None:
             print(f"Agent could not finish: {type(exc).__name__}: {exc}\n")
         return True
 
-    print("Agent ready. Ask it math questions and watch the ticker.")
-    print("Commands:  trace  - replay the last turn as a timeline")
-    print("           mute   - detach the ticker (agent runs silently)")
-    print("           unmute - reattach the ticker")
-    print("           exit   - quit\n")
-
     # The scripted opening: three turns the ticker narrates live, then the
     # flight record of the third turn.
     for scripted in SCRIPTED_OPENING:
         print(f"You (scripted): {scripted}")
         await handle(scripted)
 
+    print("\n\nAgent ready. Ask it math questions and watch the ticker.")
+    print("Commands:  trace  - replay the last turn as a timeline")
+    print("           mute   - detach the ticker (agent runs silently)")
+    print("           unmute - reattach the ticker")
+    print("           exit   - quit\n")
     print("\nYour turn.")
     while True:
         try:

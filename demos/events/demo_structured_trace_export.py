@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/events/demo_structured_trace_export.py
 """
 Record an agent run as a trace of typed events, grouped by agent step.
@@ -11,8 +11,9 @@ Overview:
     one step raises MaxStepsExceeded, and its recorder still holds its trace.
 
 Teaches:
-    - recorder.arun(agent, question): runs like agent.arun and returns the
-        answer
+    - TraceRecorder(bus): subscribes to the bus the agent publishes on
+    - recorder.arun(agent, question): calls agent.arun, returns its answer and
+        records that one run
     - recorder.trace: the run's trace, stored also when the run raises, so a
         failed run stays readable
     - AgentRunTrace: the trace's output, status, events, steps, async save()
@@ -50,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from fairlib import (
+    AgentEventBus,
     AgentRunTrace,
     ChatModel,
     HuggingFaceAdapter,
@@ -102,34 +104,59 @@ def describe(event_type: str, payload: dict[str, Any]) -> str:
     return f"fields: {keys}"
 
 
-async def main() -> None:
-    print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
-    llm = ChatModel(
-        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
-    )
-
-    # --- Assemble a minimal calculator agent (same pieces as demo_single_agent_calculator) ---
+def build_agent(llm: ChatModel, bus: AgentEventBus) -> SimpleAgent:
+    """A minimal calculator agent (as in demo_single_agent_calculator) on bus."""
     registry = ToolRegistry()
     registry.register_tool(SimpleCalculatorTool())
-    executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful calculator assistant. Use the simple_calculator tool for "
         "arithmetic, then give a concise final answer."
     )
-    agent = SimpleAgent(
+    return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=executor,
+        tool_executor=ToolExecutor(registry),
+        events=bus,
         max_steps=6,
     )
 
-    # --- Run with trace export enabled ---
-    # A TraceRecorder listens on the agent's event bus for one run. arun runs
-    # the agent and returns its answer, and the finished trace is on the recorder.
+
+def print_record(record: TraceEventRecord, indent: str) -> None:
+    detail = describe(record.event_type, record.payload)
+    print(f"{indent}#{record.sequence:<3} {record.event_type:<20} {detail}")
+
+
+def print_steps(trace: AgentRunTrace) -> None:
+    """Print the trace's records grouped by agent step."""
+    placed = len(trace.before_first_step)
+    if trace.before_first_step:
+        print("  Before the first step:")
+        for record in trace.before_first_step:
+            print_record(record, "    ")
+    print(f"{len(trace.steps)} steps:")
+    for step in trace.steps:
+        print(f"  Step {step.step}:")
+        for record in step.events:
+            placed += 1
+            print_record(record, "    ")
+    print(f"{placed} of {len(trace.events)} recorded events placed in the view.")
+
+
+async def main() -> None:
+    print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
+    )
+    # The agent publishes every step on this bus; a TraceRecorder subscribes to it.
+    bus = AgentEventBus()
+    agent = build_agent(llm, bus)
+
+    # 1. Record one run. recorder.arun calls agent.arun, returns its answer and
+    # keeps the run's trace on recorder.trace.
     question = "What is 18 + 27?"
     print(f"\nUser: {question}")
-    recorder = TraceRecorder(agent.events)
+    recorder = TraceRecorder(bus)
     answer = await recorder.arun(
         agent, question, metadata={"demo": "structured-trace-export"}
     )
@@ -143,30 +170,14 @@ async def main() -> None:
     print(f"Recorded {len(trace.events)} events, in order:")
     for record in trace.events:
         print(f"  #{record.sequence:<3} {record.event_type}")
-
-    def show(record: TraceEventRecord, indent: str) -> None:
-        detail = describe(record.event_type, record.payload)
-        print(f"{indent}#{record.sequence:<3} {record.event_type:<20} {detail}")
-
     print("\nGrouped steps (causal inspection):")
-    placed = len(trace.before_first_step)
-    if trace.before_first_step:
-        print("  Before the first step:")
-        for record in trace.before_first_step:
-            show(record, "    ")
-    print(f"{len(trace.steps)} steps:")
-    for step in trace.steps:
-        print(f"  Step {step.step}:")
-        for record in step.events:
-            placed += 1
-            show(record, "    ")
-    print(f"{placed} of {len(trace.events)} recorded events placed in the view.")
+    print_steps(trace)
 
+    # 2. Save the trace as JSON and read it back. load groups the records by
+    # step again.
     with tempfile.TemporaryDirectory() as tmp:
         saved = await trace.save(Path(tmp) / "run_trace.json")
         print(f"\nSaved the full trace as JSON: {saved.stat().st_size} bytes.")
-        # load reads the file back into an AgentRunTrace and groups its
-        # records by step again.
         loaded = await AgentRunTrace.load(saved)
     print("Read back with AgentRunTrace.load:")
     print(f"  run {loaded.run_id}, status {loaded.status}, output {loaded.output!r}")
@@ -174,12 +185,11 @@ async def main() -> None:
         kinds = ", ".join(record.event_type for record in step.events)
         print(f"  Step {step.step}: {kinds}")
 
-    # Record a session of several runs.
-    # recorder.arun records one run. Several runs, or a run fairlib starts
-    # itself, are recorded by a with block: it records every event the bus
-    # carries while it is open, and finish builds the trace.
+    # 3. Record a session of several runs. The with block records every event
+    # the bus carries while it is open; the runs are plain agent.arun calls,
+    # and finish builds the trace.
     questions = ("What is 6 * 7?", "Now add 8 to that result.")
-    with TraceRecorder(agent.events, metadata={"demo": "session"}) as session_recorder:
+    with TraceRecorder(bus, metadata={"demo": "session"}) as session_recorder:
         for question in questions:
             print(f"\nUser: {question}")
             print("Agent:", await agent.arun(question))
@@ -191,14 +201,14 @@ async def main() -> None:
         if record.event_type == "ToolCallPostEvent":
             print(f"  {describe(record.event_type, record.payload)}")
 
-    # A run that raises returns no answer. The recorder stores the trace before
-    # the error propagates, so the failed run stays readable. One step leaves no
-    # room for a tool call and an answer. A recorder records one run, so this
-    # run takes a new one.
+    # 4. Record a run that fails. One step leaves no room for a tool call and
+    # an answer, so the run raises MaxStepsExceeded; the recorder keeps the
+    # trace before the error propagates. A recorder records once, so this run
+    # takes a new one.
     agent.max_steps = 1
     question = "Take 144 divided by 12, then multiply that result by 7."
     print(f"\nUser (max_steps=1): {question}")
-    recorder = TraceRecorder(agent.events)
+    recorder = TraceRecorder(bus)
     try:
         await recorder.arun(agent, question)
     except MaxStepsExceeded as exc:
@@ -214,7 +224,7 @@ async def main() -> None:
         print(f"  Step {step.step}, a {type(step).__name__}:")
         for record in step.events:
             print(f"    a {type(record).__name__}:")
-            show(record, "      ")
+            print_record(record, "      ")
 
 
 if __name__ == "__main__":
