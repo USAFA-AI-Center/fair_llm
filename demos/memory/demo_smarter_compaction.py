@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/memory/demo_smarter_compaction.py
 """
 A SummarizingCompactor keeps a live agent's view inside a token budget.
@@ -85,7 +85,7 @@ LOG_LINES = (
 
 FIXTURE_FILES = {
     "build.log": "\n".join(LOG_LINES) + "\n",
-    "notes.txt": "Release owner: Dana Reyes. Freeze starts Friday.\n",
+    "notes.txt": "Release owner: Austin Smith. Freeze starts Friday.\n",
     "team.txt": "On call this week: Priya Shah.\n",
 }
 

@@ -96,14 +96,14 @@ OBSERVATION_CAP = 400
 LOGBOOK = "\n".join(
     [
         "Station logbook, north ridge weather post.",
-        "Day 1: Arrived and unpacked. Wind 12 knots from the west. Signed: Sgt. Reyes.",
-        "Day 2: Calibrated the barometer against the reference. Signed: Sgt. Reyes.",
+        "Day 1: Arrived and unpacked. Wind 12 knots from the west. Signed: Sgt. Austin Smith.",
+        "Day 2: Calibrated the barometer against the reference. Signed: Sgt. Austin Smith.",
         "Day 3: Snow overnight, 20 cm. Cleared the antenna mast. Signed: Cpl. Haines.",
         "Day 4: Generator serviced, oil changed, filters replaced. Signed: Cpl. Haines.",
-        "Day 5: Fog all day, visibility under 100 m. No outside work. Signed: Sgt. Reyes.",
+        "Day 5: Fog all day, visibility under 100 m. No outside work. Signed: Sgt. Austin Smith.",
         "Day 6: Resupply flight landed at 14:10 with fuel and food. Signed: Lt. Okafor.",
         "Day 7: Anemometer bearing replaced after it seized. Signed: Cpl. Haines.",
-        "Day 8: Clear skies. Ran the full sensor check, all green. Signed: Sgt. Reyes.",
+        "Day 8: Clear skies. Ran the full sensor check, all green. Signed: Sgt. Austin Smith.",
         "Day 9: Packed the spare parts crate for return. Signed: Cpl. Haines.",
         "Day 10: Handed the post to the relief team at 09:00 and flew out. "
         "Signed: Lt. Okafor.",

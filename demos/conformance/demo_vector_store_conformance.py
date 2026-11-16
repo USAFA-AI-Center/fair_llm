@@ -78,7 +78,7 @@ HANDBOOK = (
     ),
     Document(
         "Keys to the printer room are signed out from the lab manager, "
-        "Ms. Ortiz, in room 2J14.",
+        "Austin Smith, in room 2J14.",
         {"topic": "facilities", "page": 4},
     ),
     Document(

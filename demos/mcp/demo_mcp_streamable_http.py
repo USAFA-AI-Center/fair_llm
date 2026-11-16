@@ -64,12 +64,12 @@ from fairlib import (
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 OFFICES = {
-    "vega": ("Fairchild Hall 2F31", "Tuesday and Thursday, 1400 to 1600"),
+    "smith": ("Fairchild Hall 2F31", "Tuesday and Thursday, 1400 to 1600"),
     "okafor": ("Fairchild Hall 2E12", "Monday, 0900 to 1100"),
     "lindqvist": ("McDermott Library 3C04", "Wednesday, 1300 to 1500"),
 }
 
-REQUEST = "Where is Dr. Vega's office, and when are her office hours?"
+REQUEST = "Where is Dr. Austin Smith's office, and when are the office hours?"
 
 
 def build_directory_server() -> FastMCP:

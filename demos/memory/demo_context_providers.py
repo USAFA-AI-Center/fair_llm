@@ -74,7 +74,7 @@ MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 # The application holds these; no file the agent can read states them.
 PROJECT_INSTRUCTIONS = (
     "Project instructions: releases ship from the release/2.4 branch, and "
-    "Austin owns the release."
+    "Austin Smith owns the release."
 )
 
 CONFIG_TEXT = "MAX_RETRIES = 5\nTIMEOUT_SECONDS = 30\n"
