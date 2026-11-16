@@ -54,7 +54,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       - name: Install from the lock
@@ -90,7 +90,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       # The base install and pytest, nothing else, at their locked versions;
@@ -131,7 +131,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       - name: Install the build and test tools from the lock
@@ -216,7 +216,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       - name: Install the extra and the test tools from the lock
@@ -258,7 +258,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       - name: Resolve the ranges (${{ matrix.resolution }})
@@ -285,7 +285,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       # The recipe needs no Python of its own: uv installs the managed CPython.
