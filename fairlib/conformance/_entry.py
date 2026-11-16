@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/conformance/_entry.py
 """The one entry to conformance: a case goes in, a report comes out."""
 

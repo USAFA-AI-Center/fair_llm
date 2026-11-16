@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/interfaces/context_provider.py
 """The contract of a context provider: messages an agent adds to one model request."""
 

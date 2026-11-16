@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/modules/memory/embedder.py
 """
 This module provides a concrete implementation of the AbstractEmbedder interface.
@@ -19,10 +19,6 @@ from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
-# Handle Optional Dependency
-# This block safely imports the 'sentence_transformers' library. If the library
-# is not installed, it sets a flag to False so that importing this module still
-# works, and constructing SentenceTransformerEmbedder names the missing extra.
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 

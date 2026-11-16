@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/session_log.py
 """The session log: the one writer of a session's records, and the folds over them.
 

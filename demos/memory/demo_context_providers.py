@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/memory/demo_context_providers.py
 """
 Add text the application holds to every model request with a ContextProvider.
@@ -74,7 +74,7 @@ MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 # The application holds these; no file the agent can read states them.
 PROJECT_INSTRUCTIONS = (
     "Project instructions: releases ship from the release/2.4 branch, and "
-    "Dana Reyes owns the release."
+    "Austin owns the release."
 )
 
 CONFIG_TEXT = "MAX_RETRIES = 5\nTIMEOUT_SECONDS = 30\n"
@@ -156,7 +156,7 @@ async def main() -> None:
         print(f"\nYou: {question}")
         print(f"Agent: {await agent.arun(question)}")
 
-        print("\nThe view after the run:")
+        print("\nThe full transcript:")
         for message in agent.transcript.messages:
             print(f"  [{message.role}] {message.text}")
 

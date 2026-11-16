@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/memory/demo_long_term_memory.py
 """
 Keep a fact past the end of a session with a long-term memory.

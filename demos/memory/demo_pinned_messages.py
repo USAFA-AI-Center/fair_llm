@@ -93,8 +93,6 @@ def build_agent(
         planner=planner,
         tool_executor=ToolExecutor(registry),
         compactor=compactor,
-        # Room for two calculator calls per turn even when a compaction
-        # lands mid-turn.
         max_steps=8,
         events=bus,
     )
@@ -111,10 +109,6 @@ def show_view(agent: SimpleAgent) -> None:
 
 
 async def main() -> None:
-    # The 14B model carries a running total across turns where the 7B one
-    # drifts, and greedy decoding (do_sample=False) gives the same arithmetic
-    # on every run instead of a sampled one. The same budget bounds each
-    # summary the compactor asks the model for.
     model = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
     print(f"Loading {model}...\n")
     llm = ChatModel(
@@ -125,10 +119,7 @@ async def main() -> None:
     bus.subscribe(MemorySummarizedEvent, announce_compaction)
     bus.subscribe(ToolCallPostEvent, show_tool_call)
 
-    # max_history_length is small so a compaction comes every few turns, and
-    # the four kept messages cover a calculator call, its result and the
-    # answer, so a compaction that lands mid-turn does not summarize away
-    # the work of the turn in progress.
+    # max_history_length is small so a compaction comes every few turns.
     compactor = SummarizingCompactor(
         llm, max_history_length=10, messages_to_keep_at_end=4
     )

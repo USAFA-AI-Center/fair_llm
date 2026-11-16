@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/memory/demo_checkpoint_resume.py
 """
 Bookmark an agent's session with position and return to it with rewind.
@@ -81,7 +81,7 @@ async def main() -> None:
     )
 
     # Turn 1: establish a baseline conversation
-    print("\n--- Turn 1: calculator ---")
+    print("\n--- Turn 1: Calculate 10 + 5. ---")
     first = await agent.arun("Calculate 10 + 5.")
     print("Agent:", first)
     show_messages(agent)
@@ -91,7 +91,7 @@ async def main() -> None:
     print("\nBookmark: position", position)
 
     # Turn 2: the view grows past the bookmark
-    print("\n--- Turn 2: calculator (the view grows) ---")
+    print("\n--- Turn 2: Calculate 7 * 6. (the view grows) ---")
     second = await agent.arun("Calculate 7 * 6.")
     print("Agent:", second)
     show_messages(agent)
@@ -104,7 +104,7 @@ async def main() -> None:
     print(" ", agent.session_log.records[-1])
 
     # Turn 3: continue from the rewound view
-    print("\n--- Turn 3: new question after the rewind ---")
+    print("\n--- Turn 3: Now multiply the last result by 2. ---")
     third = await agent.arun("Now multiply the last result by 2.")
     print("Agent:", third)
     show_messages(agent)
