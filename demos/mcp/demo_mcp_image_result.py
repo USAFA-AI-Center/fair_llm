@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/mcp/demo_mcp_image_result.py
 """
 Let an MCP server's image reach a vision model as media, not as text.

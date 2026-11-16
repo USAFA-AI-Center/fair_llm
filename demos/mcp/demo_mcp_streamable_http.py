@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/mcp/demo_mcp_streamable_http.py
 """
 Connect an agent to a token-protected MCP server over Streamable HTTP.

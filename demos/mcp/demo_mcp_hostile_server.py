@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/mcp/demo_mcp_hostile_server.py
 """
 A hostile MCP server: what reaches the model by default, and when hardened.

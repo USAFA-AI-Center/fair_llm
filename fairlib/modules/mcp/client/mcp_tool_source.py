@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/modules/mcp/client/mcp_tool_source.py
 """
 The tools of MCP servers, as a ToolSource that feeds a registry.

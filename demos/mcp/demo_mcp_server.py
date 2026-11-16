@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/mcp/demo_mcp_server.py
 """
 Serve your own tool over MCP with MCPServer, and call it back through MCPToolSource.
@@ -101,7 +101,8 @@ async def main() -> None:
     source = MCPToolSource([server], tool_prefix="mcp")
     registry = ToolRegistry()
     registry.add_source(source)
-    # Holding the source keeps the one server process, with its notes, across
+    # A source no block holds connects at the start of each run and closes at
+    # its end. Holding it keeps the one server process, with its notes, across
     # the runs below. Leaving the block ends that process.
     async with source:
         print("\nThe tools the notebook server serves, as this client offers them:")
