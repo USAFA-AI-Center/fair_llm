@@ -235,7 +235,11 @@ def test_every_job_runs_on_the_pinned_runner() -> None:
     from tests.github_expressions import workflow, workflow_names
 
     for name in workflow_names():
-        allowed = {"ubuntu-24.04"} if name in HOSTED_ONLY else {"ubuntu-24.04", SWITCHABLE_RUNNER}
+        allowed = (
+            {"ubuntu-24.04"}
+            if name in HOSTED_ONLY
+            else {"ubuntu-24.04", SWITCHABLE_RUNNER}
+        )
         for job_id, job in workflow(name)["jobs"].items():
             assert job["runs-on"] in allowed, (name, job_id)
 
