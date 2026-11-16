@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demos/multi_agent/demo_multi_agent_isolation.py
 """
 Isolate a worker agent and narrow what it may do with a capability bag.

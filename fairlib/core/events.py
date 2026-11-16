@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/events.py
 """Typed event payloads emitted on the agent event bus.
 

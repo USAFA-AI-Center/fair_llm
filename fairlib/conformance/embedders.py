@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/embedders.py
 """The embedder conformance suite.
 

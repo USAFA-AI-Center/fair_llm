@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demos/persistence/demo_save_load_multi_agent.py
 """
 Save a manager and its workers to one file and load the whole team back.

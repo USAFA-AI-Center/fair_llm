@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_tool_call_context.py
 """ToolCallContext: what a tool's call is handed, on every route a dispatch takes."""
 

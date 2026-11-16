@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/security/confinement.py
 """Kernel confinement for the isolated child: Landlock and a seccomp filter.
 

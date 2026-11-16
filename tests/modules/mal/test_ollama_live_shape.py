@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_ollama_live_shape.py
 """The portable message shape on a live Ollama server, when one answers here.
 

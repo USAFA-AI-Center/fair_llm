@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_communicator_conformance.py
 """The communicator conformance suite, its minimal partner, and what makes each row fail."""
 

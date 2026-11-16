@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/tool_context.py
 """A context for a test that calls a tool directly, built as an adopter's test builds it."""
 

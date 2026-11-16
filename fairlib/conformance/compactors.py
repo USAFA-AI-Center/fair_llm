@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/compactors.py
 """The compactor conformance suite.
 

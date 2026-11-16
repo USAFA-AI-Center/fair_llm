@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# <NOT_REVIEWED>
 # scripts/pip_audit_baseline.py
 """Run pip-audit against the uv.lock-resolved [all,test] set.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/agent/tool_retry.py
 """Opt-in re-dispatch of retryable tool failures within one planner turn."""
 

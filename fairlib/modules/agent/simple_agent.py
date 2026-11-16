@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/agent/simple_agent.py
 
 """SimpleAgent, the framework's reasoning agent.

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/evaluation/composition.py
 """The evaluation grid's composition root: every concrete class the grid runs is built here.
 

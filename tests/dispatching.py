@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/dispatching.py
 """Direct dispatches for tests that drive a ToolExecutor with no agent: one run per dispatch."""
 

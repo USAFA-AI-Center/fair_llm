@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/models/demo_huggingface_adapter.py
 """
 Wrap HuggingFaceAdapter in a ChatModel and chat with it through ainvoke and astream.

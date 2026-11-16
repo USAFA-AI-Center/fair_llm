@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/construction.py
 """Reaching a class or function that a settings row or an agent document names.
 

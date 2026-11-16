@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/interfaces/orchestration.py
 """The contract of the durable storage a work queue keeps its job records in."""
 

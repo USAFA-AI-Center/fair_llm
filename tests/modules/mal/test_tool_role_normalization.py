@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_tool_role_normalization.py
 """Per-adapter handling of role="tool" messages under the tool-turn contract.
 

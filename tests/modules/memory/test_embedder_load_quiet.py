@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/memory/test_embedder_load_quiet.py
 """Loading an embedder or a cross-encoder prints no load report.
 

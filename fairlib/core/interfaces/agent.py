@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/interfaces/agent.py
 """The agent contract: what an agent runs, and what it declares.
 

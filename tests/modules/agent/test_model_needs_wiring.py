@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_model_needs_wiring.py
 """A planner needing more than its model declares is refused at wiring."""
 

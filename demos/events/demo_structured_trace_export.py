@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/events/demo_structured_trace_export.py
 """
 Record an agent run as a trace of typed events, grouped by agent step.
@@ -162,6 +161,9 @@ async def main() -> None:
     )
     print("Agent:", answer)
     trace = recorder.trace
+    if trace is None:
+        print("The recorder kept no trace.")
+        return
 
     print("\n--- Trace summary ---")
     print("Run id:", trace.run_id)
@@ -215,6 +217,9 @@ async def main() -> None:
         print(f"The run raised MaxStepsExceeded: {exc}")
 
     failed = recorder.trace
+    if failed is None:
+        print("The recorder kept no trace of the failed run.")
+        return
     print(f"recorder.trace: status={failed.status}")
     print(f"  error_type={failed.error_type}")
     print(f"  error_message={failed.error_message}")

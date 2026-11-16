@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_tool_result_taint.py
 """A tool call's result carries the taint its tool's class declares, or CLEAN when no tool ran."""
 

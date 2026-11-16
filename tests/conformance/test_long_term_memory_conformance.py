@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_long_term_memory_conformance.py
 """The long-term memory suite: each row passes a conforming memory and fails a broken one."""
 

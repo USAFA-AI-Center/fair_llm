@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/interfaces/tool_source.py
 """The contract of a tool source: a collection of tools a registry reads per step."""
 

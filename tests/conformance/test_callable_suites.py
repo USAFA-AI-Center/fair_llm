@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_callable_suites.py
 """Each callable contract's suite: a minimal partner passes, and each bad partner fails its row."""
 

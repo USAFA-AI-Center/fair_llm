@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_release_metadata.py
 """The supported Python range is stated once and agrees everywhere it appears.
 
@@ -16,8 +15,6 @@ from pathlib import Path
 
 import pytest
 from packaging.specifiers import SpecifierSet
-
-from tests.review_marker import without_review_marker
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -387,7 +384,7 @@ def test_the_project_urls_are_public_pages() -> None:
 
 
 def test_the_license_is_the_mit_text_in_ascii() -> None:
-    text = without_review_marker((ROOT / "LICENSE.md").read_text(encoding="utf-8"))
+    text = (ROOT / "LICENSE.md").read_text(encoding="utf-8")
     assert text.isascii()
     lines = [line for line in text.splitlines() if line.strip()]
     assert lines[0] == "MIT License"

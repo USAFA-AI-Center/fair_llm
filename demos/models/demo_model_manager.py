@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/models/demo_model_manager.py
 """
 Ask for models by role; a settings file picks the provider and model.

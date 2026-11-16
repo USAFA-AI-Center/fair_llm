@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/planning/key_value_reply.py
 """The key-value reply format: its labels, rules, linear reader, and stored turn.
 

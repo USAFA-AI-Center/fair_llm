@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/_control_texts.py
 """The control-token gate: a declared text never reaches a model as that token.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_worker_tool.py
 """Tests for WorkerAgentTool - the worker-as-tool adapter.
 

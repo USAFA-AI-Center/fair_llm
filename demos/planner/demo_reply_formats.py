@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/planner/demo_reply_formats.py
 """
 Show what each ReActPlanner reply format asks the model to write, and how a reply parses.

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_cost_budget_ledger.py
 """CostBudget driving a ledger and a pricing it is handed, with no file at all."""
 

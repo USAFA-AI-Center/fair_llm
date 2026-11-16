@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/action/tools/advanced_calculus_tool.py
 import ast
 import asyncio

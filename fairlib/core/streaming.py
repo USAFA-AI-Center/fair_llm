@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/streaming.py
 """Consume a streaming model call into typed bus events.
 

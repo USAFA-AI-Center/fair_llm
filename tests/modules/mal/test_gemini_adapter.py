@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_gemini_adapter.py
 
 """

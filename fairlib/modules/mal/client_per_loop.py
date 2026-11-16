@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/mal/client_per_loop.py
 """The clients an adapter calls its provider through.
 

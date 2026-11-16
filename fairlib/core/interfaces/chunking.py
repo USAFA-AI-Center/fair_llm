@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/interfaces/chunking.py
 """The chunking contract: how a document's text is cut into chunks for RAG ingestion."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_log.py
 """fairlib.core.log: module loggers with the opt-in safe_logs filter."""
 

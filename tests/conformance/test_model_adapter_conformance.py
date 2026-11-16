@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_model_adapter_conformance.py
 """The model adapter suite, its two partners, and the one adapter that fails each row.
 

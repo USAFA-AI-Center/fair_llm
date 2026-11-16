@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_tool_invocation_error.py
 """ToolInvocationError classify/retryable policy."""
 

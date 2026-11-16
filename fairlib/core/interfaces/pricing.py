@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/interfaces/pricing.py
 """The pricing contract: what one model call costs in USD."""
 

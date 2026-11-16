@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/input_channels.py
 """The input channel conformance suite.
 

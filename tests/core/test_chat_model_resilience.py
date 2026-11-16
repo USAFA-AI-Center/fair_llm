@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_chat_model_resilience.py
 """The deadline, the retry rule and the breaker ChatModel puts around an adapter.
 

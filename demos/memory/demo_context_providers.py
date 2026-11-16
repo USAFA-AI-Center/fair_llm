@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/memory/demo_context_providers.py
 """
 Add text the application holds to every model request with a ContextProvider.

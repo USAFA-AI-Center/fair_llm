@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_job_store_conformance.py
 """The job store suite: the minimal partner passes every row, and a planted breach fails its own."""
 

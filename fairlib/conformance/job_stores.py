@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/job_stores.py
 """The job store conformance suite.
 

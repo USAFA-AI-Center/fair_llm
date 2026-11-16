@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/interfaces/lifecycle_hooks.py
 """The lifecycle hook contracts: a check before each model call, and a rewrite after each tool call."""
 

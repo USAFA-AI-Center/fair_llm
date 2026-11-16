@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/metadata_filter.py
 """The one reading of document metadata and of a vector store's filter.
 

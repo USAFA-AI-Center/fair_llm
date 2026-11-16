@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/test_launcher.py
 """Tests of what the launcher does before it becomes a command, private to LocalWorkspace.
 

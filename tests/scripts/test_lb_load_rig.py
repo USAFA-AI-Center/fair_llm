@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/scripts/test_lb_load_rig.py
 """The live load rig's process tenancy: it signals only processes it started.
 

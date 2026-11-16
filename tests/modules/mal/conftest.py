@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/conftest.py
 import ssl
 

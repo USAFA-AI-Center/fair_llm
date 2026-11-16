@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/agents.py
 """The agent conformance suite.
 

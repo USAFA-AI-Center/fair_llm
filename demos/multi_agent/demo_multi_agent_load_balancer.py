@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demos/multi_agent/demo_multi_agent_load_balancer.py
 """
 Run several agents at once against one load-balanced model backend.

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_events.py
 """Tests for fairlib.core.events — the typed event payloads.
 

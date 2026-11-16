@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/action/tools/test_shipped_tools_conform.py
 """Every tool fairlib ships passes the tool conformance suite.
 

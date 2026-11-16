@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_tool_name_rule.py
 """The core tool-name rule holds only what every reply format needs."""
 

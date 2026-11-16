@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_model_invocation.py
 """ModelInvocation: one accounting event per one-shot model call, never content."""
 

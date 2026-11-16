@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_usage_mapping.py
 """Provider usage blocks map onto Usage with drop-not-coerce reads and the shared overflow sentinel."""
 

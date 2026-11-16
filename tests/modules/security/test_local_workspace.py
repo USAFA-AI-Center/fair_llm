@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/test_local_workspace.py
 """LocalWorkspace.exec, each duty of the contract at each level it applies to.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/evaluation/tasks.py
 """The typed task set the evaluation grid runs, each task with a deterministic checker.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/long_term_memories.py
 """The long-term memory conformance suite.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/mal/openai_adapter.py
 """The model adapter for OpenAI's chat completion models.
 

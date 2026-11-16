@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_simple_agent_retry.py
 """Tests for SimpleAgent retry-on-PlannerParseError behavior."""
 

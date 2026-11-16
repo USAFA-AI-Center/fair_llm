@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_continuation_after_failure.py
 """After a failed tool call, the agent loop's next prompt claims no success.
 

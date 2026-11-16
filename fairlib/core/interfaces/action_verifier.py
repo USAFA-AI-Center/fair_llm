@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/interfaces/action_verifier.py
 """Post-action verification interface for the agent ReAct loop."""
 

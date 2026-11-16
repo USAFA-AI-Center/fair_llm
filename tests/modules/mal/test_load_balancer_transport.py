@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_load_balancer_transport.py
 """LoadBalancerAdapter's transport: one request, under its ChatModel's guard, on every entry.
 

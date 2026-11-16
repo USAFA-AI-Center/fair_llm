@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/model_invocation.py
 """Per-call accounting for model calls.
 

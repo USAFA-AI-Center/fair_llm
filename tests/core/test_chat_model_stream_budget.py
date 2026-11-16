@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_chat_model_stream_budget.py
 """What ChatModel.astream charges, and what consume_model_stream publishes.
 

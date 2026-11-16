@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_stream_answer_events.py
 """consume_model_stream runs the filter a planner supplies and publishes the answer text.
 

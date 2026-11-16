@@ -1,3 +1,2 @@
-# <NOT_REVIEWED>
 max_users=50
 per_user_gb=5

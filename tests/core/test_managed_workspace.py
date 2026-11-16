@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_managed_workspace.py
 """ManagedWorkspace on any backend: declarations, the bag cut, the walk, bounds and the record.
 

@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/interfaces/input_channel.py
 """The InputChannel contract: how a policy's question about a tool call reaches a person."""
 

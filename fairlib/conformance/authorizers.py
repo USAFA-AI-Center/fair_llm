@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/authorizers.py
 """The authorizer conformance suite.
 

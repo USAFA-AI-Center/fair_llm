@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 === system ===
 # --- Available Tools ---
 Calls run in the order you list them; adjacent calls to tools whose effect is read_only or external_read run at the same time, and every other call runs by itself, after the calls before it, still in that turn.

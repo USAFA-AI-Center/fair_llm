@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_planner_prompt_snapshots.py
 """Byte-exact prompt snapshots for the three ReActPlanner configurations.
 
@@ -39,7 +38,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
-from tests.review_marker import without_review_marker
 
 SNAPSHOT_DIR = Path(__file__).parent / "snapshots"
 WRITE_MODE = os.environ.get("PLANNER_SNAPSHOT_WRITE") == "1"
@@ -146,14 +144,12 @@ def _check(name: str, rendered: str) -> None:
     path = SNAPSHOT_DIR / f"{name}.txt"
     if WRITE_MODE:
         SNAPSHOT_DIR.mkdir(exist_ok=True)
-        existing = path.read_text() if path.exists() else ""
-        kept = len(existing) - len(without_review_marker(existing))
-        path.write_text(existing[:kept] + rendered)
+        path.write_text(rendered)
         return
     assert path.exists(), (
         f"missing snapshot {path}; generate with PLANNER_SNAPSHOT_WRITE=1"
     )
-    expected = without_review_marker(path.read_text())
+    expected = path.read_text()
     if rendered != expected:
         diff = "\n".join(
             difflib.unified_diff(

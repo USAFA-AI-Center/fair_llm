@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/adapter_access.py
 """The one place a test reaches into a ChatModel or an adapter's private state."""
 

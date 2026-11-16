@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/rag/demo_faiss_rag_from_readme.py
 """
 Answer questions from the README with FAISS retrieval and cross-encoder re-ranking.

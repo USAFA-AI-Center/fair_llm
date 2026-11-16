@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_runs_with_partners.py
 """Every conformance suite ends with its subject inside a real SimpleAgent run.
 

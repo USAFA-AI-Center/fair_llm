@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/mal/load_balancer_adapter.py
 """The model adapter for a vLLM Load Manager that routes chat requests across GPU nodes.
 

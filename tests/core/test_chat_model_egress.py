@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_chat_model_egress.py
 """An adapter states where its transport call goes, and ChatModel checks the answer."""
 

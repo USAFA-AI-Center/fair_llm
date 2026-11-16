@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/evaluation/__main__.py
 """Command line for the evaluation grid and the load instrument: python -m fairlib.evaluation.
 

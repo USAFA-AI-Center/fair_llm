@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_tool_input_normalize.py
 """The one validation of a tool input: validate_tool_input, the executor and the input language.
 

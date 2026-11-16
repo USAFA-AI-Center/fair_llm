@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/session_stores.py
 """The session store conformance suite.
 

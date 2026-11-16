@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/budget.py
 """Token and cost budgeting for billable model calls.
 

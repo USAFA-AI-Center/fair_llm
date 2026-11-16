@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/test_external_tool_budget.py
 """EXTERNAL tool-call budget enforced through SecurityManager."""
 

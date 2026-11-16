@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/security/code_drivers.py
 """The drivers fairlib's code tools run inside an isolated child, and their helpers.
 

@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/conformance/demo_chat_model_conformance.py
 """
 Prove a local adapter with the model adapter suite, then probe its real model.

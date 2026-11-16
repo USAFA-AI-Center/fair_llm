@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_cost_budget_gate.py
 """Regression locks for cost-budget gate and factory wiring."""
 

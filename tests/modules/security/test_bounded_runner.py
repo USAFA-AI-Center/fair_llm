@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/test_bounded_runner.py
 """Tests of the parent side of a bounded run.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_no_raw_exception_text.py
 """Every use of a caught raw exception in fairlib is a permitted use.
 
@@ -44,8 +43,6 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 import pytest
-
-from tests.review_marker import without_review_marker
 
 REPO = Path(__file__).resolve().parents[1]
 EXEMPTIONS = REPO / "tests" / "raw_exception_exemptions.txt"
@@ -984,9 +981,7 @@ def test_fairlib_renders_no_raw_exception_outside_the_allowlist() -> None:
 
 
 def test_exemption_file_contents_are_pinned() -> None:
-    assert without_review_marker(EXEMPTIONS.read_text(encoding="utf-8")) == (
-        PINNED_EXEMPTIONS
-    )
+    assert EXEMPTIONS.read_text(encoding="utf-8") == PINNED_EXEMPTIONS
 
 
 # Self-test fixtures.

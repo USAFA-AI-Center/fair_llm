@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_vector_checks.py
 """The one reading of an embedder's answer that every vector store shares."""
 

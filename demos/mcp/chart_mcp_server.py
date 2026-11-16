@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/mcp/chart_mcp_server.py
 """
 An MCP server whose one tool answers with a caption and a PNG chart.

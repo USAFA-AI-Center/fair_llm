@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/scripts/test_import_walk.py
 """The import walk: every module imports or names an extra the environment lacks."""
 

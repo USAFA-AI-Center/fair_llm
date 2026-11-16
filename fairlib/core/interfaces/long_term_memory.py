@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/interfaces/long_term_memory.py
 """The contract of a long-term memory: messages kept across sessions and recalled by a query."""
 

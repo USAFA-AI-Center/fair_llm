@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demos/multi_agent/demo_custom_communicator.py
 """
 Write your own communicator by implementing AbstractCommunicator, prove it, then hand it to a manager.

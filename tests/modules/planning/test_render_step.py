@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_render_step.py
 """Round-trip tests for AbstractPlanner.render_step.
 

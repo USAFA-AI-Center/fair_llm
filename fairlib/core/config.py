@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/config.py
 """Settings loading: YAML file -> validated AppSettings singleton, plus resolve_setting."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/communicators.py
 """The communicator conformance suite.
 

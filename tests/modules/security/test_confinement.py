@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/test_confinement.py
 """Tests for the pure construction half of the child's confinement.
 

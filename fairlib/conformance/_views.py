@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/_views.py
 """The session views the compactor and context provider suites read, kept here once."""
 

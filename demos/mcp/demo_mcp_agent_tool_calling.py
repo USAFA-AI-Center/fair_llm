@@ -1,4 +1,3 @@
-# <REVIEWED_APPPROVED>
 # demos/mcp/demo_mcp_agent_tool_calling.py
 """
 Local tools and MCP tools in one agent.
@@ -150,7 +149,8 @@ async def main() -> int:
         )
         return 1
 
-    # Holding the source keeps that connection across the runs below.
+    # A source no block holds connects at the start of each run and closes at
+    # its end. Holding it keeps that connection across the runs below.
     async with brave:
         print(f"\nBrave Search connected at {sse_url}")
         print_tools_by_source(registry, brave)

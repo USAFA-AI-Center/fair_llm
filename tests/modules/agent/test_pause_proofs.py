@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_pause_proofs.py
 """What a pause promises, as rows over an agent builder and a store.
 

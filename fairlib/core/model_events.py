@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/model_events.py
 """The values that cross between ChatModel and an AbstractModelAdapter.
 

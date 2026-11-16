@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/capability_bag.py
 """Default-deny capability bags and privilege attenuation on spawn.
 

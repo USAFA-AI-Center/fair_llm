@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_example_validation.py
 """A worked example is data: the planner checks it and renders it in its own format.
 

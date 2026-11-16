@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 Invoice 2026-07
 Amount: 120
 Due: 2026-08-01

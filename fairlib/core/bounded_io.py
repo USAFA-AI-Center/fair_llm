@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/bounded_io.py
 """Reading and writing the pipes between a bounded child and its parent.
 

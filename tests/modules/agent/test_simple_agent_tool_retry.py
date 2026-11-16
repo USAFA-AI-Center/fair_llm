@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_simple_agent_tool_retry.py
 """Opt-in retry of retryable tool failures within a planner turn."""
 

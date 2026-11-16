@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_pause_entry.py
 """How a run enters on a log a pause may have left: one row per line of the stated outcomes."""
 

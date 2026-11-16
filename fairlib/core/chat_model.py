@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/chat_model.py
 """ChatModel, the concrete owner that drives one AbstractModelAdapter.
 

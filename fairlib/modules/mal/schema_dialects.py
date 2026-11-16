@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/mal/schema_dialects.py
 """The JSON Schema dialects of the providers that constrain a reply to a schema.
 

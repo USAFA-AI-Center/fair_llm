@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_session_registry.py
 """SessionRegistry reads and marks the sessions a store holds."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_stream_billed_failure.py
 """A stream that fails after its first chunk with a billed reply is charged once."""
 

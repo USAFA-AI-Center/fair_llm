@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/file_tools/demo_sandboxed_edit_run.py
 """
 An agent fixes a bug with the file tools and checks the fix in a sandboxed shell.

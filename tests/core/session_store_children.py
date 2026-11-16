@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/session_store_children.py
 """The second processes the shipped session store tests start.
 

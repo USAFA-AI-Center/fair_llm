@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/communication/in_memory_communicator.py
 
 from collections import deque

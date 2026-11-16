@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/test_isolation_escape.py
 """The escape suite: what a child running at the isolated level cannot do.
 

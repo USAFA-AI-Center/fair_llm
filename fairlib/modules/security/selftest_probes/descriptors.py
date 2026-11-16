@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/security/selftest_probes/descriptors.py
 """A process that reports the descriptors it holds as it starts.
 

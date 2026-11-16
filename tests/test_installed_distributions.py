@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_installed_distributions.py
 """The installed environment is consistent: no file has two owners.
 

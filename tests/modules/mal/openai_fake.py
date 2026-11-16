@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/openai_fake.py
 """The replies, stream chunks and status errors of a fake openai SDK client, and an OpenAIAdapter that calls through one."""
 

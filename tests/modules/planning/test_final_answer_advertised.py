@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_final_answer_advertised.py
 """Every ReActPlanner configuration's prepared prompt advertises the final_answer sentinel.
 

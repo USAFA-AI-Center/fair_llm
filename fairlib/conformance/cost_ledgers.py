@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/cost_ledgers.py
 """The cost ledger conformance suite.
 

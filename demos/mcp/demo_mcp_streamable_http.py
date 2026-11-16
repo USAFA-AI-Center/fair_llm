@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/mcp/demo_mcp_streamable_http.py
 """
 Connect an agent to a token-protected MCP server over Streamable HTTP.
@@ -46,6 +45,7 @@ from typing import Any, Callable
 
 import uvicorn
 from mcp.server.fastmcp import FastMCP
+from pydantic import SecretStr
 from starlette.responses import JSONResponse
 
 from fairlib import (
@@ -141,7 +141,10 @@ async def main() -> None:
     # A wrong token: the server answers 401, and fairlib raises a typed
     # MCPError naming the status. The token is nowhere in it.
     wrong = MCPServerConfig(
-        name="directory", transport="streamable_http", url=url, auth_token="not-it"
+        name="directory",
+        transport="streamable_http",
+        url=url,
+        auth_token=SecretStr("not-it"),
     )
     print("\nConnecting with a wrong token...")
     try:
@@ -153,13 +156,19 @@ async def main() -> None:
     # The right token. Plain http is accepted here because the host is
     # loopback; a token to any other host travels over https only.
     config = MCPServerConfig(
-        name="directory", transport="streamable_http", url=url, auth_token=token
+        name="directory",
+        transport="streamable_http",
+        url=url,
+        auth_token=SecretStr(token),
     )
     print(f"\nThe config, with its token masked: {config!r}")
 
     source = MCPToolSource([config])
     registry = ToolRegistry()
     registry.add_source(source)
+    # A source no block holds connects at the start of each run and closes at
+    # its end. Holding it lists the tools before the run, over the connection
+    # the run then uses.
     async with source:
         print("\nThe tools the directory server offers, as this client names them:")
         for name, tool in source.get_tools_by_server("directory").items():

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_streaming_plan_path.py
 """Contract tests for the planner's streaming consumption path.
 

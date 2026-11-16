@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/reliability/demo_loop_guard.py
 """
 A call the model repeats with the same input and the same result trips the loop guard.

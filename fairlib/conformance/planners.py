@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/planners.py
 """The planner conformance suite.
 

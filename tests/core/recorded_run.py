@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/recorded_run.py
 """The scripted run the trace replay and capture tests record.
 

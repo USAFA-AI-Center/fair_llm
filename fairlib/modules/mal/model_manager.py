@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/mal/model_manager.py
 """Settings-driven registry that builds a ChatModel for each configured alias.
 

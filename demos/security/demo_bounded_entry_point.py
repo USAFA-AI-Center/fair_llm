@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/security/demo_bounded_entry_point.py
 """
 Check an agent's answer with the application's own compute, in a bounded child process.

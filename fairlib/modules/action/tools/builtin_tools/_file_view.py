@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/action/tools/builtin_tools/_file_view.py
 
 """

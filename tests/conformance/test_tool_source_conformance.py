@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_tool_source_conformance.py
 """The tool source suite: each row passes a conforming source and fails a broken one."""
 

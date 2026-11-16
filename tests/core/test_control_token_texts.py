@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_control_token_texts.py
 """The control-token declaration an adapter makes and the gate that neutralizes it."""
 

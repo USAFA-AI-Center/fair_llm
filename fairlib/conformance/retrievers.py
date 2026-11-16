@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/retrievers.py
 """The retriever conformance suite, and the small check of a cross-encoder scorer.
 

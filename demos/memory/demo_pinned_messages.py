@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/memory/demo_pinned_messages.py
 """
 Pinned messages survive compaction verbatim, and each compaction is an event.

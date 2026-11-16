@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/interfaces/workspace.py
 """The workspace contract: where a bounded run executes."""
 

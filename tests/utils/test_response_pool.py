@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/utils/test_response_pool.py
 """ResponsePool cycles its templates in order and carries its cursor as state."""
 

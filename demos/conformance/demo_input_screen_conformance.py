@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/conformance/demo_input_screen_conformance.py
 """
 Give a security manager a policy of your own, prove it with the conformance suite, then run an agent under it.

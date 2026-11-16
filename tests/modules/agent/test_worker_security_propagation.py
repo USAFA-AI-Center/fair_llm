@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_worker_security_propagation.py
 """Security-manager propagation onto worker agents.
 

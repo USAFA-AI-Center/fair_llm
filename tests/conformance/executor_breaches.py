@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/executor_breaches.py
 """Executor seams the conformance tests break, to prove a suite row reads them."""
 

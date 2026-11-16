@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_prompt_builder.py
 """Tests for PromptBuilder assembly of the system prompt.
 

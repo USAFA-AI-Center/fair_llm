@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/interfaces/cost_ledger.py
 """The cost ledger contract: the USD spent per day, shared by whoever charges it."""
 

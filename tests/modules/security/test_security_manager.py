@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/test_security_manager.py
 import asyncio
 import inspect

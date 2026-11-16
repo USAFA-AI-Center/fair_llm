@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_a_manager_seam_takes_a_security_manager.py
 """Every place an adopter hands fairlib a security manager takes a SecurityManager.
 

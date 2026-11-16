@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/callables.py
 """The suites of the callable contracts, and the shared arm every one of them runs.
 

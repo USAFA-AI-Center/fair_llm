@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/conformance/demo_vector_store_conformance.py
 """
 Write your own vector store, prove it with the conformance suite, then search it from an agent.

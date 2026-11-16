@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_agent_streaming.py
 """Agent-level streaming contract: retry streams and the rewrite path.
 

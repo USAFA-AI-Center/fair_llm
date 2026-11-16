@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/custom_tools/demo_per_run_tool_state.py
 """
 Keep a tool's state per agent run, keyed by the run's id.

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/github_expressions.py
 """Read the workflows and evaluate the GitHub Actions expressions they use.
 

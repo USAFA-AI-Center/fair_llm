@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_arun_validator_param.py
 """Tests for the unified SimpleAgent.arun() with optional validator kwarg.
 

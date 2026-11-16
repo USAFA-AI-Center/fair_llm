@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_huggingface_templates.py
 """The chat templates of the cached local models, read offline on the CPU.
 

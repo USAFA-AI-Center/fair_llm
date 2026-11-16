@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_loop_guard_stop.py
 """SimpleAgent reads parse attempts and its loop guard from settings, refuses inexact counts, and with stop_on_trip on ends the run at the first trip."""
 

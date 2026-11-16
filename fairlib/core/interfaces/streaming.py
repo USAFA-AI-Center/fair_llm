@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/interfaces/streaming.py
 """
 The contract for incremental filters over a model token stream.

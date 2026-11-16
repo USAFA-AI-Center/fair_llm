@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/ledger_gate.py
 """A ledger write held open, so a test can act while a step is running."""
 

@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/reliability/demo_parse_error_recovery.py
 """
 A reply that breaks the planner's format is corrected and retried, until the attempts run out.

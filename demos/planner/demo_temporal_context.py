@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/planner/demo_temporal_context.py
 """
 Tell the model what time it is with the Current Time section of the system prompt.

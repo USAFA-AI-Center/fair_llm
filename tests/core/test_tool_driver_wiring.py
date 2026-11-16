@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_tool_driver_wiring.py
 """What a tool's call holds of its manager's workspace, and the wiring refusal.
 

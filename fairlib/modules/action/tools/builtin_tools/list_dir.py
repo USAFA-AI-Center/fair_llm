@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/action/tools/builtin_tools/list_dir.py
 
 """

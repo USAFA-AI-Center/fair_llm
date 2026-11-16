@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_authorizer_chain.py
 """The authorizer chain in dispatch: who decides, in what order, once per call id, and what the result says ran."""
 

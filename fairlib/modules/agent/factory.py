@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/agent/factory.py
 """
 The agent factory: build agents from config files, and save them back.

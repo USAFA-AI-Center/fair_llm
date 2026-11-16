@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mcp/test_mcp_server.py
 """Tests for the MCP server's tool-call results."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_simple_agent_message_input.py
 # Tests for SimpleAgent.arun accepting a pre-built Message.
 #

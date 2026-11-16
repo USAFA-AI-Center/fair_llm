@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/test_sandbox_modes.py
 """The child's two transport modes, spoken to directly: a command, and a reply on the stream.
 

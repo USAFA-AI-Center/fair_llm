@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_response_schema_per_adapter.py
 """response_schema on every shipped adapter: its wire field, its dialect and its refusals.
 

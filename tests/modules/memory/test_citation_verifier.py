@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/memory/test_citation_verifier.py
 """Tests for CitationVerifier and citation extraction."""
 

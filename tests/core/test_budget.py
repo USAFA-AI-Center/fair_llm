@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_budget.py
 """Unit tests for CostBudget pre-call gate and settlement."""
 

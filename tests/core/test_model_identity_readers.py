@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_model_identity_readers.py
 """Whoever needs a model's id reads it from describe_config, on any model."""
 

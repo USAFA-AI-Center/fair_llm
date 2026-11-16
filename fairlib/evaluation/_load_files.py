@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/evaluation/_load_files.py
 """The files of the load command line: cells, baselines, the merge and the report.
 

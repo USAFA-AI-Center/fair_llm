@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/action/tools/builtin_tools/test_mutating_file_tools.py
 """Tests for the mutating standard file tools: write_file, edit_file and replace_file.
 

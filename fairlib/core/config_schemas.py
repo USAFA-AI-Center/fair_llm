@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/config_schemas.py
 import ipaddress
 import os

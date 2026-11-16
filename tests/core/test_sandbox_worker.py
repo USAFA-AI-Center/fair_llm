@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_sandbox_worker.py
 """Tests that drive the real bounded child over its wire protocol.
 

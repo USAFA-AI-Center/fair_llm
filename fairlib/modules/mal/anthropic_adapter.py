@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/mal/anthropic_adapter.py
 """The model adapter for Anthropic's Claude models.
 

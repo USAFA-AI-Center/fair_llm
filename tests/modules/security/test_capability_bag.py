@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/test_capability_bag.py
 """Tests for CapabilityBag, attenuation, and executor enforcement."""
 

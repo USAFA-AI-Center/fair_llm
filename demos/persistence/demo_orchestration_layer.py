@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/persistence/demo_orchestration_layer.py
 """
 Grade a batch of cadet answers in the background with a work queue.

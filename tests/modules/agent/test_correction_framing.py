@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_correction_framing.py
 """The correction SimpleAgent commits after a reply it could not use.
 

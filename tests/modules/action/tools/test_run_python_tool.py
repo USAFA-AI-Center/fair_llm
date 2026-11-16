@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/action/tools/test_run_python_tool.py
 """RunPythonTool runs a Python file of its root as a script in an isolated child.
 

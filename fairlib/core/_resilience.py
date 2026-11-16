@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/_resilience.py
 """The deadline, the breaker and the retry rule ChatModel puts around an adapter.
 

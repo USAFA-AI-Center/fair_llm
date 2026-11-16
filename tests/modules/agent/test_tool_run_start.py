@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_tool_run_start.py
 """SimpleAgent starts every registered tool's run-scoped state at the start of each run."""
 

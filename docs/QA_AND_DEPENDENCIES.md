@@ -1,4 +1,3 @@
-<!-- <NOT_REVIEWED> -->
 # QA and dependency workflow
 
 Local commands and CI share the same recipes ([`Makefile`](../Makefile)).

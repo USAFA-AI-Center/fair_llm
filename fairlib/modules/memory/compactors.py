@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/memory/compactors.py
 """The compactors fairlib ships, each one change a view asks of its log."""
 

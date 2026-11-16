@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/optional_deps.py
 """Helpers for optional install extras with actionable ImportError messages."""
 

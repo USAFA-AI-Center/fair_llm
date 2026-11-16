@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/_printing_tool.py
 """A tool that prints on its standard output, for the tool suite's printing tests.
 

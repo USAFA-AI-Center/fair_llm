@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_ci_policy.py
 """CI and security policy: the workflows, the Makefile gates, the pip-audit
 baseline, the Semgrep rules and the Action pins hold the shape they are
@@ -85,10 +84,7 @@ def test_ci_installs_from_the_lock_not_requirements_txt() -> None:
     assert "if [" not in integrity
     assert "set -e;" in integrity
     assert "diff -u -I '^#' requirements.txt" in integrity
-    assert (
-        r"diff -u -I '^# <\(NOT_REVIEWED\|REVIEWED_APPROVED\|NEEDS_WORK\|DELETE\)>$$' "
-        "build-constraints.txt"
-    ) in integrity
+    assert 'diff -u build-constraints.txt "$$tmpdir/build-constraints.txt"' in integrity
 
 
 _DRIFT_STUB = """\
@@ -573,7 +569,7 @@ def test_every_action_is_pinned_by_commit_sha() -> None:
     assert seen
 
 
-def test_every_python_file_names_its_own_path_under_its_review_marker() -> None:
+def test_every_python_file_names_its_own_path_on_its_first_line() -> None:
     """A moved file whose path comment was not updated fails here."""
     tracked = subprocess.run(
         ["git", "ls-files", "*.py"],
@@ -585,7 +581,7 @@ def test_every_python_file_names_its_own_path_under_its_review_marker() -> None:
     wrong = []
     for name in tracked:
         lines = (ROOT / name).read_text(encoding="utf-8").splitlines()
-        at = 2 if lines[0].startswith("#!") else 1
+        at = 1 if lines[0].startswith("#!") else 0
         if lines[at : at + 1] != [f"# {name}"]:
             wrong.append(name)
     assert wrong == []

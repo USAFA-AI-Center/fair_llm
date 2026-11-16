@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_trace_capture.py
 """With capture on, a saved trace alone holds the exact requests its run sent.
 

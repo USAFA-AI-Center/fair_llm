@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/action/test_executor.py
 """Tests for ToolExecutor's security-validation seam.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/durable_executors.py
 """The durable executor conformance suite.
 

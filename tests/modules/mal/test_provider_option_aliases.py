@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_provider_option_aliases.py
 """Provider option synonyms on every shipped adapter.
 

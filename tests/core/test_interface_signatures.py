@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_interface_signatures.py
 """The tool and chat-model interfaces declare signatures their implementations honor."""
 

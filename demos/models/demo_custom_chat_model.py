@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/models/demo_custom_chat_model.py
 """
 Write a model adapter for Ollama's HTTP API, prove it with the conformance suite, and run an agent on it.
@@ -135,7 +134,7 @@ def usage_from(frame: Dict[str, Any]) -> Usage:
         completion_tokens=frame.get("eval_count"),
         total_duration_ms=duration / 1e6 if duration is not None else None,
         model=frame.get("model"),
-        done_reason=DONE_REASONS.get(raw, DoneReason.OTHER),
+        done_reason=DONE_REASONS.get(raw or "", DoneReason.OTHER),
         raw_done_reason=raw,
     )
 

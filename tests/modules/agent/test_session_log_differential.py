@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_session_log_differential.py
 """The agent's requests, answers and events over nine scenarios, against a recording.
 

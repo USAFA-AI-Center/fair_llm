@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_tool_run_start.py
 """The run boundary on the tool contract: on_run_start and ToolExecutor.run."""
 

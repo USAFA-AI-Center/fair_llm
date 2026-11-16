@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_budget_off_loop.py
 """A budget's steps are coroutines, and a file ledger's work runs off the event loop."""
 

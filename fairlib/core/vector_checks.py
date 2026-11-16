@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/vector_checks.py
 """The one reading of what an embedder answered, for every AbstractVectorStore.
 

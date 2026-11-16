@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/evaluation/conditions.py
 """Named settings overlays the evaluation grid runs under.
 

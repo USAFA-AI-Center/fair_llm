@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/session_registry.py
 """SessionRegistry: what each session a store holds reads as, and the marks a host writes."""
 

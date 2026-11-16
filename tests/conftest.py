@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conftest.py
 """Test bootstrap for editable-source runs.
 

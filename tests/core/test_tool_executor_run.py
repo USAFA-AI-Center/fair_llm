@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_tool_executor_run.py
 """ToolExecutor.run: the one owner of a run's duties, and the scope every dispatch happens in."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_planner_count_rule.py
 """An agent refuses a planner stating fewer calls than a step its log's view holds.
 

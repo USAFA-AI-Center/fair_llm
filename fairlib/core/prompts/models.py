@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/prompts/models.py
 """Typed prompt wire models for agent config export and load."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/action/test_side_effect_rendering.py
 """SideEffect.parallel_safe is the one predicate batch dispatch schedules by."""
 

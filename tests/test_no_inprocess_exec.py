@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_no_inprocess_exec.py
 """No shipped path runs code it was handed as text in the agent's process.
 

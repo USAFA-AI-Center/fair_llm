@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_chat_model_accounting.py
 """What ChatModel publishes and charges for a call, over fake adapters.
 

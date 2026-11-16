@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/reliability/demo_circuit_breaker.py
 """
 A circuit breaker makes a failing provider fail fast, then lets it recover.

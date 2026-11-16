@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_tool_dispatch_settings.py
 """Tests for ToolDispatchSettings - the centralized batch-scheduling config.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_worker_manager_fanout.py
 """Integration tests for build_worker_manager - parallel worker fan-out
 (task 9.8).

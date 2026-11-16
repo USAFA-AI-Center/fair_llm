@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_session_store_checks.py
 """The checks every session store shares, each refusal on its own."""
 

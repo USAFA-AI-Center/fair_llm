@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_response_schema_entry_points.py
 """response_schema on every entry point of every shipped adapter: ainvoke and astream.
 

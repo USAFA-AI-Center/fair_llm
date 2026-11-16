@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_factory.py
 """Tests for the agent factory.
 

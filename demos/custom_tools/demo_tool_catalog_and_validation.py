@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/custom_tools/demo_tool_catalog_and_validation.py
 """
 One Pydantic schema writes a tool's catalog entry and validates its input.

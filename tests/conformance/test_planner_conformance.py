@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_planner_conformance.py
 """The planner suite: each row passes the minimal planners and fails a planner breaking it."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/_option_values.py
 """The checks on a model option that read no adapter: its shape, and what it may hold.
 

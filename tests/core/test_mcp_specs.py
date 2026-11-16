@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_mcp_specs.py
 """fairlib.core.mcp_specs: the MCP prompt and resource specs refuse a bad value when built."""
 

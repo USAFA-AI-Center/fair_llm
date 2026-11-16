@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/usage_telemetry/demo_usage_telemetry.py
 """
 Read the token counts, duration and stop reason an adapter attaches to a reply.

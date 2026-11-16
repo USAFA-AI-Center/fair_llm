@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_adapter_invocation_events.py
 """Every adapter emits exactly one ModelInvocationEvent per one-shot call and surfaces usage.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/memory/test_file_context_provider.py
 """FileContextProvider: the files it names, read afresh for every request."""
 

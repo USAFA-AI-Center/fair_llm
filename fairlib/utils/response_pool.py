@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/utils/response_pool.py
 """Deterministic response-template cycling utilities.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_planner_parse_error.py
 """Tests for PlannerParseError behavior at the key-value reply boundary."""
 

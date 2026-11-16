@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_security_ceiling.py
 """The enclosing security manager's bag is the ceiling of an agent run and of a dispatch.
 

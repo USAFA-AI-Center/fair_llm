@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/security/bounded_runner.py
 """The parent side of a command's bounded run: start the child, hold it to its bounds, end its group.
 

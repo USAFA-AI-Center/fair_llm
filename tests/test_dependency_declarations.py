@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_dependency_declarations.py
 """The declared dependency set matches what fairlib imports.
 

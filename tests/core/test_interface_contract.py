@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_interface_contract.py
 """The interface directory holds contracts only, with no violation.
 

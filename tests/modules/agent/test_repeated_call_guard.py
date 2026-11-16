@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_repeated_call_guard.py
 """The repeated-call loop guard and the note it commits to the model's context.
 

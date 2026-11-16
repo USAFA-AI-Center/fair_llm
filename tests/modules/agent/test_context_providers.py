@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_context_providers.py
 """An agent asks its context providers for every model request and keeps nothing they add."""
 

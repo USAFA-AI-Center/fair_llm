@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_chat_model_gates.py
 """The gates ChatModel runs before an adapter's prepare, over a bare adapter.
 

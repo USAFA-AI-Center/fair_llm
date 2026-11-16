@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/security/demo_ask_before_writes.py
 """
 An authorizer asks a person before every write, and the person answers in process.
@@ -264,10 +263,10 @@ async def main() -> None:
             later = build_note_taker(
                 llm, bus, security, await SessionLog.open(store, "notes")
             )
-            yes = [
+            yes = tuple(
                 InputResponse(request.request_id, allowed=True)
                 for request in later.session_log.pending
-            ]
+            )
             outcome = await later.arun(ResumeInput(yes))
     print(f"Answer: {outcome}")
     print(f"Notes: {NOTES}")

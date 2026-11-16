@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_pause_values.py
 """The values and contracts a paused tool call is made of.
 

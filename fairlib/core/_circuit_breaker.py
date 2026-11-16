@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/_circuit_breaker.py
 """Per-provider three-state circuit breaker for async model calls.
 

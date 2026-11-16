@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_trace_recorder.py
 """Trace recorder registration for agent lifecycle events."""
 

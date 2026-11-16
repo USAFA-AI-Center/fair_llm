@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_session_log.py
 """The session log: one writer, a pure fold, and the view it folds to."""
 

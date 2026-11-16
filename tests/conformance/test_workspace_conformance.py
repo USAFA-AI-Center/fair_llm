@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_workspace_conformance.py
 """The workspace suite, its minimal partner, the shipped local backend, and what makes each row fail.
 

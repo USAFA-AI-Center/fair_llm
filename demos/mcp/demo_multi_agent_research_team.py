@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demos/mcp/demo_multi_agent_research_team.py
 """
 A manager agent leads a researcher, an analyst and a writer, with search over MCP.
@@ -139,9 +138,6 @@ def create_worker_agent(
     )
 
 
-# =================================================================
-# EVENT-BUS INSTRUMENTATION
-# =================================================================
 class DelegationReporter:
     """Bus subscriber narrating the manager's fan-out as it happens.
 
@@ -187,9 +183,6 @@ class DelegationReporter:
         )
 
 
-# =================================================================
-#  BUILDING THE RESEARCH TEAM
-# =================================================================
 def build_research_team(
     llm, brave: MCPToolSource
 ) -> Tuple[SimpleAgent, DelegationReporter]:
@@ -293,9 +286,6 @@ def build_research_team(
     return manager, reporter
 
 
-# =================================================================
-#  RUNNING THE TEAM
-# =================================================================
 async def run_scripted_question(
     manager: SimpleAgent, reporter: DelegationReporter
 ) -> bool:
@@ -381,6 +371,9 @@ async def main() -> int:
         tool_prefix="mcp",
     )
     try:
+        # A source no block holds connects at the start of each run and closes at
+        # its end. Holding it lists the tools first and keeps one connection
+        # for the whole team's run.
         async with brave:
             print(f"    Connected at {sse_url}")
             for name in brave.get_tools_by_server("brave-search"):

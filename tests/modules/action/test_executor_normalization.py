@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/action/test_executor_normalization.py
 """ToolExecutor's tool_input normalization: what is refused with the hint and what is delivered."""
 

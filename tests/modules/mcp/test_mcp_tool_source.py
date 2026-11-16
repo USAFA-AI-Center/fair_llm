@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mcp/test_mcp_tool_source.py
 """MCPToolSource: MCP servers feed a ToolRegistry through the ToolSource contract alone."""
 

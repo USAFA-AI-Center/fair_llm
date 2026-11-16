@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/work_queue.py
 """WorkQueue, the durable work queue fairlib drives over any AbstractJobStore."""
 

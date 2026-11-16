@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/agent/turn_normalize.py
 """Normalization of a plan step entering the SimpleAgent loop."""
 

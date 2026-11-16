@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_agent_conformance.py
 """The agent suite: each row passes a conforming agent and fails a broken one."""
 

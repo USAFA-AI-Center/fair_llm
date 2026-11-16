@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_planner_parse_matrix.py
 """Planner parse-path matrix for ICS-shaped tool_input across reply formats.
 

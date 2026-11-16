@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/security/number_factoring.py
 """
 An application's own compute, registered as an entry point a bounded child may call.

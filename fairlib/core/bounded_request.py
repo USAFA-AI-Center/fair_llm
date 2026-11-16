@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/bounded_request.py
 """What crosses to a bounded child for a tool's dispatch.
 

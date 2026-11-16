@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/event_bus.py
 """AgentEventBus: synchronous, exact-type dispatch, one bus per agent instance."""
 

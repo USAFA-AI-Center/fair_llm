@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/secure_configuration_helpers.py
 """Test-tree copy of the documented default-deny agent builder.
 

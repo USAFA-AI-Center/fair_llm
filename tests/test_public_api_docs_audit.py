@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_public_api_docs_audit.py
 """README and docs import what they teach from the fairlib top level.
 

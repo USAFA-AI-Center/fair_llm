@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # scripts/lb_reference_manager.py
 """A reference load manager for the load balancer's live load test.
 

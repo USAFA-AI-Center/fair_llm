@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demos/autograders/demo_committee_of_agents_coding_autograder.py
 """
 A committee of agents grades programming assignments against a rubric.

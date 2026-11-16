@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/memory/test_chroma_telemetry.py
 """A Chroma store with telemetry off logs no telemetry failure.
 

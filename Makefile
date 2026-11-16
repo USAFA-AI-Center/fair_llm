@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # Local QA entrypoints - keep recipes identical to .github/workflows.
 # Usage: make qa-fast | make qa | make qa-security | make qa-standalone | make qa-deep
 #
@@ -117,8 +116,6 @@ build-constraints:
 
 # The drift rows compare the generated files (requirements.txt and
 # build-constraints.txt) with uv.lock; set -e makes either row's diff fail it.
-# The build-constraints row ignores exactly a review marker line, which the
-# generator does not write, and no other comment.
 qa-integrity:
 	$(UV) lock --check
 	@set -e; \
@@ -129,7 +126,7 @@ qa-integrity:
 	diff -u -I '^#' requirements.txt "$$tmpdir/requirements.txt"; \
 	$(PYTHON) scripts/release_checks.py build-constraints \
 		-o "$$tmpdir/build-constraints.txt"; \
-	diff -u -I '^# <\(NOT_REVIEWED\|REVIEWED_APPROVED\|NEEDS_WORK\|DELETE\)>$$' build-constraints.txt "$$tmpdir/build-constraints.txt"
+	diff -u build-constraints.txt "$$tmpdir/build-constraints.txt"
 
 # The interpreter is resolved to an absolute path before any cd, so both the
 # relative .venv/bin/python and a bare PYTHON=python (CI) keep working.

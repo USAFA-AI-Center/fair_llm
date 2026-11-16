@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/sandbox.py
 """Public types of the bounded subprocess seam.
 

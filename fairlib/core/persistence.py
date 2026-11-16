@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/persistence.py
 """The one read and write rule for the files fairlib persists.
 

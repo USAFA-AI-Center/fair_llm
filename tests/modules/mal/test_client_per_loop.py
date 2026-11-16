@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/test_client_per_loop.py
 """The clients of the MAL: one per running event loop, the shared TLS context, a failure typed."""
 

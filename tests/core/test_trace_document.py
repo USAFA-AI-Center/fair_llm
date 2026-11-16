@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_trace_document.py
 """A saved trace loads back: the document save writes is the one from_dict reads.
 

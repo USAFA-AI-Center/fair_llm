@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_keyed_observations.py
 """Keyed tool_result observations, end to end below the MAL.
 

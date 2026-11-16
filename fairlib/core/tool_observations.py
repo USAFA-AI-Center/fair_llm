@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/tool_observations.py
 """Fixed text the agent gives the model about tool calls and contributed context.
 

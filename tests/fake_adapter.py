@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/fake_adapter.py
 """A model adapter for a test whose fake has logic: it answers by rule and records."""
 

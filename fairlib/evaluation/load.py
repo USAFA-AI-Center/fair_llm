@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/evaluation/load.py
 """Concurrent load against a chat model: throughput, latency, and the exact invariants.
 

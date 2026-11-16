@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_agent_authorizers.py
 """Authorizers on an agent run: the per-run list, its reach into delegated runs, and a worker's refusal ending the run above it."""
 

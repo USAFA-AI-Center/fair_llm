@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_stream_partial_usage.py
 """A stream that fails after the provider reported usage is charged that usage once.
 

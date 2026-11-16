@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/compacting_log.py
 """A session log with a compactor, driven the way an agent drives it.
 

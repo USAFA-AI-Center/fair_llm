@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_synthetic_tool_result.py
 import asyncio
 from typing import List

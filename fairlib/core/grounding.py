@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/grounding.py
 """Value types and helpers for two-sided RAG grounding.
 

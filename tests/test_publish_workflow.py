@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_publish_workflow.py
 """The release workflow builds and checks the distribution once, on a tag.
 

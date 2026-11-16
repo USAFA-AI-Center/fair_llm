@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/mal/lb_transport.py
 """A scripted transport for tests of LoadBalancerAdapter.
 

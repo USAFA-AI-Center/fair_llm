@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/memory/vector_inmemory.py
 
 """In-memory implementation of the AbstractVectorStore interface.

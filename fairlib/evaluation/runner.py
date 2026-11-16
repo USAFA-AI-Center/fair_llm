@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/evaluation/runner.py
 """Run a set of tasks as one evaluation cell and record every call's evidence as JSONL.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/tool_input_schema.py
 """The keys a tool's input takes, read from its input JSON Schema, and the one validation of a tool's input.
 

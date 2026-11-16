@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/memory/demo_smarter_compaction.py
 """
 A SummarizingCompactor keeps a live agent's view inside a token budget.

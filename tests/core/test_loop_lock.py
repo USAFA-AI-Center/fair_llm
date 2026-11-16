@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_loop_lock.py
 """LoopLock holds one asyncio lock per event loop, so its holder outlives one asyncio.run."""
 

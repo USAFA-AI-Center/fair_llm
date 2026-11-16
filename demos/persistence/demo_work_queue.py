@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/persistence/demo_work_queue.py
 """
 Write your own job store by implementing AbstractJobStore, prove it, then run a job from it with JobRunner.

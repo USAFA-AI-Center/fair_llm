@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_factory_prompt_export.py
 """Tests for agent config prompt export via factory."""
 

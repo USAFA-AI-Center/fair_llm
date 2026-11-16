@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/utils/document_processor.py
 """Text extraction, optional OCR, and chunking for files fed into RAG ingestion."""
 

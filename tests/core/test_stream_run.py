@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_stream_run.py
 """A named Python run carried by nothing but exec: its frame, its reply and its verdict.
 

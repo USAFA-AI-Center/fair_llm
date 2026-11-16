@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/evaluation/test_runner.py
 """The evaluation runner records every metric from the event it names, on a scripted model."""
 

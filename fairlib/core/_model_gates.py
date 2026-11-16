@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/_model_gates.py
 """The checks every model call passes before it reaches a provider, on its adapter.
 

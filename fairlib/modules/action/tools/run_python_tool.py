@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/action/tools/run_python_tool.py
 """
 Run-Python tool.

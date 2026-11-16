@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_planner_partners.py
 """The minimal planner partners: what each plans from a scripted reply, and what it renders."""
 

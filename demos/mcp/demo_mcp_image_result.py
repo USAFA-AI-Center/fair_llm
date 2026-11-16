@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/mcp/demo_mcp_image_result.py
 """
 Let an MCP server's image reach a vision model as media, not as text.
@@ -85,6 +84,8 @@ async def main() -> None:
     source = MCPToolSource([server], tool_prefix="mcp")
     registry = ToolRegistry()
     registry.add_source(source)
+    # A source no block holds connects at the start of each run and closes at
+    # its end. Holding it keeps one chart server process for both agents below.
     async with source:
         vision = ChatModel(
             OllamaAdapter(model_name=MODEL_NAME, vision=True),

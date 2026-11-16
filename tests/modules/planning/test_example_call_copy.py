@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_example_call_copy.py
 """A model that copies a catalog entry's Example call into its reply writes a call the planner reads."""
 

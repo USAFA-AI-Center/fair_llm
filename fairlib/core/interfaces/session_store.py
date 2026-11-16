@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/interfaces/session_store.py
 """The durable store of a session's records."""
 

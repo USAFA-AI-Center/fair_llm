@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/security/precision_calculator.py
 """
 An adopter's own tool that runs the host's bc program in an isolated child.

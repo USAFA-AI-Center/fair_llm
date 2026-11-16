@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/mal/usage_mapping.py
 """Provider usage blocks mapped onto the Usage record, in one place.
 

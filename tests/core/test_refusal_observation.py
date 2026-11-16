@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_refusal_observation.py
 """A call fairlib refused reads as a refusal; a call that ran and failed reads as a failure."""
 

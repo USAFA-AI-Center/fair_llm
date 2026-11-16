@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/torn_writes.py
 """A crash in the middle of a file write, for the persistence tests.
 

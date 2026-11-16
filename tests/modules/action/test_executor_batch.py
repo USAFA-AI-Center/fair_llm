@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/action/test_executor_batch.py
 """Tests for side-effect-aware batch dispatch (ToolExecutor.aexecute_batch).
 

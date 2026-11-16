@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 === system ===
 # --- Available Tools ---
 - pair_tool: Joins two strings (a structured, two-field tool).

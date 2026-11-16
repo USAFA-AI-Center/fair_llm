@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/partners.py
 """The minimal partners a conformance suite runs a subject against.
 

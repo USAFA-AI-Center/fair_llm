@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/file_tools/demo_agentic_search.py
 """
 An agent answers questions about a file tree by searching it.

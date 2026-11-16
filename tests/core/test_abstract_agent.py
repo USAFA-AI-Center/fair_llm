@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_abstract_agent.py
 """AbstractAgent: the contract, what a custom agent gets, and what fairlib does with it."""
 

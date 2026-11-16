@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/lifecycle_hooks.py
 """The values of a lifecycle hook: the context it reads, the answer it returns, and the record that holds the hooks.
 

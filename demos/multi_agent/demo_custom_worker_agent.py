@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demos/multi_agent/demo_custom_worker_agent.py
 """
 Write your own worker agent by subclassing AbstractAgent, then let a manager delegate to it.
@@ -46,13 +45,15 @@ Run:
 
 import asyncio
 import os
+from typing import cast
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractAgent,
     AgentEventBus,
     ChatModel,
+    ConfigurationError,
     HuggingFaceAdapter,
     Message,
     ToolCallPostEvent,
@@ -79,9 +80,11 @@ class GlossaryWriter(AbstractAgent):
         # them from the scope the manager's run opened.
         _, subtask = normalize_user_input(user_input)
         print(f"  [worker] subtask: {subtask}")
+        if self.llm is None:
+            raise ConfigurationError("GlossaryWriter needs a model to run.")
         reply = await self.llm.ainvoke(
             [
-                Message.system(self.role_description),
+                Message.system(self.role_description or ""),
                 Message.user(subtask),
             ]
         )
@@ -95,6 +98,12 @@ class GlossaryRequest(WorkerSubtaskInput):
     audience: str = Field(
         default="a first-year cadet", description="Who the entries are written for."
     )
+
+
+def glossary_task(request: BaseModel) -> str:
+    """The task text the worker reads: the subtask with its reader folded in."""
+    glossary = cast(GlossaryRequest, request)
+    return f"{glossary.subtask} Write for {glossary.audience}."
 
 
 def print_observation(event: ToolCallPostEvent) -> None:
@@ -123,7 +132,7 @@ async def main() -> None:
         description=writer.role_description,
         input_schema=GlossaryRequest,
         # The worker runs on text: compose_task folds the reader into it.
-        compose_task=lambda request: f"{request.subtask} Write for {request.audience}.",
+        compose_task=glossary_task,
     )
 
     bus = AgentEventBus()

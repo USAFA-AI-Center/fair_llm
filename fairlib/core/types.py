@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/types.py
 """The value types the interfaces and the modules share.
 

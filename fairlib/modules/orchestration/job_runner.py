@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/orchestration/job_runner.py
 """JobRunner: run the jobs a WorkQueue hands out, each on its own session log.
 

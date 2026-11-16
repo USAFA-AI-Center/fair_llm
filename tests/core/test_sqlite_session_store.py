@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_sqlite_session_store.py
 """SqliteSessionStore: each session's records as rows of one SQLite file in WAL mode."""
 

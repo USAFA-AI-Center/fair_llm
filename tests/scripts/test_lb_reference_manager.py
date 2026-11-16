@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/scripts/test_lb_reference_manager.py
 """The reference load manager the live load test runs LoadBalancerAdapter against.
 

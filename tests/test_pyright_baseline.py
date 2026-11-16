@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_pyright_baseline.py
 """The pyright type gate compares a run against a committed, ratcheting baseline.
 

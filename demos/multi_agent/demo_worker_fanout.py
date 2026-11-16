@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demos/multi_agent/demo_worker_fanout.py
 """
 A manager agent delegates independent subtasks to two worker agents at once.
@@ -237,7 +236,7 @@ async def main() -> None:
     print("workers run under capability_bag=", team_bag)
     print(f"manager accepts up to {manager.max_actions_per_turn} delegations per turn")
 
-    question = "What is the capital of France, and separately, what is 125 * 8?"
+    question = "What is the capital of France and, what is 125 * 8?"
     print(f"Model: {MODEL_NAME}")
     print(f"Question: {question}")
 

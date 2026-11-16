@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demos/models/demo_model_capabilities.py
 """
 Branch on what a model declares it can do, without naming its provider.

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_action_verifier.py
 import dataclasses
 from typing import List

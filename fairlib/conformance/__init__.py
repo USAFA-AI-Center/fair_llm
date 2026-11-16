@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/__init__.py
 """Conformance suites shipped with fairlib.
 

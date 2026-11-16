@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/interfaces/evaluation.py
 """The evaluation contracts: what builds the agent, and what decides a run.
 

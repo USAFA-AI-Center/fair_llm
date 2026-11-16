@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/safe_files.py
 """Open a file under a root without following any link on the way to it.
 

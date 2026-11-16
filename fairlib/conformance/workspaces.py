@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/workspaces.py
 """The workspace conformance suite.
 

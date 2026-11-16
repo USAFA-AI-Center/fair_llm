@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_tool_input_closure.py
 """Closure of the tool input contract: what validation refuses, over generated schemas and generated values.
 

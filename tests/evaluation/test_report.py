@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/evaluation/test_report.py
 """Two fixed evidence directories aggregate into the expected SUMMARY and DIFF tables."""
 

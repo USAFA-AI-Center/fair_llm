@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/_bounded.py
 """The bound every conformance suite puts around every touch of the subject.
 

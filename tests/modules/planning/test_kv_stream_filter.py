@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_kv_stream_filter.py
 """Contract tests for KVFinalAnswerStreamFilter.
 

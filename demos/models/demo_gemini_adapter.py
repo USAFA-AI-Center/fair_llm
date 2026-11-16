@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demos/models/demo_gemini_adapter.py
 """
 Wrap GeminiAdapter in a ChatModel and chat with it through ainvoke and astream.

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/action/tools/builtin_tools/write_file.py
 
 """

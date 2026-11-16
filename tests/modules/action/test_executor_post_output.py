@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/action/test_executor_post_output.py
 """The post event and the batch result carry the tool's typed output.
 

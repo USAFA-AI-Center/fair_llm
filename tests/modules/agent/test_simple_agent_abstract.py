@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_simple_agent_abstract.py
 """SimpleAgent must work with ANY AbstractPlanner subclass.
 

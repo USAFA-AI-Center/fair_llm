@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_checked_tool_executor.py
 """The executor's type checks.
 

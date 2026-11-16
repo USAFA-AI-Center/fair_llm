@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/stream_filters.py
 """The stream filter conformance suite.
 

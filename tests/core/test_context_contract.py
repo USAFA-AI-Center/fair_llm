@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_context_contract.py
 """The core pieces a context provider's contribution travels with.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_optional_install.py
 """The slim install: optional packages fail typed, naming the extra to install."""
 

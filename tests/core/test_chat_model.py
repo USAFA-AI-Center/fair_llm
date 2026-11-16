@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_chat_model.py
 """ChatModel driving an AbstractModelAdapter, over ScriptedAdapter and inline adapters.
 

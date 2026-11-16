@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/test_agent_session_log.py
 """Every SimpleAgent holds a session log, and its loop commits through append."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/model_options.py
 """The option rule: which options a call or a construction carries, by what an adapter declares.
 

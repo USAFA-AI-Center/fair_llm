@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/agent/worker_manager.py
 """
 The composition helper for parallel worker fan-out: build a manager as a

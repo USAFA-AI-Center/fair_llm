@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_planner_contract.py
 """What AbstractPlanner asks of every planner, read from the contract itself."""
 

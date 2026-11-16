@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/memory/test_vector_faiss.py
 import asyncio
 import inspect

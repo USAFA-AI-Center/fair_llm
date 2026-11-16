@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_truncated_plan_step.py
 """A plan step whose model call stopped on LENGTH is refused, never dispatched as a tool call."""
 

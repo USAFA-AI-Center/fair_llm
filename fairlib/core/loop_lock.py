@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/loop_lock.py
 """One asyncio lock per event loop, held by an object that outlives one asyncio.run."""
 

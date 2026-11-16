@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/memory/test_summarization_bus_routing.py
 """Tests for the event-bus routing of a SummarizingCompactor over a log.
 

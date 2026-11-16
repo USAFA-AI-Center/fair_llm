@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_react_planner_batch.py
 """Tests for a ReActPlanner that issues several actions per turn.
 

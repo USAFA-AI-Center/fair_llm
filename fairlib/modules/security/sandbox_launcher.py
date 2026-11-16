@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/security/sandbox_launcher.py
 """The script a bounded child starts on, private to the backend that owns it.
 

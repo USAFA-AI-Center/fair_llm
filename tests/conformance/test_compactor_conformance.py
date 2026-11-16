@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_compactor_conformance.py
 """The compactor suite: each row passes a conforming compactor and fails a broken one."""
 

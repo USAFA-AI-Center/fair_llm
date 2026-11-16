@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/memory/test_provenance_readers.py
 """The summarizer and the view read and write Message.provenance, never a metadata key."""
 

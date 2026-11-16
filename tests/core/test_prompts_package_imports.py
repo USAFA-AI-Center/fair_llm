@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_prompts_package_imports.py
 import pytest
 

@@ -1,4 +1,3 @@
-<!-- <NOT_REVIEWED> -->
 # Changelog
 
 All notable changes to `fair-llm` will be documented in this file.
@@ -4617,6 +4616,7 @@ project follows Semantic Versioning 2.0.0 as
 - Importing `fairlib.modules.security.sandbox_selftest` imports neither ctypes nor the confinement module, so it opens no libffi descriptor, and its `report_environment` states the access mode, name count and permission bits of each regular file the child holds.
 
 ### Removed
+- `demos/getting_started/demo_settings.py` is removed. Where settings come from stays documented in `fairlib/config/settings.yml`, and `settings_overlay` is shown in the demos that use it.
 - **Breaking:** `fairlib.modules.planning.example_turns` (`json_example_turns`, `strip_assistant_labels`) and `key_value_blocks` (`fairlib.modules.planning.key_value_reply`) are removed, as only text examples read them. Migration: none; an example is structured and the planner renders its turns.
 - **Breaking:** the pre-tool hook point is removed: `pre_tool`, `PreToolHookContext`, `HookResult.modify_tool_input` and `LifecycleHookPoint.PRE_TOOL`. Migration: an `Authorizer` decides whether a call runs and with what input (`Deny`, `Allow(arguments=)`), on `SecurityManager(authorizers=)` or for one run as `arun(authorizers=)`.
 - **Breaking:** the request rewrite is removed: `HookResult.modify_request` and `override_request`. Migration: a `Perception` turns the caller's input into the user turn, and a `ContextProvider` adds to what each request sends.

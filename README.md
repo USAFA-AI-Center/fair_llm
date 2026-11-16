@@ -1,4 +1,3 @@
-<!-- <NOT_REVIEWED> -->
 # **FAIR-LLM: A Flexible, Agnostic, and Interoperable Reasoning Framework**
 
 FAIR-LLM is a Python framework designed to accelerate the development of powerful, consistent, and modular agentic applications. It provides a structured, interface-driven architecture that allows developers to easily build and customize agents with sophisticated reasoning capabilities, long-term memory, and collaborative multi-agent systems. Crafted to help engineers build powerful AI systems without vendor lock-in.
@@ -586,7 +585,6 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/getting_started/demo_single_agent_calculator.py`: The best place to start. Learn the fundamentals of building and running a single agent with a simple tool.
   * `demos/getting_started/demo_advanced_calculator_calculus.py`: Shows how to equip an agent with multiple, more complex tools.
-  * `demos/getting_started/demo_settings.py`: Where settings come from (the packaged `settings.yml`, `FAIR_LLM_SETTINGS`, `configure_settings`), how far a `settings_overlay` reaches and its refusal of a misspelled key, and `limits.observation.max_result_chars` cutting what the model reads in a real agent run (Qwen3-Coder-30B).
 
 ### models
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_session_log_store.py
 """A SessionLog over a store: open, the store-bound append, fork and purge.
 

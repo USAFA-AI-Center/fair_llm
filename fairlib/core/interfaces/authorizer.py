@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/interfaces/authorizer.py
 """The Authorizer contract: the one answer to whether a tool call may run, and with what arguments."""
 

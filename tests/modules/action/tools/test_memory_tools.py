@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/action/tools/test_memory_tools.py
 """RememberTool and RecallTool, and a fact one run remembers reaching the next run's model."""
 

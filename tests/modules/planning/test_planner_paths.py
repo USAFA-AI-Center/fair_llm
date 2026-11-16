@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/planning/test_planner_paths.py
 """ReActPlanner's two call paths: constrained (the action schema) and text (one strict reader).
 

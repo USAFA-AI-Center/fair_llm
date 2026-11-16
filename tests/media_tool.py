@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/media_tool.py
 """A tool whose result carries a media block, for the tests of media in tool results."""
 

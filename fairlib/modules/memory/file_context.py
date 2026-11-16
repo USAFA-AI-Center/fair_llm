@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/memory/file_context.py
 """A context provider that reads named files afresh for every model request.
 

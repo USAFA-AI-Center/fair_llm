@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/managed_workspace.py
 """ManagedWorkspace: what a tool holds of a workspace, and what no backend repeats.
 

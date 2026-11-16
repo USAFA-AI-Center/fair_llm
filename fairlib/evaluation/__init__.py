@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/evaluation/__init__.py
 """Evaluate an agent on a set of tasks, and measure a chat model under load.
 

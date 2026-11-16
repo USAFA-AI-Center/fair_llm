@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_work_queue.py
 """The WorkQueue driver over a job store: leases, the ceiling, backoff and events."""
 

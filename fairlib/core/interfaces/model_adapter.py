@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/interfaces/model_adapter.py
 """The model adapter contract: one provider's wire format and one transport call."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_response_schema_option.py
 """The response_schema call option on ChatModel's option channel.
 

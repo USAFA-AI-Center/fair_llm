@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demos/autograders/demo_committee_of_agents_essay_autograder.py
 """
 A committee of agents grades essays against a rubric, checking facts with RAG.

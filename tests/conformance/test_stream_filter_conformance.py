@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_stream_filter_conformance.py
 """The stream filter suite: each row passes a conforming filter and fails a broken one."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/security/test_secure_configuration.py
 """Exercise the documented default-deny configuration through real agent runs."""
 

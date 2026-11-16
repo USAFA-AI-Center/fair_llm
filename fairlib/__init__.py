@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/__init__.py
 """The fairlib public API: one import location for the framework's classes and tools.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_file_cost_ledger.py
 """FileCostLedger through its three public members: spent, reserve and apply."""
 

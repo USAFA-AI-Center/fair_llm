@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_session_records.py
 """The durable records of a session log and the values a pause carries."""
 

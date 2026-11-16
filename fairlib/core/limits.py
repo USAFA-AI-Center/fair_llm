@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/core/limits.py
 """Read the opt-in caps and hygiene switches from central settings.
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/conformance/tool_sources.py
 """The tool source conformance suite.
 

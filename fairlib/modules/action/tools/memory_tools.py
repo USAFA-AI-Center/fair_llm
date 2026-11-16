@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/action/tools/memory_tools.py
 """The tools an agent remembers and recalls through, over any long-term memory."""
 

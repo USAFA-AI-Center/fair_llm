@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_sandbox_protocol.py
 """In-process tests of the bounded child's wire protocol helpers.
 

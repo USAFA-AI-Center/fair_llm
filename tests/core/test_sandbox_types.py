@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/core/test_sandbox_types.py
 """fairlib.core.sandbox: the public types of the bounded subprocess seam."""
 

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/conformance/test_callable_contracts.py
 """The shared arm of every callable contract, proven on a contract only these tests declare.
 

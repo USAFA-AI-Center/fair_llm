@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/planning/react_planner.py
 """The ReAct planner: one class whose reply format and per-turn count are settings.
 
